@@ -37,6 +37,16 @@ def _connect(paths: OmegaPaths, *, read_only: bool = False) -> sqlite3.Connectio
     conn = sqlite3.connect(_db_path(paths), timeout=5.0)
     conn.row_factory = sqlite3.Row
     if schema_has_bit(conn, SCHEMA_BIT_CODEGRAPH):
+        # Migration: add stat columns for fast pre-filter (idempotent).
+        try:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(files)").fetchall()}
+            if "mtime" not in cols:
+                conn.execute("ALTER TABLE files ADD COLUMN mtime REAL")
+            if "size" not in cols:
+                conn.execute("ALTER TABLE files ADD COLUMN size INTEGER")
+            conn.commit()
+        except sqlite3.Error:
+            pass
         tune_sqlite(conn, read_only=read_only)
         return conn
     tune_sqlite(conn, read_only=False)
@@ -46,7 +56,9 @@ def _connect(paths: OmegaPaths, *, read_only: bool = False) -> sqlite3.Connectio
             path TEXT PRIMARY KEY,
             sha256 TEXT NOT NULL,
             lines INTEGER NOT NULL,
-            indexed_at INTEGER NOT NULL
+            indexed_at INTEGER NOT NULL,
+            mtime REAL,
+            size INTEGER
         );
 
         CREATE TABLE IF NOT EXISTS symbols (
@@ -132,7 +144,7 @@ class CodeGraph:
         now = int(time.time())
 
         try:
-            existing = {r["path"]: r["sha256"] for r in conn.execute("SELECT path, sha256 FROM files").fetchall()}
+            existing = {r["path"]: (r["sha256"], r["mtime"], r["size"]) for r in conn.execute("SELECT path, sha256, mtime, size FROM files").fetchall()}
             seen_on_disk: set[str] = set()
             for root, dirs, files in os.walk(abs_root):
                 dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
@@ -142,13 +154,25 @@ class CodeGraph:
                     fp = os.path.join(root, fn)
                     seen_on_disk.add(fp)
                     try:
+                        st = os.stat(fp)
+                    except OSError:
+                        errors += 1
+                        continue
+                    prev = existing.get(fp)
+                    # Stat pre-filter: skip read+hash when mtime+size unchanged.
+                    if prev is not None and prev[1] is not None and prev[2] is not None and prev[1] == st.st_mtime and prev[2] == st.st_size:
+                        skipped += 1
+                        continue
+                    try:
                         with open(fp, "r", encoding="utf-8", errors="replace") as f:
                             src = f.read()
                     except OSError:
                         errors += 1
                         continue
                     sha = hashlib.sha256(src.encode("utf-8")).hexdigest()
-                    if existing.get(fp) == sha:
+                    if prev is not None and prev[0] == sha:
+                        # Content identical despite stat change: refresh stat, skip re-parse.
+                        conn.execute("UPDATE files SET mtime=?, size=? WHERE path=?", (st.st_mtime, st.st_size, fp))
                         skipped += 1
                         continue
                     try:
@@ -173,8 +197,8 @@ class CodeGraph:
                         edges,
                     )
                     conn.execute(
-                        "INSERT OR REPLACE INTO files (path, sha256, lines, indexed_at) VALUES (?, ?, ?, ?)",
-                        (fp, sha, len(src.splitlines()), now),
+                        "INSERT OR REPLACE INTO files (path, sha256, lines, indexed_at, mtime, size) VALUES (?, ?, ?, ?, ?, ?)",
+                        (fp, sha, len(src.splitlines()), now, st.st_mtime, st.st_size),
                     )
                     indexed += 1
                     symbols_added += len(syms)
