@@ -330,18 +330,18 @@ class MissionKernel:
         m["approvals"] = approvals
         return m
 
-    def list_missions(self, state: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
+    def list_missions(self, state: str | None = None, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
         conn = _connect(self.paths)
         try:
             if state:
                 rows = conn.execute(
-                    "SELECT mission_id, objective, task_family, state, revision, priority, updated_at FROM missions WHERE state = ? ORDER BY updated_at DESC LIMIT ?",
-                    (state, limit),
+                    "SELECT mission_id, objective, task_family, state, revision, priority, updated_at FROM missions WHERE state = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+                    (state, limit, offset),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT mission_id, objective, task_family, state, revision, priority, updated_at FROM missions ORDER BY updated_at DESC LIMIT ?",
-                    (limit,),
+                    "SELECT mission_id, objective, task_family, state, revision, priority, updated_at FROM missions ORDER BY updated_at DESC LIMIT ? OFFSET ?",
+                    (limit, offset),
                 ).fetchall()
             return [dict(r) for r in rows]
         finally:

@@ -90,7 +90,7 @@ def cmd_mission(args) -> None:
         )
         _jprint(m)
     elif args.action == "list":
-        _jprint(mk.list_missions(state=args.state, limit=args.limit))
+        _jprint(mk.list_missions(state=args.state, limit=args.limit, offset=args.offset))
     elif args.action == "show":
         _jprint(mk.get_mission(args.mission_id))
     elif args.action == "state":
@@ -575,6 +575,7 @@ def build_parser() -> argparse.ArgumentParser:
     pm_list = pm_sub.add_parser("list")
     pm_list.add_argument("--state", default=None)
     pm_list.add_argument("--limit", type=int, default=20)
+    pm_list.add_argument("--offset", type=int, default=0)
     pm_show = pm_sub.add_parser("show")
     pm_show.add_argument("mission_id")
     pm_st = pm_sub.add_parser("state")
