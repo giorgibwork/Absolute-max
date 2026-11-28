@@ -708,6 +708,67 @@ class OmegaCoreTests(unittest.TestCase):
         txt2 = r2["injectSteps"][0]["systemMessage"]["systemMessage"] if "injectSteps" in r2 else ""
         self.assertNotIn("[Omega->DEEP]", txt2)
 
+    def test_v95_native_c_binaries_daemon_and_cache_audit(self):
+        import subprocess
+        from omega_core.cache_audit import audit_transcript
+
+        # 1. Live KV-cache auditor accurately measures steady-state 98-99%+ & flags dips <97%
+        tpath = os.path.join(self.tmpdir, "fake_transcript.jsonl")
+        rows = [
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-xhigh", "input_tokens": 15000, "cache_read_tokens": 0},
+            {"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-xhigh", "input_tokens": 2000, "cache_read_tokens": 180000},
+            {"step_index": 3, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-xhigh", "input_tokens": 1500, "cache_read_tokens": 200000},
+            {"step_index": 4, "type": "CHECKPOINT", "input_tokens": 500, "cache_read_tokens": 0},
+            {"step_index": 5, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-xhigh", "input_tokens": 18000, "cache_read_tokens": 0},
+            {"step_index": 6, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-xhigh", "input_tokens": 1200, "cache_read_tokens": 120000},
+        ]
+        with open(tpath, "w", encoding="utf-8") as f:
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
+        ca = audit_transcript(tpath, threshold_pct=97.0)
+        self.assertTrue(ca["ok"])
+        self.assertGreaterEqual(ca["steady_state_cache_hit_pct"], 98.5)
+        self.assertEqual(ca["grade"], "SINGULARITY_99")
+        self.assertEqual(ca["compactions"], 1)
+        self.assertGreater(ca["neon_equiv_cache_savings_usd"], 0.0)
+
+        # 2. Native compiled ARM64 C binaries (omega-statusline & omega-fast) smoke & fallback check
+        sl_bin = os.path.expanduser("~/.local/bin/omega-statusline")
+        if os.path.isfile(sl_bin):
+            r = subprocess.run(
+                [sl_bin],
+                input=json.dumps({
+                    "model": {"display_name": "Gemini 4 Neon", "effort": "xhigh"},
+                    "context_window": {"used_percentage": 19.5, "current_usage": {"input_tokens": 2000, "cache_read_tokens": 198000}},
+                    "quota": {"remaining_percentage": 96},
+                }),
+                text=True,
+                capture_output=True,
+                timeout=3,
+            )
+            self.assertEqual(r.returncode, 0)
+            self.assertIn("OMEGA v9.5", r.stdout)
+            self.assertIn("cache:", r.stdout)
+            self.assertIn("99%", r.stdout)
+
+        fast_bin = os.path.expanduser("~/.local/bin/omega-fast")
+        if os.path.isfile(fast_bin):
+            env = dict(os.environ)
+            env["OMEGA_HOME"] = self.tmpdir
+            env["OMEGA_SOCK"] = os.path.join(self.tmpdir, "nonexistent.sock")
+            env["OMEGA_NO_DAEMON"] = "1"
+            # Verify lossless fallback to Python when socket is missing!
+            rf = subprocess.run(
+                [fast_bin, "hook", "pre_tool"],
+                input=json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "rm -fr /"}}}),
+                text=True,
+                capture_output=True,
+                env=env,
+                timeout=5,
+            )
+            self.assertEqual(rf.returncode, 0)
+            self.assertEqual(json.loads(rf.stdout)["decision"], "deny")
+
     def test_full_10_mission_acceptance_suite(self):
         rep = run_suite()
         self.assertEqual(rep["passed"], 10, msg=json.dumps(rep, indent=2))

@@ -214,7 +214,7 @@ def jit_hydrate_memories(
     user_input: str,
     paths: OmegaPaths,
     *,
-    max_chars: int = 850,
+    max_chars: int = 650,
     exclude_keys: set[str] | None = None,
     exclude_skills: set[str] | None = None,
 ) -> tuple[str, list[str], list[str]]:

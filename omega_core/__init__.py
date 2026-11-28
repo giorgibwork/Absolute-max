@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-VERSION = "9.0.0-apex"
+VERSION = "9.5.0-apex"
 
 # Fast SQLite schema-ready bitmask stored in PRAGMA user_version (avoids write-locked DDL on every hot-path read)
 SCHEMA_EPOCH = 9 << 16

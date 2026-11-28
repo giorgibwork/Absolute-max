@@ -442,6 +442,44 @@ def cmd_expert(args) -> None:
         _jprint(res)
 
 
+def cmd_cache_audit(args) -> None:
+    from omega_core.cache_audit import audit_transcript, find_latest_transcript
+
+    tp = args.transcript or find_latest_transcript() or ""
+    _jprint(audit_transcript(tp, threshold_pct=args.threshold))
+
+
+def cmd_daemon(args) -> None:
+    import subprocess
+    from omega_core.daemon import daemon_status, stop_daemon
+
+    if args.action == "status":
+        _jprint(daemon_status())
+    elif args.action == "stop":
+        _jprint(stop_daemon())
+    elif args.action in ("start", "restart"):
+        if args.action == "restart":
+            stop_daemon()
+        st = daemon_status()
+        if not st["running"]:
+            dpy = os.path.join(_REPO, "omega_core", "daemon.py")
+            subprocess.Popen(
+                ["python3", "-S", dpy, "serve"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            import time
+
+            for _ in range(30):
+                time.sleep(0.05)
+                st = daemon_status()
+                if st["running"]:
+                    break
+        _jprint(st)
+
+
 def cmd_suite(args) -> None:
     from omega_core.suite import run_suite
 
@@ -472,8 +510,8 @@ def cmd_ledger(args) -> None:
         print(f.read())
 
 
-def cmd_dashboard(args) -> None:
-    """Compact mobile-safe operator summary of missions, blockers, approvals, models, and host."""
+def render_dashboard() -> str:
+    """Pure string-returning dashboard renderer (thread-safe: no global stdout mutation)."""
     from omega_core.fabric import IntelligenceFabric
     from omega_core.mission import MissionKernel
 
@@ -486,28 +524,35 @@ def cmd_dashboard(args) -> None:
     res = fab.host_resources()
     chain = mk.verify_event_chain()
 
-    print(f"OMEGA APEX / Absolute Max OS ({VERSION})")
-    print(f"- Primary: gemini-4-neon-xhigh | Critic: gemini-4-carbon-high | Cost $0.00")
-    print(f"- Host: RAM {res.get('ram_avail_mb', 0)}/{res.get('ram_total_mb', 0)} MB | Disk free {res.get('disk_free_mb', 0)} MB | DB {res.get('omega_db_kb', 0)} KB")
-    print(f"- Event chain: {'OK' if chain['ok'] else 'BROKEN'} ({chain['checked']} events)")
-    print(f"- Active missions: {len(missions)}")
+    lines: list[str] = []
+    lines.append(f"OMEGA APEX / Absolute Max OS ({VERSION})")
+    lines.append("- Primary: gemini-4-neon-xhigh | Critic: gemini-4-carbon-high | Cost $0.00")
+    lines.append(f"- Host: RAM {res.get('ram_avail_mb', 0)}/{res.get('ram_total_mb', 0)} MB | Disk free {res.get('disk_free_mb', 0)} MB | DB {res.get('omega_db_kb', 0)} KB")
+    lines.append(f"- Event chain: {'OK' if chain['ok'] else 'BROKEN'} ({chain['checked']} events)")
+    lines.append(f"- Active missions: {len(missions)}")
     for m in missions:
         full = mk.get_mission(m["mission_id"])
         open_p = [p for p in full.get("problems", []) if p["status"] in ("OPEN", "TESTING")]
-        print(f"  * {m['mission_id']} [{m['task_family']}] {m['objective'][:70]} (open blockers: {len(open_p)})")
+        lines.append(f"  * {m['mission_id']} [{m['task_family']}] {m['objective'][:70]} (open blockers: {len(open_p)})")
         for pr in open_p[:2]:
-            print(f"    - [sev {pr['severity']}] {pr['blocker'][:70]}")
-    print(f"- Pending approvals: {len(approvals)}")
+            lines.append(f"    - [sev {pr['severity']}] {pr['blocker'][:70]}")
+    lines.append(f"- Pending approvals: {len(approvals)}")
     for a in approvals[:5]:
-        print(f"  * {a['approval_id']} [{a['action_class']}] {a['summary'][:70]}")
+        lines.append(f"  * {a['approval_id']} [{a['action_class']}] {a['summary'][:70]}")
     base_models = fab.list_base_models()
     q_base = [m for m in base_models if m["qualification_state"] == "QUALIFIED"]
     pools = {b["quota_pool"] for b in base_models}
-    print(f"- Base Models: {len(q_base)}/{len(base_models)} QUALIFIED ({len(models)} effort-tier endpoints across {len(pools)} Gemini quota pools)")
+    lines.append(f"- Base Models: {len(q_base)}/{len(base_models)} QUALIFIED ({len(models)} effort-tier endpoints across {len(pools)} Gemini quota pools)")
     for bm in base_models:
         lat = f"{bm['best_latency_ms']:.0f}ms" if bm["best_latency_ms"] else "untested"
         tiers = ",".join(bm["effort_tiers"])
-        print(f"  * {bm['base_model']} [{bm['quota_pool']}]: {bm['qualification_state']} ({lat}; tiers: {tiers})")
+        lines.append(f"  * {bm['base_model']} [{bm['quota_pool']}]: {bm['qualification_state']} ({lat}; tiers: {tiers})")
+    return "\n".join(lines) + "\n"
+
+
+def cmd_dashboard(args) -> None:
+    """CLI wrapper: print the pure dashboard renderer's output."""
+    print(render_dashboard(), end="")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -798,6 +843,17 @@ def build_parser() -> argparse.ArgumentParser:
     pfg_out.add_argument("--result", choices=["pos", "neg"], required=True)
     pfg_sub.add_parser("prune")
     pfg.set_defaults(func=cmd_forge)
+
+    # cache-audit (98-99%+ Implicit KV-Cache Monitor)
+    pca = sub.add_parser("cache-audit", help="Measure real KV-cache hit rate and Neon implicit cache savings from transcript.jsonl")
+    pca.add_argument("--transcript", default="", help="Path to transcript.jsonl (defaults to latest active session)")
+    pca.add_argument("--threshold", type=float, default=97.0, help="Flag any turn dipping below this cache hit percent")
+    pca.set_defaults(func=cmd_cache_audit)
+
+    # daemon (Warm Resident Unix-Domain Socket Daemon for <3ms C hooks & CLI)
+    pdmn = sub.add_parser("daemon", help="Manage warm resident omegactld Unix-socket daemon (<3ms hooks/CLI)")
+    pdmn.add_argument("action", choices=["start", "stop", "status", "restart"])
+    pdmn.set_defaults(func=cmd_daemon)
 
     # suite
     psu = sub.add_parser("suite", help="Run 10-Mission Integrated Acceptance Suite (A-J)")

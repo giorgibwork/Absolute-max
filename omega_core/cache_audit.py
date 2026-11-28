@@ -1,0 +1,151 @@
+"""Live Implicit KV-Cache Singularity Auditor (`omega cache-audit`, OMEGA APEX v9.5).
+
+Parses real Antigravity `transcript.jsonl` token telemetry (`input_tokens`, `cache_read_tokens`,
+`output_tokens`, `model`) to measure exact Gemini 4 Neon implicit KV-cache performance
+($0.15/1M cached vs $3.00/1M uncached = 95% savings) and pinpoint every step that dipped
+below the 97-99% target threshold.
+"""
+from __future__ import annotations
+
+import glob
+import json
+import os
+from typing import Any
+
+# Official Gemini 4 Neon standard API pricing reference ($/1M tokens) for savings quantification
+NEON_UNCACHED_PER_1M = 3.00
+NEON_CACHED_PER_1M = 0.15
+
+
+def _default_brain_root() -> str:
+    return os.path.expanduser("~/.gemini/antigravity-cli/brain")
+
+
+def find_latest_transcript(brain_root: str | None = None) -> str | None:
+    root = brain_root or _default_brain_root()
+    candidates = glob.glob(os.path.join(root, "*", ".system_generated", "logs", "transcript.jsonl"))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    return candidates[0]
+
+
+def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> dict[str, Any]:
+    """Audit per-turn & steady-state KV-cache hit ratio + identify every cache-dip culprit."""
+    tp = os.path.expanduser(transcript_path)
+    if not os.path.isfile(tp):
+        return {"ok": False, "error": f"transcript_not_found:{tp}"}
+
+    steps: list[dict[str, Any]] = []
+    with open(tp, "r", encoding="utf-8", errors="replace") as f:
+        for ln in f:
+            if not ln.strip():
+                continue
+            try:
+                steps.append(json.loads(ln))
+            except json.JSONDecodeError:
+                continue
+
+    total_uncached = 0
+    total_cached = 0
+    steady_uncached = 0
+    steady_cached = 0
+    peak_pct = 0.0
+    turns = 0
+    steady_turns = 0
+    dips: list[dict[str, Any]] = []
+    compactions = 0
+    sys_injections = 0
+
+    prev_type = ""
+    just_compacted = False
+    for st in steps:
+        stype = str(st.get("type") or "")
+        if stype == "CHECKPOINT":
+            compactions += 1
+            just_compacted = True
+            prev_type = stype
+            continue
+        if stype == "SYSTEM_MESSAGE":
+            sys_injections += 1
+            prev_type = stype
+            continue
+        if stype != "PLANNER_RESPONSE":
+            prev_type = stype
+            continue
+
+        inp = int(st.get("input_tokens") or 0)
+        cr = int(st.get("cache_read_tokens") or 0)
+        if inp == 0 and cr == 0:
+            continue
+
+        turns += 1
+        # Antigravity transcript records uncached delta in input_tokens & cached prefix in cache_read_tokens
+        denom = inp + cr
+        pct = (cr / denom * 100.0) if denom > 0 else 0.0
+        if pct > peak_pct:
+            peak_pct = pct
+
+        total_uncached += inp
+        total_cached += cr
+
+        is_cold = (turns == 1) or just_compacted
+        if not is_cold:
+            steady_turns += 1
+            steady_uncached += inp
+            steady_cached += cr
+
+        if pct < threshold_pct:
+            if turns == 1:
+                cause = "COLD_SESSION_START"
+            elif just_compacted:
+                cause = "POST_COMPACT_PREFIX_RESET"
+            elif inp >= 12000:
+                cause = f"LARGE_NEW_CONTEXT ({inp} uncached tokens — prefer omega code slices)"
+            elif prev_type == "SYSTEM_MESSAGE":
+                cause = "SYSTEM_MESSAGE_INJECTION"
+            else:
+                cause = "NORMAL_TOOL_OUTPUT_DELTA"
+            dips.append({
+                "step_index": st.get("step_index"),
+                "model": st.get("model", ""),
+                "uncached_tokens": inp,
+                "cache_read_tokens": cr,
+                "cache_hit_pct": round(pct, 2),
+                "cause": cause,
+            })
+        just_compacted = False
+        prev_type = stype
+
+    overall_denom = total_uncached + total_cached
+    steady_denom = steady_uncached + steady_cached
+    overall_pct = round((total_cached / overall_denom * 100.0), 2) if overall_denom > 0 else 0.0
+    steady_pct = round((steady_cached / steady_denom * 100.0), 2) if steady_denom > 0 else 0.0
+
+    # Dollar-equivalent savings under Gemini 4 Neon implicit caching ($3.00 vs $0.15 / 1M)
+    cost_without_cache = (overall_denom / 1_000_000.0) * NEON_UNCACHED_PER_1M
+    cost_with_cache = (total_uncached / 1_000_000.0) * NEON_UNCACHED_PER_1M + (total_cached / 1_000_000.0) * NEON_CACHED_PER_1M
+    saved_usd = max(0.0, cost_without_cache - cost_with_cache)
+
+    grade = "SINGULARITY_99" if steady_pct >= 98.5 else ("ELITE_98" if steady_pct >= 97.5 else ("GOOD_95" if steady_pct >= 95.0 else "NEEDS_OPTIMIZATION"))
+
+    return {
+        "ok": True,
+        "transcript": tp,
+        "grade": grade,
+        "planner_turns": turns,
+        "steady_turns": steady_turns,
+        "compactions": compactions,
+        "system_injections": sys_injections,
+        "total_uncached_tokens": total_uncached,
+        "total_cache_read_tokens": total_cached,
+        "overall_cache_hit_pct": overall_pct,
+        "steady_state_cache_hit_pct": steady_pct,
+        "peak_cache_hit_pct": round(peak_pct, 2),
+        "threshold_pct": threshold_pct,
+        "dips_below_threshold": len(dips),
+        "top_dips": dips[-8:],
+        "neon_equiv_cost_without_cache_usd": round(cost_without_cache, 2),
+        "neon_equiv_cost_with_cache_usd": round(cost_with_cache, 2),
+        "neon_equiv_cache_savings_usd": round(saved_usd, 2),
+    }
