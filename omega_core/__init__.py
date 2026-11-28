@@ -80,7 +80,11 @@ def get_paths(omega_home: str | None = None) -> OmegaPaths:
         state_dir = os.path.join(home, ".antigem", "state")
         pinned = os.path.join(home, ".antigem", "memory", "pinned_constraints.json")
 
-    tmpdir = os.environ.get("TMPDIR") or os.path.join(home, ".antigem", "vfs")
+    if env_home:
+        tmpdir = os.path.join(base, "vfs")
+        os.makedirs(tmpdir, exist_ok=True)
+    else:
+        tmpdir = os.environ.get("TMPDIR") or os.path.join(home, ".antigem", "vfs")
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     return OmegaPaths(
         omega_home=base,
