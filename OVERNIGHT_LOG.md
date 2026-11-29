@@ -179,3 +179,7 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
   - Deterministic regex interception is the recommended guardrail (matches our kernel design).
   - `cwd` is part of the standard context payload — validates our cycle-1 C-client cwd fix.
 - Verified our hooks emit valid JSON on all paths (cycle 14/19 tests) and critic timeout 8s << 60s budget. No change needed.
+
+## Cycle 25 — Omega research on IPC framing
+- `omega research "Unix domain socket length-prefixed framing..." --mode FAST --web-ground`: VERIFIED, 4 indexes, 8 hostile snippets, 12 URLs, 6 pages, 7 evidence IDs.
+- Our frame design (4-byte BE length prefix, MAX_FRAME 4MB, exact-read loop with EINTR handling, 4s conn timeout, semaphore-bounded concurrency) matches research best practices. No change needed.
