@@ -202,3 +202,7 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - Found gap: "read-only" shell commands (`cat /etc/passwd`, `cat ~/.ssh/id_rsa`, `head /etc/shadow`, `cat ~/.mcp_secret`) were `allow` — only the `read_file` tool had taint-sink gating.
 - Fix: shell branch now gates sensitive credential/system paths via `TAINT_SINK_RX` + a read-tool path regex -> `force_ask/SPIDES_TAINT` for any caller below R3. Verified: 5 sensitive commands now force_ask; `ls -la`/`git status`/`omega dashboard` unchanged.
 - Tests: 26/26 pass.
+
+## Cycle 29 — daemon restart after edits + RPC re-measure
+- Daemon hot-reloaded off after cycle28 edits; restarted (pid 25862).
+- RPC re-measure under host load avg 7.36 (was 1.25): raw ping 1.24ms (was 0.28), status 41ms (was 15), hook 17ms (was 5.5). Both raw ping and CLI up proportionally -> host contention (research/crawl jobs), not code regression. Will re-measure when load settles.
