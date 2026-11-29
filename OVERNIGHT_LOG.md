@@ -138,3 +138,7 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 ## Cycle 19 — security regression tests + IPC fuzz
 - Added `test_kernel_alias_and_ring_bypass_closed` (4 P0 repros) and `test_hooks_fail_closed_on_malformed_payload` (4 hooks) -> 26/26 pass.
 - IPC fuzz (empty/zero-len/huge-len/bad-json/non-dict/unknown-op/bad-omega_home): daemon returned framed errors for all parseable inputs and stayed alive (valid ping after fuzz OK). No hang, no crash, no fd exhaustion.
+
+## Verification — model-sunset migration (original OMEGA task 2)
+- Confirmed complete: `gemini-4-argon`, `gemini-3.8-flash`, `orchestrator-g1` appear ONLY in negative filters (`critic.py` FORBIDDEN_MODEL_RX; `fabric.py` SQL LIKE exclusions / DEPRECATED_GEMINI_SLUGS) — never as catalog entries or active routes.
+- Active catalog: gemini-4 carbon/neon/hydrogen tiers + gemini-3.5-flash-lite + gemini-pro-orchestrator (all free, no sunset names).
