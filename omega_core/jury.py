@@ -14,6 +14,7 @@ from __future__ import annotations
 import concurrent.futures
 import os
 import subprocess
+import tempfile
 import time
 from typing import Any
 
@@ -101,12 +102,14 @@ class AsymmetricJury:
         gate_passed = None
         gate_py = os.path.join(self.tools_dir, "non_consensus_gate.py")
         if final_md and os.path.exists(gate_py):
-            tmp_md = os.path.join(self.paths.tmpdir, f"omega_jury_{int(time.time())}.md")
+            fd, tmp_md = tempfile.mkstemp(prefix="omega_jury_", suffix=".md", dir=self.paths.tmpdir)
             try:
-                with open(tmp_md, "w", encoding="utf-8") as f:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
                     f.write(final_md + "\n")
                 gr = subprocess.run(["python3", gate_py, tmp_md, "--strict"], capture_output=True, text=True, timeout=10)
                 gate_passed = gr.returncode == 0
+            except subprocess.TimeoutExpired:
+                gate_passed = False
             finally:
                 if os.path.exists(tmp_md):
                     os.remove(tmp_md)
@@ -122,7 +125,7 @@ class AsymmetricJury:
             )
 
         return {
-            "ok": bool(j_res.get("ok") and final_md),
+            "ok": bool(j_res.get("ok") and p_res.get("ok") and b_res.get("ok") and final_md),
             "builder_model": builder_used,
             "prosecutor_model": prosecutor_used,
             "judge_model": judge_used,

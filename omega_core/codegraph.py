@@ -11,6 +11,7 @@ import ast
 import hashlib
 import os
 import sqlite3
+import threading
 import time
 from typing import Any
 
@@ -32,9 +33,9 @@ def _db_path(paths: OmegaPaths) -> str:
     return os.path.join(paths.omega_home, "codegraph.db")
 
 
-def _connect(paths: OmegaPaths, *, read_only: bool = False) -> sqlite3.Connection:
+def _connect(paths: OmegaPaths, *, read_only: bool = False, cross_thread: bool = False) -> sqlite3.Connection:
     ensure_dirs(paths)
-    conn = sqlite3.connect(_db_path(paths), timeout=5.0)
+    conn = sqlite3.connect(_db_path(paths), timeout=5.0, check_same_thread=not cross_thread)
     conn.row_factory = sqlite3.Row
     if schema_has_bit(conn, SCHEMA_BIT_CODEGRAPH):
         # Migration: add stat columns for fast pre-filter (idempotent).
@@ -129,12 +130,18 @@ class CodeGraph:
     def __init__(self, paths: OmegaPaths | None = None):
         self.paths = paths or get_paths()
         self._ro_conn: sqlite3.Connection | None = None  # cached read-only connection
+        self._ro_lock = threading.Lock()  # serialize cross-thread access to cached connection
 
     def _read_conn(self) -> sqlite3.Connection:
         """Reuse one read-only connection (avoids ~0.7ms of PRAGMA/schema setup per query)."""
-        if self._ro_conn is None:
-            self._ro_conn = _connect(self.paths, read_only=True)
-        return self._ro_conn
+        with self._ro_lock:
+            if self._ro_conn is None:
+                self._ro_conn = _connect(self.paths, read_only=True, cross_thread=True)
+                try:
+                    self._ro_conn.execute("PRAGMA query_only=ON")
+                except Exception:
+                    pass
+            return self._ro_conn
 
     def _invalidate_ro(self) -> None:
         if self._ro_conn is not None:
@@ -294,7 +301,8 @@ class CodeGraph:
             return []
         fts_q = safe_fts_query(q, mode="OR", max_terms=5) or q
         conn = self._read_conn()
-        try:
+        with self._ro_lock:
+          try:
             try:
                 rows = conn.execute(
                     """
@@ -310,30 +318,31 @@ class CodeGraph:
             except sqlite3.OperationalError:
                 rows = []
             if not rows:
-                like = f"%{q}%"
+                esc = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                like = f"%{esc}%"
                 rows = conn.execute(
                     """
                     SELECT file_path, name, qualname, kind, start_line, end_line, signature, docstring
                     FROM symbols
-                    WHERE name LIKE ? OR qualname LIKE ? OR signature LIKE ? OR docstring LIKE ?
+                    WHERE name LIKE ? ESCAPE '\\' OR qualname LIKE ? ESCAPE '\\' OR signature LIKE ? ESCAPE '\\' OR docstring LIKE ? ESCAPE '\\' 
                     ORDER BY name ASC LIMIT ?
                     """,
                     (like, like, like, like, max(1, min(100, int(limit)))),
                 ).fetchall()
             return [dict(r) for r in rows]
-        finally:
+          finally:
             pass  # cached read-only connection stays open
 
     def trace_callers(self, symbol_name: str, max_hops: int = 2, limit: int = 25) -> list[dict[str, Any]]:
         """Multi-hop SQLite Recursive CTE upstream caller graph for impact analysis."""
         conn = self._read_conn()
-        try:
-            rows = conn.execute(
+        with self._ro_lock:
+          rows = conn.execute(
                 """
                 WITH RECURSIVE callers(caller_file, caller_symbol, callee_name, lineno, hop) AS (
                     SELECT caller_file, caller_symbol, callee_name, lineno, 1
                     FROM call_edges
-                    WHERE callee_name = ?
+                    WHERE callee_name IN (?, ?)
                     UNION
                     SELECT e.caller_file, e.caller_symbol, e.callee_name, e.lineno, c.hop + 1
                     FROM call_edges e
@@ -348,20 +357,16 @@ class CodeGraph:
                 ORDER BY hop ASC, caller_file ASC, lineno ASC
                 LIMIT ?
                 """,
-                (symbol_name.strip(), max(1, min(4, int(max_hops))), max(1, min(100, int(limit)))),
+                (symbol_name.strip(), symbol_name.strip().rsplit(".", 1)[-1], max(1, min(4, int(max_hops))), max(1, min(100, int(limit)))),
             ).fetchall()
-            return [dict(r) for r in rows]
-        finally:
-            pass  # cached read-only connection stays open
+        return [dict(r) for r in rows]
 
     def file_outline(self, file_path: str) -> list[dict[str, Any]]:
         ap = os.path.abspath(os.path.expanduser(file_path))
         conn = self._read_conn()
-        try:
+        with self._ro_lock:
             rows = conn.execute(
                 "SELECT qualname, kind, start_line, end_line, signature FROM symbols WHERE file_path = ? ORDER BY start_line ASC",
                 (ap,),
             ).fetchall()
-            return [dict(r) for r in rows]
-        finally:
-            pass  # cached read-only connection stays open
+        return [dict(r) for r in rows]

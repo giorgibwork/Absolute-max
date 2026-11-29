@@ -54,7 +54,8 @@ def allocate_verification(
     """BAVAR Budgeted Adaptive Verification policy."""
     ac = action_class.upper().strip()
     unc = max(0.0, min(1.0, float(uncertainty)))
-    bud = max(0.0, min(1.0, float(budget_remaining)))
+    _br = float(budget_remaining)
+    bud = max(0.0, min(1.0, _br)) if math.isfinite(_br) else 0.0
     critical = irreversible or (ac in HIGH_RISK_CLASSES)
 
     if bud < 0.08:
@@ -134,6 +135,8 @@ def verified_calc(
     tree = ast.parse(expr, mode="eval")
     val = _eval_ast_node(tree)
     rounded = round(val, 8)
+    if not math.isfinite(rounded):
+        raise ValueError("Expression result is not finite.")
     ev_id = ""
     if record_evidence:
         kf = KnowledgeFabric(paths or get_paths())

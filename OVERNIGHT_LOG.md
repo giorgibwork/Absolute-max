@@ -153,3 +153,10 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - `ingest_ai_pulse`: httpx ImportError -> structured `{"ok":False,...}` (was uncaught ImportError)
 - `read_document`: path-containment check (home / ~/.antigem / TMPDIR roots) blocks `../../etc/passwd` escapes.
 - Tests: 26/26 pass.
+
+## Cycle 22 — jury/codegraph/bavar remaining 8 bugs
+- Backups: `jury.py.bak`, `codegraph.py.bak2`, `bavar.py.bak2`
+- jury: `ok` now requires builder+prosecutor+judge all ok (was judge-only -> false success); gate `TimeoutExpired` -> `gate_passed=False`; unique `tempfile.mkstemp` gate file (was shared `/tmp/omega_jury_<ts>.md` collision).
+- codegraph P1: cached RO conn `check_same_thread=False` + `threading.Lock` (was ProgrammingError in daemon's 6-worker pool); qualified callee names (`Engine.run` now traces `Engine().run()`); LIKE wildcard escaping in fallback.
+- bavar: non-finite budget -> 0 (no bypass); non-finite calc result -> ValueError (no `= nan` verified evidence).
+- Verified: 8 threaded `find_symbol` calls across 4 threads all succeed. Tests: 26/26.
