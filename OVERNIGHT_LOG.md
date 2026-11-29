@@ -147,3 +147,9 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - Backup: `evo.py.bak3`
 - `current_round()` counted REJECTED_PRUNED rows, so 50 zero-change candidates annealed budget to floor 10, freezing all later edits. Now counts only PROPOSED/APPLIED (real edits).
 - Tests: 26/26 pass.
+
+## Cycle 21 — omni P3 hardening
+- Backup: `omni.py.bak2`
+- `ingest_ai_pulse`: httpx ImportError -> structured `{"ok":False,...}` (was uncaught ImportError)
+- `read_document`: path-containment check (home / ~/.antigem / TMPDIR roots) blocks `../../etc/passwd` escapes.
+- Tests: 26/26 pass.

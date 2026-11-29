@@ -928,7 +928,10 @@ def ingest_ai_pulse(
     """Ingest live AI X/Twitter digest (news.smol.ai) + HF Daily Papers + Lobsters + Simon Willison + Google AI + V2EX + Habr + GeekNews at 0 LLM tokens."""
     t0 = time.monotonic()
     db = db_path or os.path.expanduser("~/.antigem/memory/omega_corpus.db")
-    import httpx  # type: ignore
+    try:
+        import httpx  # type: ignore
+    except ImportError:
+        return {"ok": False, "sources_failed": ["httpx"], "highlights": [], "rows_added": 0}
 
     rows: list[dict[str, str]] = []
     sources_ok: list[str] = []
@@ -1144,6 +1147,13 @@ def fetch_youtube_transcript(url_or_id: str) -> dict[str, Any]:
 def read_document(path: str, max_chars: int = 12000) -> dict[str, Any]:
     """Read PDF, DOCX, XLSX, or YAML cleanly into text."""
     fp = os.path.abspath(os.path.expanduser(path))
+    allowed = (
+        os.path.expanduser("~"),
+        os.path.expanduser("~/.antigem"),
+        os.environ.get("TMPDIR") or os.path.expanduser("~/.antigem/vfs"),
+    )
+    if not any(fp == r or fp.startswith(r + os.sep) for r in allowed):
+        return {"ok": False, "error": f"path_outside_allowed_roots:{fp}"}
     if not os.path.isfile(fp):
         return {"ok": False, "error": f"not_found:{fp}"}
     ext = os.path.splitext(fp)[1].lower()
