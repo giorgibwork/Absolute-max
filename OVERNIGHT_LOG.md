@@ -206,3 +206,9 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 ## Cycle 29 — daemon restart after edits + RPC re-measure
 - Daemon hot-reloaded off after cycle28 edits; restarted (pid 25862).
 - RPC re-measure under host load avg 7.36 (was 1.25): raw ping 1.24ms (was 0.28), status 41ms (was 15), hook 17ms (was 5.5). Both raw ping and CLI up proportionally -> host contention (research/crawl jobs), not code regression. Will re-measure when load settles.
+
+## Cycle 30 — daemon best-effort write diagnostics + RRF validation
+- Backup: `daemon.py.bak3`
+- Omega research (RRF k parameter): VERIFIED, 4 indexes; confirmed our `k_rrf=60.0` is the canonical constant + temporal-decay/utility extension is sound. No change.
+- AST audit: 58 bare `except→pass` repo-wide, but all inspection-relevant daemon cases are legitimate best-effort paths (audit log, state update, anchor update, socket cleanup). Added stderr diagnostics to the 3 state-write paths so failures are visible without hot-path overhead.
+- Tests: 26/26 pass.

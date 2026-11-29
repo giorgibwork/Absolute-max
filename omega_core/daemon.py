@@ -147,8 +147,8 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
 
     try:
         update_anchor_from_tool(conv_id, tool, args, ok=not bool(err), err=err, paths=paths)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[DAEMON] anchor update failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 
     cmd_hash = hashlib.sha256(f"{tool}:{cmd}".encode("utf-8")).hexdigest()[:16]
     rec = {
@@ -177,8 +177,8 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
 
     try:
         locked_file_op(paths.audit_log + ".lock", _append_audit)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[DAEMON] audit append failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 
     try:
         append_grepmem_fast(
@@ -235,8 +235,8 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
 
     try:
         locked_file_op(st_path + ".lock", _update_state)
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"[DAEMON] state update failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
     return {}
 
 
