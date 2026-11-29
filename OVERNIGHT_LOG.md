@@ -97,3 +97,11 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 
 ## Cycle 13 — adapters/router/kernel/mission audits launched (results pending)
 - Tag `backup-cycle14-pre` pushed to origin before next edits.
+
+## Cycle 14 — kernel/fabric/adapters hostile P0/P1 hardening
+- Backup: tag `backup-cycle14-pre` (2ba8eea) pushed; `.bak` for kernel/fabric/router/4 adapters.
+- kernel P0: command aliases (`commandLine|command_line|cmdline|script|shell`) + unknown command-bearing key fail-closed; path aliases (`filePath|file|target|destination|notebook_path`) + all-leaf taint scan; secret scan depth 6->12 & leaf cap 200->2000; ReDoS on rm flag regex bounded; caller_ring clamped R0..R3; unknown tool verbs fail closed.
+- Verified repros: `commandLine rm -rf /` -> deny/DESTRUCTIVE; `filePath` secret -> force_ask/PRIVILEGE_CHANGE; depth-7 ghp_ -> deny/SECRET_LEAK; unknown verb -> deny/UNKNOWN_TOOL; ring 999 clamped.
+- fabric: `_safe_int` for usage tokens; route rules reordered (deep_arch/orchestrator before security_audit) so "refactor the security code" -> deep_arch; fast_default fallback preserved.
+- adapters P1: post_tool/pre_inv non-dict payload -> `{}` rc0; `browser_)\b` -> `browser_)` (browser_open now taints); lowercase `path` alias; stop fullyIdle default True, critic timeout 35s->8s (host kills at 10s), lock errors fail-closed to `{"decision":"stop"}`; session_start DB errors -> `{}`; pre_inv missing transcript -> no fast-skip.
+- Tests: 22/22 pass. Bench: all within noise (0 regressions).

@@ -74,7 +74,7 @@ _stop_spec.loader.exec_module(_stop_mod)
 
 # PostToolUse compiled regexes (identical to adapters/antigem/post_tool_audit.py)
 _WEB_RX = re.compile(
-    r"\b(?:web_gather\.py|deep_crawl\.py|search_web|read_url_content|omega\s+(?:crawl|research|feed|expert\b[^\n]*--acquire)|curl|browser_)\b",
+    r"\b(?:web_gather\.py|deep_crawl\.py|search_web|read_url_content|omega\s+(?:crawl|research|feed|expert\b[^\n]*--acquire)|curl|browser_)",
     re.IGNORECASE,
 )
 _LOCAL_ONLY_RX = re.compile(r"--(?:query-only|offline|fast)\b", re.IGNORECASE)

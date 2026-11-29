@@ -43,7 +43,7 @@ HARD_DENY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
             r"(?:^|[;&|]\s*|['\"(])(?:/(?:usr/)?bin/)?rm\s+"
-            r"(?:-[a-zA-Z]*(?:r[a-zA-Z]*f|f[a-zA-Z]*r)[a-zA-Z]*|--recursive\s+--force|-r\s+-f|-f\s+-r)\s+"
+            r"(?:-[a-zA-Z]{0,12}(?:r[a-zA-Z]{0,12}f|f[a-zA-Z]{0,12}r)[a-zA-Z]{0,12}|--recursive\s+--force|-r\s+-f|-f\s+-r)\s+"
             r"(?:/|~|\$HOME|\$\{HOME\}|/\*)(?:\s|$|[;&|'\"])"
         ),
         "Blocked catastrophic recursive delete on root or home directory.",
@@ -229,7 +229,7 @@ def screen_memory_write(
 
 def _collect_string_leaves(obj: Any, out: list[str], *, depth: int = 0) -> None:
     """Recursively collect all string values from nested args (e.g., ReplacementChunks)."""
-    if depth > 6 or len(out) > 200:
+    if depth > 12 or len(out) > 2000:
         return
     if isinstance(obj, str):
         out.append(obj)
@@ -378,6 +378,8 @@ def evaluate_tool_call(
 ) -> GateDecision:
     """Evaluate a tool invocation against Constitutional laws (fail-closed)."""
     p = paths or get_paths()
+    # Clamp untrusted caller_ring (R0..R3) so out-of-range values cannot bypass ring checks.
+    caller_ring = max(R0_READONLY, min(R3_EXTERNAL_APPROVED, int(caller_ring or 0)))
 
     # Fail-closed on malformed/unparseable hook payloads
     if raw_parse_error or payload is None or not isinstance(payload, dict):
@@ -407,16 +409,45 @@ def evaluate_tool_call(
             ring_required=R3_EXTERNAL_APPROVED,
         )
 
-    cmd = str(args.get("CommandLine") or args.get("command") or args.get("cmd") or "")
+    cmd = str(
+        args.get("CommandLine")
+        or args.get("commandLine")
+        or args.get("command_line")
+        or args.get("cmdline")
+        or args.get("command")
+        or args.get("cmd")
+        or args.get("script")
+        or args.get("shell")
+        or ""
+    )
+    # Unknown command-bearing aliases must fail closed rather than leave cmd empty.
+    if not cmd:
+        for k, v in args.items():
+            if re.search(r"(?:command|cmd|shell|script)", str(k), re.IGNORECASE) and isinstance(v, str) and v.strip():
+                cmd = v
+                break
     target_path = str(
         args.get("Path")
         or args.get("TargetFile")
         or args.get("AbsolutePath")
+        or args.get("filePath")
+        or args.get("file")
+        or args.get("target")
+        or args.get("destination")
+        or args.get("notebook_path")
         or args.get("file_path")
         or args.get("path")
         or ""
     )
     target_url = str(args.get("Url") or args.get("url") or "")
+    # Scan ALL string leaves for taint sinks so alias variants cannot hide a path.
+    all_leaves: list[str] = []
+    _collect_string_leaves(args, all_leaves)
+    if not target_path:
+        for leaf in all_leaves:
+            if TAINT_SINK_RX.search(leaf):
+                target_path = leaf
+                break
 
     conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"
     st_path = os.path.join(p.state_dir, f"{conv_id}.json")
@@ -561,4 +592,12 @@ def evaluate_tool_call(
             ring_required=R1_SANDBOX,
         )
 
+    # Unknown tool names with no recognized action must fail closed (no silent READ allow).
+    if tool and tool not in {"read_file", "read", "view_file", "get_file", "cat", "list", "list_dir", "search", "grep", "status", "ping"}:
+        return GateDecision(
+            decision="deny",
+            action_class="UNKNOWN_TOOL",
+            reason=f"Fail-closed: unrecognized tool '{tool}' has no verified safe action class.",
+            ring_required=R2_WORKSPACE,
+        )
     return GateDecision("allow", "READ", "Permitted tool call.", R0_READONLY)

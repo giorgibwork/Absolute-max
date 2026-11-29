@@ -43,6 +43,8 @@ def _fast_skip_possible(payload: dict) -> bool:
     tfile = str(payload.get("transcriptPath") or "").strip()
     if not tfile and conv_id != "default":
         tfile = os.path.expanduser(f"~/.gemini/antigravity-cli/brain/{conv_id}/.system_generated/logs/transcript.jsonl")
+    if tfile and not os.path.isfile(tfile):
+        return False
     if tfile and os.path.isfile(tfile):
         anc_path = os.path.join(state_dir, f"{conv_id}.anchor.json")
         try:
@@ -66,8 +68,11 @@ def main() -> None:
     except Exception:
         print("{}")
         return
+    if not isinstance(payload, dict):
+        print("{}")
+        return
 
-    if isinstance(payload, dict) and _fast_skip_possible(payload):
+    if _fast_skip_possible(payload):
         print("{}")
         return
 

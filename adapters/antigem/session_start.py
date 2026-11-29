@@ -44,14 +44,18 @@ def main() -> None:
             )
 
     # Strictly deterministic static global L1 prefix -> maximizes cross-turn & cross-session KV-cache hits!
-    kf = KnowledgeFabric()
-    compiled = kf.compile_context(
-        task_family="global",
-        mission_id=None,
-        caller_ring=R2_WORKSPACE,
-        budget_chars=2200,
-        telegraphic=True,
-    )
+    try:
+        kf = KnowledgeFabric()
+        compiled = kf.compile_context(
+            task_family="global",
+            mission_id=None,
+            caller_ring=R2_WORKSPACE,
+            budget_chars=2200,
+            telegraphic=True,
+        )
+    except Exception:
+        print("{}")
+        return
     ctx = compiled["context"].strip()
     if not ctx:
         print("{}")

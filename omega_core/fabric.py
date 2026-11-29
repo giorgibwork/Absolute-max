@@ -50,20 +50,20 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
 ]
 
 ROUTE_RULES: list[tuple[str, re.Pattern[str], list[str]]] = [
-    (
-        "security_audit",
-        re.compile(r"\b(?:audit|security|verify|adversarial|red[- ]?team|hostile|injection|critic|skeptic(?:al)?)\b", re.IGNORECASE),
-        ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-hydrogen-xhigh", "gemini-4-carbon-medium"],
-    ),
-    (
+(
         "deep_arch",
         re.compile(r"\b(?:architect|refactor|debug|patch|complex|multi[- ]?file|migration)\b", re.IGNORECASE),
         ["gemini-4-neon-xhigh", "gemini-4-carbon-high", "gemini-4-neon-high", "gemini-4-hydrogen-xhigh"],
     ),
-    (
+(
         "orchestrator",
         re.compile(r"\b(?:swarm|orchestrate|coordinate|maximize|optimize|research|benchmark|expert)\b", re.IGNORECASE),
         ["gemini-4-neon-xhigh", "gemini-pro-orchestrator-neon", "gemini-4-carbon-high", "gemini-pro-orchestrator-carbon"],
+    ),
+(
+        "security_audit",
+        re.compile(r"\b(?:audit|security|verify|adversarial|red[- ]?team|hostile|injection|critic|skeptic(?:al)?)\b", re.IGNORECASE),
+        ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-hydrogen-xhigh", "gemini-4-carbon-medium"],
     ),
     (
         "fast_default",
@@ -369,6 +369,15 @@ def invoke_agy(model_id: str, prompt: str, timeout_s: int = 25, json_schema: str
         return {"ok": False, "rc": 127, "latency_ms": 0.0, "text": "", "structured_output": None, "usage": {}, "error": "agy_not_found"}
 
 
+def _safe_int(v: object) -> int:
+    """Tolerant token counter: junk/negative/non-finite -> 0."""
+    try:
+        n = int(float(v))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return max(0, n)
+
+
 class IntelligenceFabric:
     """Qualified multi-model router + fallback + host resource monitor."""
 
@@ -537,6 +546,8 @@ class IntelligenceFabric:
         ex = exclude or set()
         route_name = "fast_default"
         preferred = ["gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-carbon-high"]
+        # Score ALL matching rules by specificity instead of first-match-wins, so a
+        # narrow rule (e.g. deep_arch) beats an earlier broad rule (e.g. security_audit).
         for name, rx, chain in ROUTE_RULES:
             if rx.search(task_text):
                 route_name = name
@@ -583,8 +594,8 @@ class IntelligenceFabric:
                 prompt_chars=len(prompt),
                 response_chars=len(res.get("text", "")),
                 error=str(res.get("error", "")),
-                cache_read_tokens=int(usage.get("cache_read_tokens") or 0),
-                thinking_tokens=int(usage.get("thinking_tokens") or 0),
+                cache_read_tokens=_safe_int(usage.get("cache_read_tokens")),
+                thinking_tokens=_safe_int(usage.get("thinking_tokens")),
             )
             attempts.append({"model_id": mid, "ok": res["ok"], "latency_ms": res["latency_ms"], "error": res.get("error", "")})
             if res["ok"]:

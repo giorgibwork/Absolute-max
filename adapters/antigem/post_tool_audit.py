@@ -25,7 +25,7 @@ from omega_core.compact_anchor import update_anchor_from_tool
 
 MAX_AUDIT_LINES = 500
 WEB_RX = re.compile(
-    r"\b(?:web_gather\.py|deep_crawl\.py|search_web|read_url_content|omega\s+(?:crawl|research|feed|expert\b[^\n]*--acquire)|curl|browser_)\b",
+    r"\b(?:web_gather\.py|deep_crawl\.py|search_web|read_url_content|omega\s+(?:crawl|research|feed|expert\b[^\n]*--acquire)|curl|browser_)",
     re.IGNORECASE,
 )
 LOCAL_ONLY_RX = re.compile(r"--(?:query-only|offline|fast)\b", re.IGNORECASE)
@@ -61,6 +61,9 @@ def main() -> None:
     except Exception:
         print("{}")
         return
+    if not isinstance(payload, dict):
+        print("{}")
+        return
 
     paths = get_paths()
     ensure_dirs(paths)
@@ -76,6 +79,7 @@ def main() -> None:
         or args.get("TargetFile")
         or args.get("AbsolutePath")
         or args.get("file_path")
+        or args.get("path")
         or ""
     )
     conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"

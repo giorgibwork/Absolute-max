@@ -38,7 +38,7 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
     """Evaluate Stop hook: verify code edits + run skeptical critic against actual user request."""
     if not isinstance(payload, dict):
         return {"decision": "stop"}
-    if not payload.get("fullyIdle", False):
+    if not payload.get("fullyIdle", True):
         return {"decision": "stop"}
     if payload.get("continuationActive", False):
         return {"decision": "stop"}
@@ -101,6 +101,7 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                 crit = critique_response(
                     req,
                     draft,
+                    timeout_s=8,
                     tool_events=turn["tool_events"],
                     failed_tools=turn["failed_tools"],
                     verification_ran=bool(turn["verification_ran"] or tests_passed),
@@ -136,7 +137,12 @@ def main() -> None:
     except Exception:
         print(json.dumps({"decision": "stop"}))
         return
-    print(json.dumps(evaluate_stop(payload), ensure_ascii=False))
+    try:
+        out = evaluate_stop(payload)
+    except Exception as e:
+        print(f"[OMEGA stop_verify] {type(e).__name__}: {e}", file=sys.stderr)
+        out = {"decision": "stop"}
+    print(json.dumps(out, ensure_ascii=False))
 
 
 if __name__ == "__main__":
