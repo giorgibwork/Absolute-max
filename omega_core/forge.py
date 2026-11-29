@@ -85,9 +85,9 @@ class SkillForge:
     """Verified procedural skill bank with <2ms FTS5 matching and automatic Skill Deletion."""
 
     def __init__(self, paths: OmegaPaths | None = None):
+        # Lazy: every DB-using method calls _connect() itself (which also ensures
+        # schema/dirs). The eager connect here wasted a WAL write-lock on every turn.
         self.paths = paths or get_paths()
-        conn = _connect(self.paths)
-        conn.close()
 
     def admit_skill(
         self,

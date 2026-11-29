@@ -147,9 +147,9 @@ class KnowledgeFabric:
     """Scoped-ORC Memory + Evidence Store + GrepMem + Context Compiler."""
 
     def __init__(self, paths: OmegaPaths | None = None):
+        # Lazy: every DB-using method calls connect_vault() itself (which also ensures
+        # schema/dirs). The eager connect here wasted a WAL write-lock on every turn.
         self.paths = paths or get_paths()
-        conn = connect_vault(self.paths)
-        conn.close()
 
     # --- Scoped-ORC Memory Write & Scoped Retrieval (#1 + #10) ---
     def add_memory(
