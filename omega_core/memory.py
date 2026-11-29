@@ -607,6 +607,31 @@ class KnowledgeFabric:
         return hits[-max(1, min(5000, int(limit))):]
 
     # --- Deterministic Context Compiler with Manifest (Full or Telegraphic L1) ---
+
+    def _record_served_keys(self, conv_id: str, keys: list[str]) -> None:
+        """Persist served memory keys for a conversation so post-tool feedback can credit them (AEL adaptive retrieval)."""
+        if not conv_id or not keys:
+            return
+        import json as _j
+        st_path = os.path.join(self.paths.state_dir, f"{conv_id}.json")
+        try:
+            state = {}
+            if os.path.exists(st_path):
+                with open(st_path, "r", encoding="utf-8") as f:
+                    loaded = _j.load(f)
+                if isinstance(loaded, dict):
+                    state = loaded
+            prev = state.get("served_memory_keys") or []
+            merged = list(dict.fromkeys(prev + [k for k in keys if k]))
+            state["served_memory_keys"] = merged[-50:]
+            os.makedirs(os.path.dirname(st_path), exist_ok=True)
+            tmp = st_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                _j.dump(state, f)
+            os.replace(tmp, st_path)
+        except Exception:
+            pass
+
     def compile_context(
         self,
         *,
@@ -615,6 +640,7 @@ class KnowledgeFabric:
         caller_ring: int = R2_WORKSPACE,
         budget_chars: int = 5600,
         telegraphic: bool = False,
+        conv_id: str | None = None,
     ) -> dict[str, Any]:
         """Compile bounded, provenance-tagged, prefix-cache-safe context + manifest.
 
@@ -751,4 +777,7 @@ class KnowledgeFabric:
         compiled_text = "\n".join(sections)
         manifest["total_chars"] = len(compiled_text)
         manifest["sha256"] = hashlib.sha256(compiled_text.encode("utf-8")).hexdigest()[:16]
+        served = list(manifest.get("memories_included") or [])
+        if conv_id:
+            self._record_served_keys(conv_id, served)
         return {"context": compiled_text, "manifest": manifest}

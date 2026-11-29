@@ -233,6 +233,28 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
             state["fail_streak"] = 0
         atomic_json_write(st_path, state)
 
+    # AEL adaptive retrieval: credit served memory utility based on turn outcome.
+    try:
+        with open(st_path, "r", encoding="utf-8") as _f:
+            _st = json.load(_f)
+        served = _st.get("served_memory_keys") or [] if isinstance(_st, dict) else []
+        if served:
+            from omega_core.memory import KnowledgeFabric
+            kf = KnowledgeFabric(paths)
+            positive = (not bool(err)) and bool(_st.get("tests_passed", False) or _st.get("code_edited", False) is False)
+            # Credit positive when turn succeeded (no error); negative on tool failure.
+            positive = (not bool(err))
+            for k in served:
+                try:
+                    kf.record_memory_feedback(k, positive=positive, note=f"turn:{'ok' if not err else 'fail'}")
+                except Exception:
+                    pass
+            # Clear served keys so they are credited once.
+            _st["served_memory_keys"] = []
+            atomic_json_write(st_path, _st)
+    except Exception as e:
+        print(f"[DAEMON] memory feedback failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
     try:
         locked_file_op(st_path + ".lock", _update_state)
     except Exception as e:
@@ -266,8 +288,9 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
         payload = {}
 
     if event == "session_start":
+        cid = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"
         kf = KnowledgeFabric(paths)
-        compiled = kf.compile_context(task_family="global", mission_id=None, caller_ring=R2_WORKSPACE, budget_chars=2200, telegraphic=True)
+        compiled = kf.compile_context(task_family="global", mission_id=None, caller_ring=R2_WORKSPACE, budget_chars=2200, telegraphic=True, conv_id=cid)
         ctx = compiled["context"].strip()
         if not ctx:
             return 0, "{}\n"

@@ -231,3 +231,10 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - `omega feed`: 86 items ingested from 8 sources (geeknews, google_ai, habr, hf_papers, lobsters, simon_willison, smol_ai, v2ex), 0 failures, 1092 docs total, 2.24s, 0 LLM tokens.
 - `omega expert --acquire "SQLite WAL checkpoint tuning..."`: 5 corpus hits, 4 mem hits, 3 skill hits, 5 topical, skill admitted (`expert/systems_coding`), 14.7s, 0 LLM tokens.
 - System capability grew: corpus now 1092 docs, skill forge populated, memory hydrated — all zero-token deterministic.
+
+## Cycle 34 — adaptive memory utility loop (AEL-style continual learning, zero tokens)
+- Research: AEL paper ("Evolving Agent Harness in Open-Ended Environments") — agents accumulate experience but never learn which memories to retrieve.
+- Omega already had the schema (utility_score, positive_hits, negative_hits) + `record_memory_feedback` (Leto/AdMem), but it was NOT wired into retrieval. Dead code.
+- Fix: `compile_context(conv_id=...)` now persists served memory keys to `{conv}.json` state; daemon `_handle_post_tool` credits utility based on turn outcome (positive on success, negative on failure) and clears served keys (credit once). `session_start` passes conv_id.
+- Verified end-to-end: utility 0.5 -> 0.6667 on positive, 0.5 on negative; served keys persisted; score feeds back into search ORDER BY.
+- Tests: added `test_adaptive_memory_utility_loop` -> 28/28 pass. Suite 10/10.

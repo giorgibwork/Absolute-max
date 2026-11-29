@@ -917,6 +917,25 @@ class OmegaCoreTests(unittest.TestCase):
         self.assertIn("Omega Goal State", ab)
         self.assertIn("RAW_TRANSCRIPT", ab)
 
+    def test_adaptive_memory_utility_loop(self):
+        """Served memory keys persist and utility scores adapt to turn outcomes (AEL)."""
+        import os, tempfile
+        from omega_core import get_paths
+        from omega_core.memory import KnowledgeFabric
+        with tempfile.TemporaryDirectory() as td:
+            paths = get_paths(omega_home=td)
+            os.makedirs(os.path.join(td, "state"), exist_ok=True)
+            kf = KnowledgeFabric(paths)
+            kf.add_memory("mem1", "wal tuning note", authority="verified_log", task_family="general", origin_uri="t", capability_ring=2)
+            r = kf.compile_context(task_family="general", caller_ring=2, budget_chars=5600, conv_id="c1")
+            self.assertEqual(r["manifest"]["memories_included"], ["mem1"])
+            import json
+            st = json.load(open(os.path.join(td, "state", "c1.json")))
+            self.assertEqual(st["served_memory_keys"], ["mem1"])
+            out = kf.record_memory_feedback("mem1", positive=True, note="turn ok")
+            self.assertEqual(out["status"], "UPDATED")
+            self.assertGreater(out["utility_score"], 0.5)
+
     def test_full_10_mission_acceptance_suite(self):
         rep = run_suite()
         self.assertEqual(rep["passed"], 10, msg=json.dumps(rep, indent=2))
