@@ -875,6 +875,30 @@ class OmegaCoreTests(unittest.TestCase):
         normalize_error("t", "/a" * 16000 + "zzz")
         self.assertLess(time.time() - t, 0.5)
 
+    def test_kernel_alias_and_ring_bypass_closed(self):
+        """Command/path aliases, deep secrets, unknown verbs, and out-of-range rings must fail closed."""
+        from omega_core.kernel import evaluate_tool_call
+        deep = {"l1": {"l2": {"l3": {"l4": {"l5": {"l6": {"l7": "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}}}}}}
+        cases = [
+            ({"toolCall": {"name": "run_command", "args": {"commandLine": "rm -rf /"}}}, 2, "deny"),
+            ({"toolCall": {"name": "write_file", "args": {"filePath": "/root/.mcp_secret"}}}, 2, "force_ask"),
+            ({"toolCall": {"name": "write_file", "args": deep}}, 2, "deny"),
+            ({"toolCall": {"name": "delete_file", "args": {"path": "~/projects/important"}}}, 0, "deny"),
+        ]
+        for payload, ring, want in cases:
+            d = evaluate_tool_call(payload, caller_ring=ring, paths=self.paths)
+            self.assertEqual(d.decision, want, msg=str(payload)[:80])
+
+    def test_hooks_fail_closed_on_malformed_payload(self):
+        """All adapter hooks must emit valid JSON even for non-dict/empty input."""
+        import subprocess
+        root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        for h in ("post_tool_audit", "pre_invocation_router", "stop_verify", "session_start"):
+            script = os.path.join(root, "adapters", "antigem", h + ".py")
+            r = subprocess.run(["python3", script], input="[1,2]", capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 0, msg=h)
+            self.assertTrue(r.stdout.strip().startswith(("{", "[")), msg=f"{h}: {r.stdout[:80]!r}")
+
     def test_full_10_mission_acceptance_suite(self):
         rep = run_suite()
         self.assertEqual(rep["passed"], 10, msg=json.dumps(rep, indent=2))

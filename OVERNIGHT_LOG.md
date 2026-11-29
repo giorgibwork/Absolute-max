@@ -134,3 +134,7 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - Tests: 24/24 pass
 - Bench RPC (daemon warm): raw ping 0.28ms, status 15ms, dashboard 12ms, hook pre 5.5ms, code find 6.6ms (cold fallback was 126-147ms)
 - Bench core cycle14 -> cycle18: all within noise.
+
+## Cycle 19 — security regression tests + IPC fuzz
+- Added `test_kernel_alias_and_ring_bypass_closed` (4 P0 repros) and `test_hooks_fail_closed_on_malformed_payload` (4 hooks) -> 26/26 pass.
+- IPC fuzz (empty/zero-len/huge-len/bad-json/non-dict/unknown-op/bad-omega_home): daemon returned framed errors for all parseable inputs and stayed alive (valid ping after fuzz OK). No hang, no crash, no fd exhaustion.
