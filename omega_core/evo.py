@@ -121,9 +121,10 @@ class EvolutionLab:
         if not os.path.isfile(abs_target):
             raise FileNotFoundError(f"Target file not found: {abs_target}")
 
-        with open(abs_target, "r", encoding="utf-8") as f:
-            orig_text = f.read()
-        orig_sha = hashlib.sha256(orig_text.encode("utf-8")).hexdigest()
+        with open(abs_target, "rb") as f:
+            orig_bytes = f.read()
+        orig_sha = hashlib.sha256(orig_bytes).hexdigest()
+        orig_text = orig_bytes.decode("utf-8")
 
         exp_id = f"EVO-{int(time.time())}-{uuid.uuid4().hex[:6]}"
         round_n = self.current_round(module)

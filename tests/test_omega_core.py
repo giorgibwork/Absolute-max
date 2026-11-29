@@ -390,6 +390,27 @@ class OmegaCoreTests(unittest.TestCase):
         unfolded = lab.unfold_experiment(e["exp_id"])
         self.assertEqual(unfolded["rationale"], "Test fold")
 
+    def test_evo_crlf_target_no_false_isolation_breach(self):
+        """CRLF/lone-CR files must not trigger a false ISOLATION BREACH (raw-byte hash parity)."""
+        lab = EvolutionLab(self.paths)
+        target = os.path.join(self.tmpdir, "mod_crlf.py")
+        with open(target, "wb") as f:
+            f.write(b"THRESHOLD = 10\r\nVALUE = 1\r\n")
+        with open(target, "rb") as f:
+            before = f.read()
+        e = lab.run_candidate(
+            module="context_mgmt",
+            target_file=target,
+            candidate_content="THRESHOLD = 10\r\nVALUE = 2\r\n",
+            rationale="CRLF isolation parity",
+            predicted_delta=0.1,
+            baseline_score=0.8,
+            evaluator=lambda p: {"score": 0.9, "passed_all": True},
+        )
+        self.assertIn(e["decision"], ("PROPOSED", "REJECTED_REGRESSION", "APPLIED"))
+        with open(target, "rb") as f:
+            self.assertEqual(f.read(), before)
+
     def test_v65_airtight_gate_sqlite_tuning_post_compact_router_and_fast_fail_fabric(self):
         import subprocess
         from omega_core.router import classify_user_intent
