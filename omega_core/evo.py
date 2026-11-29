@@ -14,6 +14,7 @@ $TMPDIR/omega_lab workspace:
 from __future__ import annotations
 
 import difflib
+import math
 import hashlib
 import json
 import os
@@ -164,7 +165,12 @@ class EvolutionLab:
             with open(cand_path, "w", encoding="utf-8") as f:
                 f.write(candidate_content)
             eval_res = evaluator(cand_path)
-            cand_score = float(eval_res.get("score", 0.0))
+            try:
+                cand_score = float(eval_res.get("score", 0.0))
+                if not math.isfinite(cand_score):
+                    cand_score = 0.0
+            except (TypeError, ValueError):
+                cand_score = 0.0
             passed_all = bool(eval_res.get("passed_all", False))
             delta = round(cand_score - baseline_score, 4)
 

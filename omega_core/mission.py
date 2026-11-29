@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import time
@@ -189,6 +190,15 @@ def _file_sha256(path: str) -> str:
         for chunk in iter(lambda: f.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _safe_float(v: object, default: float = 0.5) -> float:
+    """Tolerant float coercion: junk/non-finite -> default."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return f if math.isfinite(f) else default
 
 
 class MissionKernel:
@@ -404,7 +414,7 @@ class MissionKernel:
                 {
                     "id": h.get("id") or f"H{idx}",
                     "proposal": h.get("proposal", ""),
-                    "expected_benefit": float(h.get("expected_benefit", 0.5)),
+                    "expected_benefit": _safe_float(h.get("expected_benefit"), 0.5),
                     "status": h.get("status", "CANDIDATE"),
                     "test_result": h.get("test_result", ""),
                 }

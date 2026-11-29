@@ -98,7 +98,7 @@ class MissionDAG:
                     max_retries=excluded.max_retries,
                     updated_at=excluded.updated_at
                 """,
-                (self.mission_id, tid, title.strip(), json.dumps(deps), json.dumps(payload or {}), int(max_retries), now),
+                (self.mission_id, tid, title.strip(), json.dumps(deps), json.dumps(payload or {}), max(0, min(10, int(max_retries or 0))), now),
             )
             conn.commit()
         finally:

@@ -188,3 +188,10 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - `omega suite`: 10/10 PASS in 146.88ms (success_rate 1.0).
 - `omega dream run`: 6 memory edges upserted, codegraph re-index (404 symbols, 6208 edges, 223ms), 0 pruned. `dream failures`: 5 signatures (top: edit_file "target content not found" x3, send_message "recipient parent not found" x1).
 - Lesson: use these native workflows each night; they consolidate learnings + keep the codegraph/memory hot.
+
+## Cycle 27 — remaining numeric-input hardening
+- Backups: dag.py.bak2, evo.py.bak4, mission.py.bak2
+- dag: `max_retries` clamped 0..10 (was unbounded int bind).
+- evo: evaluator `score` guarded (non-finite/junk -> 0.0) so a bad callback cannot poison `delta`.
+- mission: hypothesis `expected_benefit` via `_safe_float` (junk/non-finite -> 0.5).
+- Tests: 26/26 pass.
