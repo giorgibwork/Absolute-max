@@ -5,6 +5,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include <ctype.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -62,13 +63,15 @@ static bool extract_json_str(const char *val, const char *end, char *out, size_t
     return n > 0;
 }
 
-/* Extract JSON number at val into *out. */
+/* Extract JSON number at val into *out. Rejects non-finite (1e400 -> inf) and
+ * trailing garbage (`12xyz`), so every downstream int cast is safe. */
 static bool extract_json_num(const char *val, const char *end, double *out) {
     if (!val || val >= end) return false;
     if (*val != '-' && !isdigit((unsigned char)*val)) return false;
     char *ep = NULL;
     double v = strtod(val, &ep);
-    if (ep == val) return false;
+    if (ep == val || ep > end || !isfinite(v)) return false;
+    if (*ep && !strchr(",}] \t\r\n", *ep)) return false;
     *out = v;
     return true;
 }
@@ -140,7 +143,10 @@ int main(void) {
     size_t total = 0;
     while (total < MAX_STDIN_BYTES) {
         size_t n = fread(buf + total, 1, MAX_STDIN_BYTES - total, stdin);
-        if (n == 0) break;
+        if (n == 0) {
+            if (ferror(stdin)) total = 0;  /* read error: parse nothing, use safe defaults */
+            break;
+        }
         total += n;
     }
     buf[total] = '\0';
@@ -173,7 +179,8 @@ int main(void) {
     const char *cw = find_json_key(buf, end, "context_window");
     if (cw && *cw == '{') {
         const char *cw_end = find_block_end(cw, end);
-        extract_json_num(find_json_key(cw, cw_end, "used_percentage"), cw_end, &used_pct);
+        if (!extract_json_num(find_json_key(cw, cw_end, "used_percentage"), cw_end, &used_pct)
+            || !isfinite(used_pct) || used_pct < 0.0) used_pct = 0.0;
         const char *cu = find_json_key(cw, cw_end, "current_usage");
         if (cu && *cu == '{') {
             const char *cu_end = find_block_end(cu, cw_end);
@@ -186,11 +193,13 @@ int main(void) {
 
     /* Handle both Antigravity CLI delta input_tokens (cached > inp) and inclusive formats accurately (0-100%) */
     int cache_pct = 0;
-    if (cached > 0.0) {
+    if (isfinite(inp) && isfinite(cached) && inp >= 0.0 && cached > 0.0) {
         double denom = (cached > inp) ? (inp + cached) : inp;
-        if (denom > 0.0) {
-            cache_pct = (int)((cached / denom) * 100.0 + 0.5);
-            if (cache_pct > 100) cache_pct = 100;
+        if (isfinite(denom) && denom > 0.0) {
+            double raw = (cached / denom) * 100.0;
+            if (raw > 100.0) raw = 100.0;
+            if (raw < 0.0) raw = 0.0;
+            cache_pct = (int)(raw + 0.5);
         }
     }
 
@@ -200,7 +209,8 @@ int main(void) {
     if (qv && *qv == '{') {
         const char *q_end = find_block_end(qv, end);
         double pct_direct = -1.0;
-        if (extract_json_num(find_json_key(qv, q_end, "remaining_percentage"), q_end, &pct_direct) && pct_direct >= 0.0) {
+        if (extract_json_num(find_json_key(qv, q_end, "remaining_percentage"), q_end, &pct_direct)
+            && isfinite(pct_direct) && pct_direct >= 0.0 && pct_direct <= 100.0) {
             snprintf(quota_str, sizeof(quota_str), "%d%%", (int)(pct_direct + 0.5));
         } else {
             const char *scan = qv;
@@ -210,9 +220,11 @@ int main(void) {
                 const char *rf = find_json_key(scan, q_end, "remaining_fraction");
                 if (!rf) break;
                 double frac = 0.0;
-                if (extract_json_num(rf, q_end, &frac)) {
+                if (extract_json_num(rf, q_end, &frac) && isfinite(frac) && frac >= 0.0 && frac <= 1.0) {
                     int pct = (int)(frac * 100.0 + 0.5);
-                    pos += (size_t)snprintf(quota_str + pos, sizeof(quota_str) - pos, "%s%d%%", found ? "/" : "", pct);
+                    int w = snprintf(quota_str + pos, sizeof(quota_str) - pos, "%s%d%%", found ? "/" : "", pct);
+                    if (w < 0 || (size_t)w >= sizeof(quota_str) - pos) break;
+                    pos += (size_t)w;
                     found++;
                 }
                 scan = rf + 1;
@@ -238,6 +250,8 @@ int main(void) {
     }
     double tasks_d = 0.0;
     extract_json_num(find_json_key(buf, end, "task_count"), end, &tasks_d);
+    if (!isfinite(tasks_d) || tasks_d < 0.0) tasks_d = 0.0;
+    if (tasks_d > 2147483647.0) tasks_d = 2147483647.0;
     int tasks = (int)tasks_d;
     long ram_mb = read_ram_avail_mb();
 

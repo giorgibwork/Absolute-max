@@ -56,3 +56,10 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - Tests: added `test_cache_audit_malformed_and_edge_cases` -> 20/20 pass
 - Bench (median ms): ctor 0.001->0.000, codegraph 2.271->1.882, mission list 1.101->0.680, code find 1.473->0.920, compile ctx 0.624->0.616, host_res 0.624->0.613 (no regression)
 - Note: cycle6 bench "regressions" were host noise; interleaved A/B (3 pairs) showed evo.py change neutral.
+
+## Cycle 8 — omega_statusline.c non-finite/garbage-number hardening (7 fixes)
+- Backup: `native/omega_statusline.c.bak`
+- Fixes: `extract_json_num` rejects non-finite (`1e400`) + trailing garbage (`12xyz`) + ferror read check; ctx used_pct bounded; cache denom NaN/negative-guarded + clamped; quota direct % bounded 0-100; remaining_fraction `snprintf` would-be-length guard (no OOB); task_count int-cast bounded to INT_MAX.
+- Verified: inf quota -> no `quota:2147483647%`; inf tokens -> no NaN cast; `12xyz` -> 0.0%; normal JSON unchanged (cache:99%, quota:96%).
+- Build: clang -O3 -Wall -Wextra -Werror clean; installed to ~/.local/bin; hash match.
+- Tests: 20/20 pass; bench no regression.
