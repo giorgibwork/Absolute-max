@@ -170,3 +170,12 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - `omega expert "sqlite WAL checkpoint starvation" --fast` -> playbook forged into memory (`expert/systems_coding`, verified_log, 10 corpus hits, 9 topical).
 - Verified current `tune_sqlite` against research findings: journal_mode=wal, synchronous=1(NORMAL), busy_timeout=5000, cache_size=-8000, mmap_size=64MB, temp_store=MEMORY, wal_autocheckpoint=1000 — already well-tuned; no speculative change applied.
 - Lesson: use Omega research/expert/critic/crawl/feed for actual research cycles; subagents only for narrow code audits.
+
+## Cycle 24 — Omega research on hook fail-open (online)
+- Ran `omega research "Claude Code hook fail-open safety and concurrent PostToolUse state race" --mode FAST --web-ground --challenge`: VERIFIED, 5 indexes, 12 hostile snippets, 20 URLs, 6 pages, 7 evidence IDs.
+- Read the Antigravity CLI hook guide from the local corpus (1070 docs). Key findings:
+  - Engine expects structured JSON on stdout; non-JSON + exit 0 -> allow, exit 1 -> allow+warn, non-zero -> deny.
+  - Default hook subprocess timeout 60s; `SIGTERM` on timeout aborts turn.
+  - Deterministic regex interception is the recommended guardrail (matches our kernel design).
+  - `cwd` is part of the standard context payload — validates our cycle-1 C-client cwd fix.
+- Verified our hooks emit valid JSON on all paths (cycle 14/19 tests) and critic timeout 8s << 60s budget. No change needed.
