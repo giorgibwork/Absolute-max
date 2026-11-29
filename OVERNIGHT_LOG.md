@@ -160,3 +160,4 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - codegraph P1: cached RO conn `check_same_thread=False` + `threading.Lock` (was ProgrammingError in daemon's 6-worker pool); qualified callee names (`Engine.run` now traces `Engine().run()`); LIKE wildcard escaping in fallback.
 - bavar: non-finite budget -> 0 (no bypass); non-finite calc result -> ValueError (no `= nan` verified evidence).
 - Verified: 8 threaded `find_symbol` calls across 4 threads all succeed. Tests: 26/26.
+- Bench note: single-run diff flagged 3 "regressions", but 3-pair interleaved A/B showed code find -44% (improved), others +8-12% (host noise). No systematic regression.
