@@ -554,16 +554,19 @@ def serve(sock_path: str | None = None) -> None:
     try:
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
             while not stop_event.is_set():
+                # Traffic-independent hot-reload check: run at top of loop so a steady
+                # request stream cannot starve it (socket.timeout never fires under load).
+                now = time.monotonic()
+                if now - last_mtime_check >= 2.0:
+                    last_mtime_check = now
+                    if _max_source_mtime() > boot_mtime:
+                        # Clean hot-reload exit so next omega-fast auto-spawns updated code!
+                        break
                 try:
                     c, _ = srv.accept()
                     pool.submit(_serve_client, c)
                 except socket.timeout:
-                    now = time.monotonic()
-                    if now - last_mtime_check >= 2.0:
-                        last_mtime_check = now
-                        if _max_source_mtime() > boot_mtime:
-                            # Clean hot-reload exit so next omega-fast auto-spawns updated code!
-                            break
+                    continue
                 except OSError:
                     break
     finally:
