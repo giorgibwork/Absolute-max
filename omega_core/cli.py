@@ -100,6 +100,67 @@ def cmd_mission(args) -> None:
         _jprint(mk.create_checkpoint(args.mission_id))
     elif args.action == "restore":
         _jprint(mk.restore_checkpoint(args.checkpoint_id))
+    elif args.action == "auto":
+        from omega_core.research import ResearchEngine
+        from omega_core.expert import build_expert_brief
+        from omega_core.dag import MissionDAG
+        from omega_core.goal_state import update_goal_state
+        mk = MissionKernel()
+        mission = mk.compile_intent(
+            args.objective,
+            task_family=args.family or "general",
+            risk_class=args.risk or "LOW",
+            autonomy_mode="PREPARE_ONLY",
+        )
+        mid = mission["mission_id"]
+        # 1. Research (offline + local corpus; web-grounded if --web)
+        try:
+            res = ResearchEngine().run(
+                args.objective,
+                mode="FAST",
+                live_search=bool(args.web),
+                web_ground=bool(args.web),
+                offline=not bool(args.web),
+                challenge=False,
+            )
+            research_status = res.get("readiness_status", "UNKNOWN")
+            evidence_n = len(res.get("evidence_ids", []))
+        except Exception as e:
+            research_status = f"error:{type(e).__name__}"
+            evidence_n = 0
+        # 2. Forge expert playbook (fast, cached)
+        try:
+            brief = build_expert_brief(args.objective, acquire=False, auto_acquire_if_cold=(not args.fast), top_k=8, save_skill=False)
+            skill_hits = brief.get("skill_hits_count", 0)
+            corpus_hits = brief.get("corpus_hits_count", 0)
+        except Exception as e:
+            skill_hits = 0
+            corpus_hits = 0
+        # 3. Create a crash-resumable DAG
+        dag = MissionDAG(mid)
+        dag.add_task("research", "Research + evidence gathering", depends_on=[])
+        dag.add_task("implement", "Implement the change", depends_on=["research"])
+        dag.add_task("verify", "Run tests + benchmark + suite", depends_on=["implement"])
+        dag.add_task("commit", "Commit + push + log", depends_on=["verify"])
+        # 4. Durable goal checkpoint
+        update_goal_state(
+            objective=args.objective,
+            next_steps=["research", "implement", "verify", "commit"],
+            decisions=[f"mission auto: {mid} ({research_status}, {evidence_n} evidence, {corpus_hits} corpus hits)"],
+            head=__import__("subprocess").check_output(["git", "-C", __import__("os").path.dirname(__import__("os").path.dirname(__import__("os").path.realpath(__file__))), "log", "-n", "1", "--format=%h"], text=True).strip(),
+            paths=mk.paths,
+        )
+        _jprint({
+            "mission_id": mid,
+            "objective": args.objective,
+            "research_status": research_status,
+            "evidence_ids": evidence_n,
+            "expert_skill_hits": skill_hits,
+            "expert_corpus_hits": corpus_hits,
+            "dag": [{"id": t["task_id"], "title": t["title"], "deps": t["depends_on"]} for t in dag.list_tasks()],
+            "ready": [t["task_id"] for t in dag.ready_tasks()],
+            "goal_checkpointed": True,
+        })
 
 
 def cmd_problem(args) -> None:
@@ -317,10 +378,10 @@ def cmd_handoff(args) -> None:
 def cmd_goal(args) -> None:
     from omega_core.goal_state import clear_goal_state, format_goal_block, load_goal_state, update_goal_state
 
-    if getattr(args, "show", False) or not any(
-        [getattr(args, "objective", None), getattr(args, "done", None), getattr(args, "next", None),
-         getattr(args, "decision", None), getattr(args, "bench", None), getattr(args, "head", None), getattr(args, "clear", False)]
-    ):
+    update_flags = [getattr(args, "objective", None), getattr(args, "done", None), getattr(args, "next", None),
+                   getattr(args, "decision", None), getattr(args, "bench", None), getattr(args, "head", None),
+                   getattr(args, "clear", False)]
+    if not any(update_flags):
         print(format_goal_block(load_goal_state()))
         return
     if getattr(args, "clear", False):
@@ -596,6 +657,13 @@ def build_parser() -> argparse.ArgumentParser:
     pm_new = pm_sub.add_parser("new")
     pm_new.add_argument("request")
     pm_new.add_argument("--family", default="general")
+
+    pm_auto = pm_sub.add_parser("auto", help="Autonomous mission: research + plan + DAG + checkpoint")
+    pm_auto.add_argument("objective")
+    pm_auto.add_argument("--family", default="general")
+    pm_auto.add_argument("--risk", default="LOW")
+    pm_auto.add_argument("--fast", action="store_true")
+    pm_auto.add_argument("--web", action="store_true")
     pm_new.add_argument("--scope", action="append")
     pm_new.add_argument("--constraint", action="append")
     pm_new.add_argument("--accept", action="append")

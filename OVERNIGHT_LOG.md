@@ -221,3 +221,8 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - Tests: added `test_goal_state_persistence_and_injection` -> 27/27 pass.
 - Bench cycle22 -> cycle31: all paths improved (codegraph -42%, code find -22%, compile ctx -23%, host_res -48%); no regression.
 - This is the "always have enough context no matter what" feature requested earlier, now implemented and verified.
+
+## Cycle 32 — `omega mission auto` (autonomous mission planner)
+- New capability: `omega mission auto <objective> [--family] [--risk] [--fast] [--web]` creates a Mission (via compile_intent), runs Omega research (offline or web-grounded), forges an expert playbook, builds a 4-task crash-resumable DAG (research -> implement -> verify -> commit), and checkpoints the durable goal state.
+- Verified: created M-1795923437-de610d with 8 corpus hits, 1 evidence, 4 DAG tasks (research ready), goal checkpointed.
+- Tests: 27/27 pass. Suite: 10/10.
