@@ -93,21 +93,22 @@ def default_pid_path() -> str:
     return os.path.expanduser("~/.antigem/state/omegactld.pid")
 
 
-def _max_source_mtime() -> float:
-    latest = 0.0
+def _source_fingerprint() -> dict[str, tuple[int, int]]:
+    """Per-file (mtime_ns, size) fingerprint: detects restores with preserved/older mtime."""
+    out: dict[str, tuple[int, int]] = {}
     for sub in ("omega_core", os.path.join("adapters", "antigem")):
         d = os.path.join(_REPO, sub)
         if not os.path.isdir(d):
             continue
         for fn in os.listdir(d):
             if fn.endswith(".py"):
+                fp = os.path.join(d, fn)
                 try:
-                    mt = os.path.getmtime(os.path.join(d, fn))
-                    if mt > latest:
-                        latest = mt
+                    st = os.stat(fp)
+                    out[fp] = (st.st_mtime_ns, st.st_size)
                 except OSError:
                     pass
-    return latest
+    return out
 
 
 def _last_audit_hash(audit_path: str) -> str:
@@ -463,7 +464,7 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
 
         if cmd == "dashboard":
             from omega_core.cli import render_dashboard
-            return 0, render_dashboard()
+            return 0, render_dashboard(paths)
 
     except Exception as e:
         return 1, json.dumps({"error": f"{type(e).__name__}: {e}"}) + "\n"
@@ -496,10 +497,21 @@ def serve(sock_path: str | None = None) -> None:
         pf.write(str(os.getpid()))
 
     if os.path.exists(sp):
+        # Never unlink a live daemon's socket (e.g. pid lock was deleted externally).
+        stale = True
         try:
-            os.unlink(sp)
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            probe.settimeout(0.3)
+            probe.connect(sp)
+            probe.close()
+            stale = False
         except OSError:
             pass
+        if stale:
+            try:
+                os.unlink(sp)
+            except OSError:
+                pass
 
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(sp)
@@ -507,14 +519,26 @@ def serve(sock_path: str | None = None) -> None:
     srv.listen(32)
     srv.settimeout(1.5)
 
-    boot_mtime = _max_source_mtime()
+    boot_fp = _source_fingerprint()
     stop_event = threading.Event()
+    slots = threading.Semaphore(6)  # bounds queued fds so EMFILE cannot kill the daemon
 
     def _sig_handler(*_a):
         stop_event.set()
+        try:
+            srv.close()  # unblock accept() immediately instead of waiting up to 1.5s
+        except Exception:
+            pass
 
     signal.signal(signal.SIGTERM, _sig_handler)
     signal.signal(signal.SIGINT, _sig_handler)
+
+    def _reply(conn: socket.socket, rc: int, out: str) -> None:
+        try:
+            body = f"{rc}\n{out}".encode("utf-8")
+            conn.sendall(struct.pack("!I", len(body)) + body)
+        except Exception:
+            pass
 
     def _serve_client(conn: socket.socket) -> None:
         try:
@@ -524,6 +548,7 @@ def serve(sock_path: str | None = None) -> None:
                 return
             (length,) = struct.unpack("!I", hdr)
             if length == 0 or length > MAX_FRAME:
+                _reply(conn, 1, json.dumps({"error": "bad_frame_length"}) + "\n")
                 return
             raw = _recv_exact(conn, length)
             if not raw:
@@ -540,36 +565,46 @@ def serve(sock_path: str | None = None) -> None:
                 rc, out = 0, json.dumps({"ok": True, "pid": os.getpid(), "version": VERSION}) + "\n"
             else:
                 rc, out = 1, json.dumps({"error": f"unknown_op:{op}"}) + "\n"
-            body = f"{rc}\n{out}".encode("utf-8")
-            conn.sendall(struct.pack("!I", len(body)) + body)
-        except Exception:
-            pass
+            _reply(conn, rc, out)
+        except Exception as e:
+            # Always send a framed error: silent zero-byte replies force the C client
+            # into a 4s stall + cold fallback + spurious daemon spawn.
+            _reply(conn, 1, json.dumps({"error": f"{type(e).__name__}: {e}"}) + "\n")
         finally:
             try:
                 conn.close()
             except Exception:
                 pass
+            slots.release()
 
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=6)
     last_mtime_check = time.monotonic()
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            while not stop_event.is_set():
-                # Traffic-independent hot-reload check: run at top of loop so a steady
-                # request stream cannot starve it (socket.timeout never fires under load).
-                now = time.monotonic()
-                if now - last_mtime_check >= 2.0:
-                    last_mtime_check = now
-                    if _max_source_mtime() > boot_mtime:
-                        # Clean hot-reload exit so next omega-fast auto-spawns updated code!
-                        break
-                try:
-                    c, _ = srv.accept()
-                    pool.submit(_serve_client, c)
-                except socket.timeout:
-                    continue
-                except OSError:
+        while not stop_event.is_set():
+            # Traffic-independent hot-reload check: run at top of loop so a steady
+            # request stream cannot starve it (socket.timeout never fires under load).
+            now = time.monotonic()
+            if now - last_mtime_check >= 2.0:
+                last_mtime_check = now
+                if _source_fingerprint() != boot_fp:
+                    # Clean hot-reload exit so next omega-fast auto-spawns updated code!
                     break
+            if not slots.acquire(timeout=0.5):
+                continue
+            try:
+                c, _ = srv.accept()
+                pool.submit(_serve_client, c)
+            except socket.timeout:
+                slots.release()
+                continue
+            except OSError:
+                slots.release()
+                if stop_event.is_set():
+                    break
+                # EMFILE/ENFILE: shed load, do NOT kill the daemon permanently.
+                continue
     finally:
+        # Close + unlink before waiting so clients never see a dead accept loop.
         try:
             srv.close()
         except Exception:
@@ -584,6 +619,7 @@ def serve(sock_path: str | None = None) -> None:
             lock_fd.close()
         except Exception:
             pass
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 def daemon_status() -> dict[str, Any]:
@@ -620,10 +656,15 @@ def stop_daemon() -> dict[str, Any]:
     if st["running"] and st["pid"] > 0:
         try:
             os.kill(st["pid"], signal.SIGTERM)
-            time.sleep(0.15)
         except OSError:
             pass
-    return daemon_status()
+        # Poll until the socket is actually gone (fast now that SIGTERM closes srv).
+        for _ in range(40):
+            time.sleep(0.05)
+            st = daemon_status()
+            if not st["running"]:
+                break
+    return st
 
 
 def _daemon_child_env() -> dict[str, str]:

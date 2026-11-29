@@ -128,13 +128,27 @@ def _extract_callee(node: ast.Call) -> str:
 class CodeGraph:
     def __init__(self, paths: OmegaPaths | None = None):
         self.paths = paths or get_paths()
-        conn = _connect(self.paths)
-        conn.close()
+        self._ro_conn: sqlite3.Connection | None = None  # cached read-only connection
+
+    def _read_conn(self) -> sqlite3.Connection:
+        """Reuse one read-only connection (avoids ~0.7ms of PRAGMA/schema setup per query)."""
+        if self._ro_conn is None:
+            self._ro_conn = _connect(self.paths, read_only=True)
+        return self._ro_conn
+
+    def _invalidate_ro(self) -> None:
+        if self._ro_conn is not None:
+            try:
+                self._ro_conn.close()
+            except Exception:
+                pass
+            self._ro_conn = None
 
     def index_directory(self, root_dir: str) -> dict[str, Any]:
         """Incrementally index all .py files under root_dir (skips unchanged files by SHA-256)."""
         t0 = time.monotonic()
         abs_root = os.path.abspath(os.path.expanduser(root_dir))
+        self._invalidate_ro()  # clear stale read snapshot before writing
         conn = _connect(self.paths)
         indexed = 0
         skipped = 0
@@ -164,25 +178,29 @@ class CodeGraph:
                         skipped += 1
                         continue
                     try:
-                        with open(fp, "r", encoding="utf-8", errors="replace") as f:
-                            src = f.read()
+                        # Hash RAW bytes (errors="replace" collapses byte sequences 0xff/0xfe
+                        # to the same U+FFFD, hiding content changes). Decode separately for AST.
+                        with open(fp, "rb") as f:
+                            raw = f.read()
                     except OSError:
                         errors += 1
                         continue
-                    sha = hashlib.sha256(src.encode("utf-8")).hexdigest()
+                    sha = hashlib.sha256(raw).hexdigest()
                     if prev is not None and prev[0] == sha:
                         # Content identical despite stat change: refresh stat, skip re-parse.
                         conn.execute("UPDATE files SET mtime=?, size=? WHERE path=?", (st.st_mtime, st.st_size, fp))
                         skipped += 1
                         continue
+                    src = raw.decode("utf-8", errors="replace")
+                    # Drop stale rows BEFORE parse so a SyntaxError cannot leave ghost symbols.
+                    conn.execute("DELETE FROM symbols WHERE file_path = ?", (fp,))
+                    conn.execute("DELETE FROM call_edges WHERE caller_file = ?", (fp,))
+                    conn.execute("DELETE FROM files WHERE path = ?", (fp,))
                     try:
                         tree = ast.parse(src, filename=fp)
                     except SyntaxError:
                         errors += 1
                         continue
-
-                    conn.execute("DELETE FROM symbols WHERE file_path = ?", (fp,))
-                    conn.execute("DELETE FROM call_edges WHERE caller_file = ?", (fp,))
 
                     syms, edges = self._parse_tree(fp, tree)
                     conn.executemany(
@@ -275,7 +293,7 @@ class CodeGraph:
         if not q:
             return []
         fts_q = safe_fts_query(q, mode="OR", max_terms=5) or q
-        conn = _connect(self.paths, read_only=True)
+        conn = self._read_conn()
         try:
             try:
                 rows = conn.execute(
@@ -287,7 +305,7 @@ class CodeGraph:
                     ORDER BY bm25(symbols_fts), s.name ASC
                     LIMIT ?
                     """,
-                    (fts_q, int(limit)),
+                    (fts_q, max(1, min(100, int(limit)))),
                 ).fetchall()
             except sqlite3.OperationalError:
                 rows = []
@@ -300,15 +318,15 @@ class CodeGraph:
                     WHERE name LIKE ? OR qualname LIKE ? OR signature LIKE ? OR docstring LIKE ?
                     ORDER BY name ASC LIMIT ?
                     """,
-                    (like, like, like, like, int(limit)),
+                    (like, like, like, like, max(1, min(100, int(limit)))),
                 ).fetchall()
             return [dict(r) for r in rows]
         finally:
-            conn.close()
+            pass  # cached read-only connection stays open
 
     def trace_callers(self, symbol_name: str, max_hops: int = 2, limit: int = 25) -> list[dict[str, Any]]:
         """Multi-hop SQLite Recursive CTE upstream caller graph for impact analysis."""
-        conn = _connect(self.paths, read_only=True)
+        conn = self._read_conn()
         try:
             rows = conn.execute(
                 """
@@ -330,15 +348,15 @@ class CodeGraph:
                 ORDER BY hop ASC, caller_file ASC, lineno ASC
                 LIMIT ?
                 """,
-                (symbol_name.strip(), max(1, min(4, int(max_hops))), int(limit)),
+                (symbol_name.strip(), max(1, min(4, int(max_hops))), max(1, min(100, int(limit)))),
             ).fetchall()
             return [dict(r) for r in rows]
         finally:
-            conn.close()
+            pass  # cached read-only connection stays open
 
     def file_outline(self, file_path: str) -> list[dict[str, Any]]:
         ap = os.path.abspath(os.path.expanduser(file_path))
-        conn = _connect(self.paths, read_only=True)
+        conn = self._read_conn()
         try:
             rows = conn.execute(
                 "SELECT qualname, kind, start_line, end_line, signature FROM symbols WHERE file_path = ? ORDER BY start_line ASC",
@@ -346,4 +364,4 @@ class CodeGraph:
             ).fetchall()
             return [dict(r) for r in rows]
         finally:
-            conn.close()
+            pass  # cached read-only connection stays open

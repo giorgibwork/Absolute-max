@@ -230,6 +230,16 @@ def maybe_post_compact_message(
     if not os.path.exists(tfile):
         return None
 
+    # Serialize the entire load/modify/save window against post_tool's anchor updates.
+    paths = paths or get_paths()
+    ap = os.path.join(paths.state_dir, f"{cid}.anchor.json")
+    try:
+        return locked_file_op(ap + ".lock", lambda: _post_compact_locked(cid, anc_path=ap, tfile=tfile, paths=paths))
+    except Exception:
+        return None
+
+
+def _post_compact_locked(cid: str, *, anc_path: str, tfile: str, paths) -> str | None:
     anc = load_anchor(cid, paths)
     try:
         mtime = os.path.getmtime(tfile)

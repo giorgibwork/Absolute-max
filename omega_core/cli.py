@@ -510,12 +510,12 @@ def cmd_ledger(args) -> None:
         print(f.read())
 
 
-def render_dashboard() -> str:
+def render_dashboard(paths=None) -> str:
     """Pure string-returning dashboard renderer (thread-safe: no global stdout mutation)."""
     from omega_core.fabric import IntelligenceFabric
     from omega_core.mission import MissionKernel
 
-    paths = get_paths()
+    paths = paths or get_paths()
     mk = MissionKernel(paths)
     fab = IntelligenceFabric(paths)
     missions = mk.list_missions(state="ACTIVE", limit=5)

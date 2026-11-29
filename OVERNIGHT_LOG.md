@@ -63,3 +63,24 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - Verified: inf quota -> no `quota:2147483647%`; inf tokens -> no NaN cast; `12xyz` -> 0.0%; normal JSON unchanged (cache:99%, quota:96%).
 - Build: clang -O3 -Wall -Wextra -Werror clean; installed to ~/.local/bin; hash match.
 - Tests: 20/20 pass; bench no regression.
+
+## Cycle 9 — resident daemon P1/P2 hardening
+- Backup: tag `backup-cycle9-pre` (e5922ce) pushed to origin; `daemon.py.bak2`
+- P1: SIGTERM closes `srv` -> accept() unblocks instantly (was 1.5s); `stop_daemon` polls up to 2s; restart no longer leaves zero daemons.
+- P1: `threading.Semaphore(6)` acquired before accept, released in worker finally -> bounded queued fds, no EMFILE death; EMFILE/ENFILE now `continue` not `break`.
+- P2: every exception/bad-frame now sends framed `1\n{"error":...}` (was silent zero bytes -> 4s stall + cold fallback + spurious fork).
+- P2: `render_dashboard(paths)` so isolated OMEGA_HOME requests read isolated DB.
+- P2: `compact_anchor.maybe_post_compact_message` RMW wrapped in the same `.anchor.json.lock` as post_tool.
+- P2: reload fingerprint `(st_mtime_ns, size)` per file (detects `cp -p` restores); socket unlink guarded by live-daemon probe; `shutdown(wait=True, cancel_futures=True)` after socket close.
+- Tests: 20/20 pass.
+
+## Cycle 10 — codegraph/memory hostile audit (6 fixes)
+- Backup: tag `backup-cycle10-pre`; `codegraph.py.bak`, `memory.py.bak`
+- P1: stale ghost symbols on SyntaxError -> delete files/symbol/edge rows BEFORE ast.parse; delete files row on parse failure.
+- P1: raw-byte SHA-256 (errors="replace" collapse hid content changes like 0xff vs 0xfe).
+- P2: cached read-only connection on CodeGraph, invalidated on index_directory commit.
+- P2: limit clamps 1..100 on all codegraph/memory SQL LIMIT binds (no more `LIMIT -1` unlimited).
+- P2: grep_history regex `re.error` guard + limit clamp 1..5000.
+- P2: telegraphic manifest only records included keys after try_add succeeds.
+- Tests: 20/20 pass.
+- Bench cycle8 -> cycle10 (median ms): codegraph re-index 2.310->1.473 (-36%), code find 1.160->0.682 (-41%), compile ctx 0.443->0.526 (noise), host_res 0.396->0.468 (noise). No regression.

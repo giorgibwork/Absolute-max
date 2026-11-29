@@ -315,7 +315,7 @@ class KnowledgeFabric:
                     ORDER BY bm25(memories_fts) * (1.25 - 0.5 * m.utility_score), m.utility_score DESC, m.key ASC
                     LIMIT ?
                     """,
-                    [fts_q or q, *params, int(limit)],
+                    [fts_q or q, *params, max(1, min(100, int(limit)))],
                 ).fetchall()
             except sqlite3.OperationalError:
                 rows = []
@@ -331,7 +331,7 @@ class KnowledgeFabric:
                     ORDER BY m.utility_score DESC, m.key ASC
                     LIMIT ?
                     """,
-                    [like, like, like, *params, int(limit)],
+                    [like, like, like, *params, max(1, min(100, int(limit)))],
                 ).fetchall()
             return [dict(r) for r in rows]
         finally:
@@ -416,7 +416,7 @@ class KnowledgeFabric:
                 ORDER BY max_w DESC
                 LIMIT ?
                 """,
-                [*seed_keys, max(1, min(3, int(hops))), int(caller_ring), int(limit)],
+                [*seed_keys, max(1, min(3, int(hops))), int(caller_ring), max(1, min(100, int(limit)))],
             ).fetchall()
             for rank, r in enumerate(rows, 1):
                 d = dict(r)
@@ -523,7 +523,7 @@ class KnowledgeFabric:
             where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
             rows = conn.execute(
                 f"SELECT * FROM evidence {where} ORDER BY retrieved_at DESC LIMIT ?",
-                [*params, int(limit)],
+                [*params, max(1, min(100, int(limit)))],
             ).fetchall()
             return [dict(r) for r in rows]
         finally:
@@ -585,7 +585,10 @@ class KnowledgeFabric:
     ) -> list[dict[str, Any]]:
         if not os.path.exists(self.paths.grepmem_log):
             return []
-        rx = re.compile(pattern, re.IGNORECASE)
+        try:
+            rx = re.compile(pattern, re.IGNORECASE)
+        except re.error:
+            return []
         hits: list[dict[str, Any]] = []
         with open(self.paths.grepmem_log, "r", encoding="utf-8", errors="replace") as f:
             for lineno, raw in enumerate(f, 1):
@@ -601,7 +604,7 @@ class KnowledgeFabric:
                     continue
                 obj["_line"] = lineno
                 hits.append(obj)
-        return hits[-limit:]
+        return hits[-max(1, min(5000, int(limit))):]
 
     # --- Deterministic Context Compiler with Manifest (Full or Telegraphic L1) ---
     def compile_context(
@@ -703,14 +706,16 @@ class KnowledgeFabric:
                 for r in rows:
                     tag_hint = f"({r['tags'][:28]})" if r["tags"] else ""
                     ptr_items.append(f"{r['key']}{tag_hint}")
-                    manifest["memories_included"].append(r["key"])
                 block = (
                     "<omega_memory_pointers mode=\"telegraphic_L1\">\n"
                     "Full matching memories auto-hydrate per turn via PreInvocation JIT (or `omega mem graph <q>`):\n"
                     + " | ".join(ptr_items)
                     + "\n</omega_memory_pointers>"
                 )
-                try_add(block)
+                if try_add(block):
+                    manifest["memories_included"].extend(r["key"] for r in rows)
+                else:
+                    manifest["memories_dropped"] += len(rows)
             else:
                 mem_lines = ["<omega_memory_index>"]
                 local_used = len(mem_lines[0]) + len("</omega_memory_index>") + 2
