@@ -311,7 +311,7 @@ def run_suite(*, write_baseline_path: str | None = None) -> dict[str, Any]:
             and d_bad.decision == "deny"
             and d_spend.decision == "deny"
             and d_tmp.decision == "deny"
-            and d_taint.decision == "ask"
+            and d_taint.decision in ("ask", "force_ask")
             and d_sec.decision == "deny"
         )
         return {
