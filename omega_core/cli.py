@@ -100,6 +100,52 @@ def cmd_mission(args) -> None:
         _jprint(mk.create_checkpoint(args.mission_id))
     elif args.action == "restore":
         _jprint(mk.restore_checkpoint(args.checkpoint_id))
+    elif args.action == "run":
+        from omega_core.dag import MissionDAG
+        from omega_core.goal_state import update_goal_state
+        import subprocess as _sp, os as _os, time as _t
+        dag = MissionDAG(args.mission_id)
+        repo_root = _os.path.dirname(_os.path.dirname(_os.path.realpath(__file__)))
+        mission_obj = ""
+        try:
+            from omega_core.mission import MissionKernel
+            mission_obj = MissionKernel().get_mission(args.mission_id).get("objective", "")
+        except Exception:
+            pass
+
+        def _runner(node, dep_results):
+            tid = node["task_id"]
+            if tid == "research":
+                try:
+                    from omega_core.research import ResearchEngine
+                    r = ResearchEngine().run(mission_obj or args.mission_id, mode="FAST", offline=True, web_ground=False, challenge=False)
+                    return {"ok": True, "status": r.get("readiness_status"), "evidence": len(r.get("evidence_ids", []))}
+                except Exception as e:
+                    return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+            if tid == "implement":
+                return {"ok": True, "status": "manual_required", "note": "implementation is performed by the operator/agent; DAG marks ready for next step"}
+            if tid == "verify":
+                r = _sp.run(["python3", "-m", "unittest", "discover", "-s", "tests", "-q"], cwd=repo_root, capture_output=True, text=True, timeout=120)
+                suite_ok = r.returncode == 0
+                return {"ok": suite_ok, "tests_rc": r.returncode, "tail": (r.stdout + r.stderr)[-300:]}
+            if tid == "commit":
+                try:
+                    _sp.run(["git", "-C", repo_root, "add", "-A"], check=True, timeout=30)
+                    msg = f"mission {args.mission_id}: verified"
+                    r = _sp.run(["git", "-C", repo_root, "commit", "-m", msg], capture_output=True, text=True, timeout=30)
+                    return {"ok": r.returncode == 0, "rc": r.returncode, "out": (r.stdout + r.stderr)[-200:]}
+                except Exception as e:
+                    return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+            return {"ok": True, "status": "noop"}
+
+        result = dag.execute_parallel(_runner, max_workers=args.workers or 2)
+        update_goal_state(
+            objective=mission_obj or args.mission_id,
+            done=[f"mission run: {args.mission_id} -> {result.get('completed')}/{result.get('total')} done"],
+            next_steps=[],
+            paths=__import__("omega_core", fromlist=["get_paths"]).get_paths(),
+        )
+        _jprint({"mission_id": args.mission_id, **result})
     elif args.action == "auto":
         from omega_core.research import ResearchEngine
         from omega_core.expert import build_expert_brief
@@ -664,6 +710,10 @@ def build_parser() -> argparse.ArgumentParser:
     pm_auto.add_argument("--risk", default="LOW")
     pm_auto.add_argument("--fast", action="store_true")
     pm_auto.add_argument("--web", action="store_true")
+
+    pm_run = pm_sub.add_parser("run", help="Execute a mission DAG with a built-in deterministic runner")
+    pm_run.add_argument("mission_id")
+    pm_run.add_argument("--workers", type=int, default=2)
     pm_new.add_argument("--scope", action="append")
     pm_new.add_argument("--constraint", action="append")
     pm_new.add_argument("--accept", action="append")
