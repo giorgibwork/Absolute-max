@@ -57,12 +57,12 @@ def allocate_verification(
     bud = max(0.0, min(1.0, float(budget_remaining)))
     critical = irreversible or (ac in HIGH_RISK_CLASSES)
 
-    if critical and bud < 0.08:
+    if bud < 0.08:
         return {
             "tier": "ABSTAIN_CLARIFY",
             "checks": ["deterministic_kernel_gate", "human_approval_required"],
             "estimated_llm_calls": 0,
-            "reason": "BAVAR budget exhaustion on irreversible/critical action -> abstain & ask human.",
+            "reason": "BAVAR budget exhaustion -> abstain & ask human.",
         }
     if critical or unc >= 0.65:
         return {
@@ -102,7 +102,7 @@ def _eval_ast_node(node: ast.AST) -> float:
     if isinstance(node, ast.Expression):
         return _eval_ast_node(node.body)
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
-        return float(node.value)
+        return node.value  # preserve int so round(..., 2) keeps ndigits as int
     if isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
         left = _eval_ast_node(node.left)
         right = _eval_ast_node(node.right)
@@ -112,6 +112,8 @@ def _eval_ast_node(node: ast.AST) -> float:
     if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
         return float(_UNARY_OPS[type(node.op)](_eval_ast_node(node.operand)))
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _SAFE_FUNCS:
+        if node.keywords:
+            raise ValueError("Keyword arguments are not allowed in verified_calc (fail-closed).")
         args = [_eval_ast_node(a) for a in node.args]
         return float(_SAFE_FUNCS[node.func.id](*args))
     raise ValueError(f"Disallowed expression construct: {type(node).__name__}")

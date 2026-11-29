@@ -1,0 +1,6 @@
+ctor pair (KnowledgeFabric+SkillForge): 0.001 ms (median of 100)
+codegraph re-index repo: 1.500 ms (median of 8)
+mission list (ACTIVE): 0.868 ms (median of 30)
+code find symbol: 0.660 ms (median of 30)
+compile context: 0.418 ms (median of 20)
+fabric host_resources: 0.457 ms (median of 20)

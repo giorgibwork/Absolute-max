@@ -506,6 +506,7 @@ def _infer_lane(source: str, lane: str = "") -> str:
 
 def _bm25_top_hits(conn: sqlite3.Connection, anchor: str, top_k: int) -> list[tuple]:
     """Multilingual AND-first BM25 FTS5 retrieval with §19 authority, per-domain cap (<=2), and lane diversity."""
+    top_k = max(1, min(1000, int(top_k)))
     tokens = tokenize_multilingual(anchor, min_latin=2, min_cjk=2, max_tokens=8)
     if not tokens:
         return conn.execute(

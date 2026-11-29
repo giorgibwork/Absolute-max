@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import shutil
 import tempfile
 import unittest
@@ -852,6 +853,27 @@ class OmegaCoreTests(unittest.TestCase):
         self.assertEqual(hits, [])
         hits = forge.match_skills("deploy", limit=-1)
         self.assertLessEqual(len(hits), 25)
+
+    def test_bavar_calc_and_rtk_edge_cases(self):
+        """verified_calc int preservation + RTK small max_lines/error retention."""
+        from omega_core.bavar import verified_calc
+        from omega_core.rtk import compress_output
+        r = verified_calc("round(1.2345, 2)", record_evidence=False)
+        self.assertEqual(r["value"], 1.23)
+        with self.assertRaises(ValueError):
+            verified_calc("round(1.2345, ndigits=2)", record_evidence=False)
+        lines = [f"line {i}" for i in range(40)]
+        lines[10] = "ERROR: disk failed"
+        c = compress_output("\n".join(lines), max_lines=5, max_chars=100000)
+        self.assertLessEqual(len(c["text"].splitlines()), 6)
+        self.assertIn("ERROR: disk failed", c["text"])
+
+    def test_dream_redos_input_cap(self):
+        """normalize_error must not hang on pathological input."""
+        from omega_core.dream import normalize_error
+        t = time.time()
+        normalize_error("t", "/a" * 16000 + "zzz")
+        self.assertLess(time.time() - t, 0.5)
 
     def test_full_10_mission_acceptance_suite(self):
         rep = run_suite()

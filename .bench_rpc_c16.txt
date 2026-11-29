@@ -1,0 +1,5 @@
+raw ping RPC:        0.273 ms
+omega-fast status:   147.234 ms
+omega-fast dashboard:145.226 ms
+omega-fast hook pre: 6.530 ms
+omega-fast code find:126.412 ms

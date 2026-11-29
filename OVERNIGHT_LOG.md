@@ -118,3 +118,19 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - Hook + CLI request builders now track every `buf_append*` return in a `bool ok`; on OOM skip RPC entirely and fall through to lossless Python fallback (was: truncated JSON sent to daemon -> framed error -> unnecessary fallback anyway).
 - `append_cwd_field` guarded behind `ok`.
 - clang -O3 -Wall -Wextra -Werror clean; installed; 22/22 pass; hooks + dashboard smoke OK.
+
+## Cycle 17 — obsidian/omni/dream/dag hostile fixes
+- Backups: `.bak`/`.bak2` for omni/dream/dag/obsidian
+- omni: `top_k` clamp 1..1000 (no `LIMIT -1` unlimited)
+- dream: `VOLATILE_RX` input cap 2048 chars (was 8.79s ReDoS on 16k input -> <1ms)
+- dag: crash-resume resets orphaned RUNNING -> PENDING (was permanent deadlock); `max_workers` guard `max(1,...)`
+- obsidian: per-mission get_mission try/except (was aborting whole sync on one bad mission); NULL bounty score `(score or 0.0)`
+- Tests: 24/24 (added bavar/rtk/dream regression tests)
+
+## Cycle 18 — bavar/rtk/evo correctness
+- Backups: `bavar.py.bak`, `rtk.py.bak`
+- bavar: preserve int constants (round(...,2) TypeError fixed); reject keyword args fail-closed; budget abstain applies to any LLM tier (was critical-only)
+- rtk: `ERROR_RX` IGNORECASE; keep ALL error lines (was `[:20]` truncation); honor `max_lines<35`; validate `timeout_s>0` + catch TimeoutExpired (rc=-9 + partial output)
+- Tests: 24/24 pass
+- Bench RPC (daemon warm): raw ping 0.28ms, status 15ms, dashboard 12ms, hook pre 5.5ms, code find 6.6ms (cold fallback was 126-147ms)
+- Bench core cycle14 -> cycle18: all within noise.

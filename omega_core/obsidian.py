@@ -398,7 +398,10 @@ class ObsidianSync:
         # 5. Active Missions & Pro² Blockers (Neon Pink Constellation)
         missions = self.mk.list_missions(limit=20)
         for ms in missions:
-            full = self.mk.get_mission(ms["mission_id"])
+            try:
+                full = self.mk.get_mission(ms["mission_id"])
+            except Exception:
+                continue  # one malformed mission must not abort the whole sync
             mnode = f"Mission-{_slug(ms['mission_id'])}"
             hubs["Hub-Missions"][1].append(mnode)
             probs = "\n".join(f"- [{p['status']}|sev {p['severity']}] {p['blocker']}" for p in full.get("problems", []))
@@ -502,7 +505,7 @@ class ObsidianSync:
                             "finance",
                             f"# {repo}#{num}: {title[:110]}\n\n"
                             f"- **Cluster:** [[Cluster-GitHub-Bounties]] · [[Hub-Finance-Markets]]\n"
-                            f"- **Score:** `{score:.1f}` | **Payout:** `{pay}` | **Comments:** `{cmts}`\n"
+                            f"- **Score:** `{(score or 0.0):.1f}` | **Payout:** `{pay}` | **Comments:** `{cmts}`\n"
                             f"- **Labels:** `{labels}`\n"
                             f"- **URL:** {url}\n\n"
                             f"{snip}\n",

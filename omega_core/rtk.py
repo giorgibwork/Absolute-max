@@ -24,7 +24,7 @@ PROGRESS_RX = re.compile(
     re.IGNORECASE,
 )
 SPINNER_RX = re.compile(r"^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+")
-ERROR_RX = re.compile(r"\b(?:ERROR|FAIL|FAILED|Exception|Traceback|AssertionError|CRITICAL|DENY|QUARANTINED)\b")
+ERROR_RX = re.compile(r"\b(?:ERROR|FAIL|FAILED|Exception|Traceback|AssertionError|CRITICAL|DENY|QUARANTINED)\b", re.IGNORECASE)
 
 
 def compress_output(raw: str, *, max_lines: int = 55, max_chars: int = 3800) -> dict[str, Any]:
@@ -59,9 +59,11 @@ def compress_output(raw: str, *, max_lines: int = 55, max_chars: int = 3800) -> 
 
     # If still over max_lines, preserve head + ALL error lines + tail
     if len(dedup) > max_lines:
-        head = dedup[:15]
-        tail = dedup[-20:]
-        mid_errors = [ln for ln in dedup[15:-20] if ERROR_RX.search(ln)][:20]
+        tail_n = max(1, min(20, max_lines // 3))
+        head_n = max(1, max_lines - tail_n - 1)
+        head = dedup[:head_n]
+        tail = dedup[-tail_n:] if head_n + tail_n < len(dedup) else []
+        mid_errors = [ln for ln in dedup[head_n:len(dedup)-tail_n if tail_n else len(dedup)] if ERROR_RX.search(ln)]
         dropped = len(dedup) - len(head) - len(tail) - len(mid_errors)
         final_lines = head + ([f"[... {dropped} noisy lines compressed ...]"] if dropped > 0 else []) + mid_errors + tail
     else:
@@ -82,12 +84,21 @@ def compress_output(raw: str, *, max_lines: int = 55, max_chars: int = 3800) -> 
 
 def run_compressed(cmd: list[str], *, timeout_s: int = 30) -> dict[str, Any]:
     """Run a command and return RTK-compressed stdout/stderr + exact returncode."""
+    if timeout_s <= 0:
+        return {"ok": False, "error": "timeout_s must be > 0", "rc": -9, "text": ""}
     t0 = time.monotonic()
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
-    combined = (r.stdout or "") + ("\n" + r.stderr if r.stderr else "")
-    comp = compress_output(combined)
-    comp["rc"] = r.returncode
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+        combined = (r.stdout or "") + ("\n" + r.stderr if r.stderr else "")
+        comp = compress_output(combined)
+        comp["rc"] = r.returncode
+    except subprocess.TimeoutExpired as te:
+        combined = (te.stdout or "") + ("\n" + (te.stderr or "") if te.stderr else "")
+        comp = compress_output(combined if isinstance(combined, str) else str(combined))
+        comp["rc"] = -9
+        comp["timed_out"] = True
     comp["ms"] = round((time.monotonic() - t0) * 1000.0, 1)
+    return comp
     return comp
 
 

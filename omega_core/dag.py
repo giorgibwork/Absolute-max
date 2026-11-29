@@ -149,7 +149,16 @@ class MissionDAG:
         return order
 
     def ready_tasks(self) -> list[dict[str, Any]]:
-        """Return all PENDING tasks whose dependencies are all COMPLETED."""
+        """Return all PENDING tasks whose dependencies are all COMPLETED.
+        Crash-resume: reset orphaned RUNNING nodes to PENDING so DAG never deadlocks."""
+        conn = _connect(self.paths)
+        try:
+            conn.execute("UPDATE dag_tasks SET state='PENDING' WHERE state='RUNNING'")
+            conn.commit()
+        except Exception:
+            pass
+        finally:
+            conn.close()
         tasks = {t["task_id"]: t for t in self.list_tasks()}
         done = {k for k, t in tasks.items() if t["state"] == "COMPLETED"}
         return [
@@ -210,7 +219,7 @@ class MissionDAG:
             for node in frontier:
                 self._update_node(node["task_id"], "RUNNING", attempts=int(node.get("attempts", 0)))
 
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(max_workers, len(frontier))) as ex:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(int(max_workers or 1), len(frontier)))) as ex:
                 fmap = {ex.submit(_run_one, node): node["task_id"] for node in frontier}
                 for fut in concurrent.futures.as_completed(fmap):
                     tid, ok, att, res, err = fut.result()
