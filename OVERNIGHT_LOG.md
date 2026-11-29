@@ -183,3 +183,8 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 ## Cycle 25 — Omega research on IPC framing
 - `omega research "Unix domain socket length-prefixed framing..." --mode FAST --web-ground`: VERIFIED, 4 indexes, 8 hostile snippets, 12 URLs, 6 pages, 7 evidence IDs.
 - Our frame design (4-byte BE length prefix, MAX_FRAME 4MB, exact-read loop with EINTR handling, 4s conn timeout, semaphore-bounded concurrency) matches research best practices. No change needed.
+
+## Cycle 26 — native Omega OS workflow (suite + dream + handoff)
+- `omega suite`: 10/10 PASS in 146.88ms (success_rate 1.0).
+- `omega dream run`: 6 memory edges upserted, codegraph re-index (404 symbols, 6208 edges, 223ms), 0 pruned. `dream failures`: 5 signatures (top: edit_file "target content not found" x3, send_message "recipient parent not found" x1).
+- Lesson: use these native workflows each night; they consolidate learnings + keep the codegraph/memory hot.
