@@ -400,25 +400,26 @@ int main(int argc, char **argv) {
         read_all_fd(0, &stdin_buf);
 
         Buf req = {0};
-        buf_append_str(&req, "{\"op\":\"hook\",\"event\":");
-        buf_append_json_escaped(&req, ev, strlen(ev));
-        buf_append_str(&req, ",\"stdin\":");
-        buf_append_json_escaped(&req, stdin_buf.data ? stdin_buf.data : "", stdin_buf.len);
+        bool ok = true;
+        ok = buf_append_str(&req, "{\"op\":\"hook\",\"event\":") && ok;
+        ok = buf_append_json_escaped(&req, ev, strlen(ev)) && ok;
+        ok = buf_append_str(&req, ",\"stdin\":") && ok;
+        ok = buf_append_json_escaped(&req, stdin_buf.data ? stdin_buf.data : "", stdin_buf.len) && ok;
         const char *oh = getenv("OMEGA_HOME");
-        if (oh && oh[0]) {
-            buf_append_str(&req, ",\"omega_home\":");
-            buf_append_json_escaped(&req, oh, strlen(oh));
+        if (ok && oh && oh[0]) {
+            ok = buf_append_str(&req, ",\"omega_home\":") && ok;
+            ok = buf_append_json_escaped(&req, oh, strlen(oh)) && ok;
         }
         const char *ring = getenv("OMEGA_CALLER_RING");
-        if (ring && ring[0]) {
-            buf_append_str(&req, ",\"caller_ring\":");
-            buf_append_json_escaped(&req, ring, strlen(ring));
+        if (ok && ring && ring[0]) {
+            ok = buf_append_str(&req, ",\"caller_ring\":") && ok;
+            ok = buf_append_json_escaped(&req, ring, strlen(ring)) && ok;
         }
-        append_cwd_field(&req);
-        buf_append_str(&req, "}");
+        if (ok) append_cwd_field(&req);
+        if (ok) ok = buf_append_str(&req, "}");
 
         Buf resp = {0};
-        if (try_daemon_rpc(req.data, req.len, &resp) == 0) {
+        if (ok && try_daemon_rpc(req.data, req.len, &resp) == 0) {
             int rc = emit_daemon_response(&resp);
             free(resp.data);
             free(req.data);
@@ -437,22 +438,23 @@ int main(int argc, char **argv) {
 
     if ((is_cli_explicit || is_omega_symlink) && is_daemon_fast_cli(cli_argc, cli_argv)) {
         Buf req = {0};
-        buf_append_str(&req, "{\"op\":\"cli\",\"argv\":[");
-        for (int i = 0; i < cli_argc; i++) {
-            if (i > 0) buf_append(&req, ",", 1);
-            buf_append_json_escaped(&req, cli_argv[i], strlen(cli_argv[i]));
+        bool ok = true;
+        ok = buf_append_str(&req, "{\"op\":\"cli\",\"argv\":[") && ok;
+        for (int i = 0; ok && i < cli_argc; i++) {
+            if (i > 0) ok = buf_append(&req, ",", 1) && ok;
+            ok = buf_append_json_escaped(&req, cli_argv[i], strlen(cli_argv[i])) && ok;
         }
-        buf_append_str(&req, "]");
+        if (ok) ok = buf_append_str(&req, "]") && ok;
         const char *oh = getenv("OMEGA_HOME");
-        if (oh && oh[0]) {
-            buf_append_str(&req, ",\"omega_home\":");
-            buf_append_json_escaped(&req, oh, strlen(oh));
+        if (ok && oh && oh[0]) {
+            ok = buf_append_str(&req, ",\"omega_home\":") && ok;
+            ok = buf_append_json_escaped(&req, oh, strlen(oh)) && ok;
         }
-        append_cwd_field(&req);
-        buf_append_str(&req, "}");
+        if (ok) append_cwd_field(&req);
+        if (ok) ok = buf_append_str(&req, "}") && ok;
 
         Buf resp = {0};
-        if (try_daemon_rpc(req.data, req.len, &resp) == 0) {
+        if (ok && try_daemon_rpc(req.data, req.len, &resp) == 0) {
             int rc = emit_daemon_response(&resp);
             free(resp.data);
             free(req.data);

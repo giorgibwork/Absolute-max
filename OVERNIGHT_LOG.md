@@ -112,3 +112,9 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - `jit_hydrate_memories`: synonyms appended after real user terms (was inserted at front, evicting user terms from top-5 FTS query).
 - `pre_invocation_router`: sanitized CID gets sha256 suffix when it differs from raw (ab, a/b, ab! no longer collide -> 1/3 skip instead of 3/3).
 - Tests: 22/22 pass.
+
+## Cycle 16 — native omega_fast.c OOM-safe payload build
+- Backup: `native/omega_fast.c.bak2`
+- Hook + CLI request builders now track every `buf_append*` return in a `bool ok`; on OOM skip RPC entirely and fall through to lossless Python fallback (was: truncated JSON sent to daemon -> framed error -> unnecessary fallback anyway).
+- `append_cwd_field` guarded behind `ok`.
+- clang -O3 -Wall -Wextra -Werror clean; installed; 22/22 pass; hooks + dashboard smoke OK.
