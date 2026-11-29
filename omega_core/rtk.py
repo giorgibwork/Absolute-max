@@ -123,11 +123,20 @@ def generate_handoff(paths: OmegaPaths | None = None, *, note: str = "") -> dict
     except Exception:
         pass
 
+    from .goal_state import load_goal_state
+    gs = load_goal_state(p)
     lines = [
         f"# OMEGA Handoff ({VERSION} | {time.strftime('%Y-%m-%d %H:%M')})",
         f"- Repo HEAD: `{git_head or 'unknown'}`",
         f"- Pending approvals: `{len(approvals)}` | Active missions: `{len(active)}`",
     ]
+    if gs.get("objective"):
+        lines.append(f"- GOAL: {gs['objective'][:120]}")
+    if gs.get("next"):
+        lines.append(f"- NEXT: {'; '.join(str(x)[:60] for x in gs['next'][-3:])}")
+    if gs.get("done"):
+        lines.append(f"- DONE: {len(gs['done'])} items")
+
     for m in active:
         full = mk.get_mission(m["mission_id"])
         open_p = [pr["blocker"][:70] for pr in full.get("problems", []) if pr["status"] in ("OPEN", "TESTING")][:2]

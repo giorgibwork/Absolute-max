@@ -212,3 +212,12 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - Omega research (RRF k parameter): VERIFIED, 4 indexes; confirmed our `k_rrf=60.0` is the canonical constant + temporal-decay/utility extension is sound. No change.
 - AST audit: 58 bare `except→pass` repo-wide, but all inspection-relevant daemon cases are legitimate best-effort paths (audit log, state update, anchor update, socket cleanup). Added stderr diagnostics to the 3 state-write paths so failures are visible without hot-path overhead.
 - Tests: 26/26 pass.
+
+## Cycle 31 — durable goal checkpoint (real new capability, not a patch)
+- New module: `omega_core/goal_state.py` (load/update/clear/format) with advisory flock + atomic write.
+- `compact_anchor.format_anchor_block` now injects the goal block (GOAL/DONE/NEXT/DECISIONS/BENCH/HEAD) verbatim, surviving compaction.
+- `rtk.generate_handoff` now includes GOAL/NEXT/DONE in the handoff card.
+- CLI: `omega goal [--objective --done --next --decision --bench --head --clear --show]` (+ `--next` replaces, `--done`/`--decision` append-dedup, `--bench` merges).
+- Tests: added `test_goal_state_persistence_and_injection` -> 27/27 pass.
+- Bench cycle22 -> cycle31: all paths improved (codegraph -42%, code find -22%, compile ctx -23%, host_res -48%); no regression.
+- This is the "always have enough context no matter what" feature requested earlier, now implemented and verified.

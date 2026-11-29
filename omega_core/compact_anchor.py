@@ -24,6 +24,7 @@ import time
 from typing import Any
 
 from . import OmegaPaths, atomic_json_write, ensure_dirs, get_paths, locked_file_op
+from .goal_state import format_goal_block, load_goal_state
 
 URL_RX = re.compile(r"https?://[^\s\"'<>)\]]{6,180}")
 HANDLE_RX = re.compile(r"(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,32}\b")
@@ -194,9 +195,13 @@ def _latest_checkpoint_step(transcript_file: str) -> int:
     return latest
 
 
-def format_anchor_block(anc: dict[str, Any], transcript_file: str) -> str:
-    """Render compact verbatim restore block (<= MAX_INJECT_CHARS)."""
+def format_anchor_block(anc: dict[str, Any], transcript_file: str, goal: dict[str, Any] | None = None) -> str:
+    """Render compact verbatim restore block (<= MAX_INJECT_CHARS). Includes durable goal state."""
     lines = ["[Omega Lossless Anchor — Post-Compact Exact Restore]"]
+    # Durable goal state is conversation-independent and survives compaction.
+    gblock = format_goal_block(goal or load_goal_state())
+    if gblock.strip():
+        lines.append(gblock)
     if anc.get("next_action"):
         lines.append(f"NEXT: {anc['next_action']}")
     if anc.get("urls"):
@@ -266,7 +271,7 @@ def _post_compact_locked(cid: str, *, anc_path: str, tfile: str, paths) -> str |
         anc["last_seen_checkpoint_step"] = latest_ckpt
         anc["transcript_mtime"] = mtime
         save_anchor(cid, anc, paths)
-        return format_anchor_block(anc, tfile)
+        return format_anchor_block(anc, tfile, load_goal_state(paths))
 
     if mtime != anc.get("transcript_mtime"):
         anc["transcript_mtime"] = mtime

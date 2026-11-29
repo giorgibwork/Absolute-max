@@ -314,6 +314,34 @@ def cmd_handoff(args) -> None:
     _jprint(generate_handoff(note=args.note))
 
 
+def cmd_goal(args) -> None:
+    from omega_core.goal_state import clear_goal_state, format_goal_block, load_goal_state, update_goal_state
+
+    if getattr(args, "show", False) or not any(
+        [getattr(args, "objective", None), getattr(args, "done", None), getattr(args, "next", None),
+         getattr(args, "decision", None), getattr(args, "bench", None), getattr(args, "head", None), getattr(args, "clear", False)]
+    ):
+        print(format_goal_block(load_goal_state()))
+        return
+    if getattr(args, "clear", False):
+        print(format_goal_block(clear_goal_state()))
+        return
+    benchmarks = {}
+    for b in (args.bench or []):
+        if "=" in b:
+            k, v = b.split("=", 1)
+            benchmarks[k.strip()] = v.strip()
+    state = update_goal_state(
+        objective=args.objective,
+        done=args.done,
+        next_steps=args.next,
+        decisions=args.decision,
+        benchmarks=benchmarks or None,
+        head=args.head,
+    )
+    print(format_goal_block(state))
+
+
 def cmd_dag(args) -> None:
     from omega_core.dag import MissionDAG
 
@@ -803,6 +831,17 @@ def build_parser() -> argparse.ArgumentParser:
     pho = sub.add_parser("handoff", help="Generate <750-char Session Handoff Card for fresh chat")
     pho.add_argument("--note", default="")
     pho.set_defaults(func=cmd_handoff)
+
+    pg = sub.add_parser("goal", help="Durable cross-compaction goal state checkpoint")
+    pg.add_argument("--objective")
+    pg.add_argument("--done", action="append", default=None)
+    pg.add_argument("--next", action="append", default=None, dest="next")
+    pg.add_argument("--decision", action="append", default=None)
+    pg.add_argument("--bench", action="append", default=None)
+    pg.add_argument("--head")
+    pg.add_argument("--clear", action="store_true")
+    pg.add_argument("--show", action="store_true")
+    pg.set_defaults(func=cmd_goal)
 
     # rtk
     prtk = sub.add_parser("rtk", help="Run a command with RTK stdout compression (strips progress spam, keeps all errors)")

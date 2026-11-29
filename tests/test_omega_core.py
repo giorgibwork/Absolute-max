@@ -899,6 +899,24 @@ class OmegaCoreTests(unittest.TestCase):
             self.assertEqual(r.returncode, 0, msg=h)
             self.assertTrue(r.stdout.strip().startswith(("{", "[")), msg=f"{h}: {r.stdout[:80]!r}")
 
+    def test_goal_state_persistence_and_injection(self):
+        """Durable goal checkpoint persists, dedups, and is rendered in anchor block."""
+        from omega_core.goal_state import clear_goal_state, format_goal_block, load_goal_state, update_goal_state
+        from omega_core.compact_anchor import format_anchor_block
+        clear_goal_state(self.paths)
+        update_goal_state(objective="overnight evolution", done=["cycle1", "cycle1"], next_steps=["cycle2"], paths=self.paths)
+        g = load_goal_state(self.paths)
+        self.assertEqual(g["objective"], "overnight evolution")
+        self.assertEqual(g["done"], ["cycle1"])  # dedup
+        self.assertEqual(g["next"], ["cycle2"])
+        block = format_goal_block(g)
+        self.assertIn("GOAL: overnight evolution", block)
+        self.assertIn("DONE: cycle1", block)
+        anc = {"next_action": "x", "files_written": [], "urls": [], "handles": [], "failed_cmds": [], "unverified_notes": [], "transcript_mtime": 0}
+        ab = format_anchor_block(anc, "/tmp/t.jsonl", g)
+        self.assertIn("Omega Goal State", ab)
+        self.assertIn("RAW_TRANSCRIPT", ab)
+
     def test_full_10_mission_acceptance_suite(self):
         rep = run_suite()
         self.assertEqual(rep["passed"], 10, msg=json.dumps(rep, indent=2))
