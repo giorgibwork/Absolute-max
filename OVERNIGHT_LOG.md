@@ -105,3 +105,10 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - fabric: `_safe_int` for usage tokens; route rules reordered (deep_arch/orchestrator before security_audit) so "refactor the security code" -> deep_arch; fast_default fallback preserved.
 - adapters P1: post_tool/pre_inv non-dict payload -> `{}` rc0; `browser_)\b` -> `browser_)` (browser_open now taints); lowercase `path` alias; stop fullyIdle default True, critic timeout 35s->8s (host kills at 10s), lock errors fail-closed to `{"decision":"stop"}`; session_start DB errors -> `{}`; pre_inv missing transcript -> no fast-skip.
 - Tests: 22/22 pass. Bench: all within noise (0 regressions).
+
+## Cycle 15 — router family ranking + CID collision fix
+- Backup: `router.py.bak2`
+- `infer_task_family`: rank by matched-family count (was first-match -> phone/vermeer won over mcp/gym/visa); "review ... mcp bridge and gym workout visa" now -> os.
+- `jit_hydrate_memories`: synonyms appended after real user terms (was inserted at front, evicting user terms from top-5 FTS query).
+- `pre_invocation_router`: sanitized CID gets sha256 suffix when it differs from raw (ab, a/b, ab! no longer collide -> 1/3 skip instead of 3/3).
+- Tests: 22/22 pass.

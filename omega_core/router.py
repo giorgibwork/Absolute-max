@@ -204,10 +204,14 @@ def classify_user_intent(user_input: str) -> list[dict[str, str]]:
 
 def infer_task_family(user_input: str) -> str | None:
     """Infer Scoped-ORC task_family from natural language so JIT hydration avoids cross-domain bleed."""
+    # Rank by number of distinct matched synonym families; tie -> last (most specific OS rules).
+    scores: dict[str, int] = {}
     for rx, _, fam in JIT_SYNONYMS:
         if rx.search(user_input):
-            return fam
-    return None
+            scores[fam] = scores.get(fam, 0) + 1
+    if not scores:
+        return None
+    return max(scores, key=lambda f: (scores[f], list(scores).index(f)))
 
 
 def jit_hydrate_memories(
@@ -226,13 +230,16 @@ def jit_hydrate_memories(
 
     terms = [w for w in tokenize_multilingual(user_input, min_latin=3, min_cjk=2, max_tokens=10) if w.lower() not in JIT_STOP]
     inferred_fam = infer_task_family(user_input)
+    syns: list[str] = []
     for rx, syn, _ in JIT_SYNONYMS:
-        if rx.search(user_input) and syn not in terms:
-            terms.insert(0, syn)
+        if rx.search(user_input) and syn not in terms and syn not in syns:
+            syns.append(syn)
+    # Keep real user terms in the top-5 query; synonyms only fill remaining slots.
+    terms = list(dict.fromkeys(terms + syns))
     if not terms:
         return "", [], []
 
-    query = safe_fts_query(" ".join(dict.fromkeys(terms[:5])), mode="OR", max_terms=5)
+    query = safe_fts_query(" ".join(terms[:5]), mode="OR", max_terms=5)
     try:
         kf = KnowledgeFabric(paths)
         hits = kf.graph_search(query, task_family=inferred_fam, caller_ring=R2_WORKSPACE, hops=1, limit=4)

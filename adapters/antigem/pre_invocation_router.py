@@ -22,6 +22,9 @@ def _fast_skip_possible(payload: dict) -> bool:
     user_input = str(payload.get("lastUserInput") or "").strip()
     raw_cid = str(payload.get("conversationId") or "default")
     conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", raw_cid)[:48] or "default"
+    if conv_id != raw_cid:
+        # Sanitization collapses distinct IDs (ab, a/b, ab!) to the same key -> cross-conv skip.
+        conv_id = f"{conv_id}-{hashlib.sha256(raw_cid.encode('utf-8')).hexdigest()[:8]}"
     env_home = os.environ.get("OMEGA_HOME")
     state_dir = os.path.join(os.path.abspath(os.path.expanduser(env_home)), "state") if env_home else os.path.expanduser("~/.antigem/state")
 
