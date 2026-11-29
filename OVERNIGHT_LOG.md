@@ -161,3 +161,12 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - bavar: non-finite budget -> 0 (no bypass); non-finite calc result -> ValueError (no `= nan` verified evidence).
 - Verified: 8 threaded `find_symbol` calls across 4 threads all succeed. Tests: 26/26.
 - Bench note: single-run diff flagged 3 "regressions", but 3-pair interleaved A/B showed code find -44% (improved), others +8-12% (host noise). No systematic regression.
+
+## Cycle 23 — ACTUAL Omega research pipeline (online, web-grounded)
+- User corrected: must use Omega OS's own research tools, not only generic subagents.
+- Ran `omega research "SQLite WAL checkpoint starvation..." --mode STANDARD --web-ground --challenge --corpus-query ...`
+  - Result: VERIFIED, 10 indexes hit (arxiv/europe_pmc/github_issues/github_repos/habr_ru/hn_hostile_comments/hn_stories/openalex/qiita/stackoverflow), 5 lanes (practitioner 9, academic 11, primary 5, multilingual 8, hostile 9), 42 URLs discovered, 12 deduped, 12 pages fetched, 13 evidence IDs, 15.2s, 0 errors.
+  - Jury ran 3 models (neon-high/carbon-medium/orchestrator-neon), ok:false (upstream token limits — same known DeepSeek issue).
+- `omega expert "sqlite WAL checkpoint starvation" --fast` -> playbook forged into memory (`expert/systems_coding`, verified_log, 10 corpus hits, 9 topical).
+- Verified current `tune_sqlite` against research findings: journal_mode=wal, synchronous=1(NORMAL), busy_timeout=5000, cache_size=-8000, mmap_size=64MB, temp_store=MEMORY, wal_autocheckpoint=1000 — already well-tuned; no speculative change applied.
+- Lesson: use Omega research/expert/critic/crawl/feed for actual research cycles; subagents only for narrow code audits.
