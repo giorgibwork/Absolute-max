@@ -92,7 +92,7 @@ class EvolutionLab:
         conn = _connect(self.paths)
         try:
             row = conn.execute(
-                "SELECT COUNT(*) AS c FROM sim_experiments WHERE module = ?", (module,)
+                "SELECT COUNT(*) AS c FROM sim_experiments WHERE module = ? AND decision IN ('PROPOSED','APPLIED')", (module,)
             ).fetchone()
             return int(row["c"])
         finally:

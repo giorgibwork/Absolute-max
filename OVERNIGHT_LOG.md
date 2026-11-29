@@ -142,3 +142,8 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 ## Verification — model-sunset migration (original OMEGA task 2)
 - Confirmed complete: `gemini-4-argon`, `gemini-3.8-flash`, `orchestrator-g1` appear ONLY in negative filters (`critic.py` FORBIDDEN_MODEL_RX; `fabric.py` SQL LIKE exclusions / DEPRECATED_GEMINI_SLUGS) — never as catalog entries or active routes.
 - Active catalog: gemini-4 carbon/neon/hydrogen tiers + gemini-3.5-flash-lite + gemini-pro-orchestrator (all free, no sunset names).
+
+## Cycle 20 — evo anneal budget starvation fix
+- Backup: `evo.py.bak3`
+- `current_round()` counted REJECTED_PRUNED rows, so 50 zero-change candidates annealed budget to floor 10, freezing all later edits. Now counts only PROPOSED/APPLIED (real edits).
+- Tests: 26/26 pass.
