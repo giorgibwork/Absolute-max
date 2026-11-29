@@ -49,3 +49,10 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - Test: added `test_evo_crlf_target_no_false_isolation_breach` -> 19/19 pass
 - Bench before -> after (median ms): ctor 0.001->0.001, codegraph re-index 2.223->2.615, mission list 1.107->1.349, code find 1.241->1.537, compile ctx 0.469->0.721, host_res 0.687->0.672 (all within host noise; no systematic regression)
 - Risk: very low; LF/UTF-8 diff output unchanged
+
+## Cycle 7 — cache_audit.py hostile-input hardening (9 real fixes)
+- Fixes: non-dict rows skipped; `_to_int` tolerant numeric strings; negative token clamp; recursive glob + broken-symlink-safe mtime sort; single-turn grade via overall_pct; SYSTEM_MESSAGE dip cause; zero-token turn prev_type; worst-8 dips sorted by hit rate; single round() before dip compare/output.
+- Backup: `omega_core/cache_audit.py.bak`; pre-cycle commit f7b6dad (branch backup-2026-11-29-cycle5 at 47d3bbe)
+- Tests: added `test_cache_audit_malformed_and_edge_cases` -> 20/20 pass
+- Bench (median ms): ctor 0.001->0.000, codegraph 2.271->1.882, mission list 1.101->0.680, code find 1.473->0.920, compile ctx 0.624->0.616, host_res 0.624->0.613 (no regression)
+- Note: cycle6 bench "regressions" were host noise; interleaved A/B (3 pairs) showed evo.py change neutral.

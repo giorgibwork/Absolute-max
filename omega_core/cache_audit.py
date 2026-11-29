@@ -21,12 +21,25 @@ def _default_brain_root() -> str:
     return os.path.expanduser("~/.gemini/antigravity-cli/brain")
 
 
+def _to_int(v: Any) -> int:
+    """Tolerant token counter: numeric strings OK, junk/None -> 0, never raises."""
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def find_latest_transcript(brain_root: str | None = None) -> str | None:
     root = brain_root or _default_brain_root()
-    candidates = glob.glob(os.path.join(root, "*", ".system_generated", "logs", "transcript.jsonl"))
+    # Recursive: brain/<id>/epoch/.system_generated/logs/transcript.jsonl and deeper.
+    candidates = glob.glob(
+        os.path.join(root, "**", ".system_generated", "logs", "transcript.jsonl"),
+        recursive=True,
+    )
     if not candidates:
         return None
-    candidates.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    # A candidate may vanish/become a broken symlink between glob and stat.
+    candidates.sort(key=lambda p: (os.path.getmtime(p) if os.path.isfile(p) else 0), reverse=True)
     return candidates[0]
 
 
@@ -42,9 +55,11 @@ def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> di
             if not ln.strip():
                 continue
             try:
-                steps.append(json.loads(ln))
+                obj = json.loads(ln)
             except json.JSONDecodeError:
                 continue
+            if isinstance(obj, dict):
+                steps.append(obj)
 
     total_uncached = 0
     total_cached = 0
@@ -74,15 +89,16 @@ def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> di
             prev_type = stype
             continue
 
-        inp = int(st.get("input_tokens") or 0)
-        cr = int(st.get("cache_read_tokens") or 0)
+        inp = max(0, _to_int(st.get("input_tokens")))
+        cr = max(0, _to_int(st.get("cache_read_tokens")))
         if inp == 0 and cr == 0:
+            prev_type = stype
             continue
 
         turns += 1
         # Antigravity transcript records uncached delta in input_tokens & cached prefix in cache_read_tokens
         denom = inp + cr
-        pct = (cr / denom * 100.0) if denom > 0 else 0.0
+        pct = round((cr / denom * 100.0), 2) if denom > 0 else 0.0
         if pct > peak_pct:
             peak_pct = pct
 
@@ -111,7 +127,7 @@ def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> di
                 "model": st.get("model", ""),
                 "uncached_tokens": inp,
                 "cache_read_tokens": cr,
-                "cache_hit_pct": round(pct, 2),
+                "cache_hit_pct": pct,
                 "cause": cause,
             })
         just_compacted = False
@@ -121,6 +137,9 @@ def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> di
     steady_denom = steady_uncached + steady_cached
     overall_pct = round((total_cached / overall_denom * 100.0), 2) if overall_denom > 0 else 0.0
     steady_pct = round((steady_cached / steady_denom * 100.0), 2) if steady_denom > 0 else 0.0
+    if steady_turns == 0:
+        # Single-turn or cold-only transcripts: grade on overall, not a spurious 0.0.
+        steady_pct = overall_pct
 
     # Dollar-equivalent savings under Gemini 4 Neon implicit caching ($3.00 vs $0.15 / 1M)
     cost_without_cache = (overall_denom / 1_000_000.0) * NEON_UNCACHED_PER_1M
@@ -144,7 +163,7 @@ def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> di
         "peak_cache_hit_pct": round(peak_pct, 2),
         "threshold_pct": threshold_pct,
         "dips_below_threshold": len(dips),
-        "top_dips": dips[-8:],
+        "top_dips": sorted(dips, key=lambda d: d["cache_hit_pct"])[:8],
         "neon_equiv_cost_without_cache_usd": round(cost_without_cache, 2),
         "neon_equiv_cost_with_cache_usd": round(cost_with_cache, 2),
         "neon_equiv_cache_savings_usd": round(saved_usd, 2),

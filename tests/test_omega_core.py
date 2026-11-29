@@ -729,6 +729,42 @@ class OmegaCoreTests(unittest.TestCase):
         txt2 = r2["injectSteps"][0]["systemMessage"]["systemMessage"] if "injectSteps" in r2 else ""
         self.assertNotIn("[Omega->DEEP]", txt2)
 
+    def test_cache_audit_malformed_and_edge_cases(self):
+        """Malformed rows, string/negative tokens, single-turn grading, worst-dip ordering."""
+        from omega_core.cache_audit import audit_transcript
+        tpath = os.path.join(self.tmpdir, "edge_transcript.jsonl")
+        rows = [
+            42,  # non-dict row must be skipped, not crash
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": "100", "cache_read_tokens": "9900"},
+            {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": -100, "cache_read_tokens": 200},
+            {"step_index": 3, "type": "PLANNER_RESPONSE", "input_tokens": 50, "cache_read_tokens": 950},
+            {"step_index": 4, "type": "PLANNER_RESPONSE", "input_tokens": 10, "cache_read_tokens": 90},
+        ]
+        with open(tpath, "w", encoding="utf-8") as f:
+            f.write("not json\n")
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
+        ca = audit_transcript(tpath, threshold_pct=97.0)
+        self.assertTrue(ca["ok"])
+        self.assertEqual(ca["planner_turns"], 4)
+        # negative input clamped to 0: turn 2 denom = 200 (not 100), pct = 100.0
+        # totals: uncached 100+0+50+10=160, cached 9900+200+950+90=11140 -> 98.58%
+        self.assertEqual(ca["overall_cache_hit_pct"], 98.58)
+        self.assertEqual(ca["total_uncached_tokens"], 160)
+        # steady turns (rows 2-4): 1240/1300 = 95.38% -> GOOD_95
+        self.assertEqual(ca["grade"], "GOOD_95")
+        # worst dips first (lowest cache hit pct)
+        pcts = [d["cache_hit_pct"] for d in ca["top_dips"]]
+        self.assertEqual(pcts, sorted(pcts))
+
+        single = os.path.join(self.tmpdir, "single_turn.jsonl")
+        with open(single, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 100, "cache_read_tokens": 9900}) + "\n")
+        sca = audit_transcript(single, threshold_pct=97.0)
+        self.assertEqual(sca["steady_turns"], 0)
+        self.assertEqual(sca["steady_state_cache_hit_pct"], 99.0)
+        self.assertEqual(sca["grade"], "SINGULARITY_99")
+
     def test_v95_native_c_binaries_daemon_and_cache_audit(self):
         import subprocess
         from omega_core.cache_audit import audit_transcript
