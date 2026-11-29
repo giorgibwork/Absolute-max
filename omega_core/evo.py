@@ -260,7 +260,7 @@ class EvolutionLab:
         conn = _connect(self.paths)
         try:
             rows = conn.execute(
-                "SELECT * FROM sim_experiments ORDER BY ts DESC LIMIT ?", (int(limit),)
+                "SELECT * FROM sim_experiments ORDER BY ts DESC LIMIT ?", (max(1, min(100, int(limit))),)
             ).fetchall()
             return [dict(r) for r in rows]
         finally:

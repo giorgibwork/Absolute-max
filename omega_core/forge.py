@@ -149,7 +149,7 @@ class SkillForge:
                     procedure=excluded.procedure,
                     expected_outcome=excluded.expected_outcome,
                     evidence_ref=excluded.evidence_ref,
-                    status='active',
+                    status=CASE WHEN forged_skills.status='deleted' THEN 'deleted' ELSE 'active' END,
                     updated_at=excluded.updated_at
                 """,
                 (skill_id.strip(), task_family.strip().lower(), trigger_pattern.strip(), procedure.strip(), expected_outcome.strip(), evidence_ref.strip(), now, now),
@@ -182,24 +182,24 @@ class SkillForge:
                     FROM forged_skills_fts f
                     JOIN forged_skills s ON s.id = f.rowid
                     WHERE forged_skills_fts MATCH ? AND {where_sql}
-                    ORDER BY bm25(forged_skills_fts) * (1.25 - 0.5 * s.utility_score), s.utility_score DESC
+                    ORDER BY bm25(forged_skills_fts) * (0.75 + 0.5 * s.utility_score), s.utility_score DESC
                     LIMIT ?
                     """,
-                    [fts_q, *params, int(limit)],
+                    [fts_q, *params, max(0, min(25, int(limit)))],
                 ).fetchall()
             except sqlite3.OperationalError:
                 rows = []
             if not rows:
-                like = f"%{q}%"
+                like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
                 rows = conn.execute(
                     f"""
                     SELECT s.skill_id, s.task_family, s.trigger_pattern, s.procedure,
                            s.expected_outcome, s.evidence_ref, s.utility_score, s.positive_hits, s.negative_hits
                     FROM forged_skills s
-                    WHERE (s.trigger_pattern LIKE ? OR s.procedure LIKE ?) AND {where_sql}
+                    WHERE (s.trigger_pattern LIKE ? ESCAPE '\\' OR s.procedure LIKE ? ESCAPE '\\') AND {where_sql}
                     ORDER BY s.utility_score DESC LIMIT ?
                     """,
-                    [like, like, *params, int(limit)],
+                    [like, like, *params, max(0, min(25, int(limit)))],
                 ).fetchall()
             return [dict(r) for r in rows]
         finally:

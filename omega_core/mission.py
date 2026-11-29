@@ -331,6 +331,8 @@ class MissionKernel:
         return m
 
     def list_missions(self, state: str | None = None, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
+        limit = max(0, min(100, int(limit)))
+        offset = max(0, int(offset))
         conn = _connect(self.paths)
         try:
             if state:
@@ -431,7 +433,7 @@ class MissionKernel:
             conn.commit()
         finally:
             conn.close()
-        return {"problem_id": pid, "mission_id": mission_id, "blocker": blocker, "severity": severity, "hypotheses": hyps}
+        return {"problem_id": pid, "mission_id": mission_id, "blocker": blocker, "severity": max(1, min(10, int(severity))), "hypotheses": hyps}
 
     def update_problem(
         self,

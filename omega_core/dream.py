@@ -255,7 +255,7 @@ class DreamEngine:
         conn = _connect_evo(self.paths)
         try:
             rows = conn.execute(
-                "SELECT * FROM failure_signatures ORDER BY occurrences DESC, last_seen DESC LIMIT ?", (int(limit),)
+                "SELECT * FROM failure_signatures ORDER BY occurrences DESC, last_seen DESC LIMIT ?", (max(1, min(100, int(limit))),)
             ).fetchall()
             return [dict(r) for r in rows]
         finally:

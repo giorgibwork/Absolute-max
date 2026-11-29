@@ -84,3 +84,16 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - P2: telegraphic manifest only records included keys after try_add succeeds.
 - Tests: 20/20 pass.
 - Bench cycle8 -> cycle10 (median ms): codegraph re-index 2.310->1.473 (-36%), code find 1.160->0.682 (-41%), compile ctx 0.443->0.526 (noise), host_res 0.396->0.468 (noise). No regression.
+
+## Cycle 11 — dream/evo limit clamps
+- `list_failure_signatures` / `list_experiments`: `int(limit)` -> `max(1, min(100, ...))` (no `LIMIT -1` unlimited). Backups `.bak`/`.bak2`. 20/20 pass.
+
+## Cycle 12 — critic/mission/forge hostile fixes (10 findings, surgical subset)
+- Backups: `critic.py.bak`, `mission.py.bak`, `forge.py.bak`
+- critic P1: unverified-victory check no longer bypassed by the word "unverified" in the draft; `_safe_score` guards non-numeric/non-finite LLM scores (was ValueError escape).
+- forge P1: bm25 sign fix (`0.75 + 0.5*utility`); LIKE wildcard escaping; limit clamp 0..25; `ON CONFLICT` preserves `deleted` status.
+- mission P2: `list_missions` limit 0..100 offset>=0; `add_problem` returns clamped severity.
+- Tests: added `test_critic_token_bypass_and_score_guard`, `test_forge_wildcard_and_limit_clamp` -> 22/22 pass.
+
+## Cycle 13 — adapters/router/kernel/mission audits launched (results pending)
+- Tag `backup-cycle14-pre` pushed to origin before next edits.

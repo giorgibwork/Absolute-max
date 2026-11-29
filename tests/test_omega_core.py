@@ -826,6 +826,33 @@ class OmegaCoreTests(unittest.TestCase):
             self.assertEqual(rf.returncode, 0)
             self.assertEqual(json.loads(rf.stdout)["decision"], "deny")
 
+    def test_critic_token_bypass_and_score_guard(self):
+        """Unverified victory claim must flag even when 'unverified' appears in the draft."""
+        from omega_core.critic import deterministic_critique, _safe_score
+        det = deterministic_critique(
+            "Fix it",
+            "Some unverified notes. Everything is fixed.",
+            failed_tools=["error"],
+        )
+        codes = [d["code"] for d in det["defects"]]
+        self.assertIn("unverified_victory_claim", codes)
+        self.assertEqual(det["verdict"], "REVISE")
+        self.assertLess(det["score"], 1.0)
+        self.assertEqual(_safe_score("N/A"), 0.5)
+        self.assertEqual(_safe_score(float("inf")), 0.5)
+        self.assertEqual(_safe_score(0.9), 0.9)
+
+    def test_forge_wildcard_and_limit_clamp(self):
+        """LIKE wildcards in queries must not match every skill; negative limit must not be unlimited."""
+        from omega_core.forge import SkillForge
+        forge = SkillForge(self.paths)
+        forge.admit_skill(skill_id="deploy-k8s", task_family="general", trigger_pattern="deploy to k8s",
+                          procedure="use kubectl", expected_outcome="deployed", evidence_ref="test")
+        hits = forge.match_skills("%")
+        self.assertEqual(hits, [])
+        hits = forge.match_skills("deploy", limit=-1)
+        self.assertLessEqual(len(hits), 25)
+
     def test_full_10_mission_acceptance_suite(self):
         rep = run_suite()
         self.assertEqual(rep["passed"], 10, msg=json.dumps(rep, indent=2))

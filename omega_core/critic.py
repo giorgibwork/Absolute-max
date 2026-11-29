@@ -17,6 +17,7 @@ or code change can be evaluated against the user's ACTUAL request via 3 clean ti
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
@@ -229,7 +230,7 @@ def deterministic_critique(
 
     # 2. Unverified victory / rubber-stamp claims
     vic_m = VICTORY_CLAIM_RX.search(resp)
-    if vic_m and ((code_edited and not tests_passed and not verification_ran) or (fails and "unverified" not in resp.lower())):
+    if vic_m and ((code_edited and not tests_passed and not verification_ran) or fails):
         claim = vic_m.group(0)
         unverified.append(f"Victory claim '{claim}' made without clean passing verification.")
         defects.append({
@@ -408,6 +409,20 @@ def _invoke_gemini_rest_critic(model_id: str, prompt: str, timeout_s: int = 30) 
         return {"ok": False, "error": f"{type(e).__name__}:{e}", "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1)}
 
 
+def _safe_score(v: Any, default: float = 0.5) -> float:
+    """Coerce LLM-provided score defensively: non-numeric/non-finite -> default."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return default
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return default
+    return f if math.isfinite(f) else default
+
+
 def critique_response(
     user_request: str,
     draft_response: str,
@@ -479,7 +494,7 @@ def critique_response(
                     "verdict": merged_verdict,
                     "mode": "agy_headless",
                     "critic_model": mid,
-                    "score": min(float(det["score"]), float(structured.get("score", 0.5))),
+                    "score": min(float(det["score"]), _safe_score(structured.get("score", 0.5))),
                     "missed_requirements": list(dict.fromkeys(det["missed_requirements"] + list(structured.get("missed_requirements") or []))),
                     "unverified_claims": list(dict.fromkeys(det["unverified_claims"] + list(structured.get("unverified_claims") or []))),
                     "defects": merged_defects,
@@ -505,7 +520,7 @@ def critique_response(
             "verdict": merged_verdict,
             "mode": "gemini_rest",
             "critic_model": critic_model,
-            "score": min(float(det["score"]), float(st.get("score", 0.5))),
+            "score": min(float(det["score"]), _safe_score(st.get("score", 0.5))),
             "missed_requirements": list(dict.fromkeys(det["missed_requirements"] + list(st.get("missed_requirements") or []))),
             "unverified_claims": list(dict.fromkeys(det["unverified_claims"] + list(st.get("unverified_claims") or []))),
             "defects": list(det["defects"]) + list(st.get("defects") or []),
