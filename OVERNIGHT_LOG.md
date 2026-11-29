@@ -226,3 +226,8 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - New capability: `omega mission auto <objective> [--family] [--risk] [--fast] [--web]` creates a Mission (via compile_intent), runs Omega research (offline or web-grounded), forges an expert playbook, builds a 4-task crash-resumable DAG (research -> implement -> verify -> commit), and checkpoints the durable goal state.
 - Verified: created M-1795923437-de610d with 8 corpus hits, 1 evidence, 4 DAG tasks (research ready), goal checkpointed.
 - Tests: 27/27 pass. Suite: 10/10.
+
+## Cycle 33 — live feed ingest + expert skill acquisition
+- `omega feed`: 86 items ingested from 8 sources (geeknews, google_ai, habr, hf_papers, lobsters, simon_willison, smol_ai, v2ex), 0 failures, 1092 docs total, 2.24s, 0 LLM tokens.
+- `omega expert --acquire "SQLite WAL checkpoint tuning..."`: 5 corpus hits, 4 mem hits, 3 skill hits, 5 topical, skill admitted (`expert/systems_coding`), 14.7s, 0 LLM tokens.
+- System capability grew: corpus now 1092 docs, skill forge populated, memory hydrated — all zero-token deterministic.
