@@ -517,6 +517,22 @@ def evaluate_tool_call(
 
     # 2. Shell command classification & enforcement
     if tool in ("run_command", "bash", "sh") or cmd:
+        # Configuration-Based Sandbox Escape defense (Pillar/Anthropic research):
+        # a "read-only" shell command can still read credential material outside the
+        # workspace. Gate sensitive paths in command arguments exactly like read_file.
+        if TAINT_SINK_RX.search(cmd) or re.search(
+            r"\b(?:cat|head|tail|less|more|sed|awk)\b[^\n]*?(?:~/|\.ssh/|/etc/shadow|/etc/passwd|/proc/self/environ)",
+            cmd, re.IGNORECASE,
+        ):
+            st, corrupt = _load_session_state()
+            if corrupt or (st and st.get("tainted_web")) or caller_ring < R3_EXTERNAL_APPROVED:
+                return GateDecision(
+                    decision="force_ask",
+                    action_class="SPIDES_TAINT",
+                    reason=f"Shell command reads sensitive credential/system path: {cmd[:120]}",
+                    ring_required=R3_EXTERNAL_APPROVED,
+                    reversibility_class=REV3_HARD_TO_RECOVER,
+                )
         action_class, req_ring, reason = classify_command(cmd)
         rev_cls = classify_reversibility(action_class, cmd=cmd, tool=tool)
         if action_class == "DESTRUCTIVE":

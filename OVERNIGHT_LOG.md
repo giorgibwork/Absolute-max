@@ -195,3 +195,10 @@ Protected paths untouched: ~/.ds-free-api, ~/.config/opencode, ~/.antigem_bridge
 - evo: evaluator `score` guarded (non-finite/junk -> 0.0) so a bad callback cannot poison `delta`.
 - mission: hypothesis `expected_benefit` via `_safe_float` (junk/non-finite -> 0.5).
 - Tests: 26/26 pass.
+
+## Cycle 28 — research-driven sandbox-escape defense (shell credential reads)
+- Backups: `kernel.py.bak2`
+- Research (Omega online, "sandbox escapes" article from corpus): 4 failure modes; confirmed our kernel already blocks `git show --output` / `git -c fsmonitor` (name-trust allowlist CVE class) via argument inspection.
+- Found gap: "read-only" shell commands (`cat /etc/passwd`, `cat ~/.ssh/id_rsa`, `head /etc/shadow`, `cat ~/.mcp_secret`) were `allow` — only the `read_file` tool had taint-sink gating.
+- Fix: shell branch now gates sensitive credential/system paths via `TAINT_SINK_RX` + a read-tool path regex -> `force_ask/SPIDES_TAINT` for any caller below R3. Verified: 5 sensitive commands now force_ask; `ls -la`/`git status`/`omega dashboard` unchanged.
+- Tests: 26/26 pass.
