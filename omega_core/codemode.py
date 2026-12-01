@@ -198,7 +198,9 @@ _SAFE_BUILTINS: dict[str, Any] = {
     "None": None,
 }
 
-_TMP_LITERAL_RX = re.compile(r"(?:^|[\s\"'`=(])/tmp(?:/|[\s\"'`),]|$)")
+_TMP_LITERAL_RX = re.compile(
+    r"\b(?:open|Path|write|edit|read|mkdir|remove|unlink|sh)\s*\([^)\n]*?['\"]/tmp(?:/|['\"])|(?:>>?|<)\s*/tmp(?:/|$|\s)"
+)
 _CODE_EXTS = (".py", ".sh", ".js", ".ts", ".c", ".h")
 
 

@@ -58,11 +58,17 @@ HARD_DENY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         "Blocked in-place sed -i on ~/.gemini/ config files; snapshot and copy-test first.",
     ),
     (
-        re.compile(r"(?:^|[\s>=:(\"'`])/tmp(?:/|$|[\s\"'`;)&|])"),
+        re.compile(
+            r"(?:>>?|<)\s*/tmp(?:/|$|[\s\"'`;)&|])|"
+            r"(?:^|[;&|]\s*)(?:/(?:usr/)?bin/)?(?:cd|ls|cat|head|tail|touch|mkdir|rm|mv|cp|chmod|chown|tee|ln|find|tar|unzip|sqlite3|bash|sh)\b[^\n]*?\s/tmp(?:/|$|[\s\"'`;)&|])|"
+            r"\b(?:open|Path|mkdir|makedirs|remove|unlink|replace|rename|chdir|listdir|stat|rmtree|copyfile|copy2|mkdtemp|NamedTemporaryFile)\s*\([^)\n]*?['\"]/tmp(?:/|['\"])"
+        ),
         "Blocked /tmp path on AntiGem Android (no /tmp exists); use $TMPDIR or ~/.",
     ),
     (
-        re.compile(r"\b(?:mkfs(?:\.[a-z0-9]+)?|dd\s+if=.*of=/dev/|shutdown|reboot)\b"),
+        re.compile(
+            r"(?:^|[;&|]\s*|['\"(]\s*)(?:/(?:usr/)?s?bin/)?(?:mkfs(?:\.[a-z0-9]+)?|dd\s+if=[^\n]*of=/dev/|shutdown|reboot)\b"
+        ),
         "Blocked destructive system-level disk/power operation.",
     ),
 ]
@@ -81,12 +87,13 @@ SPEND_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 # 3. Privilege escalation / consequential external mutations (including nested bash -c / sh -c payloads)
 PRIVILEGE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
-        re.compile(r"(?:^|[;&|]\s*|['\"(`]\s*)(?:/(?:usr/)?bin/)?(?:su|sudo)\b"),
+        re.compile(r"(?:^|[;&|]\s*|['\"(]\s*)(?:/(?:usr/)?bin/)?(?:su|sudo)\b|`\s*(?:su|sudo)\s+[^`]+`"),
         "Privilege escalation (su/sudo) requires explicit human approval.",
     ),
     (
         re.compile(
-            r"(?:^|[;&|]\s*|['\"(`]\s*)(?:adb|ladb|rish|shizuku|axsh)\b|"
+            r"(?:^|[;&|]\s*|['\"(]\s*)(?:adb|ladb|rish|shizuku|axsh)\b|"
+            r"`\s*(?:adb|ladb|rish|shizuku|axsh)\s+[^`]+`|"
             r"\b(?:pm\s+(?:disable(?:-user)?|uninstall)|settings\s+(?:put|delete|reset)|"
             r"device_config\s+(?:put|delete|set_sync_disabled_for_tests)|setprop)\b",
             re.IGNORECASE,

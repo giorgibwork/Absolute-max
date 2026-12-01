@@ -316,5 +316,38 @@ result = {{
             self.assertEqual(d.decision, "force_ask", f"Missed protection on: {bad_cmd} -> {d}")
 
 
+    def test_kernel_no_false_positive_on_prose_tmp_shutdown_or_markdown_backticks(self) -> None:
+        from omega_core.kernel import evaluate_tool_call
+
+        # Prose/docs/Python method calls MUST allow cleanly (no false deny or popup!)
+        for benign in (
+            'python3 -c \'print("never `/tmp`, use $TMPDIR")\'',
+            "python3 -c 'pool.shutdown(wait=True)'",
+            'python3 -c \'doc = "Never run `su`/`adb`/`rish` unless asked"\'',
+        ):
+            d = evaluate_tool_call({"toolCall": {"name": "run_command", "args": {"CommandLine": benign}}}, paths=self.paths)
+            self.assertEqual(d.decision, "allow", f"False trigger on benign: {benign} -> {d}")
+
+        # Real /tmp usage, real shutdown, real adb/rish MUST still be blocked/gated!
+        for bad_deny in (
+            "echo hi > /tmp/bad.txt",
+            "touch /tmp/foo",
+            'python3 -c \'open("/tmp/pwn", "w").write("1")\'',
+            "shutdown -h now",
+            "reboot",
+        ):
+            d = evaluate_tool_call({"toolCall": {"name": "run_command", "args": {"CommandLine": bad_deny}}}, paths=self.paths)
+            self.assertEqual(d.decision, "deny", f"Missed real block on: {bad_deny} -> {d}")
+
+        for bad_priv in (
+            "adb shell id",
+            "bash -c 'rish -c id'",
+            "su -c id",
+            "echo `rish -c id`",
+        ):
+            d = evaluate_tool_call({"toolCall": {"name": "run_command", "args": {"CommandLine": bad_priv}}}, paths=self.paths)
+            self.assertEqual(d.decision, "force_ask", f"Missed real privilege gate on: {bad_priv} -> {d}")
+
+
 if __name__ == "__main__":
     unittest.main()
