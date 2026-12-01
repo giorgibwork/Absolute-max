@@ -133,6 +133,12 @@ static bool extract_tool_name(const char *buf, char *out, size_t out_sz) {
 static bool path_in_safe_roots(const char *p) {
     return (strncmp(p, "/data/user/0/ai.antigem/files/home/projects/", 44) == 0) ||
            (strcmp(p, "/data/user/0/ai.antigem/files/home/projects") == 0) ||
+           (strncmp(p, "/data/user/0/ai.antigem/files/home/tools/", 41) == 0) ||
+           (strcmp(p, "/data/user/0/ai.antigem/files/home/tools") == 0) ||
+           (strncmp(p, "/data/user/0/ai.antigem/files/home/vermeer_opt/", 47) == 0) ||
+           (strcmp(p, "/data/user/0/ai.antigem/files/home/vermeer_opt") == 0) ||
+           (strncmp(p, "/data/user/0/ai.antigem/files/home/.local/bin/", 46) == 0) ||
+           (strcmp(p, "/data/user/0/ai.antigem/files/home/.local/bin") == 0) ||
            (strncmp(p, "/sdcard/Documents/OmegaVault/", 29) == 0) ||
            (strcmp(p, "/sdcard/Documents/OmegaVault") == 0) ||
            (strncmp(p, "/data/user/0/ai.antigem/files/home/.config/opencode/", 52) == 0) ||
@@ -140,7 +146,9 @@ static bool path_in_safe_roots(const char *p) {
 }
 
 static bool path_is_sensitive(const char *path) {
-    return strstr(path, ".git/") || strstr(path, ".env") || strstr(path, ".secret") ||
+    return strstr(path, ".git/") || strstr(path, ".ssh/") || strstr(path, ".gemini/") ||
+           strstr(path, ".bashrc") || strstr(path, ".profile") ||
+           strstr(path, ".env") || strstr(path, ".secret") ||
            strstr(path, ".key") || strstr(path, ".pem") || contains_ci(path, "token") ||
            contains_ci(path, "credential") || contains_ci(path, "auth");
 }

@@ -1197,6 +1197,28 @@ def build_parser() -> argparse.ArgumentParser:
     _pma_status = pma_sub.add_parser("status")
     pma.set_defaults(func=cmd_multi_angle)
 
+    # frame-watch — real-play-session telemetry harness
+    pfw = sub.add_parser("frame-watch", help="Frame Watch: record what actually happens during a real play session")
+    pfw_sub = pfw.add_subparsers(dest="action", required=True)
+    pfw_st = pfw_sub.add_parser("start", help="start a detached watcher")
+    pfw_st.add_argument("--label", default="")
+    pfw_st.add_argument("--interval", type=int, default=10)
+    pfw_st.add_argument("--idle-stop", type=int, default=600)
+    pfw_sub.add_parser("status")
+    pfw_sp = pfw_sub.add_parser("stop")
+    pfw_sp.add_argument("--session", default="")
+    pfw_sub.add_parser("stop-all", help="stop the always-on watcher entirely")
+    pfw_sub.add_parser("latest", help="most recent completed session summary")
+    pfw_rp = pfw_sub.add_parser("report")
+    pfw_rp.add_argument("--session", default="")
+    pfw_tl = pfw_sub.add_parser("timeline")
+    pfw_tl.add_argument("--session", default="")
+    pfw_tl.add_argument("--limit", type=int, default=40)
+    pfw_ls = pfw_sub.add_parser("sessions")
+    pfw_rst = pfw_sub.add_parser("reset-counts")
+    pfw_rst.add_argument("package")
+    pfw.set_defaults(func=cmd_frame_watch)
+
     # hooks — native C hook diagnostics/install/bench
     phk = sub.add_parser("hooks", help="Native C PreToolUse/PostToolUse hooks: status, build, install, bench")
     phk_sub = phk.add_subparsers(dest="action", required=True)
@@ -1475,6 +1497,28 @@ def build_parser() -> argparse.ArgumentParser:
     prg.set_defaults(func=cmd_replay_gate)
 
     return p
+
+
+def cmd_frame_watch(args) -> None:
+    from omega_core import frame_watch as fw
+    if args.action == "start":
+        _jprint(fw.start(label=args.label, interval_s=args.interval, idle_stop_s=args.idle_stop))
+    elif args.action == "status":
+        _jprint(fw.status())
+    elif args.action == "stop":
+        _jprint(fw.stop(args.session))
+    elif args.action == "stop-all":
+        _jprint(fw.stop_global())
+    elif args.action == "latest":
+        _jprint(fw.report())
+    elif args.action == "report":
+        _jprint(fw.report(args.session))
+    elif args.action == "timeline":
+        _jprint(fw.timeline(args.session, args.limit))
+    elif args.action == "sessions":
+        _jprint({"sessions": fw.list_sessions(), "latest": fw.latest_session_id()})
+    elif args.action == "reset-counts":
+        _jprint({"package": args.package, "reset_ok": fw.reset_gfxinfo(args.package)})
 
 
 def cmd_hooks(args) -> None:

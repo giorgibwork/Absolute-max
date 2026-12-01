@@ -215,8 +215,11 @@ def record_friction(
 ) -> dict[str, Any]:
     """Append one compact, secret-redacted friction event (<0.5ms, flock-safe, bounded)."""
     p = paths or get_paths()
-    fpath = friction_log_path(p)
     cid = re.sub(r"[^a-zA-Z0-9_-]", "", str(conv_id or "default"))[:48] or "default"
+    # Skip synthetic conv='default' test probes against live ~/.antigem (keep isolated test sandboxes working)
+    if cid == "default" and os.path.realpath(p.omega_home) == os.path.realpath(os.path.join(HOME, ".antigem")):
+        return {"ts": int(time.time()), "conv": cid, "kind": str(kind), "skipped": "default_live"}
+    fpath = friction_log_path(p)
     rec = {
         "ts": int(time.time()),
         "conv": cid,
