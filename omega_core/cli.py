@@ -1220,6 +1220,19 @@ def build_parser() -> argparse.ArgumentParser:
     _psl_pr = psl_sub.add_parser("profiles")
     psl.set_defaults(func=cmd_stealth)
 
+    # chat-recall — <5ms 0-token SQLite FTS5 search over all archived chats & voice notes
+    pcr = sub.add_parser("chat-recall", help="<5ms 0-token SQLite FTS5 recall over all archived chats & voice notes")
+    pcr.add_argument("query")
+    pcr.add_argument("--limit", type=int, default=8)
+    pcr.set_defaults(func=cmd_chat_recall)
+
+    # bench-hooks — Hook Latency Regression Guard across all 6 native C binaries (+ optional 29-index check)
+    pbh = sub.add_parser("bench-hooks", help="Hook latency regression guard across all 6 C binaries + optional 29-index check")
+    pbh.add_argument("--runs", type=int, default=8)
+    pbh.add_argument("--max-ms", type=float, default=25.0)
+    pbh.add_argument("--live-research", action="store_true")
+    pbh.set_defaults(func=cmd_bench_hooks)
+
     # conflict — Conflict Visibility Protocol (arXiv:2611.22245)
     pcf = sub.add_parser("conflict", help="Conflict Visibility Protocol: flag, handoff, lead check")
     pcf_sub = pcf.add_subparsers(dest="action", required=True)
@@ -1246,7 +1259,7 @@ def build_parser() -> argparse.ArgumentParser:
     pcf_rs = pcf_sub.add_parser("resolve")
     pcf_rs.add_argument("conflict_id")
     pcf_rs.add_argument("--status", default="RESOLVED")
-    pcf_st = pcf_sub.add_parser("stats")
+    _pcf_st = pcf_sub.add_parser("stats")
     pcf.set_defaults(func=cmd_conflict)
 
     # arise — Self-Evolving Memory (arXiv:2611.23588)
@@ -1268,7 +1281,7 @@ def build_parser() -> argparse.ArgumentParser:
     par_oc.add_argument("macro_id")
     par_oc.add_argument("--result", choices=["pos", "neg"], required=True)
     par_oc.add_argument("--delta", type=float, default=0.0)
-    par_st = par_sub.add_parser("stats")
+    _par_st = par_sub.add_parser("stats")
     par.set_defaults(func=cmd_arise)
 
     # scimars — Shared Evidence Graph (arXiv:2611.12552)
@@ -1298,7 +1311,7 @@ def build_parser() -> argparse.ArgumentParser:
     psc_rf = psc_sub.add_parser("reflect")
     psc_rf.add_argument("round_id")
     psc_rf.add_argument("lesson")
-    psc_st = psc_sub.add_parser("stats")
+    _psc_st = psc_sub.add_parser("stats")
     psc.set_defaults(func=cmd_scimars)
 
     return p
@@ -1383,13 +1396,13 @@ def cmd_hooks(args) -> None:
             "metric": "omega-pre-tool wall time per safe read",
             "with_declared_ring_ms": round(fast, 1),
             "without_ring_ms": round(no_ring, 1),
-            "note": "fast path requires a VALID declared ring (0-3); a blank/absent ring still delegates via python",
+            "note": "Both paths fast-path a verified-safe read tool. Only a blank/absent/malformed/out-of-range ring value delegates to Python (fail-closed on ambiguity).",
         })
 
 
 def cmd_conflict(args) -> None:
-    from omega_core.conflict import get_default_protocol
     from omega_core import get_paths
+    from omega_core.conflict import get_default_protocol
     cv = get_default_protocol(get_paths())
 
     if args.action == "flag":
@@ -1416,8 +1429,8 @@ def cmd_conflict(args) -> None:
 
 
 def cmd_arise(args) -> None:
-    from omega_core.arise import get_default_arise
     from omega_core import get_paths
+    from omega_core.arise import get_default_arise
     am = get_default_arise(get_paths())
 
     if args.action == "mine":
@@ -1437,8 +1450,8 @@ def cmd_arise(args) -> None:
 
 
 def cmd_scimars(args) -> None:
-    from omega_core.scimars import get_default_graph
     from omega_core import get_paths
+    from omega_core.scimars import get_default_graph
     g = get_default_graph(get_paths())
 
     if args.action == "record":
@@ -1765,6 +1778,120 @@ def cmd_multi_angle(args) -> None:
         _jprint(engine.learning_cycle_step())
     elif args.action == "status":
         _jprint(engine.status())
+
+
+def cmd_chat_recall(args) -> None:
+    import re
+    import sqlite3
+    import time
+
+    from omega_core import get_paths
+
+    t0 = time.perf_counter()
+    db_path = get_paths().vault_db
+    if not os.path.isfile(db_path):
+        _jprint({"ok": False, "error": f"vault_db not found: {db_path}", "hits": []})
+        return
+    toks = [t for t in re.findall(r"[\w\u4e00-\u9fff]+", args.query) if len(t) >= 2]
+    if not toks:
+        _jprint({"ok": True, "ms": 0.0, "hits": []})
+        return
+    fts_q = " OR ".join(f'"{t}"' for t in toks[:10])
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            "SELECT conv_id, title, heading, snippet(chats_fts, 3, '[', ']', '...', 24) AS snip, bm25(chats_fts) AS rank "
+            "FROM chats_fts WHERE chats_fts MATCH ? ORDER BY rank LIMIT ?",
+            (fts_q, max(1, int(args.limit))),
+        ).fetchall()
+        hits = [dict(r) for r in rows]
+    except sqlite3.OperationalError as e:
+        hits = []
+        _jprint({"ok": False, "error": f"chats_fts not indexed yet (run omega_backup.py): {e}", "hits": []})
+        return
+    finally:
+        conn.close()
+    _jprint({
+        "ok": True,
+        "query": args.query,
+        "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "count": len(hits),
+        "hits": hits,
+    })
+
+
+def cmd_bench_hooks(args) -> None:
+    import hashlib
+    import json as _json
+    import subprocess
+    import time
+
+    bin_dir = os.path.expanduser("~/.local/bin")
+    st_dir = os.path.expanduser("~/.antigem/state")
+    os.makedirs(st_dir, exist_ok=True)
+    tmp_dir = os.environ.get("TMPDIR") or st_dir
+    tf = os.path.join(tmp_dir, "omega_bench_t.jsonl")
+    with open(tf, "w", encoding="utf-8") as f:
+        f.write("{}\n")
+    mt = os.path.getmtime(tf)
+    r_state = os.path.join(st_dir, "benchguard_router.json")
+    a_state = os.path.join(st_dir, "benchguard.anchor.json")
+    with open(r_state, "w", encoding="utf-8") as f:
+        _json.dump({"last_msg_hash": hashlib.sha256(b"bench").hexdigest()[:16]}, f)
+    with open(a_state, "w", encoding="utf-8") as f:
+        _json.dump({"transcript_mtime": mt}, f)
+
+    cases = [
+        ("omega-pre-tool", [f"{bin_dir}/omega-pre-tool"], '{"toolCall":{"name":"read_file","args":{"Path":"README.md"}},"conversationId":"benchguard"}\n'),
+        ("omega-post-tool", [f"{bin_dir}/omega-post-tool"], '{"toolCall":{"name":"read_file","args":{"Path":"README.md"}},"conversationId":"benchguard"}\n'),
+        ("omega-pre-invoke", [f"{bin_dir}/omega-pre-invoke"], _json.dumps({"conversationId": "benchguard", "lastUserInput": "bench", "transcriptPath": tf}) + "\n"),
+        ("omega-stop-verify", [f"{bin_dir}/omega-stop-verify"], '{"fullyIdle":false,"continuationActive":true,"conversationId":"benchguard"}\n'),
+        ("omega-statusline", [f"{bin_dir}/omega-statusline"], "{}\n"),
+        ("omega-fast", [f"{bin_dir}/omega-fast", "cli", "status"], ""),
+    ]
+
+    runs = max(3, int(args.runs))
+    results: dict[str, dict] = {}
+    all_ok = True
+    try:
+        for name, cmd, pay in cases:
+            if not os.path.isfile(cmd[0]):
+                results[name] = {"ok": False, "error": "binary missing"}
+                all_ok = False
+                continue
+            times: list[float] = []
+            for _ in range(runs):
+                t0 = time.perf_counter()
+                subprocess.run(cmd, input=pay, text=True, capture_output=True, timeout=5)
+                times.append((time.perf_counter() - t0) * 1000.0)
+            times.sort()
+            p50 = round(times[len(times) // 2], 2)
+            p99 = round(times[-1], 2)
+            passed = p50 <= float(args.max_ms)
+            if not passed:
+                all_ok = False
+            results[name] = {"p50_ms": p50, "p99_ms": p99, "ok": passed}
+    finally:
+        for p in (tf, r_state, a_state):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+    out: dict = {"ok": all_ok, "max_ms_threshold": float(args.max_ms), "runs": runs, "hooks": results}
+    if args.live_research:
+        from omega_core.research import ResearchEngine
+
+        res = ResearchEngine().run("SQLite WAL latency", mode="STANDARD")
+        out["research_29_index"] = {
+            "indexes_hit": res.get("indexes_count", 0),
+            "lanes": res.get("non_consensus_signal", {}).get("selected_fetch_lanes", []),
+            "total_ms": res.get("total_ms"),
+        }
+    _jprint(out)
+    if not all_ok:
+        sys.exit(1)
 
 
 def main() -> None:

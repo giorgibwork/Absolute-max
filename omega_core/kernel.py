@@ -37,7 +37,7 @@ from . import (
     schema_has_bit,
     tune_sqlite,
 )
-from .ticket import check_tool_class_allowed, Ticket
+from .ticket import Ticket, check_tool_class_allowed
 
 # 1. Always-DENY destructive / host-unsafe patterns (word-bounded, order-independent flags, absolute bin paths)
 HARD_DENY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -352,7 +352,10 @@ def _check_approved_ticket(paths: OmegaPaths, action_sig: str, *, ttl_s: int = 3
 
 def classify_command(cmd: str) -> tuple[str, int, str]:
     """Return (action_class, required_ring, reason)."""
+    is_text_search = bool(re.match(r"^\s*(?:rg|grep|git\s+grep)\b", cmd)) and ">" not in cmd
     for rx, reason in HARD_DENY_PATTERNS:
+        if "Blocked /tmp" in reason and is_text_search and not re.search(r"\s/tmp(?:/|\s|$)", cmd):
+            continue
         if rx.search(cmd):
             return "DESTRUCTIVE", R3_EXTERNAL_APPROVED + 1, reason
     for rx, reason in SPEND_PATTERNS:
