@@ -166,13 +166,13 @@ def extract_last_turn_from_transcript(transcript_path: str, max_tail_bytes: int 
                         args = str(tc.get("args") or tc.get("arguments") or "")[:140]
                         ev = f"{name}: {args}"
                         out["tool_events"].append(ev)
-                        if re.search(r"\b(?:unittest|pytest|omega\s+suite|non_consensus_gate)\b", ev, re.I):
+                        if re.search(r"\b(?:unittest|pytest|omega\s+suite|non_consensus_gate)\b", ev, re.IGNORECASE):
                             out["verification_ran"] = True
         elif stype == "GENERIC":
             c = str(st.get("content") or "")
             if re.search(r"Command exited with code [1-9]|Traceback \(most recent|FAILED \(|AssertionError|Encountered error", c):
                 out["failed_tools"].append(re.sub(r"\s+", " ", c)[:180])
-            if re.search(r"\bRan \d+ tests? in\b.*\bOK\b|\"passed\":\s*10,\s*\"total\":\s*10|\"passed\":\s*true", c, re.S):
+            if re.search(r"\bRan \d+ tests? in\b.*\bOK\b|\"passed\":\s*10,\s*\"total\":\s*10|\"passed\":\s*true", c, re.DOTALL):
                 out["verification_ran"] = True
         elif stype == "ERROR_MESSAGE":
             err = str(st.get("error") or st.get("content") or "")
@@ -240,7 +240,7 @@ def deterministic_critique(
         })
 
     # 3. Whitewashed tool failures (recent tool error ignored in final response)
-    if fails and not re.search(r"\b(?:error|fail(?:ed|ure)?|unverified|blocked|auth|retry|fixed|resolved|limitation)\b", resp, re.I):
+    if fails and not re.search(r"\b(?:error|fail(?:ed|ure)?|unverified|blocked|auth|retry|fixed|resolved|limitation)\b", resp, re.IGNORECASE):
         defects.append({
             "severity": "P1",
             "code": "failed_tool_whitewash",

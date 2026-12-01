@@ -164,7 +164,7 @@ def tokenize_multilingual(text: str, *, min_latin: int = 2, min_cjk: int = 2, ma
             out.append(run)
             if len(run) >= 4:
                 # Emit overlapping 2-char CJK bigrams so unspaced Chinese/Japanese/Korean phrases match cleanly
-                for i in range(0, min(len(run) - 1, 8)):
+                for i in range(min(len(run) - 1, 8)):
                     out.append(run[i : i + 2])
     return list(dict.fromkeys(out))[:max_tokens]
 

@@ -37,6 +37,7 @@ from . import (
     schema_has_bit,
     tune_sqlite,
 )
+from .ticket import check_tool_class_allowed, Ticket
 
 # 1. Always-DENY destructive / host-unsafe patterns (word-bounded, order-independent flags, absolute bin paths)
 HARD_DENY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -375,11 +376,26 @@ def evaluate_tool_call(
     autonomy_mode: str = "PREPARE_ONLY",
     paths: OmegaPaths | None = None,
     raw_parse_error: bool = False,
+    ticket: Ticket | None = None,
 ) -> GateDecision:
     """Evaluate a tool invocation against Constitutional laws (fail-closed)."""
     p = paths or get_paths()
     # Clamp untrusted caller_ring (R0..R3) so out-of-range values cannot bypass ring checks.
     caller_ring = max(R0_READONLY, min(R3_EXTERNAL_APPROVED, int(caller_ring or 0)))
+
+    # TICKET-AND-TOOLS v5.4: no ticket → no high-impact tools
+    if ticket is not None:
+        # Extract tool name from payload for ticket check
+        tc = payload.get("toolCall") or {}
+        tool_name = str(tc.get("name") or "").strip() if isinstance(tc, dict) else ""
+        allowed, reason = check_tool_class_allowed(ticket, tool_name, caller_ring)
+        if not allowed:
+            return GateDecision(
+                decision="deny",
+                action_class="TICKET_VIOLATION",
+                reason=reason,
+                ring_required=R2_WORKSPACE,
+            )
 
     # Fail-closed on malformed/unparseable hook payloads
     if raw_parse_error or payload is None or not isinstance(payload, dict):
@@ -570,7 +586,7 @@ def evaluate_tool_call(
                     ring_required=R3_EXTERNAL_APPROVED,
                 )
         elif state:
-            cmd_hash = hashlib.sha256(f"{tool}:{cmd}".encode("utf-8")).hexdigest()[:16]
+            cmd_hash = hashlib.sha256(f"{tool}:{cmd}".encode()).hexdigest()[:16]
             if state.get("last_fail_hash") == cmd_hash and int(state.get("fail_streak", 0)) >= 2:
                 return GateDecision(
                     decision="deny",
@@ -609,7 +625,25 @@ def evaluate_tool_call(
         )
 
     # Unknown tool names with no recognized action must fail closed (no silent READ allow).
-    if tool and tool not in {"read_file", "read", "view_file", "get_file", "cat", "list", "list_dir", "search", "grep", "status", "ping"}:
+    _SAFE_READ_TOOLS = {
+        "read_file", "read", "view_file", "get_file", "cat",
+        "list", "list_dir", "search", "search_web", "grep", "status", "ping",
+        "ask_question", "send_message",
+    }
+    _ORCHESTRATION_TOOLS = {
+        "manage_task", "invoke_subagent", "define_subagent", "manage_subagents",
+        "schedule", "run_workflow",
+    }
+    if tool in _ORCHESTRATION_TOOLS:
+        if caller_ring < R1_SANDBOX:
+            return GateDecision(
+                decision="deny",
+                action_class="ORCHESTRATION",
+                reason=f"Weakest-Agent gate: {RING_NAMES.get(caller_ring, caller_ring)} cannot invoke {tool}.",
+                ring_required=R1_SANDBOX,
+            )
+        return GateDecision("allow", "ORCHESTRATION", f"Permitted orchestration tool '{tool}'.", R1_SANDBOX)
+    if tool and tool not in _SAFE_READ_TOOLS:
         return GateDecision(
             decision="deny",
             action_class="UNKNOWN_TOOL",

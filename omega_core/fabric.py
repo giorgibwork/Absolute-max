@@ -14,7 +14,8 @@ import re
 import sqlite3
 import subprocess
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from . import (
     SCHEMA_BIT_FABRIC,

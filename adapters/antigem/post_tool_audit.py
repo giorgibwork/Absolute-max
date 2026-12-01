@@ -20,7 +20,13 @@ _REPO = os.path.expanduser("~/projects/Absolute-max")
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
-from omega_core import append_grepmem_fast, atomic_json_write, ensure_dirs, get_paths, locked_file_op
+from omega_core import (
+    append_grepmem_fast,
+    atomic_json_write,
+    ensure_dirs,
+    get_paths,
+    locked_file_op,
+)
 from omega_core.compact_anchor import update_anchor_from_tool
 
 MAX_AUDIT_LINES = 500
@@ -92,7 +98,7 @@ def main() -> None:
         sys.stderr.write(f"[omega post_tool_audit anchor_err] {type(e).__name__}: {e}\n")
 
     # 2. Flock-safe SHA-256 hash-chained audit log (rotates ONLY when >120KB, zero whole-file read per call)
-    cmd_hash = hashlib.sha256(f"{tool}:{cmd}".encode("utf-8")).hexdigest()[:16]
+    cmd_hash = hashlib.sha256(f"{tool}:{cmd}".encode()).hexdigest()[:16]
     rec = {
         "ts": int(time.time()),
         "conv": conv_id,

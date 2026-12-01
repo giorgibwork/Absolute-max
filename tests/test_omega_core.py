@@ -3,12 +3,17 @@ from __future__ import annotations
 
 import json
 import os
-import time
 import shutil
 import tempfile
+import time
 import unittest
 
-from omega_core import R0_READONLY, R1_SANDBOX, R2_WORKSPACE, R3_EXTERNAL_APPROVED, get_paths
+from omega_core import (
+    R0_READONLY,
+    R1_SANDBOX,
+    R3_EXTERNAL_APPROVED,
+    get_paths,
+)
 from omega_core.evo import EvolutionLab, annealed_edit_budget
 from omega_core.fabric import IntelligenceFabric
 from omega_core.kernel import (
@@ -235,7 +240,11 @@ class OmegaCoreTests(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(vdir, "OMEGA-APEX.md")))
 
     def test_v62_codegraph_graphrag_bavar_dream_and_anchor_trim(self):
-        from omega_core.bavar import allocate_verification, generate_code_mode_stubs, verified_calc
+        from omega_core.bavar import (
+            allocate_verification,
+            generate_code_mode_stubs,
+            verified_calc,
+        )
         from omega_core.codegraph import CodeGraph
         from omega_core.dream import DreamEngine
         from omega_core.research import expand_chinese_query, extract_anchor_terms
@@ -414,6 +423,7 @@ class OmegaCoreTests(unittest.TestCase):
 
     def test_v65_airtight_gate_sqlite_tuning_post_compact_router_and_fast_fail_fabric(self):
         import subprocess
+
         from omega_core.router import classify_user_intent
 
         # 1. CodeGraph intent auto-routes cleanly without verbose bloat
@@ -495,12 +505,16 @@ class OmegaCoreTests(unittest.TestCase):
 
     def test_v80_multilingual_fts_hostile_lanes_carbon_telemetry_and_stop_hook(self):
         import importlib.util
-        import sqlite3
-        from omega_core import safe_fts_query, tokenize_multilingual
+
+        from omega_core import tokenize_multilingual
         from omega_core.codegraph import CodeGraph
         from omega_core.compact_anchor import load_anchor, update_anchor_from_tool
         from omega_core.fabric import parse_agy_json_envelope
-        from omega_core.omni import _bm25_top_hits, _corpus_conn, maybe_markdown_mirror_url
+        from omega_core.omni import (
+            _bm25_top_hits,
+            _corpus_conn,
+            maybe_markdown_mirror_url,
+        )
         from omega_core.research import expand_japanese_query, expand_russian_query
         from omega_core.router import classify_user_intent
 
@@ -603,7 +617,7 @@ class OmegaCoreTests(unittest.TestCase):
         self.assertTrue(any(r["intent"] == "AI_FEED" for r in classify_user_intent("check my x feed for latest ai news")))
 
     def test_v90_neon_pin_critic_expert_security_hardening_and_kv_cache_hygiene(self):
-        from omega_core import safe_fts_query, tokenize_multilingual
+        from omega_core import tokenize_multilingual
         from omega_core.codegraph import CodeGraph
         from omega_core.critic import critique_response, deterministic_critique
         from omega_core.expert import build_expert_brief, detect_domain_profile
@@ -743,8 +757,7 @@ class OmegaCoreTests(unittest.TestCase):
         ]
         with open(tpath, "w", encoding="utf-8") as f:
             f.write("not json\n")
-            for r in rows:
-                f.write(json.dumps(r) + "\n")
+            f.writelines(json.dumps(r) + "\n" for r in rows)
         ca = audit_transcript(tpath, threshold_pct=97.0)
         self.assertTrue(ca["ok"])
         self.assertEqual(ca["planner_turns"], 4)
@@ -768,6 +781,7 @@ class OmegaCoreTests(unittest.TestCase):
 
     def test_v95_native_c_binaries_daemon_and_cache_audit(self):
         import subprocess
+
         from omega_core.cache_audit import audit_transcript
 
         # 1. Live KV-cache auditor accurately measures steady-state 98-99%+ & flags dips <97%
@@ -781,8 +795,7 @@ class OmegaCoreTests(unittest.TestCase):
             {"step_index": 6, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-xhigh", "input_tokens": 1200, "cache_read_tokens": 120000},
         ]
         with open(tpath, "w", encoding="utf-8") as f:
-            for r in rows:
-                f.write(json.dumps(r) + "\n")
+            f.writelines(json.dumps(r) + "\n" for r in rows)
         ca = audit_transcript(tpath, threshold_pct=97.0)
         self.assertTrue(ca["ok"])
         self.assertGreaterEqual(ca["steady_state_cache_hit_pct"], 98.5)
@@ -829,7 +842,7 @@ class OmegaCoreTests(unittest.TestCase):
 
     def test_critic_token_bypass_and_score_guard(self):
         """Unverified victory claim must flag even when 'unverified' appears in the draft."""
-        from omega_core.critic import deterministic_critique, _safe_score
+        from omega_core.critic import _safe_score, deterministic_critique
         det = deterministic_critique(
             "Fix it",
             "Some unverified notes. Everything is fixed.",
@@ -901,8 +914,13 @@ class OmegaCoreTests(unittest.TestCase):
 
     def test_goal_state_persistence_and_injection(self):
         """Durable goal checkpoint persists, dedups, and is rendered in anchor block."""
-        from omega_core.goal_state import clear_goal_state, format_goal_block, load_goal_state, update_goal_state
         from omega_core.compact_anchor import format_anchor_block
+        from omega_core.goal_state import (
+            clear_goal_state,
+            format_goal_block,
+            load_goal_state,
+            update_goal_state,
+        )
         clear_goal_state(self.paths)
         update_goal_state(objective="overnight evolution", done=["cycle1", "cycle1"], next_steps=["cycle2"], paths=self.paths)
         g = load_goal_state(self.paths)
@@ -919,7 +937,9 @@ class OmegaCoreTests(unittest.TestCase):
 
     def test_adaptive_memory_utility_loop(self):
         """Served memory keys persist and utility scores adapt to turn outcomes (AEL)."""
-        import os, tempfile
+        import os
+        import tempfile
+
         from omega_core import get_paths
         from omega_core.memory import KnowledgeFabric
         with tempfile.TemporaryDirectory() as td:
@@ -936,10 +956,10 @@ class OmegaCoreTests(unittest.TestCase):
             self.assertEqual(out["status"], "UPDATED")
             self.assertGreater(out["utility_score"], 0.5)
 
-    def test_full_10_mission_acceptance_suite(self):
+    def test_full_acceptance_suite(self):
         rep = run_suite()
-        self.assertEqual(rep["passed"], 10, msg=json.dumps(rep, indent=2))
-        self.assertEqual(rep["total"], 10)
+        self.assertEqual(rep["passed"], 27, msg=json.dumps(rep, indent=2))
+        self.assertEqual(rep["total"], 27)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,8 @@ import concurrent.futures
 import json
 import sqlite3
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from . import (
     SCHEMA_BIT_DAG,

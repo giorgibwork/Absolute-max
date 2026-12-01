@@ -77,7 +77,7 @@ def _connect_evo(paths: OmegaPaths, *, read_only: bool = False) -> sqlite3.Conne
 def normalize_error(tool: str, err: str) -> tuple[str, str]:
     norm = VOLATILE_RX.sub("<N>", (err or "")[:2048].strip())
     norm = re.sub(r"\s+", " ", norm)[:180]
-    sig = hashlib.sha256(f"{tool}|{norm}".encode("utf-8")).hexdigest()[:16]
+    sig = hashlib.sha256(f"{tool}|{norm}".encode()).hexdigest()[:16]
     return sig, norm
 
 

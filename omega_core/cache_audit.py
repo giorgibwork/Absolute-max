@@ -99,8 +99,7 @@ def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> di
         # Antigravity transcript records uncached delta in input_tokens & cached prefix in cache_read_tokens
         denom = inp + cr
         pct = round((cr / denom * 100.0), 2) if denom > 0 else 0.0
-        if pct > peak_pct:
-            peak_pct = pct
+        peak_pct = max(peak_pct, pct)
 
         total_uncached += inp
         total_cached += cr

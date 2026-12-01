@@ -36,6 +36,11 @@ if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
 from omega_core import R2_WORKSPACE, VERSION, get_paths
+from omega_core.ticket import (
+    VALID_MODEL_TIERS,
+    VALID_RISK_TIERS,
+    VALID_TOOL_CLASSES,
+)
 
 
 def _jprint(obj) -> None:
@@ -101,9 +106,11 @@ def cmd_mission(args) -> None:
     elif args.action == "restore":
         _jprint(mk.restore_checkpoint(args.checkpoint_id))
     elif args.action == "run":
+        import os as _os
+        import subprocess as _sp
+
         from omega_core.dag import MissionDAG
         from omega_core.goal_state import update_goal_state
-        import subprocess as _sp, os as _os, time as _t
         dag = MissionDAG(args.mission_id)
         repo_root = _os.path.dirname(_os.path.dirname(_os.path.realpath(__file__)))
         mission_obj = ""
@@ -147,10 +154,10 @@ def cmd_mission(args) -> None:
         )
         _jprint({"mission_id": args.mission_id, **result})
     elif args.action == "auto":
-        from omega_core.research import ResearchEngine
-        from omega_core.expert import build_expert_brief
         from omega_core.dag import MissionDAG
+        from omega_core.expert import build_expert_brief
         from omega_core.goal_state import update_goal_state
+        from omega_core.research import ResearchEngine
         mk = MissionKernel()
         mission = mk.compile_intent(
             args.objective,
@@ -179,7 +186,7 @@ def cmd_mission(args) -> None:
             brief = build_expert_brief(args.objective, acquire=False, auto_acquire_if_cold=(not args.fast), top_k=8, save_skill=False)
             skill_hits = brief.get("skill_hits_count", 0)
             corpus_hits = brief.get("corpus_hits_count", 0)
-        except Exception as e:
+        except Exception:
             skill_hits = 0
             corpus_hits = 0
         # 3. Create a crash-resumable DAG
@@ -422,7 +429,12 @@ def cmd_handoff(args) -> None:
 
 
 def cmd_goal(args) -> None:
-    from omega_core.goal_state import clear_goal_state, format_goal_block, load_goal_state, update_goal_state
+    from omega_core.goal_state import (
+        clear_goal_state,
+        format_goal_block,
+        load_goal_state,
+        update_goal_state,
+    )
 
     update_flags = [getattr(args, "objective", None), getattr(args, "done", None), getattr(args, "next", None),
                    getattr(args, "decision", None), getattr(args, "bench", None), getattr(args, "head", None),
@@ -586,6 +598,7 @@ def cmd_cache_audit(args) -> None:
 
 def cmd_daemon(args) -> None:
     import subprocess
+
     from omega_core.daemon import daemon_status, stop_daemon
 
     if args.action == "status":
@@ -1031,7 +1044,635 @@ def build_parser() -> argparse.ArgumentParser:
     pdash = sub.add_parser("dashboard", help="Compact mobile-safe live operator view")
     pdash.set_defaults(func=cmd_dashboard)
 
+    # ticket — Ticket-And-Tools v5.4 management
+    ptk = sub.add_parser("ticket", help="Ticket-And-Tools v5.4: create, list, validate tickets")
+    ptk_sub = ptk.add_subparsers(dest="action", required=True)
+    ptk_new = ptk_sub.add_parser("new")
+    ptk_new.add_argument("goal")
+    ptk_new.add_argument("--success", required=True)
+    ptk_new.add_argument("--fail", required=True)
+    ptk_new.add_argument("--max-turns", type=int, default=10)
+    ptk_new.add_argument("--tool-class", default="NONE", choices=VALID_TOOL_CLASSES)
+    ptk_new.add_argument("--risk", default="T0", choices=VALID_RISK_TIERS)
+    ptk_new.add_argument("--model-tier", default="light", choices=VALID_MODEL_TIERS)
+    ptk_list = ptk_sub.add_parser("list")
+    ptk_list.add_argument("--state", default=None)
+    ptk_val = ptk_sub.add_parser("validate")
+    ptk_val.add_argument("ticket_id")
+    ptk_val.add_argument("tool")
+    ptk_val.add_argument("--ring", type=int, default=0)
+    ptk.set_defaults(func=cmd_ticket)
+
+    # invariants — Harness Anatomy Invariants
+    pinv = sub.add_parser("invariants", help="Run Harness Anatomy Invariants check")
+    pinv.add_argument("--end-state", default="complete")
+    pinv.add_argument("--stop-requested", action="store_true")
+    pinv.set_defaults(func=cmd_invariants)
+
+    # state-transfer — State-Transfer Auditing
+    pst = sub.add_parser("state-transfer", help="State-Transfer Auditing: record and verify")
+    pst_sub = pst.add_subparsers(dest="action", required=True)
+    pst_rec = pst_sub.add_parser("record")
+    pst_rec.add_argument("from_store")
+    pst_rec.add_argument("to_store")
+    pst_rec.add_argument("content")
+    _pst_ver = pst_sub.add_parser("verify")
+    _pst_stats = pst_sub.add_parser("stats")
+    pst.set_defaults(func=cmd_state_transfer)
+
+    # taint — ActiveSec Taint & Provenance
+    pt = sub.add_parser("taint", help="ActiveSec taint mark and provenance ledger")
+    pt_sub = pt.add_subparsers(dest="action", required=True)
+    pt_rec = pt_sub.add_parser("record")
+    pt_rec.add_argument("fact_id")
+    pt_rec.add_argument("content")
+    pt_rec.add_argument("source_id")
+    pt_rec.add_argument("origin_uri")
+    pt_rec.add_argument("source_class", choices=["user_explicit", "verified_log", "web_source", "external_tool", "inferred"])
+    pt_chk = pt_sub.add_parser("check")
+    pt_chk.add_argument("fact_id")
+    pt_chk.add_argument("--target-trust", type=int, default=2)
+    pt_chk.add_argument("--target-sens", type=int, default=0)
+    pt.set_defaults(func=cmd_taint)
+
+    # fcp — Formal Context Protocol
+    pfcp = sub.add_parser("fcp", help="FCP Formal Context Protocol verification")
+    pfcp.add_argument("artifact_id")
+    pfcp.add_argument("request_text")
+    pfcp.add_argument("artifact")
+    pfcp.add_argument("--requirement", action="append", nargs=2, metavar=("ID", "TEXT"))
+    pfcp.set_defaults(func=cmd_fcp)
+
+    # soteria — Formally Verified Planning
+    psot = sub.add_parser("soteria", help="Soteria Formally Verified Planning")
+    psot_sub = psot.add_subparsers(dest="action", required=True)
+    psot_plan = psot_sub.add_parser("plan")
+    psot_plan.add_argument("goal")
+    psot_plan.add_argument("steps_json", help="JSON array of step dicts")
+    psot_ver = psot_sub.add_parser("verify")
+    psot_ver.add_argument("plan_id")
+    psot_enf = psot_sub.add_parser("enforce")
+    psot_enf.add_argument("plan_id")
+    psot_enf.add_argument("action")
+    psot_enf.add_argument("tool_class")
+    psot_enf.add_argument("--step-id", default=None)
+    psot.set_defaults(func=cmd_soteria)
+
+    # fgse — Falsification-Gated Self-Evolution
+    pfgse = sub.add_parser("fgse", help="FGSE Falsification-Gated Self-Evolution gate")
+    pfgse.add_argument("hypothesis_id")
+    pfgse.add_argument("precondition")
+    pfgse.add_argument("behavior_change")
+    pfgse.add_argument("expected_effect")
+    pfgse.add_argument("--verifier", default="default_verifier")
+    pfgse.add_argument("--transfer-score", type=float, default=0.10)
+    pfgse.add_argument("--transfer-passed", action="store_true", default=True)
+    pfgse.add_argument("--falsify-score", type=float, default=0.95)
+    pfgse.add_argument("--falsify-passed", action="store_true", default=True)
+    pfgse.add_argument("--regress-score", type=float, default=0.001)
+    pfgse.add_argument("--regress-passed", action="store_true", default=True)
+    pfgse.set_defaults(func=cmd_fgse)
+
+    # heams — HEAMS Memory Evaluation
+    pheam = sub.add_parser("heams", help="HEAMS Memory Evaluation (5 dimensions)")
+    pheam.add_argument("memory_system_id")
+    pheam.add_argument("--recall-rate", type=float, default=None)
+    pheam.add_argument("--latency-ms", type=float, default=None)
+    pheam.add_argument("--storage-kb", type=float, default=None)
+    pheam.add_argument("--poisoning", action="store_true")
+    pheam.add_argument("--privacy", action="store_true")
+    pheam.add_argument("--inspect", action="store_true")
+    pheam.add_argument("--correct", action="store_true")
+    pheam.add_argument("--delete", action="store_true")
+    pheam.add_argument("--retention", action="store_true")
+    pheam.set_defaults(func=cmd_heams)
+
+    # ledger-mem — LEDGER Auditable Memory
+    plm = sub.add_parser("ledger-mem", help="LEDGER Auditable Memory: propose, get, delete")
+    plm_sub = plm.add_subparsers(dest="action", required=True)
+    plm_prop = plm_sub.add_parser("propose")
+    plm_prop.add_argument("claim")
+    plm_prop.add_argument("source_id")
+    plm_prop.add_argument("origin_uri")
+    plm_prop.add_argument("value")
+    plm_get = plm_sub.add_parser("get")
+    plm_get.add_argument("claim")
+    plm_del = plm_sub.add_parser("delete")
+    plm_del.add_argument("fact_id")
+    plm_res = plm_sub.add_parser("resolve")
+    plm_res.add_argument("claim")
+    plm.set_defaults(func=cmd_ledger_mem)
+
+    # multi-angle — Multi-Angle Ambition Protocol
+    pma = sub.add_parser("multi-angle", help="Multi-Angle Ambition Protocol: hypotheses, attack paths, cross-angle discovery")
+    pma_sub = pma.add_subparsers(dest="action", required=True)
+    pma_hyp = pma_sub.add_parser("hypotheses")
+    pma_hyp.add_argument("objective")
+    pma_path = pma_sub.add_parser("path")
+    pma_path.add_argument("hypothesis_id")
+    pma_path.add_argument("method")
+    pma_path.add_argument("--tools", action="append", default=[])
+    pma_path.add_argument("--sources", action="append", default=[])
+    pma_done = pma_sub.add_parser("done")
+    pma_done.add_argument("path_id")
+    pma_done.add_argument("findings", nargs="*")
+    pma_done.add_argument("--contradictions", action="append", default=[])
+    pma_done.add_argument("--unique", action="append", default=[])
+    _pma_disc = pma_sub.add_parser("discover")
+    _pma_group = pma_sub.add_parser("groupthink")
+    pma_amb = pma_sub.add_parser("ambition")
+    pma_amb.add_argument("level", type=int)
+    pma_amb.add_argument("--evidence", default="")
+    pma_amb.add_argument("--metric", default="")
+    pma_amb.add_argument("--baseline", default="")
+    pma_amb.add_argument("--target", default="")
+    pma_10x = pma_sub.add_parser("10x")
+    pma_10x.add_argument("metric")
+    pma_10x.add_argument("baseline", type=float)
+    pma_10x.add_argument("mechanism")
+    pma_10x.add_argument("improvement", type=float)
+    pma_sub_p = pma_sub.add_parser("subtract")
+    pma_sub_p.add_argument("components_json", help="JSON array of {name, is_required, benefit_if_removed, removal_cost}")
+    _pma_cycle = pma_sub.add_parser("cycle")
+    _pma_status = pma_sub.add_parser("status")
+    pma.set_defaults(func=cmd_multi_angle)
+
+    # stealth — session-coherent stealth fetch layer
+    psl = sub.add_parser("stealth", help="Stealth fetch: browser impersonation, identity pinning, escalation ladder")
+    psl_sub = psl.add_subparsers(dest="action", required=True)
+    psl_f = psl_sub.add_parser("fetch")
+    psl_f.add_argument("url")
+    psl_f.add_argument("--timeout", type=int, default=15)
+    psl_f.add_argument("--attempts", type=int, default=None)
+    psl_id = psl_sub.add_parser("identity")
+    psl_id.add_argument("host", nargs="?", default=None)
+    psl_rs = psl_sub.add_parser("reset")
+    psl_rs.add_argument("host")
+    _psl_pr = psl_sub.add_parser("profiles")
+    psl.set_defaults(func=cmd_stealth)
+
+    # conflict — Conflict Visibility Protocol (arXiv:2611.22245)
+    pcf = sub.add_parser("conflict", help="Conflict Visibility Protocol: flag, handoff, lead check")
+    pcf_sub = pcf.add_subparsers(dest="action", required=True)
+    pcf_fl = pcf_sub.add_parser("flag")
+    pcf_fl.add_argument("claim_a")
+    pcf_fl.add_argument("claim_b")
+    pcf_fl.add_argument("--source-a", required=True)
+    pcf_fl.add_argument("--source-b", required=True)
+    pcf_fl.add_argument("--verif-a", default="")
+    pcf_fl.add_argument("--verif-b", default="")
+    pcf_fl.add_argument("--mission", default="")
+    pcf_ho = pcf_sub.add_parser("handoff")
+    pcf_ho.add_argument("from_agent")
+    pcf_ho.add_argument("to_agent")
+    pcf_ho.add_argument("--seen", action="append", default=[])
+    pcf_ho.add_argument("--reported", action="append", default=[])
+    pcf_ho.add_argument("--conflict", action="append", default=[])
+    pcf_ch = pcf_sub.add_parser("check")
+    pcf_ch.add_argument("mission_id")
+    pcf_ch.add_argument("--conclude", action="append", default=[])
+    pcf_ls = pcf_sub.add_parser("list")
+    pcf_ls.add_argument("--mission", default=None)
+    pcf_ls.add_argument("--status", default=None)
+    pcf_rs = pcf_sub.add_parser("resolve")
+    pcf_rs.add_argument("conflict_id")
+    pcf_rs.add_argument("--status", default="RESOLVED")
+    pcf_st = pcf_sub.add_parser("stats")
+    pcf.set_defaults(func=cmd_conflict)
+
+    # arise — Self-Evolving Memory (arXiv:2611.23588)
+    par = sub.add_parser("arise", help="ARISE self-evolving memory: mine, consolidate, serve")
+    par_sub = par.add_subparsers(dest="action", required=True)
+    par_mi = par_sub.add_parser("mine")
+    par_mi.add_argument("text")
+    par_mi.add_argument("--evidence-ref", required=True)
+    par_mi.add_argument("--origin", default="TOOL")
+    par_mi.add_argument("--confidence", default="directly_observed")
+    par_mi.add_argument("--family", default="general")
+    par_co = par_sub.add_parser("consolidate")
+    par_co.add_argument("--family", default="general")
+    par_co.add_argument("--min-support", type=int, default=2)
+    par_sv = par_sub.add_parser("serve")
+    par_sv.add_argument("--family", default="general")
+    par_sv.add_argument("--model-strength", default="strong", choices=["strong", "medium", "weak"])
+    par_oc = par_sub.add_parser("outcome")
+    par_oc.add_argument("macro_id")
+    par_oc.add_argument("--result", choices=["pos", "neg"], required=True)
+    par_oc.add_argument("--delta", type=float, default=0.0)
+    par_st = par_sub.add_parser("stats")
+    par.set_defaults(func=cmd_arise)
+
+    # scimars — Shared Evidence Graph (arXiv:2611.12552)
+    psc = sub.add_parser("scimars", help="SciMARS shared evidence graph: record, propose, probe, compose, reflect")
+    psc_sub = psc.add_subparsers(dest="action", required=True)
+    psc_rc = psc_sub.add_parser("record")
+    psc_rc.add_argument("node_type", choices=["observation", "finding", "plan", "unresolved_question", "lesson"])
+    psc_rc.add_argument("text")
+    psc_rc.add_argument("--origin", default="TOOL")
+    psc_rc.add_argument("--source", default="cli")
+    psc_rc.add_argument("--confidence", default="directly_observed")
+    psc_rc.add_argument("--mission", default="")
+    psc_ho = psc_sub.add_parser("handoff")
+    psc_ho.add_argument("mission_id")
+    psc_ho.add_argument("--role", default="worker")
+    psc_pr = psc_sub.add_parser("propose")
+    psc_pr.add_argument("editor_kind", choices=["role", "coordination", "memory_policy"])
+    psc_pr.add_argument("component")
+    psc_pr.add_argument("change")
+    psc_pr.add_argument("--rationale", default="")
+    psc_pb = psc_sub.add_parser("probe")
+    psc_pb.add_argument("proposal_id")
+    psc_pb.add_argument("--score", type=float, required=True)
+    psc_pb.add_argument("--baseline", type=float, required=True)
+    psc_co = psc_sub.add_parser("compose")
+    psc_co.add_argument("mission_id")
+    psc_rf = psc_sub.add_parser("reflect")
+    psc_rf.add_argument("round_id")
+    psc_rf.add_argument("lesson")
+    psc_st = psc_sub.add_parser("stats")
+    psc.set_defaults(func=cmd_scimars)
+
     return p
+
+
+def cmd_conflict(args) -> None:
+    from omega_core.conflict import get_default_protocol
+    from omega_core import get_paths
+    cv = get_default_protocol(get_paths())
+
+    if args.action == "flag":
+        _jprint(cv.flag_conflict(
+            claim_a=args.claim_a, claim_b=args.claim_b,
+            source_a=args.source_a, source_b=args.source_b,
+            verification_a=args.verif_a, verification_b=args.verif_b,
+            mission_id=args.mission,
+        ).to_dict())
+    elif args.action == "handoff":
+        _jprint(cv.register_handoff(
+            from_agent=args.from_agent, to_agent=args.to_agent,
+            claims_seen=args.seen, claims_reported=args.reported,
+            conflict_pairs=args.conflict,
+        ).to_dict())
+    elif args.action == "check":
+        _jprint(cv.lead_conflict_check(args.mission_id, args.conclude))
+    elif args.action == "list":
+        _jprint(cv.list_conflicts(mission_id=args.mission, status=args.status))
+    elif args.action == "resolve":
+        _jprint({"conflict_id": args.conflict_id, "resolved": cv.resolve_conflict(args.conflict_id, args.status)})
+    elif args.action == "stats":
+        _jprint(cv.handoff_stats())
+
+
+def cmd_arise(args) -> None:
+    from omega_core.arise import get_default_arise
+    from omega_core import get_paths
+    am = get_default_arise(get_paths())
+
+    if args.action == "mine":
+        r = am.mine_lesson(
+            text=args.text, evidence_ref=args.evidence_ref, origin=args.origin,
+            confidence=args.confidence, task_family=args.family,
+        )
+        _jprint(r.to_dict() if hasattr(r, "to_dict") else r)
+    elif args.action == "consolidate":
+        _jprint(am.consolidate(task_family=args.family, min_support=args.min_support))
+    elif args.action == "serve":
+        _jprint(am.serve(task_family=args.family, model_strength=args.model_strength))
+    elif args.action == "outcome":
+        _jprint(am.record_outcome(args.macro_id, positive=(args.result == "pos"), benefit_delta=args.delta))
+    elif args.action == "stats":
+        _jprint(am.stats())
+
+
+def cmd_scimars(args) -> None:
+    from omega_core.scimars import get_default_graph
+    from omega_core import get_paths
+    g = get_default_graph(get_paths())
+
+    if args.action == "record":
+        _jprint(g.record(
+            node_type=args.node_type, text=args.text, origin=args.origin,
+            source_id=args.source, confidence=args.confidence, mission_id=args.mission,
+        ))
+    elif args.action == "handoff":
+        _jprint(g.handoff_packet(mission_id=args.mission_id, role=args.role))
+    elif args.action == "propose":
+        _jprint(g.propose_edit(
+            editor_kind=args.editor_kind, component=args.component,
+            change=args.change, rationale=args.rationale,
+        ))
+    elif args.action == "probe":
+        _jprint(g.probe(args.proposal_id, score=args.score, baseline=args.baseline))
+    elif args.action == "compose":
+        _jprint(g.compose(args.mission_id))
+    elif args.action == "reflect":
+        _jprint(g.reflect(args.round_id, args.lesson))
+    elif args.action == "stats":
+        _jprint(g.stats())
+
+
+def cmd_stealth(args) -> None:
+    from omega_core import get_paths
+    from omega_core.stealth import (
+        ANDROID_PROFILES,
+        PROFILE_LADDER,
+        IdentityStore,
+        StealthFetcher,
+    )
+
+    paths = get_paths()
+    if args.action == "fetch":
+        sf = StealthFetcher(paths)
+        r = sf.get(args.url, timeout=args.timeout, max_attempts=args.attempts)
+        _jprint(r.to_dict())
+    elif args.action == "identity":
+        ids = IdentityStore(paths)
+        if args.host:
+            _jprint({"host": args.host, "profile": ids.get_profile(args.host), "tier": ids.get_tier(args.host)})
+        else:
+            import sqlite3
+            conn = sqlite3.connect(paths.missions_db)
+            conn.row_factory = sqlite3.Row
+            try:
+                rows = conn.execute("SELECT host, profile, tier FROM stealth_identities ORDER BY host").fetchall()
+                _jprint([dict(r) for r in rows])
+            except Exception as e:
+                _jprint({"error": str(e)})
+            finally:
+                conn.close()
+    elif args.action == "reset":
+        IdentityStore(paths).reset(args.host)
+        _jprint({"host": args.host, "reset_to": ANDROID_PROFILES[0]})
+    elif args.action == "profiles":
+        _jprint({"ladder": PROFILE_LADDER, "android_defaults": ANDROID_PROFILES})
+
+
+def cmd_ticket(args) -> None:
+    from omega_core import get_paths
+    from omega_core.ticket import (
+        Ticket,
+        TicketRegistry,
+        check_tool_class_allowed,
+        ticket_to_text,
+    )
+
+    paths = get_paths()
+    reg = TicketRegistry(paths)
+
+    if args.action == "new":
+        t = Ticket(
+            goal=args.goal,
+            success=args.success,
+            fail=args.fail,
+            max_turns=args.max_turns,
+            tool_class=args.tool_class,
+            risk=args.risk,
+            model_tier=args.model_tier,
+        )
+        reg.create(t)
+        _jprint({"ticket_id": t.ticket_id, "text": ticket_to_text(t)})
+    elif args.action == "list":
+        tickets = reg.list_all(state=args.state)
+        _jprint([{"ticket_id": t.ticket_id, "goal": t.goal, "state": t.state, "tool_class": t.tool_class, "risk": t.risk} for t in tickets])
+    elif args.action == "validate":
+        t = reg.get(args.ticket_id)
+        if not t:
+            _jprint({"error": "ticket_not_found", "ticket_id": args.ticket_id})
+            return
+        allowed, reason = check_tool_class_allowed(t, args.tool, args.ring)
+        _jprint({"ticket_id": args.ticket_id, "tool": args.tool, "allowed": allowed, "reason": reason})
+
+
+def cmd_invariants(args) -> None:
+    from omega_core.harness_invariants import HarnessState, run_all_invariants
+
+    state = HarnessState()
+    state.turn["end_state"] = args.end_state
+    state.turn["end_reasons"] = ["cli_check"]
+    state.turn["stop_requested"] = args.stop_requested
+    result = run_all_invariants(state)
+    _jprint(result)
+
+
+def cmd_state_transfer(args) -> None:
+    from omega_core import get_paths
+    from omega_core.state_transfer import StateTransferAudit
+
+    audit = StateTransferAudit(get_paths())
+    if args.action == "record":
+        rec = audit.record_transfer(
+            from_store=args.from_store,
+            to_store=args.to_store,
+            content=args.content,
+        )
+        _jprint(rec.to_dict())
+    elif args.action == "verify":
+        _jprint(audit.verify_chain())
+    elif args.action == "stats":
+        _jprint(audit.get_stats())
+
+
+def cmd_taint(args) -> None:
+    from omega_core import get_paths
+    from omega_core.taint import (
+        ProvenanceLedger,
+    )
+
+    paths = get_paths()
+    if args.action == "record":
+        ledger = ProvenanceLedger(paths)
+        entry = ledger.record(
+            fact_id=args.fact_id,
+            content=args.content,
+            source_id=args.source_id,
+            origin_uri=args.origin_uri,
+            source_class=args.source_class,
+        )
+        _jprint({
+            "fact_id": entry.fact_id,
+            "content_hash": entry.content_hash,
+            "taint": str(entry.taint_mark),
+            "trust": entry.taint_mark.trust,
+            "sens": entry.taint_mark.sens,
+        })
+    elif args.action == "check":
+        ledger = ProvenanceLedger(paths)
+        can = ledger.can_promote(args.fact_id, args.target_trust, args.target_sens)
+        taint = ledger.get_taint(args.fact_id)
+        _jprint({
+            "fact_id": args.fact_id,
+            "can_promote": can,
+            "taint": str(taint) if taint else None,
+        })
+
+
+def cmd_fcp(args) -> None:
+    from omega_core.fcp import fcp_verify
+
+    requirements = []
+    if args.requirement:
+        for rid, rtext in args.requirement:
+            requirements.append({"id": rid, "text": rtext})
+
+    report = fcp_verify(
+        artifact_id=args.artifact_id,
+        request_text=args.request_text,
+        requirements=requirements,
+        artifact=args.artifact,
+    )
+    _jprint(report.to_dict())
+
+
+def cmd_soteria(args) -> None:
+    from omega_core.soteria import (
+        SoteriaPlanner,
+        soteria_verify,
+    )
+
+    if args.action == "plan":
+        from omega_core.soteria import SoteriaPlanner
+        steps = __import__("json").loads(args.steps_json)
+        planner = SoteriaPlanner()
+        plan = planner.generate_plan(args.goal, steps)
+        ok, reason = planner.verify_plan(plan.plan_id)
+        _jprint({"plan_id": plan.plan_id, "steps": len(plan.steps), "verified": ok, "reason": reason})
+    elif args.action == "verify":
+        ok, reason = soteria_verify(args.plan_id)
+        _jprint({"plan_id": args.plan_id, "verified": ok, "reason": reason})
+    elif args.action == "enforce":
+        planner = SoteriaPlanner()
+        result = planner.enforce_action(args.plan_id, args.action, args.tool_class, args.step_id)
+        _jprint(result)
+
+
+def cmd_fgse(args) -> None:
+    from omega_core.fgse import (
+        Hypothesis,
+        ProbeResult,
+        fgse_gate,
+    )
+
+    h = Hypothesis(
+        hypothesis_id=args.hypothesis_id,
+        precondition=args.precondition,
+        behavior_change=args.behavior_change,
+        expected_effect=args.expected_effect,
+        verifier=args.verifier,
+    )
+    decision = fgse_gate(
+        h,
+        ProbeResult("target_transfer", args.transfer_passed, args.transfer_score),
+        ProbeResult("falsification", args.falsify_passed, args.falsify_score),
+        ProbeResult("archived_regression", args.regress_passed, args.regress_score),
+    )
+    _jprint(decision.to_dict())
+
+
+def cmd_heams(args) -> None:
+    from omega_core.heams import heams_evaluate
+
+    # Convert boolean flags to None if not set (fail-closed: unmeasured = None)
+    recall = args.recall_rate
+    latency = args.latency_ms
+    storage = args.storage_kb
+    poisoning = args.poisoning if args.poisoning else None
+    privacy = args.privacy if args.privacy else None
+    inspect = args.inspect if args.inspect else None
+    correct = args.correct if args.correct else None
+    delete = args.delete if args.delete else None
+    retention = args.retention if args.retention else None
+
+    ev = heams_evaluate(
+        memory_system_id=args.memory_system_id,
+        recall_rate=recall,
+        latency_ms=latency,
+        storage_kb=storage,
+        poisoning_resistant=poisoning,
+        disclosure_controlled=privacy,
+        user_can_inspect=inspect,
+        user_can_correct=correct,
+        user_can_delete=delete,
+        retention_honored=retention,
+    )
+    _jprint(ev.to_dict())
+
+
+def cmd_ledger_mem(args) -> None:
+    from omega_core.ledger_memory import (
+        ledger_delete,
+        ledger_get_current,
+        ledger_propose,
+    )
+
+    if args.action == "propose":
+        fid = ledger_propose(
+            claim=args.claim,
+            source_id=args.source_id,
+            origin_uri=args.origin_uri,
+            proposed_value=args.value,
+        )
+        _jprint({"fact_id": fid})
+    elif args.action == "get":
+        val = ledger_get_current(args.claim)
+        _jprint({"claim": args.claim, "current_value": val})
+    elif args.action == "delete":
+        ok = ledger_delete(args.fact_id)
+        _jprint({"fact_id": args.fact_id, "deleted": ok})
+    elif args.action == "resolve":
+        from omega_core import get_paths
+        from omega_core.ledger_memory import LedgerMemory
+        ledger = LedgerMemory(get_paths())
+        _jprint(ledger.resolve_conflicts(args.claim))
+
+
+def cmd_multi_angle(args) -> None:
+    from omega_core import get_paths
+    from omega_core.multi_angle import get_default_engine
+
+    engine = get_default_engine(get_paths())
+
+    if args.action == "hypotheses":
+        hyps = engine.generate_hypotheses(args.objective)
+        _jprint({
+            "objective": args.objective,
+            "hypotheses": [{"id": h.hypothesis_id, "angle": h.angle, "name": h.angle_name, "claim": h.claim, "method": h.method} for h in hyps],
+            "count": len(hyps),
+        })
+    elif args.action == "path":
+        path = engine.create_attack_path(
+            args.hypothesis_id, args.method,
+            tools=args.tools, sources=args.sources,
+        )
+        _jprint({"path_id": path.path_id, "hypothesis_id": args.hypothesis_id, "angle": path.angle, "status": path.status})
+    elif args.action == "done":
+        path = engine.complete_attack_path(
+            args.path_id,
+            findings=args.findings,
+            contradictions=args.contradictions,
+            unique_discoveries=args.unique,
+        )
+        _jprint({"path_id": args.path_id, "status": path.status, "findings": len(path.findings), "contradictions": len(path.contradictions), "unique": len(path.unique_discoveries)})
+    elif args.action == "discover":
+        discs = engine.cross_angle_discover()
+        _jprint({"discoveries": [d.to_dict() for d in discs], "count": len(discs)})
+    elif args.action == "groupthink":
+        _jprint(engine.verify_no_premature_consensus())
+    elif args.action == "ambition":
+        level = engine.assess_ambition_level(
+            args.level, evidence=args.evidence, metric=args.metric,
+            baseline=args.baseline, target=args.target,
+        )
+        _jprint(level.to_dict())
+    elif args.action == "10x":
+        _jprint(engine.ten_x_challenge(args.metric, args.baseline, args.mechanism, args.improvement))
+    elif args.action == "subtract":
+        import json as _json
+        components = _json.loads(args.components_json)
+        _jprint(engine.radical_subtraction_analysis(components))
+    elif args.action == "cycle":
+        _jprint(engine.learning_cycle_step())
+    elif args.action == "status":
+        _jprint(engine.status())
 
 
 def main() -> None:

@@ -41,7 +41,7 @@ from .research import (
 DOMAIN_PROFILES: list[dict[str, Any]] = [
     {
         "slug": "armwrestling",
-        "rx": re.compile(r"\b(?:arm\s*wrestl|pronation|supination|cupping|back\s*pressure|side\s*pressure|toproll|hook\s+pull|riser|brachioradialis|tendon\s+strength)\b", re.I),
+        "rx": re.compile(r"\b(?:arm\s*wrestl|pronation|supination|cupping|back\s*pressure|side\s*pressure|toproll|hook\s+pull|riser|brachioradialis|tendon\s+strength)\b", re.IGNORECASE),
         "family": "life",
         "primary_boost": "armwrestling biomechanics pronation backpressure tendon adaptation EMG",
         "hostile_boost": "armwrestling elbow injury medial epicondylitis overtraining myth",
@@ -49,7 +49,7 @@ DOMAIN_PROFILES: list[dict[str, Any]] = [
     },
     {
         "slug": "android_vermeer_shizuku",
-        "rx": re.compile(r"\b(?:shizuku|axmanager|hyperos|miui|poco\s*f6|vermeer|adb|ladb|rish|magisk|kernelsu|android\s+tweak|surfaceflinger|touch\s+latency)\b", re.I),
+        "rx": re.compile(r"\b(?:shizuku|axmanager|hyperos|miui|poco\s*f6|vermeer|adb|ladb|rish|magisk|kernelsu|android\s+tweak|surfaceflinger|touch\s+latency)\b", re.IGNORECASE),
         "family": "vermeer",
         "primary_boost": "HyperOS Android 16 Shizuku AxManager rish documentation GitHub",
         "hostile_boost": "HyperOS Shizuku bootloop uid 2000 settings put broken brick recovery",
@@ -60,7 +60,7 @@ DOMAIN_PROFILES: list[dict[str, Any]] = [
     },
     {
         "slug": "polymarket_quant",
-        "rx": re.compile(r"\b(?:polymarket|prediction\s+market|kelly\s+criterion|clob|orderbook|arbitrage|brier\s+score|expected\s+value|polygon\s+usdc)\b", re.I),
+        "rx": re.compile(r"\b(?:polymarket|prediction\s+market|kelly\s+criterion|clob|orderbook|arbitrage|brier\s+score|expected\s+value|polygon\s+usdc)\b", re.IGNORECASE),
         "family": "finance",
         "primary_boost": "Polymarket CLOB API microstructure fractional Kelly calibration GitHub",
         "hostile_boost": "Polymarket slippage adverse selection market maker loss trap",
@@ -68,7 +68,7 @@ DOMAIN_PROFILES: list[dict[str, Any]] = [
     },
     {
         "slug": "gemini_antigravity",
-        "rx": re.compile(r"\b(?:antigravity|gemini[- ]?4|neon|carbon|kv[- ]?cache|prompt\s+cache|hooks\.json|subagent|mcp|agent\s+harness)\b", re.I),
+        "rx": re.compile(r"\b(?:antigravity|gemini[- ]?4|neon|carbon|kv[- ]?cache|prompt\s+cache|hooks\.json|subagent|mcp|agent\s+harness)\b", re.IGNORECASE),
         "family": "os",
         "primary_boost": "Antigravity CLI hooks subagents Gemini 4 Neon implicit caching",
         "hostile_boost": "Antigravity agent harness KV cache invalidation latency regression",
@@ -77,7 +77,7 @@ DOMAIN_PROFILES: list[dict[str, Any]] = [
     },
     {
         "slug": "systems_coding",
-        "rx": re.compile(r"\b(?:sqlite|fts5|python|rust|golang|ast|compiler|database|benchmark|latency|concurrency|lock|race\s+condition)\b", re.I),
+        "rx": re.compile(r"\b(?:sqlite|fts5|python|rust|golang|ast|compiler|database|benchmark|latency|concurrency|lock|race\s+condition)\b", re.IGNORECASE),
         "family": "coding",
         "primary_boost": "architecture benchmark internals WAL mmap performance GitHub",
         "hostile_boost": "production failure race condition pitfall regression postmortem",
@@ -85,7 +85,7 @@ DOMAIN_PROFILES: list[dict[str, Any]] = [
     },
     {
         "slug": "gaming_roblox_tsb",
-        "rx": re.compile(r"\b(?:roblox|saitama|tsb|battlegrounds|claw\s+grip|dash\s+cancel|frame\s+data|input\s+lag|120hz)\b", re.I),
+        "rx": re.compile(r"\b(?:roblox|saitama|tsb|battlegrounds|claw\s+grip|dash\s+cancel|frame\s+data|input\s+lag|120hz)\b", re.IGNORECASE),
         "family": "vermeer",
         "primary_boost": "Strongest Battlegrounds tech frame timing mobile claw mechanics",
         "hostile_boost": "Roblox mobile input latency touch sampling drop fix",
@@ -93,7 +93,7 @@ DOMAIN_PROFILES: list[dict[str, Any]] = [
     },
     {
         "slug": "uk_ielts_life",
-        "rx": re.compile(r"\b(?:ielts|uk\s+visa|spouse\s+visa|immigration|english\s+speaking|band\s+[789]|georgia\s+to\s+uk)\b", re.I),
+        "rx": re.compile(r"\b(?:ielts|uk\s+visa|spouse\s+visa|immigration|english\s+speaking|band\s+[789]|georgia\s+to\s+uk)\b", re.IGNORECASE),
         "family": "life",
         "primary_boost": "IELTS band 8 scoring rubric official UK visa requirements gov.uk",
         "hostile_boost": "IELTS refusal mistake UK visa rejection common trap",
@@ -101,7 +101,7 @@ DOMAIN_PROFILES: list[dict[str, Any]] = [
     },
 ]
 
-AI_TOPIC_RX = re.compile(r"\b(?:ai|llm|agent|model|gemini|transformer|rag|mcp|benchmark|paper|arxiv|inference|cache)\b", re.I)
+AI_TOPIC_RX = re.compile(r"\b(?:ai|llm|agent|model|gemini|transformer|rag|mcp|benchmark|paper|arxiv|inference|cache)\b", re.IGNORECASE)
 
 
 def _slugify(text: str) -> str:

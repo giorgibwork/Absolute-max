@@ -13,7 +13,8 @@ import os
 import sqlite3
 import time
 import uuid
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from . import (
     R2_WORKSPACE,
@@ -698,7 +699,7 @@ class MissionKernel:
             snapshot_str = json.dumps(mission, sort_keys=True, ensure_ascii=False)
             art_str = json.dumps(artifact_hashes, sort_keys=True, ensure_ascii=False)
             integrity_hash = hashlib.sha256(
-                f"{cid}|{mission_id}|{mission['revision']}|{ev_seq}|{snapshot_str}|{art_str}".encode("utf-8")
+                f"{cid}|{mission_id}|{mission['revision']}|{ev_seq}|{snapshot_str}|{art_str}".encode()
             ).hexdigest()
 
             conn.execute(
@@ -737,9 +738,7 @@ class MissionKernel:
                 raise KeyError(f"Checkpoint not found: {checkpoint_id}")
 
             expected = hashlib.sha256(
-                f"{row['checkpoint_id']}|{row['mission_id']}|{row['revision']}|{row['event_sequence']}|{row['state_snapshot_json']}|{row['artifact_hashes_json']}".encode(
-                    "utf-8"
-                )
+                f"{row['checkpoint_id']}|{row['mission_id']}|{row['revision']}|{row['event_sequence']}|{row['state_snapshot_json']}|{row['artifact_hashes_json']}".encode()
             ).hexdigest()
             if expected != row["integrity_hash"]:
                 conn.execute("UPDATE checkpoints SET restore_status = 'REJECTED' WHERE checkpoint_id = ?", (checkpoint_id,))
@@ -841,7 +840,7 @@ class MissionKernel:
             if r["prev_hash"] != prev:
                 return {"ok": False, "broken_at_seq": r["seq"], "checked": len(rows)}
             calc = hashlib.sha256(
-                f"{r['prev_hash']}|{r['mission_id']}|{r['event_type']}|{r['ts']}|{r['payload_json']}".encode("utf-8")
+                f"{r['prev_hash']}|{r['mission_id']}|{r['event_type']}|{r['ts']}|{r['payload_json']}".encode()
             ).hexdigest()
             if calc != r["event_hash"]:
                 return {"ok": False, "broken_at_seq": r["seq"], "checked": len(rows)}

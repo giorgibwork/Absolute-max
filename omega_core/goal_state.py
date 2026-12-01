@@ -1,9 +1,11 @@
 """Durable goal checkpoint for cross-compaction continuity (OMEGA APEX v9.5)."""
 from __future__ import annotations
+
 import json
 import os
 import time
 from typing import Any
+
 from . import OmegaPaths, ensure_dirs, get_paths, locked_file_op
 
 

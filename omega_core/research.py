@@ -13,7 +13,6 @@ Implements Doctrine Part V + Giorgi's Non-Consensus & Multilingual standards:
 from __future__ import annotations
 
 import concurrent.futures
-import hashlib
 import json
 import os
 import re
@@ -24,7 +23,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any
 
-from . import OmegaPaths, get_paths, safe_fts_query, tokenize_multilingual
+from . import OmegaPaths, get_paths, tokenize_multilingual
 from .fabric import IntelligenceFabric
 from .jury import AsymmetricJury
 from .memory import KnowledgeFabric, connect_vault
@@ -43,41 +42,41 @@ DATE_SENSITIVE_RX = re.compile(
 
 # Idiomatic Chinese expansion map across 14 technical & personal domains
 ZH_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\b(?:agent|harness|memory|llm|ai|model|gemini|antigravity|rag|mcp|prompt)\b", re.I), "大模型 智能体 架构 实测 优化"),
-    (re.compile(r"\b(?:trading|quant|polymarket|kelly|market|crypto|alpha|arbitrage|defi|ton)\b", re.I), "量化 交易 策略 预测市场 实战"),
-    (re.compile(r"\b(?:android|hyperos|miui|xiaomi|poco|vermeer|kernel|touch|latency|fps|termux)\b", re.I), "澎湃OS 调度 触控 延迟 优化 酷安"),
-    (re.compile(r"\b(?:armwrestling|gym|hypertrophy|strength|protein|fat\s*loss|workout|pronation|tendon)\b", re.I), "腕力 力量训练 增肌 减脂 生物力学"),
-    (re.compile(r"\b(?:obsidian|knowledge\s*graph|notes|workflow|productivity)\b", re.I), "知识图谱 双链 Obsidian 工作流 配置"),
-    (re.compile(r"\b(?:security|audit|injection|sandbox|exploit|vulnerability|auth)\b", re.I), "安全 审计 提示注入 沙箱 防护"),
-    (re.compile(r"\b(?:python|rust|go|sqlite|database|performance|benchmark|cache|fts5)\b", re.I), "性能优化 源码 基准测试 踩坑"),
-    (re.compile(r"\b(?:react|next|typescript|web|frontend|css|browser|chrome|devtools)\b", re.I), "前端 性能 实战 踩坑 源码"),
-    (re.compile(r"\b(?:gpu|cuda|vram|chip|npu|snapdragon|quantization|gguf|vllm)\b", re.I), "显卡 推理 量化 加速 实测"),
-    (re.compile(r"\b(?:docker|kubernetes|cloud|firebase|deploy|ci|github\s*actions|serverless)\b", re.I), "云原生 部署 架构 实战 踩坑"),
-    (re.compile(r"\b(?:game|roblox|tsb|combo|input|frame|ping|network)\b", re.I), "游戏 帧率 延迟 机制 优化"),
-    (re.compile(r"\b(?:linux|bash|zsh|shell|cli|terminal|ssh|git|worktree)\b", re.I), "终端 命令行 效率 脚本 技巧"),
-    (re.compile(r"\b(?:paper|arxiv|research|study|proof|theorem|science|biology)\b", re.I), "论文 复现 评测 实验 分析"),
-    (re.compile(r"\b(?:visa|ielts|uk|immigration|tax|finance|bank)\b", re.I), "攻略 经验 避坑 实测"),
+    (re.compile(r"\b(?:agent|harness|memory|llm|ai|model|gemini|antigravity|rag|mcp|prompt)\b", re.IGNORECASE), "大模型 智能体 架构 实测 优化"),
+    (re.compile(r"\b(?:trading|quant|polymarket|kelly|market|crypto|alpha|arbitrage|defi|ton)\b", re.IGNORECASE), "量化 交易 策略 预测市场 实战"),
+    (re.compile(r"\b(?:android|hyperos|miui|xiaomi|poco|vermeer|kernel|touch|latency|fps|termux)\b", re.IGNORECASE), "澎湃OS 调度 触控 延迟 优化 酷安"),
+    (re.compile(r"\b(?:armwrestling|gym|hypertrophy|strength|protein|fat\s*loss|workout|pronation|tendon)\b", re.IGNORECASE), "腕力 力量训练 增肌 减脂 生物力学"),
+    (re.compile(r"\b(?:obsidian|knowledge\s*graph|notes|workflow|productivity)\b", re.IGNORECASE), "知识图谱 双链 Obsidian 工作流 配置"),
+    (re.compile(r"\b(?:security|audit|injection|sandbox|exploit|vulnerability|auth)\b", re.IGNORECASE), "安全 审计 提示注入 沙箱 防护"),
+    (re.compile(r"\b(?:python|rust|go|sqlite|database|performance|benchmark|cache|fts5)\b", re.IGNORECASE), "性能优化 源码 基准测试 踩坑"),
+    (re.compile(r"\b(?:react|next|typescript|web|frontend|css|browser|chrome|devtools)\b", re.IGNORECASE), "前端 性能 实战 踩坑 源码"),
+    (re.compile(r"\b(?:gpu|cuda|vram|chip|npu|snapdragon|quantization|gguf|vllm)\b", re.IGNORECASE), "显卡 推理 量化 加速 实测"),
+    (re.compile(r"\b(?:docker|kubernetes|cloud|firebase|deploy|ci|github\s*actions|serverless)\b", re.IGNORECASE), "云原生 部署 架构 实战 踩坑"),
+    (re.compile(r"\b(?:game|roblox|tsb|combo|input|frame|ping|network)\b", re.IGNORECASE), "游戏 帧率 延迟 机制 优化"),
+    (re.compile(r"\b(?:linux|bash|zsh|shell|cli|terminal|ssh|git|worktree)\b", re.IGNORECASE), "终端 命令行 效率 脚本 技巧"),
+    (re.compile(r"\b(?:paper|arxiv|research|study|proof|theorem|science|biology)\b", re.IGNORECASE), "论文 复现 评测 实验 分析"),
+    (re.compile(r"\b(?:visa|ielts|uk|immigration|tax|finance|bank)\b", re.IGNORECASE), "攻略 经验 避坑 实测"),
 ]
 
 JA_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\b(?:agent|llm|ai|gemini|antigravity|mcp|rag|cli)\b", re.I), "エージェント 実践 検証 開発"),
-    (re.compile(r"\b(?:python|rust|sqlite|performance|cache|database)\b", re.I), "高速化 実装 ベンチマーク"),
-    (re.compile(r"\b(?:security|sandbox|audit|injection)\b", re.I), "セキュリティ 対策 検証"),
-    (re.compile(r"\b(?:android|linux|termux|git|docker)\b", re.I), "環境構築 ハック 実践"),
+    (re.compile(r"\b(?:agent|llm|ai|gemini|antigravity|mcp|rag|cli)\b", re.IGNORECASE), "エージェント 実践 検証 開発"),
+    (re.compile(r"\b(?:python|rust|sqlite|performance|cache|database)\b", re.IGNORECASE), "高速化 実装 ベンチマーク"),
+    (re.compile(r"\b(?:security|sandbox|audit|injection)\b", re.IGNORECASE), "セキュリティ 対策 検証"),
+    (re.compile(r"\b(?:android|linux|termux|git|docker)\b", re.IGNORECASE), "環境構築 ハック 実践"),
 ]
 
 RU_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\b(?:agent|llm|ai|gemini|antigravity|mcp|rag)\b", re.I), "ИИ агенты практика разбор"),
-    (re.compile(r"\b(?:android|hyperos|shizuku|axmanager|poco|kernel|linux|security|reverse|perf|sqlite)\b", re.I), "оптимизация разбор практика"),
-    (re.compile(r"\b(?:armwrestling|strength|gym|pronation|tendon)\b", re.I), "армрестлинг тренировка биомеханика"),
-    (re.compile(r"\b(?:trading|quant|polymarket|crypto|market)\b", re.I), "трейдинг кванты стратегия"),
+    (re.compile(r"\b(?:agent|llm|ai|gemini|antigravity|mcp|rag)\b", re.IGNORECASE), "ИИ агенты практика разбор"),
+    (re.compile(r"\b(?:android|hyperos|shizuku|axmanager|poco|kernel|linux|security|reverse|perf|sqlite)\b", re.IGNORECASE), "оптимизация разбор практика"),
+    (re.compile(r"\b(?:armwrestling|strength|gym|pronation|tendon)\b", re.IGNORECASE), "армрестлинг тренировка биомеханика"),
+    (re.compile(r"\b(?:trading|quant|polymarket|crypto|market)\b", re.IGNORECASE), "трейдинг кванты стратегия"),
 ]
 
 KO_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\b(?:agent|llm|ai|gemini|antigravity|mcp|rag|cli)\b", re.I), "에이전트 실전 벤치마크"),
-    (re.compile(r"\b(?:android|hyperos|shizuku|poco|linux|sqlite|python|perf|cache)\b", re.I), "최적화 실전 트러블슈팅"),
-    (re.compile(r"\b(?:armwrestling|strength|gym|pronation)\b", re.I), "팔씨름 훈련 생체역학"),
-    (re.compile(r"\b(?:trading|quant|polymarket|market)\b", re.I), "퀀트 전략 백테스트"),
+    (re.compile(r"\b(?:agent|llm|ai|gemini|antigravity|mcp|rag|cli)\b", re.IGNORECASE), "에이전트 실전 벤치마크"),
+    (re.compile(r"\b(?:android|hyperos|shizuku|poco|linux|sqlite|python|perf|cache)\b", re.IGNORECASE), "최적화 실전 트러블슈팅"),
+    (re.compile(r"\b(?:armwrestling|strength|gym|pronation)\b", re.IGNORECASE), "팔씨름 훈련 생체역학"),
+    (re.compile(r"\b(?:trading|quant|polymarket|market)\b", re.IGNORECASE), "퀀트 전략 백테스트"),
 ]
 
 UA = "OmegaApexResearch/9.0 (Android; $0.00 pure-stdlib)"
@@ -265,7 +264,7 @@ def _discover_qiita_jp(query: str, limit: int = 4) -> list[dict[str, str]]:
 def _discover_lobsters(query: str, limit: int = 4) -> list[dict[str, str]]:
     """Lobsters senior-engineer anti-hype feed across both newest & AI tags ($0.00)."""
     toks = [t.lower() for t in tokenize_multilingual(query, min_latin=3, max_tokens=6)]
-    is_ai = bool(re.search(r"\b(?:ai|llm|agent|gemini|model|rag|mcp|prompt)\b", query, re.I))
+    is_ai = bool(re.search(r"\b(?:ai|llm|agent|gemini|model|rag|mcp|prompt)\b", query, re.IGNORECASE))
     endpoints = ["https://lobste.rs/t/ai.json", "https://lobste.rs/newest.json"] if is_ai else ["https://lobste.rs/newest.json", "https://lobste.rs/hottest.json"]
     out: list[dict[str, str]] = []
     seen_u: set[str] = set()
@@ -777,29 +776,23 @@ class ResearchEngine:
             else:
                 urls_to_fetch.append(u)
 
-        # Step 7: In-process pooled HTTP/2 + trafilatura full-text fetch (honors cfg["max_urls"] & preserves hostile lane!)
+        # Step 7: Session-coherent stealth full-text fetch (honors cfg["max_urls"] & preserves hostile lane!)
+        # Fetches use browser-impersonated TLS/JA4/HTTP2 fingerprints via omega_core.stealth
+        # instead of a raw Python client (which modern WAFs fingerprint-block).
         url_lane_map = {d["url"].strip().rstrip("/"): str(d.get("lane") or "primary") for d in discovered_meta if d.get("url")}
         fetched_ok = 0
         if not offline and urls_to_fetch:
-            from .omni import UA as OMNI_UA, fetch_public_page
+            from .stealth import stealth_fetch
 
             targets = urls_to_fetch[: cfg["max_urls"]]
-            shared_cli = None
-            try:
-                import httpx  # type: ignore
-
-                shared_cli = httpx.Client(
-                    http2=True,
-                    follow_redirects=True,
-                    timeout=8,
-                    headers={"User-Agent": OMNI_UA},
-                    limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
-                )
-            except Exception:
-                shared_cli = None
             try:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(targets))) as ex:
-                    pages = list(ex.map(lambda u: fetch_public_page(u, timeout=8, client=shared_cli), targets))
+                    pages = list(
+                        ex.map(
+                            lambda u: stealth_fetch(u, timeout=8, paths=self.paths, max_attempts=2).to_dict(),
+                            targets,
+                        )
+                    )
                 if pages and t_first is None:
                     t_first = round((time.monotonic() - t0) * 1000.0, 1)
                 for pg in pages:
@@ -825,12 +818,8 @@ class ResearchEngine:
                             positive_snippets.append(f"[primary:{pg['url']}] {pg['text'][:1000]}")
                     elif pg.get("error"):
                         errors.append(f"fetch:{pg.get('url','')[:60]}:{pg['error']}")
-            finally:
-                if shared_cli is not None:
-                    try:
-                        shared_cli.close()
-                    except Exception:
-                        pass
+            except Exception as e:
+                errors.append(f"stealth_fetch_batch:{e}")
 
         # Step 12: Optional Pure Gemini Cross-Pool Parallel Asymmetric Jury
         do_jury = cfg["use_jury"] if challenge is None else bool(challenge)

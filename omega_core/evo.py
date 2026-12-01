@@ -14,15 +14,15 @@ $TMPDIR/omega_lab workspace:
 from __future__ import annotations
 
 import difflib
-import math
 import hashlib
-import json
+import math
 import os
 import shutil
 import sqlite3
 import time
 import uuid
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from . import (
     SCHEMA_BIT_EVO,

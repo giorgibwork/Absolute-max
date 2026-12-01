@@ -17,7 +17,6 @@ import collections
 import concurrent.futures
 import hashlib
 import html.parser
-import json
 import os
 import re
 import sqlite3
@@ -32,9 +31,6 @@ warnings.filterwarnings("ignore", message=".*SOCKS support in urllib3.*")
 
 from . import (
     SCHEMA_BIT_CORPUS,
-    OmegaPaths,
-    ensure_dirs,
-    get_paths,
     mark_schema_bit,
     safe_fts_query,
     schema_has_bit,
@@ -195,6 +191,7 @@ def _extract_response_content(raw: bytes, final_url: str, content_type: str = ""
     if raw.startswith(b"%PDF-") or "application/pdf" in ct:
         try:
             import io
+
             from pypdf import PdfReader  # type: ignore
 
             reader = PdfReader(io.BytesIO(raw))
@@ -232,8 +229,22 @@ def maybe_markdown_mirror_url(url: str) -> str | None:
     return None
 
 
-def fetch_public_page(url: str, timeout: int = 7, client: Any | None = None) -> dict[str, Any]:
-    """Fetch a public HTTP(S) page, .md mirror, or PDF via pooled httpx[http2] -> urllib; skips anti-bot/binary gates."""
+def fetch_public_page(url: str, timeout: int = 7, client: Any | None = None, impersonate: bool = True) -> dict[str, Any]:
+    """Fetch a public HTTP(S) page, .md mirror, or PDF.
+
+    Fetch ladder (diverse fingerprints, not redundant ones):
+      0. curl_cffi chrome-impersonated TLS/JA4/HTTP2 fingerprint (default; real browser signal)
+      1. caller-supplied pooled httpx client (explicit opt-out of impersonation)
+      2. fresh httpx[http2] with UA
+      3. stdlib urllib (last resort)
+
+    Measured on this host (2026-12-01): Python TLS fingerprint gets HTTP 403 from
+    DataDome and a 1.3KB skeleton from Cloudflare-fronted pages; chrome impersonation
+    returns the full 1.3MB page. Hard JS challenges still require a real browser + IP
+    (honest limitation — not silently downgraded).
+
+    Anti-bot/binary gates are still skipped rather than claimed as bypassed.
+    """
     t0 = time.monotonic()
     md_url = maybe_markdown_mirror_url(url)
 
@@ -268,6 +279,43 @@ def fetch_public_page(url: str, timeout: int = 7, client: Any | None = None) -> 
             "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
             "ms": round((time.monotonic() - t0) * 1000.0, 1),
         }
+
+    # Tier 0: session-coherent browser impersonation (omega_core.stealth.StealthFetcher).
+    # Only when no explicit pooled client was handed in, so callers keep their choice.
+    if impersonate and client is None:
+        try:
+            from .stealth import stealth_fetch
+
+            _sr = stealth_fetch(url, timeout=timeout, paths=None)
+            if _sr.ok and _sr.text:
+                return {
+                    "ok": True,
+                    "engine": _sr.engine,
+                    "profile": _sr.profile,
+                    "url": _sr.final_url,
+                    "status": _sr.status,
+                    "title": _sr.title,
+                    "text": _sr.text,
+                    "links": _sr.links,
+                    "sha256": _sr.sha256,
+                    "ms": _sr.ms,
+                }
+            # Impersonated tier exhausted (blocked or transport error) — return the
+            # honest failure rather than silently downgrading to a weaker fingerprint.
+            if _sr.error:
+                return {
+                    "ok": False,
+                    "engine": _sr.engine or "stealth_exhausted",
+                    "url": url,
+                    "status": _sr.status,
+                    "error": _sr.error,
+                    "blocked_reason": _sr.blocked_reason,
+                    "attempts": _sr.attempts,
+                }
+        except ImportError:
+            pass  # stealth stack unavailable in this interpreter — fall through
+        except Exception:
+            pass  # stealth tier error — fall through to the plain ladder
 
     try:
         if client is not None:

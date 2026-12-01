@@ -17,11 +17,9 @@ Features:
 from __future__ import annotations
 
 import concurrent.futures
-import contextlib
 import fcntl
 import hashlib
 import importlib.util
-import io
 import json
 import os
 import re
@@ -150,7 +148,7 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
     except Exception as e:
         print(f"[DAEMON] anchor update failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 
-    cmd_hash = hashlib.sha256(f"{tool}:{cmd}".encode("utf-8")).hexdigest()[:16]
+    cmd_hash = hashlib.sha256(f"{tool}:{cmd}".encode()).hexdigest()[:16]
     rec = {
         "ts": int(time.time()),
         "conv": conv_id,
@@ -558,7 +556,7 @@ def serve(sock_path: str | None = None) -> None:
 
     def _reply(conn: socket.socket, rc: int, out: str) -> None:
         try:
-            body = f"{rc}\n{out}".encode("utf-8")
+            body = f"{rc}\n{out}".encode()
             conn.sendall(struct.pack("!I", len(body)) + body)
         except Exception:
             pass
@@ -617,7 +615,7 @@ def serve(sock_path: str | None = None) -> None:
             try:
                 c, _ = srv.accept()
                 pool.submit(_serve_client, c)
-            except socket.timeout:
+            except TimeoutError:
                 slots.release()
                 continue
             except OSError:

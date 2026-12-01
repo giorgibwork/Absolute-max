@@ -1,0 +1,219 @@
+/*
+ * omega-post-tool: Native C PostToolUse accelerator for OMEGA APEX / AntiGem.
+ *
+ * - For clean, error-free local read-only tools (read_file, view_file, list_dir,
+ *   ask_question, manage_task, manage_subagents, send_message): returns "{}" in
+ *   <5ms and detaches python3 -S post_tool_audit.py in the background to complete
+ *   the flock-safe SHA-256 audit chain + GrepMem append with zero audit loss.
+ * - For ALL mutating, shell, web, error-bearing, or unknown tools: executes
+ *   python3 -S post_tool_audit.py synchronously so SPIDES taint, code_edited,
+ *   and tests_passed state are guaranteed on disk before the next hook runs.
+ */
+#define _POSIX_C_SOURCE 200809L
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define MAX_FAST_BUF 65536
+#define AUDIT_SCRIPT "/data/user/0/ai.antigem/files/home/projects/Absolute-max/adapters/antigem/post_tool_audit.py"
+
+static const char *ASYNC_READONLY_TOOLS[] = {
+    "read_file",
+    "view_file",
+    "get_file",
+    "list_dir",
+    "ask_question",
+    "manage_task",
+    "manage_subagents",
+    "send_message",
+    NULL
+};
+
+static bool extract_tool_name(const char *buf, char *out, size_t out_sz) {
+    const char *base = strstr(buf, "\"toolCall\"");
+    const char *search_start = base ? base : buf;
+    const char *keys[] = {"\"name\"", "\"tool_name\"", "\"toolName\"", "\"tool\"", NULL};
+    for (int k = 0; keys[k]; k++) {
+        const char *p = strstr(search_start, keys[k]);
+        if (!p && search_start != buf) p = strstr(buf, keys[k]);
+        if (!p) continue;
+        p += strlen(keys[k]);
+        while (*p && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+        if (*p != ':') continue;
+        p++;
+        while (*p && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+        if (*p != '"') continue;
+        p++;
+        size_t i = 0;
+        while (*p && *p != '"' && *p != '\\' && i + 1 < out_sz) {
+            out[i++] = *p++;
+        }
+        if (*p == '"' && i > 0) {
+            out[i] = '\0';
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_async_readonly_tool(const char *tool) {
+    for (int i = 0; ASYNC_READONLY_TOOLS[i]; i++) {
+        if (strcmp(tool, ASYNC_READONLY_TOOLS[i]) == 0) return true;
+    }
+    return false;
+}
+
+/* Returns true if payload has a non-empty "error" field */
+static bool has_error_field(const char *buf) {
+    const char *p = strstr(buf, "\"error\"");
+    if (!p) return false;
+    p += 7;
+    while (*p && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+    if (*p != ':') return false;
+    p++;
+    while (*p && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+    if (strncmp(p, "null", 4) == 0 || strncmp(p, "false", 5) == 0 || strncmp(p, "\"\"", 2) == 0) {
+        return false;
+    }
+    return true;
+}
+
+static void write_all(int fd, const char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t w = write(fd, buf + off, len - off);
+        if (w <= 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        off += (size_t)w;
+    }
+}
+
+static int run_sync(const char *buf, size_t len) {
+    int pipefd[2];
+    if (pipe(pipefd) != 0) {
+        puts("{}");
+        return 0;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        puts("{}");
+        return 0;
+    }
+    if (pid == 0) {
+        close(pipefd[1]);
+        if (dup2(pipefd[0], STDIN_FILENO) < 0) _exit(126);
+        close(pipefd[0]);
+        char *argv[] = {"python3", "-S", AUDIT_SCRIPT, NULL};
+        execvp("python3", argv);
+        _exit(127);
+    }
+    close(pipefd[0]);
+    write_all(pipefd[1], buf, len);
+    char extra[4096];
+    ssize_t r;
+    while ((r = read(STDIN_FILENO, extra, sizeof(extra))) > 0) {
+        write_all(pipefd[1], extra, (size_t)r);
+    }
+    close(pipefd[1]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return 0;
+}
+
+static int run_detached(const char *buf, size_t len) {
+    /* Return {} immediately to AntiGem before backgrounding audit */
+    puts("{}");
+    fflush(stdout);
+
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return 0;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return 0;
+    }
+    if (pid == 0) {
+        /* First child: double-fork so parent reaps immediately and grandchild is detached */
+        close(pipefd[1]);
+        pid_t gp = fork();
+        if (gp == 0) {
+            setsid();
+            if (dup2(pipefd[0], STDIN_FILENO) < 0) _exit(126);
+            close(pipefd[0]);
+            int devnull = open("/dev/null", O_WRONLY);
+            if (devnull >= 0) {
+                dup2(devnull, STDOUT_FILENO);
+                dup2(devnull, STDERR_FILENO);
+                close(devnull);
+            }
+            char *argv[] = {"python3", "-S", AUDIT_SCRIPT, NULL};
+            execvp("python3", argv);
+            _exit(127);
+        }
+        close(pipefd[0]);
+        _exit(0);
+    }
+
+    /* Parent: write payload into pipe, close, reap first child (instant) */
+    close(pipefd[0]);
+    write_all(pipefd[1], buf, len);
+    close(pipefd[1]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return 0;
+}
+
+int main(void) {
+    char *buf = malloc(MAX_FAST_BUF + 1);
+    if (!buf) {
+        puts("{}");
+        return 0;
+    }
+
+    size_t len = 0;
+    bool truncated = false;
+    while (len < MAX_FAST_BUF) {
+        ssize_t r = read(STDIN_FILENO, buf + len, MAX_FAST_BUF - len);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        len += (size_t)r;
+    }
+    if (len == MAX_FAST_BUF) truncated = true;
+    buf[len] = '\0';
+
+    if (len == 0) {
+        puts("{}");
+        free(buf);
+        return 0;
+    }
+
+    char tool[64];
+    if (!truncated &&
+        extract_tool_name(buf, tool, sizeof(tool)) &&
+        is_async_readonly_tool(tool) &&
+        !has_error_field(buf)) {
+        int rc = run_detached(buf, len);
+        free(buf);
+        return rc;
+    }
+
+    int rc = run_sync(buf, len);
+    free(buf);
+    return rc;
+}

@@ -9,8 +9,6 @@ Pure Python 3.14 stdlib + SQLite FTS5 ($0.00):
 """
 from __future__ import annotations
 
-import json
-import re
 import sqlite3
 import time
 from typing import Any

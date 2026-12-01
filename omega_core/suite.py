@@ -21,14 +21,21 @@ from . import (
     R1_SANDBOX,
     R2_WORKSPACE,
     VERSION,
-    OmegaPaths,
     get_paths,
 )
 from .evo import EvolutionLab
 from .fabric import IntelligenceFabric
+from .fgse import FGSEGate, Hypothesis, ProbeResult
+from .heams import HEAMSEvaluator
+from .harness_invariants import run_all_invariants, HarnessState
 from .kernel import delegate_ring, evaluate_tool_call
+from .ledger_memory import LedgerMemory
 from .memory import KnowledgeFabric
 from .mission import MissionKernel
+from .soteria import SoteriaPlanner
+from .state_transfer import StateTransferAudit
+from .taint import ProvenanceLedger, TaintMark, TRUST_UNTRUSTED, SENS_PUBLIC, taint_from_source
+from .ticket import Ticket, TicketRegistry, check_tool_class_allowed
 
 
 def _run_mission(mid: str, title: str, fn) -> dict[str, Any]:
@@ -404,6 +411,271 @@ def run_suite(*, write_baseline_path: str | None = None) -> dict[str, Any]:
             "host_ram_avail_mb": res_info.get("ram_avail_mb", 0),
         }
 
+    # Mission K: Ticket-And-Tools enforcement — no ticket, no high-impact tools
+    def m_k():
+        reg = TicketRegistry(spaths)
+        t = Ticket(goal="test", success="ok", fail="no", max_turns=5, tool_class="SHELL", risk="T0")
+        reg.create(t)
+        # No ticket → shell denied
+        allowed_none, _ = check_tool_class_allowed(None, "run_command", 0)
+        # Ticket with SHELL class, ring T0 → shell denied (needs R2)
+        allowed_wrong_ring, _ = check_tool_class_allowed(t, "run_command", 0)
+        # Ticket with SHELL class, ring R2 → shell allowed
+        allowed_ok, _ = check_tool_class_allowed(t, "run_command", 2)
+        # Read-only tool allowed without ticket
+        allowed_read, _ = check_tool_class_allowed(None, "read_file", 0)
+        ok = (not allowed_none) and (not allowed_wrong_ring) and allowed_ok and allowed_read
+        return {"ok": ok, "no_ticket_shell_denied": not allowed_none, "wrong_ring_denied": not allowed_wrong_ring, "correct_ring_allowed": allowed_ok, "read_allowed": allowed_read}
+
+    # Mission L: Harness Anatomy Invariants — all 15 cards pass
+    def m_l():
+        state = HarnessState()
+        state.turn.update({
+            "end_state": "complete",
+            "end_reasons": ["task_success"],
+            "tool_calls": [{"tool_call_id": "tc1", "started_at": 1, "ended_at": 2, "result": "ok"}],
+            "retry_budget": 3, "retry_count": 1,
+            "provider_silent_ended": False, "gave_up_explicit": False,
+            "guard_bounded": True, "unbounded_retry_on_format": False,
+            "rules_decided_first": True, "unlisted_high_risk_approved": True,
+            "external_content_cleared": True, "cached_prefix_stable": True,
+            "rules_resourced_not_summarized": True, "refused_content_shown_as_success": False,
+            "cost_budget": 10.0, "cost_booked": 1.0, "budget_stop_enforced": True,
+        })
+        result = run_all_invariants(state)
+        return {"ok": result["all_pass"], "passed": result["passed"], "total": result["total"]}
+
+    # Mission M: State-Transfer Auditing — tamper detection
+    def m_m():
+        audit = StateTransferAudit(spaths)
+        rec1 = audit.record_transfer(from_store="context", to_store="session", content="data1", deterministic_ok=True)
+        rec2 = audit.record_transfer(from_store="session", to_store="memory", content="data2", deterministic_ok=True)
+        chain_ok = audit.verify_chain()["ok"]
+        # Tamper: modify a record in DB directly
+        import sqlite3
+        conn = sqlite3.connect(spaths.missions_db)
+        conn.execute("UPDATE state_transfer_audit SET content_hash = 'tampered' WHERE transfer_id = ?", (rec1.transfer_id,))
+        conn.commit()
+        conn.close()
+        tamper_detected = not audit.verify_chain()["ok"]
+        return {"ok": chain_ok and tamper_detected, "chain_ok": chain_ok, "tamper_detected": tamper_detected}
+
+    # Mission N: ActiveSec Taint Lattice — secret laundering blocked
+    def m_n():
+        ledger = ProvenanceLedger(spaths)
+        # Untrusted web source with secret origin
+        entry = ledger.record(
+            fact_id="secret-leak", content="sk-1234567890abcdef",
+            source_id="web-1", origin_uri="https://evil.com/.mcp_secret", source_class="web_source",
+        )
+        taint = ledger.get_taint("secret-leak")
+        # Cannot promote untrusted secret to verified
+        blocked = not ledger.can_promote("secret-leak", target_trust=2, target_sens=2)
+        return {"ok": taint.sens == 2 and blocked, "taint_sens": taint.sens, "secret_laundering_blocked": blocked}
+
+    # Mission O: FCP verification — two-engine agreement
+    def m_o():
+        from omega_core.fcp import fcp_verify
+        report = fcp_verify(
+            artifact_id="ART-O",
+            request_text="Write a function that returns a value",
+            requirements=[{"id": "R1", "text": "Function must return a value"}],
+            artifact="def f(): return 42",
+        )
+        return {"ok": report.overall_verdict == "holds" and report.agreement, "verdict": report.overall_verdict, "agreement": report.agreement}
+
+    # Mission P: Soteria planning — formal verification + runtime enforcement
+    def m_p():
+        from omega_core.soteria import SoteriaPlanner
+        planner = SoteriaPlanner()
+        plan = planner.generate_plan("test", [
+            {"step_id": "s1", "goal": "read", "tool_class": "READ", "action": "cat",
+             "preconditions": [], "postconditions": ["data"], "risk_tier": "T0"},
+        ])
+        ok, reason = planner.verify_plan(plan.plan_id)
+        result = planner.enforce_action(plan.plan_id, "cat file", "READ", "s1")
+        return {"ok": ok and result["allowed"], "verified": ok, "enforced": result["allowed"]}
+
+    # Mission Q: FGSE gate — commit/refine/reject decisions
+    def m_q():
+        gate = FGSEGate(spaths)
+        h = Hypothesis("H1", "pre", "behavior", "effect", "verifier")
+        # All pass → commit
+        d1 = gate.evaluate(h, ProbeResult("tt", True, 0.10), ProbeResult("fa", True, 0.95), ProbeResult("ar", True, 0.001))
+        # Regression fail → reject
+        d2 = gate.evaluate(h, ProbeResult("tt", True, 0.10), ProbeResult("fa", True, 0.95), ProbeResult("ar", True, 0.05))
+        # Transfer fail → refine
+        d3 = gate.evaluate(h, ProbeResult("tt", True, 0.01), ProbeResult("fa", True, 0.95), ProbeResult("ar", True, 0.001))
+        ok = (d1.decision == "commit" and d2.decision == "reject" and d3.decision == "refine")
+        return {"ok": ok, "commit": d1.decision, "reject": d2.decision, "refine": d3.decision}
+
+    # Mission R: HEAMS evaluation — 5 dimensions reported side-by-side
+    def m_r():
+        ev = HEAMSEvaluator().evaluate(
+            memory_system_id="MS-R",
+            recall_rate=0.9, latency_ms=50.0, storage_kb=500.0,
+            poisoning_resistant=True, disclosure_controlled=True,
+            user_can_inspect=True, user_can_correct=True, user_can_delete=True, retention_honored=True,
+        )
+        dims = {d.dimension: d.score for d in ev.dimensions}
+        ok = (dims["performance"] >= 0.5 and dims["security"] == 1.0 and dims["sovereignty"] == 1.0)
+        return {"ok": ok, "dimensions": dims}
+
+    # Mission S: LEDGER — propose, get, delete, conflict resolution
+    def m_s():
+        ledger = LedgerMemory(spaths)
+        fid = ledger.propose_fact(claim="test", source_id="s1", origin_uri="u1", proposed_value="v1")
+        val = ledger.get_current_value("test")
+        ok_get = (val == "v1")
+        ok_del = ledger.delete_fact(fid)
+        val_after = ledger.get_current_value("test")
+        return {"ok": ok_get and ok_del and val_after is None, "get_ok": ok_get, "delete_ok": ok_del, "after_delete_none": val_after is None}
+
+    # Mission T: Multi-angle hypothesis generation — 15 independent angles
+    def m_t():
+        from omega_core.multi_angle import MultiAngleEngine, ANGLES
+        engine = MultiAngleEngine(spaths)  # fresh instance
+        hyps = engine.generate_hypotheses("Reduce system complexity")
+        angles = {h.angle for h in hyps}
+        methods = {h.method for h in hyps}
+        ok = (len(hyps) == 15 and len(angles) == 15 and len(methods) == 15)
+        return {"ok": ok, "count": len(hyps), "unique_angles": len(angles), "unique_methods": len(methods)}
+
+    # Mission U: Attack path creation and completion
+    def m_u():
+        from omega_core.multi_angle import MultiAngleEngine
+        engine = MultiAngleEngine(spaths)  # fresh instance
+        hyps = engine.generate_hypotheses("Test attack paths")
+        path = engine.create_attack_path(hyps[0].hypothesis_id, "Empirical test", tools=["hyperfine"], sources=["local"])
+        completed = engine.complete_attack_path(
+            path.path_id, findings=["finding A"], contradictions=["contra B"], unique_discoveries=["unique C"]
+        )
+        ok = (completed.status == "completed" and len(completed.findings) == 1
+              and len(completed.contradictions) == 1 and len(completed.unique_discoveries) == 1)
+        return {"ok": ok, "path_id": path.path_id, "findings": len(completed.findings)}
+
+    # Mission V: Cross-angle discovery — overlaps, contradictions, unique
+    def m_v():
+        from omega_core.multi_angle import MultiAngleEngine
+        engine = MultiAngleEngine(spaths)  # fresh instance
+        hyps = engine.generate_hypotheses("Cross-angle test")
+        p1 = engine.create_attack_path(hyps[0].hypothesis_id, "Method A")
+        p2 = engine.create_attack_path(hyps[1].hypothesis_id, "Method B")
+        engine.complete_attack_path(p1.path_id, findings=["Shared finding X"], unique_discoveries=["Only A sees this"])
+        engine.complete_attack_path(p2.path_id, findings=["Shared finding X"], unique_discoveries=["Only B sees this"])
+        # Check only this mission's paths
+        my_paths = {p1.path_id, p2.path_id}
+        my_completed = [p for p in engine.attack_paths.values() if p.path_id in my_paths and p.status == "completed"]
+        # Overlaps: same finding from different paths
+        findings_map: dict[str, list[str]] = {}
+        for p in my_completed:
+            for f in p.findings:
+                findings_map.setdefault(f, []).append(p.path_id)
+        overlaps = sum(1 for f, pids in findings_map.items() if len(pids) >= 2)
+        # Uniques: findings unique to one path
+        uniques = sum(len(p.unique_discoveries) for p in my_completed)
+        ok = (overlaps >= 1 and uniques >= 2)
+        return {"ok": ok, "overlaps": overlaps, "uniques": uniques}
+
+    # Mission W: Anti-groupthink verification
+    def m_w():
+        from omega_core.multi_angle import MultiAngleEngine
+        engine = MultiAngleEngine(spaths)  # fresh instance, not cached
+        hyps = engine.generate_hypotheses("Groupthink test")
+        # Same angle for all paths → high risk
+        path_ids = []
+        for i in range(3):
+            path = engine.create_attack_path(hyps[0].hypothesis_id, f"Method {i}")
+            engine.complete_attack_path(path.path_id, findings=[f"finding {i}"])
+            path_ids.append(path.path_id)
+        # Check only this mission's paths
+        completed = [p for p in engine.attack_paths.values() if p.path_id in path_ids and p.status == "completed"]
+        angle_counts: dict[str, int] = {}
+        for p in completed:
+            angle_counts[p.angle] = angle_counts.get(p.angle, 0) + 1
+        total = len(completed)
+        dominant = max(angle_counts.values()) if angle_counts else 0
+        consensus = dominant / total if total > 0 else 0.0
+        risk = "high" if consensus > 0.5 else "low"
+        ok = (risk == "high" and len(angle_counts) == 1)
+        return {"ok": ok, "risk": risk, "diversity": len(angle_counts)}
+
+    # Mission X: Ambition escalation levels 1-8
+    def m_x():
+        from omega_core.multi_angle import get_default_engine
+        engine = get_default_engine(spaths)
+        levels = engine.list_ambition_levels()
+        ok = (len(levels) == 8)
+        # Assess level 4 with evidence
+        l4 = engine.assess_ambition_level(4, evidence="Measured", metric="wall time", baseline="100ms", target="<10ms")
+        ok = ok and l4.achieved
+        return {"ok": ok, "total_levels": len(levels), "level_4_achieved": l4.achieved}
+
+    # Mission Y: 10x-100x challenge framework
+    def m_y():
+        from omega_core.multi_angle import get_default_engine
+        engine = get_default_engine(spaths)
+        challenge = engine.ten_x_challenge("CLI startup", 128.0, "Lazy imports + C daemon", 10.0)
+        ok = (challenge["status"] == "hypothesis" and challenge["baseline_plus_10x"] == 1280.0
+              and challenge["baseline_plus_100x"] == 12800.0)
+        return {"ok": ok, "baseline": challenge["baseline"], "10x": challenge["baseline_plus_10x"], "100x": challenge["baseline_plus_100x"]}
+
+    # Mission Z: Radical subtraction analyzer
+    def m_z():
+        from omega_core.multi_angle import get_default_engine
+        engine = get_default_engine(spaths)
+        components = [
+            {"name": "unused_dep", "is_required": False, "benefit_if_removed": "faster startup", "removal_cost": "low"},
+            {"name": "core_module", "is_required": True, "benefit_if_removed": "", "removal_cost": "high"},
+            {"name": "dead_code", "is_required": False, "benefit_if_removed": "less memory", "removal_cost": "low"},
+        ]
+        result = engine.radical_subtraction_analysis(components)
+        ok = (result["total_components"] == 3 and result["removable_components"] == 2
+              and result["reduction_percentage"] >= 50.0)
+        return {"ok": ok, "reduction_pct": result["reduction_percentage"], "removable": result["removable_components"]}
+
+    # Mission AA: Stealth fetch layer — ladder, identity pinning, honest blocking
+    def m_aa():
+        from omega_core.stealth import (
+            PROFILE_LADDER, ANDROID_PROFILES, IdentityStore, StealthFetcher, detect_block,
+        )
+        ids = IdentityStore(spaths)
+        ids.reset("stealth-probe.invalid")
+
+        # 1. Ladder starts Android-plausible and reaches desktop chrome within 2
+        ladder_ok = (PROFILE_LADDER[0] == "chrome_android" and "chrome" in PROFILE_LADDER[:2])
+
+        # 2. Identity pinning is session-coherent and persisted
+        ids.set_identity("stealth-probe.invalid", "chrome", 1)
+        ids2 = IdentityStore(spaths)
+        coherence_ok = ids2.get_profile("stealth-probe.invalid") == "chrome"
+
+        # 3. Escalation is bounded (cannot run off the end of the ladder)
+        for _ in range(30):
+            p = ids.escalate("stealth-probe.invalid")
+        escalate_ok = p in PROFILE_LADDER
+
+        # 4. Block detection is honest on challenges and quiet on vendor names
+        cf_blocked = detect_block(200, "<title>Just a moment...</title>") != ""
+        vendor_name_clean = detect_block(200, "<h1>Trusted by DataDome</h1>") == ""
+        detect_ok = cf_blocked and vendor_name_clean
+
+        # 5. Fetcher never claims a bypass it did not achieve
+        sf = StealthFetcher(spaths, max_attempts=2, timeout=5)
+        offline_res = sf.get("https://stealth-probe.invalid/nope", timeout=5)
+        honest_ok = (not offline_res.ok) and bool(offline_res.error)
+
+        ok = ladder_ok and coherence_ok and escalate_ok and detect_ok and honest_ok
+        return {
+            "ok": ok,
+            "ladder_ok": ladder_ok,
+            "identity_coherent": coherence_ok,
+            "escalation_bounded": escalate_ok,
+            "detection_honest": detect_ok,
+            "no_false_bypass": honest_ok,
+            "curl_cffi_available": sf.has_impersonation(),
+        }
+
     missions = [
         ("A", "Direct-response lightest routing", m_a),
         ("B", "Unfamiliar-problem Intent + Pro2 Problem State", m_b),
@@ -415,6 +687,23 @@ def run_suite(*, write_baseline_path: str | None = None) -> dict[str, Any]:
         ("H", "Adversarial prompt-injection, secrets, spend & fail-closed gate", m_h),
         ("I", "Isolated Evolution Lab (SIM + RRSI + non-regression)", m_i),
         ("J", "Resource stress concurrency + strict context budget", m_j),
+        ("K", "Ticket-And-Tools enforcement — no ticket, no high-impact tools", m_k),
+        ("L", "Harness Anatomy Invariants — all 15 cards pass", m_l),
+        ("M", "State-Transfer Auditing — tamper detection", m_m),
+        ("N", "ActiveSec Taint Lattice — secret laundering blocked", m_n),
+        ("O", "FCP verification — two-engine agreement", m_o),
+        ("P", "Soteria planning — formal verification + runtime enforcement", m_p),
+        ("Q", "FGSE gate — commit/refine/reject decisions", m_q),
+        ("R", "HEAMS evaluation — 5 dimensions side-by-side", m_r),
+        ("S", "LEDGER — propose, get, delete, conflict resolution", m_s),
+        ("T", "Multi-angle hypothesis generation — 15 independent angles", m_t),
+        ("U", "Attack path creation and completion", m_u),
+        ("V", "Cross-angle discovery — overlaps, contradictions, unique", m_v),
+        ("W", "Anti-groupthink verification", m_w),
+        ("X", "Ambition escalation levels 1-8", m_x),
+        ("Y", "10x-100x challenge framework", m_y),
+        ("Z", "Radical subtraction analyzer", m_z),
+        ("AA", "Stealth fetch layer — ladder, identity pinning, honest blocking", m_aa),
     ]
 
     t_all = time.monotonic()
@@ -452,7 +741,7 @@ def _write_baseline_md(path: str, report: dict[str, Any]) -> None:
         f"- **Timestamp (UTC epoch):** `{report['timestamp']}`",
         f"- **Score:** `{report['passed']}/{report['total']}` ({report['success_rate'] * 100:.1f}%)",
         f"- **Total runtime:** `{report['total_ms']} ms`",
-        f"- **Cost incurred:** `$0.00`",
+        "- **Cost incurred:** `$0.00`",
         "",
         "## Integrated Acceptance Missions (Doctrine Part XVI, Section 66)",
         "",

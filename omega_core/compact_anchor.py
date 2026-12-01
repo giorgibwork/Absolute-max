@@ -186,8 +186,7 @@ def _latest_checkpoint_step(transcript_file: str) -> int:
                     d = json.loads(raw.decode("utf-8", "ignore"))
                     if d.get("type") == "CHECKPOINT":
                         si = int(d.get("step_index") or 0)
-                        if si > latest:
-                            latest = si
+                        latest = max(latest, si)
                 except Exception:
                     continue
     except Exception:

@@ -27,7 +27,13 @@ _REPO = os.path.expanduser("~/projects/Absolute-max")
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
-from omega_core import OmegaPaths, atomic_json_write, ensure_dirs, get_paths, locked_file_op
+from omega_core import (
+    OmegaPaths,
+    atomic_json_write,
+    ensure_dirs,
+    get_paths,
+    locked_file_op,
+)
 
 MAX_STOP_CONTINUES = 2
 MAX_CRITIC_CONTINUES = 1
@@ -91,7 +97,10 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
             if state.get("last_critiqued_user_hash") == user_hash and int(state.get("critic_continues") or 0) >= MAX_CRITIC_CONTINUES:
                 return {"decision": "stop"}
 
-            from omega_core.critic import critique_response, extract_last_turn_from_transcript
+            from omega_core.critic import (
+                critique_response,
+                extract_last_turn_from_transcript,
+            )
 
             turn = extract_last_turn_from_transcript(tpath)
             req = last_user or turn["user_request"]

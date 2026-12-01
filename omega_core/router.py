@@ -36,15 +36,15 @@ from .memory import KnowledgeFabric
 
 # Synonym bridge + task_family inference so everyday speech hits exact vault keys & respects Scoped-ORC
 JIT_SYNONYMS: list[tuple[re.Pattern[str], str, str]] = [
-    (re.compile(r"\b(?:phone|poco|f6|roblox|touch|fps|hyperos|adb|ladb|shizuku|axmanager)\b", re.I), "vermeer", "vermeer"),
-    (re.compile(r"\b(?:tsb|saitama|claw|dash|combo)\b", re.I), "saitama", "vermeer"),
-    (re.compile(r"\b(?:money|bet|odds|kelly|polygon|usdc|cashout|binance|bank|gel|polymarket)\b", re.I), "polymarket", "finance"),
-    (re.compile(r"\b(?:bounty|bounties|pr|issue|github\s+earn)\b", re.I), "bounty", "finance"),
-    (re.compile(r"\b(?:gym|workout|armwrestl\w*|pronation|hook|cable|protein|diet|steps|weight)\b", re.I), "armwrestling", "life"),
-    (re.compile(r"\b(?:uk|ielts|lydia|travel|marriage|visa)\b", re.I), "active_goals", "life"),
-    (re.compile(r"\b(?:mcp|bridge|tunnl|termux)\b", re.I), "tunnl", "os"),
-    (re.compile(r"\b(?:backup|vault|drive|restore|cloud|google\s+pro|round\s+sync)\b", re.I), "backup", "os"),
-    (re.compile(r"\b(?:omega|os|harness|kernel|jury|non[- ]?consensus|codegraph|neon|kv[- ]?cache|critic)\b", re.I), "repos", "os"),
+    (re.compile(r"\b(?:phone|poco|f6|roblox|touch|fps|hyperos|adb|ladb|shizuku|axmanager)\b", re.IGNORECASE), "vermeer", "vermeer"),
+    (re.compile(r"\b(?:tsb|saitama|claw|dash|combo)\b", re.IGNORECASE), "saitama", "vermeer"),
+    (re.compile(r"\b(?:money|bet|odds|kelly|polygon|usdc|cashout|binance|bank|gel|polymarket)\b", re.IGNORECASE), "polymarket", "finance"),
+    (re.compile(r"\b(?:bounty|bounties|pr|issue|github\s+earn)\b", re.IGNORECASE), "bounty", "finance"),
+    (re.compile(r"\b(?:gym|workout|armwrestl\w*|pronation|hook|cable|protein|diet|steps|weight)\b", re.IGNORECASE), "armwrestling", "life"),
+    (re.compile(r"\b(?:uk|ielts|lydia|travel|marriage|visa)\b", re.IGNORECASE), "active_goals", "life"),
+    (re.compile(r"\b(?:mcp|bridge|tunnl|termux)\b", re.IGNORECASE), "tunnl", "os"),
+    (re.compile(r"\b(?:backup|vault|drive|restore|cloud|google\s+pro|round\s+sync)\b", re.IGNORECASE), "backup", "os"),
+    (re.compile(r"\b(?:omega|os|harness|kernel|jury|non[- ]?consensus|codegraph|neon|kv[- ]?cache|critic)\b", re.IGNORECASE), "repos", "os"),
 ]
 
 JIT_STOP = {"the", "and", "for", "with", "what", "how", "can", "you", "our", "this", "that", "from", "have", "about", "just", "make", "need", "want"}
