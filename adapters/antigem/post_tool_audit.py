@@ -117,10 +117,11 @@ def main() -> None:
         if os.path.getsize(paths.audit_log) > 120_000:
             with open(paths.audit_log, "r", encoding="utf-8", errors="replace") as f:
                 lines = f.readlines()
-            if len(lines) > MAX_AUDIT_LINES + 100:
+            keep = min(MAX_AUDIT_LINES, 250)
+            if len(lines) > keep:
                 tmp = f"{paths.audit_log}.{os.getpid()}.tmp"
                 with open(tmp, "w", encoding="utf-8") as f:
-                    f.writelines(lines[-MAX_AUDIT_LINES:])
+                    f.writelines(lines[-keep:])
                 os.replace(tmp, paths.audit_log)
 
     try:

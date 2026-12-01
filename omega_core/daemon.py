@@ -76,10 +76,10 @@ _WEB_RX = re.compile(
     re.IGNORECASE,
 )
 _LOCAL_ONLY_RX = re.compile(r"--(?:query-only|offline|fast)\b", re.IGNORECASE)
-_TEST_EXEC_RX = re.compile(r"(?:^|[;&|]\s*)(?:python3?\s+-m\s+(?:unittest|pytest)|pytest\b|omega\s+suite\b)", re.IGNORECASE)
+_TEST_EXEC_RX = re.compile(r"(?:^|[;&|]\s*|/)(?:python3?\s+-m\s+(?:unittest|pytest)|pytest\b|omega['\"]?\s+(?:suite|preflight)\b)", re.IGNORECASE)
 _NON_TEST_PREFIX_RX = re.compile(r"^\s*(?:echo|printf|grep|rg|cat|head|tail|sed|awk)\b", re.IGNORECASE)
 _WRITE_TOOL_NAMES = {"write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content"}
-_CODE_EXTS = (".py", ".sh", ".js", ".ts")
+_CODE_EXTS = (".py", ".sh", ".js", ".ts", ".c", ".h")
 _MAX_AUDIT_LINES = 500
 
 
@@ -137,7 +137,9 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
         or args.get("Path")
         or args.get("TargetFile")
         or args.get("AbsolutePath")
+        or args.get("filePath")
         or args.get("file_path")
+        or args.get("path")
         or ""
     )
     conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"
@@ -167,10 +169,11 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
         if os.path.getsize(paths.audit_log) > 120_000:
             with open(paths.audit_log, "r", encoding="utf-8", errors="replace") as f:
                 lines = f.readlines()
-            if len(lines) > _MAX_AUDIT_LINES + 100:
+            keep = min(_MAX_AUDIT_LINES, 250)
+            if len(lines) > keep:
                 tmp = f"{paths.audit_log}.{os.getpid()}.tmp"
                 with open(tmp, "w", encoding="utf-8") as f:
-                    f.writelines(lines[-_MAX_AUDIT_LINES:])
+                    f.writelines(lines[-keep:])
                 os.replace(tmp, paths.audit_log)
 
     try:
@@ -189,6 +192,7 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
         pass
 
     st_path = os.path.join(paths.state_dir, f"{conv_id}.json")
+    served_to_credit: list[str] = []
 
     def _update_state() -> None:
         state = {
@@ -209,6 +213,11 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
                     state.update(loaded)
             except Exception:
                 pass
+
+        served = state.get("served_memory_keys") or []
+        if isinstance(served, list) and served:
+            served_to_credit.extend(str(k) for k in served)
+            state["served_memory_keys"] = []
 
         if (_WEB_RX.search(tool) or _WEB_RX.search(cmd)) and not _LOCAL_ONLY_RX.search(cmd):
             state["tainted_web"] = True
@@ -231,32 +240,24 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
             state["fail_streak"] = 0
         atomic_json_write(st_path, state)
 
-    # AEL adaptive retrieval: credit served memory utility based on turn outcome.
-    try:
-        with open(st_path, "r", encoding="utf-8") as _f:
-            _st = json.load(_f)
-        served = _st.get("served_memory_keys") or [] if isinstance(_st, dict) else []
-        if served:
-            from omega_core.memory import KnowledgeFabric
-            kf = KnowledgeFabric(paths)
-            positive = (not bool(err)) and bool(_st.get("tests_passed", False) or _st.get("code_edited", False) is False)
-            # Credit positive when turn succeeded (no error); negative on tool failure.
-            positive = (not bool(err))
-            for k in served:
-                try:
-                    kf.record_memory_feedback(k, positive=positive, note=f"turn:{'ok' if not err else 'fail'}")
-                except Exception:
-                    pass
-            # Clear served keys so they are credited once.
-            _st["served_memory_keys"] = []
-            atomic_json_write(st_path, _st)
-    except Exception as e:
-        print(f"[DAEMON] memory feedback failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-
     try:
         locked_file_op(st_path + ".lock", _update_state)
     except Exception as e:
         print(f"[DAEMON] state update failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+
+    # Offload AEL SQLite feedback to a daemon thread so PostToolUse never blocks on SQLite locks
+    if served_to_credit:
+        def _bg_credit(keys: list[str], positive: bool) -> None:
+            try:
+                kf = KnowledgeFabric(paths)
+                for k in keys:
+                    try:
+                        kf.record_memory_feedback(k, positive=positive, note=f"turn:{'ok' if positive else 'fail'}")
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+        threading.Thread(target=_bg_credit, args=(list(served_to_credit), not bool(err)), daemon=True).start()
     return {}
 
 
@@ -487,6 +488,11 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
             from omega_core.cli import render_dashboard
             return 0, render_dashboard(paths)
 
+        if cmd == "codemode" and rest and rest[0] == "stubs":
+            from omega_core.codemode import render_codemode_stubs
+            lang = "ts" if _flag_present("--ts") else "python"
+            return 0, render_codemode_stubs(lang=lang)
+
     except Exception as e:
         return 1, json.dumps({"error": f"{type(e).__name__}: {e}"}) + "\n"
 
@@ -505,13 +511,16 @@ def _recv_exact(conn: socket.socket, n: int) -> bytes | None:
 
 def serve(sock_path: str | None = None) -> None:
     sp = sock_path or default_socket_path()
-    os.makedirs(os.path.dirname(sp), exist_ok=True)
-    pid_path = default_pid_path()
+    if os.path.dirname(sp):
+        os.makedirs(os.path.dirname(sp), exist_ok=True)
+    pid_path = (sp + ".pid") if sock_path else default_pid_path()
+    if os.path.dirname(pid_path):
+        os.makedirs(os.path.dirname(pid_path), exist_ok=True)
     lock_fd = open(pid_path + ".lock", "a+", encoding="utf-8")
     try:
         fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        # Another omegactld is already running cleanly
+        lock_fd.close()
         return
 
     with open(pid_path, "w", encoding="utf-8") as pf:
@@ -520,14 +529,15 @@ def serve(sock_path: str | None = None) -> None:
     if os.path.exists(sp):
         # Never unlink a live daemon's socket (e.g. pid lock was deleted externally).
         stale = True
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             probe.settimeout(0.3)
             probe.connect(sp)
-            probe.close()
             stale = False
         except OSError:
             pass
+        finally:
+            probe.close()
         if stale:
             try:
                 os.unlink(sp)
@@ -640,7 +650,7 @@ def serve(sock_path: str | None = None) -> None:
             lock_fd.close()
         except Exception:
             pass
-        pool.shutdown(wait=True, cancel_futures=True)
+        pool.shutdown(wait=True, cancel_futures=False)
 
 
 def daemon_status() -> dict[str, Any]:
@@ -649,13 +659,14 @@ def daemon_status() -> dict[str, Any]:
     pid = 0
     if os.path.isfile(pid_path):
         try:
-            pid = int(open(pid_path, "r", encoding="utf-8").read().strip())
+            with open(pid_path, "r", encoding="utf-8") as pf:
+                pid = int(pf.read().strip())
         except Exception:
             pid = 0
     alive = False
     if os.path.exists(sp):
+        c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             c.settimeout(1.0)
             c.connect(sp)
             payload = b'{"op":"ping"}'
@@ -666,9 +677,10 @@ def daemon_status() -> dict[str, Any]:
                 resp = _recv_exact(c, n)
                 if resp and b'"ok": true' in resp:
                     alive = True
-            c.close()
         except Exception:
             alive = False
+        finally:
+            c.close()
     return {"running": alive, "pid": pid if alive else 0, "socket": sp}
 
 

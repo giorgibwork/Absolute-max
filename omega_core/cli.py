@@ -1439,6 +1439,24 @@ def build_parser() -> argparse.ArgumentParser:
     _psc_st = psc_sub.add_parser("stats")
     psc.set_defaults(func=cmd_scimars)
 
+    # codemode — Maximized Hybrid Ring-Enforced Transactional CodeMode Runtime
+    pcm = sub.add_parser("codemode", help="Hybrid Ring-Enforced Transactional CodeMode runtime (run/stubs/bench)")
+    pcm_sub = pcm.add_subparsers(dest="action", required=True)
+    pcm_run = pcm_sub.add_parser("run", help="Execute a chained Python CodeMode script with pre-injected `h` harness")
+    pcm_run.add_argument("source", nargs="?", default="-", help="Script path or '-' for stdin")
+    pcm_run.add_argument("--code", default="", help="Inline Python code string")
+    pcm_run.add_argument("--file", dest="script_file", default="", help="Path to Python script file")
+    pcm_run.add_argument("--ring", type=int, default=2, choices=[0, 1, 2, 3], help="Constitutional Ring (0=RO, 1=Sandbox, 2=Workspace)")
+    pcm_run.add_argument("--timeout", type=int, default=30, help="Execution timeout seconds")
+    pcm_run.add_argument("--max-chars", type=int, default=12000, help="Max output/result chars returned")
+    pcm_run.add_argument("--isolated", action="store_true", help="Execute inside isolated child subprocess")
+    pcm_run.add_argument("--no-rollback", action="store_true", help="Disable auto-rollback on uncaught error")
+    pcm_run.add_argument("--conv-id", default="default", help="Conversation ID for audit/session sync")
+    pcm_st = pcm_sub.add_parser("stubs", help="Print ultra-compact typed CodeMode stubs (<550 tokens)")
+    pcm_st.add_argument("--ts", action="store_true", help="Emit TypeScript interface stubs for OpenCode")
+    pcm_sub.add_parser("bench", help="Run honest live CodeMode vs serialized multi-step benchmark")
+    pcm.set_defaults(func=cmd_codemode)
+
     return p
 
 
@@ -2324,6 +2342,55 @@ def cmd_prewarm(args) -> None:
 def cmd_doctor(args) -> None:
     from omega_core.power_tools import omega_doctor
     _jprint(omega_doctor(auto_heal=not args.no_heal))
+
+
+def cmd_codemode(args) -> None:
+    from omega_core.codemode import (
+        benchmark_codemode,
+        render_codemode_stubs,
+        run_codemode,
+        run_codemode_isolated,
+    )
+
+    if args.action == "stubs":
+        print(render_codemode_stubs(lang="ts" if args.ts else "python"), end="")
+        return
+    if args.action == "bench":
+        _jprint(benchmark_codemode())
+        return
+    code = args.code
+    if not code:
+        fpath = args.script_file or ("" if args.source == "-" else args.source)
+        if fpath:
+            with open(os.path.expanduser(fpath), "r", encoding="utf-8") as f:
+                code = f.read()
+        else:
+            code = sys.stdin.read()
+    # Weakest-Agent Invariant: clamp caller_ring against OMEGA_CALLER_RING (fail-closed to R0 on malformed env)
+    env_ring_raw = os.environ.get("OMEGA_CALLER_RING")
+    if env_ring_raw is None:
+        eff_ring = min(int(args.ring), 2)
+    else:
+        try:
+            env_ring = int(env_ring_raw.strip())
+            if env_ring < 0 or env_ring > 3:
+                eff_ring = 0
+            else:
+                eff_ring = min(env_ring, int(args.ring))
+        except ValueError:
+            eff_ring = 0
+    runner = run_codemode_isolated if args.isolated else run_codemode
+    res = runner(
+        code,
+        caller_ring=eff_ring,
+        timeout_s=args.timeout,
+        max_output_chars=args.max_chars,
+        auto_rollback=not args.no_rollback,
+        conv_id=args.conv_id,
+    )
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
 
 
 def main() -> None:

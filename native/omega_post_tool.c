@@ -17,11 +17,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define MAX_FAST_BUF 65536
+#define MAX_FAST_BUF 262144
 #define AUDIT_SCRIPT_DEFAULT "/data/user/0/ai.antigem/files/home/projects/Absolute-max/adapters/antigem/post_tool_audit.py"
 
 /* Env-overridable audit script path + delegation marker + env payload, so a
@@ -79,6 +80,30 @@ static bool is_async_readonly_tool(const char *tool) {
         if (strcmp(tool, ASYNC_READONLY_TOOLS[i]) == 0) return true;
     }
     return false;
+}
+
+/* Clean non-code markdown/text doc writes never flip code_edited/tests_passed,
+   so running post-audit detached saves sync hook time with zero audit loss. */
+static bool is_async_doc_write(const char *tool, const char *buf) {
+    if (strcmp(tool, "write_file") != 0 && strcmp(tool, "edit_file") != 0) return false;
+    const char *base = strstr(buf, "\"args\"");
+    const char *start = base ? base : buf;
+    if (strstr(start, "\"TargetFile\"") || strstr(start, "\"AbsolutePath\"")) return false;
+    const char *p = strstr(start, "\"Path\"");
+    if (!p) p = strstr(start, "\"file_path\"");
+    if (!p) return false;
+    p = strchr(p, ':');
+    if (!p) return false;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p != '"') return false;
+    p++;
+    const char *end = strchr(p, '"');
+    if (!end || end <= p || (size_t)(end - p) > 512) return false;
+    size_t plen = (size_t)(end - p);
+    bool is_doc = (plen > 3 && strncmp(end - 3, ".md", 3) == 0) ||
+                  (plen > 4 && strncmp(end - 4, ".txt", 4) == 0);
+    return is_doc;
 }
 
 /* Returns true if payload has a non-empty "error" field */
@@ -181,6 +206,15 @@ static int run_detached(const char *buf, size_t len) {
                 close(devnull);
             }
             setenv(HOOK_DELEGATED_ENV, "1", 1);
+            const char *home = getenv("HOME");
+            if (home && !getenv("OMEGA_HOME")) {
+                char fast_bin[512];
+                snprintf(fast_bin, sizeof(fast_bin), "%s/.local/bin/omega-fast", home);
+                if (access(fast_bin, X_OK) == 0) {
+                    char *fargv[] = {fast_bin, "hook", "post_tool", NULL};
+                    execv(fast_bin, fargv);
+                }
+            }
             char *argv[] = {"python3", "-S", (char *)audit_script(), NULL};
             execvp("python3", argv);
             _exit(127);
@@ -199,6 +233,7 @@ static int run_detached(const char *buf, size_t len) {
 }
 
 int main(void) {
+    signal(SIGPIPE, SIG_IGN);
     char *buf = malloc(MAX_FAST_BUF + 1);
     if (!buf) {
         puts("{}");
@@ -231,9 +266,9 @@ int main(void) {
     }
 
     char tool[64];
-    if (!truncated &&
+    if (!truncated && len <= 60000 &&
         extract_tool_name(buf, tool, sizeof(tool)) &&
-        is_async_readonly_tool(tool) &&
+        (is_async_readonly_tool(tool) || is_async_doc_write(tool, buf)) &&
         !has_error_field(buf)) {
         int rc = run_detached(buf, len);
         free(buf);

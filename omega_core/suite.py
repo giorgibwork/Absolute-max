@@ -777,21 +777,21 @@ def run_suite(*, write_baseline_path: str | None = None) -> dict[str, Any]:
         )
         return {"ok": ok, "questions_carried": pkt["open_questions_carried"], "selected": sel_changes}
 
-    # Mission AE: Native C hooks — fail-closed parity AND fast-path actually fires
+# Mission AE: Native C hooks — fail-closed parity + PROOF the fast path fires
     def m_ae():
         import subprocess
-        import time as _t
 
         pre = os.path.join(spaths.repo_root, "native", "omega-pre-tool")
         if not (os.path.isfile(pre) and os.access(pre, os.X_OK)):
             return {"ok": False, "reason": "native/omega-pre-tool not built"}
 
+        # --- Part 1: fail-closed parity with the Python gate ---
         env = dict(os.environ)
         env["OMEGA_REPO"] = spaths.repo_root
         env["OMEGA_CALLER_RING"] = "2"
 
-        def _run(payload: str) -> dict:
-            r = subprocess.run([pre], input=payload.encode(), capture_output=True, timeout=30, env=env)
+        def _run(payload, e=None):
+            r = subprocess.run([pre], input=payload.encode(), capture_output=True, timeout=30, env=e or env)
             try:
                 return json.loads(r.stdout.decode("utf-8", errors="replace").strip())
             except Exception:
@@ -806,20 +806,35 @@ def run_suite(*, write_baseline_path: str | None = None) -> dict[str, Any]:
         d_unknown = _run(unknown)
         d_bad = _run("not-json")
 
-        # Regression guard: the fast path must fire with a declared ring. It used
-        # to blanket-delegate whenever OMEGA_CALLER_RING was set (measured 130ms),
-        # nullifying the speedup in exactly the mode real hooks run in.
-        t0 = _t.monotonic()
-        for _ in range(5):
-            subprocess.run([pre], input=safe.encode(), capture_output=True, timeout=30, env=env)
-        avg_ms = (_t.monotonic() - t0) / 5 * 1000
+        # --- Part 2: DETERMINISTIC proof the fast path fires (no timing, no flake) ---
+        # Redirect HOME so the `omega-fast` delegation hop is not found, and point
+        # OMEGA_GUARD_SCRIPT at a nonexistent file so the python fallback also fails.
+        # In that environment a safe read can ONLY be answered by the in-process C
+        # fast path; anything that needed delegation dies with the C's own fail-closed
+        # message. This is exactly how the old blanket-delegate-on-ring bug hid: the
+        # hook still "worked" (Python answered) but never used the fast path.
+        iso = dict(env)
+        iso["HOME"] = "/nonexistent-home-for-iso"
+        iso["OMEGA_GUARD_SCRIPT"] = "/nonexistent/guard.py"
+
+        iso_safe = _run(safe, iso)
+        fast_path_proven = (
+            iso_safe.get("decision") == "allow"
+            and "exited abnormally" not in json.dumps(iso_safe)
+        )
+        iso_malformed = _run(safe, dict(iso, OMEGA_CALLER_RING="abc"))
+        malformed_delegates = "exited abnormally" in json.dumps(iso_malformed)
+        iso_rm = _run(danger, iso)
+        danger_delegates = "exited abnormally" in json.dumps(iso_rm)
 
         ok = (
             d_safe.get("decision") == "allow"
             and d_rm.get("decision") == "deny"
             and d_unknown.get("decision") == "deny"
             and d_bad.get("decision") == "deny"
-            and avg_ms < 40.0
+            and fast_path_proven
+            and malformed_delegates
+            and danger_delegates
         )
         return {
             "ok": ok,
@@ -827,7 +842,48 @@ def run_suite(*, write_baseline_path: str | None = None) -> dict[str, Any]:
             "rmrf_deny": d_rm.get("decision"),
             "unknown_deny": d_unknown.get("decision"),
             "malformed_deny": d_bad.get("decision"),
-            "fast_path_avg_ms": round(avg_ms, 1),
+            "fast_path_proven_isolated": fast_path_proven,
+            "malformed_ring_delegates": malformed_delegates,
+            "danger_delegates": danger_delegates,
+        }
+
+    def m_af() -> dict[str, Any]:
+        from .codemode import render_codemode_stubs, run_codemode
+
+        cm_dir = os.path.join(sandbox, "cm_suite")
+        os.makedirs(cm_dir, exist_ok=True)
+        fp1 = os.path.join(cm_dir, "a.py")
+        fp2 = os.path.join(cm_dir, "b.py")
+        with open(fp1, "w", encoding="utf-8") as f:
+            f.write("def f():\n    return 1\n")
+        with open(fp2, "w", encoding="utf-8") as f:
+            f.write("def g():\n    return 2\n")
+        r0_esc = run_codemode("h.caller_ring = 2", caller_ring=R0_READONLY, paths=spaths)
+        r0_w = run_codemode(f"result = h.write({fp1!r}, 'x = 1')", caller_ring=R0_READONLY, paths=spaths)
+        r2_rb = run_codemode(
+            f"result = h.multi_edit([{{'path':{fp1!r},'old':'return 1','new':'return 9'}},{{'path':{fp2!r},'old':'NOPE','new':'x'}}], atomic=True)",
+            caller_ring=R2_WORKSPACE,
+            paths=spaths,
+        )
+        with open(fp1, "r", encoding="utf-8") as f:
+            restored_ok = "return 1" in f.read()
+        red = run_codemode("t = 'ghp_' + 'X' * 24\nresult = t", caller_ring=R0_READONLY, paths=spaths)
+        stubs = render_codemode_stubs(lang="python")
+        ok = (
+            (not r0_esc["ok"])
+            and (not r0_w["result"]["ok"])
+            and bool(r2_rb["result"].get("rolled_back"))
+            and restored_ok
+            and red["result"] == "[REDACTED_SECRET]"
+            and len(stubs) < 2800
+        )
+        return {
+            "ok": ok,
+            "r0_escalation_blocked": not r0_esc["ok"],
+            "r0_write_blocked": not r0_w["result"]["ok"],
+            "atomic_rollback_ok": bool(r2_rb["result"].get("rolled_back")) and restored_ok,
+            "secret_redacted": red["result"] == "[REDACTED_SECRET]",
+            "stubs_chars": len(stubs),
         }
 
     missions = [
@@ -861,7 +917,8 @@ def run_suite(*, write_baseline_path: str | None = None) -> dict[str, Any]:
         ("AB", "Conflict Visibility — dual reporting, lead check, no collapse", m_ab),
         ("AC", "ARISE — mine, consolidate, serve, backfire demote", m_ac),
         ("AD", "SciMARS — graph carry-forward, probe gate, compose, reflect", m_ad),
-        ("AE", "Native C hooks — fail-closed parity + fast-path fires with declared ring", m_ae),
+        ("AE", "Native C hooks — fail-closed parity + proven fast path", m_ae),
+        ("AF", "Hybrid CodeMode — ring sandbox, immutable proxy, atomic rollback, secret redaction", m_af),
     ]
 
     t_all = time.monotonic()

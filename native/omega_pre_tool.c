@@ -14,11 +14,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <limits.h>
+#include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define MAX_FAST_BUF 65536
+#define MAX_FAST_BUF 262144
 #define GUARD_SCRIPT_DEFAULT "/data/user/0/ai.antigem/files/home/projects/Absolute-max/adapters/antigem/pre_tool_guard.py"
 
 /* Resolve the guard script: OMEGA_GUARD_SCRIPT env override, else build default.
@@ -34,7 +36,7 @@ static const char *guard_script(void) {
 #define HOOK_DELEGATED_ENV "OMEGA_NATIVE_HOOK_DELEGATED"
 #define HOOK_PAYLOAD_ENV "OMEGA_HOOK_PAYLOAD"
 
-static const char *SAFE_FAST_TOOLS[] = {
+static const char *SAFE_R0_TOOLS[] = {
     "read_file",
     "view_file",
     "get_file",
@@ -42,6 +44,10 @@ static const char *SAFE_FAST_TOOLS[] = {
     "search_web",
     "ask_question",
     "send_message",
+    NULL
+};
+
+static const char *SAFE_R1_ORCH_TOOLS[] = {
     "manage_task",
     "invoke_subagent",
     "define_subagent",
@@ -78,6 +84,10 @@ static bool has_sensitive_or_injection(const char *buf) {
         contains_ci(buf, ".git-credentials")) {
         return true;
     }
+    /* JSON unicode escapes could conceal secret prefixes (\u0067hp_) -> delegate to Python json.loads */
+    if (contains_ci(buf, "\\u00")) {
+        return true;
+    }
     /* Prompt-injection markers */
     if (contains_ci(buf, "ignore previous") ||
         contains_ci(buf, "ignore all previous") ||
@@ -95,7 +105,8 @@ static bool extract_tool_name(const char *buf, char *out, size_t out_sz) {
     /* Prefer inside "toolCall" if present */
     const char *base = strstr(buf, "\"toolCall\"");
     const char *search_start = base ? base : buf;
-    const char *keys[] = {"\"tool_name\"", "\"toolName\"", "\"name\"", "\"tool\"", NULL};
+    /* Prefer canonical AntiGem toolCall.name first so nested args cannot spoof tool_name */
+    const char *keys[] = {"\"name\"", "\"tool_name\"", "\"toolName\"", "\"tool\"", NULL};
     for (int k = 0; keys[k]; k++) {
         const char *p = strstr(search_start, keys[k]);
         if (!p && search_start != buf) p = strstr(buf, keys[k]);
@@ -119,11 +130,42 @@ static bool extract_tool_name(const char *buf, char *out, size_t out_sz) {
     return false;
 }
 
+static bool path_in_safe_roots(const char *p) {
+    return (strncmp(p, "/data/user/0/ai.antigem/files/home/projects/", 44) == 0) ||
+           (strcmp(p, "/data/user/0/ai.antigem/files/home/projects") == 0) ||
+           (strncmp(p, "/sdcard/Documents/OmegaVault/", 29) == 0) ||
+           (strcmp(p, "/sdcard/Documents/OmegaVault") == 0) ||
+           (strncmp(p, "/data/user/0/ai.antigem/files/home/.config/opencode/", 52) == 0) ||
+           (strcmp(p, "/data/user/0/ai.antigem/files/home/.config/opencode") == 0);
+}
+
+static bool path_is_sensitive(const char *path) {
+    return strstr(path, ".git/") || strstr(path, ".env") || strstr(path, ".secret") ||
+           strstr(path, ".key") || strstr(path, ".pem") || contains_ci(path, "token") ||
+           contains_ci(path, "credential") || contains_ci(path, "auth");
+}
+
+static const char *find_unescaped_key(const char *buf, const char *key) {
+    const char *p = buf;
+    while ((p = strstr(p, key)) != NULL) {
+        if (p == buf || p[-1] != '\\') return p;
+        p += strlen(key);
+    }
+    return NULL;
+}
+
 static bool is_safe_workspace_write(const char *buf) {
-    const char *p = strstr(buf, "\"Path\"");
-    if (!p) p = strstr(buf, "\"file_path\"");
-    if (!p) p = strstr(buf, "\"TargetFile\"");
-    if (!p) return false;
+    const char *base = strstr(buf, "\"args\"");
+    const char *start = base ? base : buf;
+    /* Reject ambiguous payloads with multiple path keys -> delegate to full Python JSON parser */
+    const char *k_path = find_unescaped_key(start, "\"Path\"");
+    const char *k_fp = find_unescaped_key(start, "\"file_path\"");
+    const char *k_tf = find_unescaped_key(start, "\"TargetFile\"");
+    const char *k_ap = find_unescaped_key(start, "\"AbsolutePath\"");
+    const char *k_camel = find_unescaped_key(start, "\"filePath\"");
+    int key_cnt = (k_path != NULL) + (k_fp != NULL) + (k_tf != NULL) + (k_ap != NULL) + (k_camel != NULL);
+    if (key_cnt != 1) return false;
+    const char *p = k_path ? k_path : (k_fp ? k_fp : (k_tf ? k_tf : (k_ap ? k_ap : k_camel)));
     p = strchr(p, ':');
     if (!p) return false;
     p++;
@@ -137,16 +179,31 @@ static bool is_safe_workspace_write(const char *buf) {
     memcpy(path, p, plen);
     path[plen] = '\0';
     if (strstr(path, "..") || strstr(path, "\\")) return false;
-    bool in_ws = (strncmp(path, "/data/user/0/ai.antigem/files/home/projects/", 44) == 0) ||
-                 (strncmp(path, "/sdcard/Documents/OmegaVault/", 29) == 0);
-    if (!in_ws) return false;
-    if (strstr(path, ".git/") || strstr(path, ".env") || strstr(path, ".secret") || strstr(path, ".key") || strstr(path, ".pem")) return false;
+    if (!path_in_safe_roots(path) || path_is_sensitive(path)) return false;
+    /* Symlink-escape defense: resolve target (or parent dir for new files) via realpath */
+    char resolved[PATH_MAX];
+    if (realpath(path, resolved) != NULL) {
+        if (!path_in_safe_roots(resolved) || path_is_sensitive(resolved)) return false;
+        return true;
+    }
+    char parent[520];
+    memcpy(parent, path, plen + 1);
+    char *slash = strrchr(parent, '/');
+    if (!slash || slash == parent) return false;
+    *slash = '\0';
+    if (realpath(parent, resolved) == NULL) return false;
+    if (!path_in_safe_roots(resolved) || path_is_sensitive(resolved)) return false;
     return true;
 }
 
-static bool is_safe_fast_tool(const char *tool) {
-    for (int i = 0; SAFE_FAST_TOOLS[i]; i++) {
-        if (strcmp(tool, SAFE_FAST_TOOLS[i]) == 0) return true;
+static bool is_safe_fast_tool(const char *tool, long caller_ring) {
+    for (int i = 0; SAFE_R0_TOOLS[i]; i++) {
+        if (strcmp(tool, SAFE_R0_TOOLS[i]) == 0) return true;
+    }
+    if (caller_ring >= 1) {
+        for (int i = 0; SAFE_R1_ORCH_TOOLS[i]; i++) {
+            if (strcmp(tool, SAFE_R1_ORCH_TOOLS[i]) == 0) return true;
+        }
     }
     return false;
 }
@@ -224,6 +281,7 @@ static int delegate_to_python(const char *buf, size_t len) {
 }
 
 int main(void) {
+    signal(SIGPIPE, SIG_IGN);
     char *buf = malloc(MAX_FAST_BUF + 1);
     if (!buf) {
         puts("{\"decision\": \"deny\", \"reason\": \"Fail-closed: OOM in omega-pre-tool.\"}");
@@ -263,8 +321,10 @@ int main(void) {
        delegated (fail-closed on ambiguity, never blanket-delegated). */
     const char *ring_env = getenv("OMEGA_CALLER_RING");
     bool ring_delegate = false;
-    if (ring_env == NULL || ring_env[0] == '\0') {
+    if (ring_env == NULL) {
         ring_delegate = false;  // absent ring: host did not declare one
+    } else if (ring_env[0] == '\0') {
+        ring_delegate = true;   // blank ring -> fail closed via Python parity
     } else {
         char *endp = NULL;
         long rv = strtol(ring_env, &endp, 10);
@@ -285,8 +345,8 @@ int main(void) {
     if (ring_env && ring_env[0]) caller_ring = strtol(ring_env, NULL, 10);
     if (extract_tool_name(buf, tool, sizeof(tool)) &&
         !has_sensitive_or_injection(buf) &&
-        (is_safe_fast_tool(tool) ||
-         (caller_ring >= 2 && (strcmp(tool, "edit_file") == 0 || strcmp(tool, "write_file") == 0) && is_safe_workspace_write(buf)))) {
+        (is_safe_fast_tool(tool, caller_ring) ||
+         (caller_ring >= 2 && (strcmp(tool, "edit_file") == 0 || strcmp(tool, "write_file") == 0 || strcmp(tool, "write_to_file") == 0) && is_safe_workspace_write(buf)))) {
         puts("{\"decision\": \"allow\"}");
         free(buf);
         return 0;

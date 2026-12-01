@@ -540,7 +540,7 @@ def evaluate_tool_call(
         # a "read-only" shell command can still read credential material outside the
         # workspace. Gate sensitive paths in command arguments exactly like read_file.
         if TAINT_SINK_RX.search(cmd) or re.search(
-            r"\b(?:cat|head|tail|less|more|sed|awk)\b[^\n]*?(?:~/|\.ssh/|/etc/shadow|/etc/passwd|/proc/self/environ)",
+            r"\b(?:cat|head|tail|less|more|sed|awk)\b[^\n]*?(?:(?:~|\$HOME)?/\.(?:ssh|gnupg)/|/etc/shadow|/etc/passwd|/proc/self/environ)",
             cmd, re.IGNORECASE,
         ):
             st, corrupt = _load_session_state()

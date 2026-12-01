@@ -81,25 +81,57 @@ class TestPreToolHookSecurity(unittest.TestCase):
 class TestPreToolHookFastPath(unittest.TestCase):
     """REGRESSION: a declared caller ring must not disable the fast path.
 
-    Found by measurement: with OMEGA_CALLER_RING=2 the hook took 130ms because
-    it always delegated to Python even for verified-safe read-only tools.
-    Real hook usage always declares a ring, so the speedup never applied.
+    Found by measurement: with OMEGA_CALLER_RING=2 the hook took 130ms because it
+    always delegated to Python even for verified-safe read-only tools. Real hook
+    usage always declares a ring, so the speedup never applied.
+
+    The proof here is DETERMINISTIC, not a timing threshold (an absolute ms bound is
+    flaky under load). We redirect HOME so the `omega-fast` delegation hop is not
+    found, and point OMEGA_GUARD_SCRIPT at a nonexistent file so the Python fallback
+    also fails. In that environment a safe read can ONLY be answered by the
+    in-process C fast path — while anything needing delegation dies with the C's own
+    "exited abnormally" fail-closed message. That is precisely how the old bug hid:
+    the hook still answered (via Python) but never used the fast path.
     """
 
-    def test_fast_path_fires_with_declared_ring(self):
-        """A safe read at a valid ring must NOT route through Python (~118ms)."""
-        # Run it and time it. The Python cold start alone is ~110ms on this host,
-        # so anything under 40ms proves the fast path fired.
-        import time
-
+    def _isolated_env(self, **extra):
         env = dict(os.environ)
         env["OMEGA_REPO"] = _REPO
-        env["OMEGA_CALLER_RING"] = "2"
-        t0 = time.monotonic()
-        for _ in range(5):
-            subprocess.run([_PRE], input=SAFE_PAYLOAD.encode(), capture_output=True, timeout=30, env=env)
-        avg_ms = (time.monotonic() - t0) / 5 * 1000
-        self.assertLess(avg_ms, 40.0, f"fast path did not fire: {avg_ms:.1f}ms avg (delegating to Python)")
+        env["HOME"] = "/nonexistent-home-for-iso"
+        env["OMEGA_GUARD_SCRIPT"] = "/nonexistent/guard.py"
+        env.update(extra)
+        return env
+
+    def _run_isolated(self, payload: str, **extra) -> dict:
+        env = self._isolated_env(**extra)
+        env.setdefault("OMEGA_CALLER_RING", "2")
+        r = subprocess.run([_PRE], input=payload.encode(), capture_output=True, timeout=30, env=env)
+        out = r.stdout.decode("utf-8", errors="replace")
+        try:
+            return json.loads(out.strip())
+        except Exception:
+            return {"_raw": out, "_rc": r.returncode}
+
+    def test_fast_path_proven_with_declared_ring(self):
+        """A safe read at a valid ring is answered with NO delegation available."""
+        d = self._run_isolated(SAFE_PAYLOAD, OMEGA_CALLER_RING="2")
+        self.assertEqual(d.get("decision"), "allow")
+        self.assertNotIn(
+            "exited abnormally", json.dumps(d),
+            "safe read required delegation — the fast path did NOT fire (regression)",
+        )
+
+    def test_malformed_ring_still_delegates_fail_closed(self):
+        """A malformed ring must delegate (fail-closed on ambiguity) and so must
+        fail in the isolated environment with the C hook's own message."""
+        d = self._run_isolated(SAFE_PAYLOAD, OMEGA_CALLER_RING="abc")
+        self.assertEqual(d.get("decision"), "deny")
+        self.assertIn("exited abnormally", json.dumps(d))
+
+    def test_dangerous_command_delegates(self):
+        d = self._run_isolated(RM_RF_PAYLOAD, OMEGA_CALLER_RING="2")
+        self.assertEqual(d.get("decision"), "deny")
+        self.assertIn("exited abnormally", json.dumps(d))
 
     def test_valid_rings_0_to_3_all_fast(self):
         for ring in ("0", "1", "2", "3"):

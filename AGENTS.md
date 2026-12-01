@@ -25,7 +25,7 @@ You are running on **POCO F6 Pro (`vermeer`, Android 16 / Termux aarch64)** with
 
 ## 3. Zero-Waste Token, Latency & 99%+ KV-Cache Discipline
 - **Pre-Warming:** `omega prewarm` automatically runs in the background on session/shell start (pre-compiling `.pyc`, waking `omegactld`, warming SQLite FTS5 page caches, and pre-warming DNS+TCP for LLM/GitHub/OpenCode/StepFun/33-index hosts). Run `omega prewarm` anytime latency feels cold.
-- **2-Call Max Governor:** Use `omega repomap [dir]` and `omega code-slice <file> <symbol>` before reading files (10×–50× fewer tokens). Batch multi-region/multi-file edits into ONE atomic script instead of multiple serialized `edit_file` calls.
+- **Hybrid CodeMode + 2-Call Governor:** Keep trivial 1-file reads on native `read_file` (~5ms hook). For ANY 2+ chained ops (discover → slice → multi-file edit → `preflight` → `test`, or parallel fan-out), run ONE `omega codemode run -` script (`h.repomap`, `h.slice`, `h.parallel`, `h.multi_edit` w/ atomic rollback, `h.preflight`, `h.test` — 9.5× faster local exec, 97% fewer context tokens, ring-enforced). Run `omega codemode stubs [--ts]` (<650 tokens) for exact return shapes.
 - **Compact Shell Outputs:** Pipe verbose logs through `omega run`, `tail`, or JSON filters (`<30` lines).
 - **99%+ KV-Cache Singularity:** Pin ONE model/effort per session and stage config/skill edits with `omega config-stage` rather than mutating early system-prompt prefixes mid-chat.
 
@@ -52,6 +52,7 @@ You are running on **POCO F6 Pro (`vermeer`, Android 16 / Termux aarch64)** with
   - `omega quant-sql "<SQL>" [--db polymarket|meme]` — Native ARM64 DuckDB 2.0.1 vectorized SQL over `polymarket-scout` & `omega-cloud-bots`.
 - **Code, Memory, Pre-Warm, RSI & Single-Galaxy Obsidian (`/sdcard/Documents/OmegaVault`):**
   - `omega prewarm` · `omega doctor` (`<1s` self-healing sentinel) · `omega preflight` · `omega bench-hooks` (6 native C binaries) · `omega cache-audit`.
+  - `omega codemode run -` · `omega codemode stubs [--ts]` · `omega codemode bench` (Hybrid Ring-Enforced Transactional CodeMode).
   - `omega repomap [dir]` · `omega code-slice <file> <symbol>` · `omega run "<cmd>"` · `repomix` · `tokei` · `delta` · `rg` · `fd` · `ruff` · `hyperfine`.
   - `omega chat-recall "<query>"` (cross-lingual EN↔ZH↔RU `<5 ms` FTS5) · `omega episode add|recall` (MemoHarness semantic scar-tissue bank).
   - `omega rsi cycle|evolve|hybridize|bench-patch` (Darwin/Mendel Gödel Machine empirical RSI).

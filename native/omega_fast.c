@@ -199,7 +199,7 @@ static void trigger_daemon_autostart(void) {
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
 }
 
-static int try_daemon_rpc(const char *req_json, size_t req_len, Buf *resp_out) {
+static int try_daemon_rpc(const char *req_json, size_t req_len, Buf *resp_out, int rcv_timeout_ms) {
     char sock_path[256];
     get_socket_path(sock_path, sizeof(sock_path));
 
@@ -210,11 +210,10 @@ static int try_daemon_rpc(const char *req_json, size_t req_len, Buf *resp_out) {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
 
-    struct timeval tv;
-    tv.tv_sec = 4;
-    tv.tv_usec = 0;
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct timeval tv_snd = {0, 250000};
+    struct timeval tv_rcv = {rcv_timeout_ms / 1000, (rcv_timeout_ms % 1000) * 1000};
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv_snd, sizeof(tv_snd));
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv_rcv, sizeof(tv_rcv));
 
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
@@ -293,15 +292,18 @@ static void exec_python_fallback(const char *script_path, bool use_dash_s, int e
     int max_args = extra_argc + 5;
     char **args = (char **)calloc((size_t)max_args, sizeof(char *));
     if (!args) _exit(1);
+    const char *py_bin = "python3";
+    const char *venv_py = REPO_ROOT "/.venv/bin/python3";
+    if (!use_dash_s && access(venv_py, X_OK) == 0) py_bin = venv_py;
     int idx = 0;
-    args[idx++] = "python3";
+    args[idx++] = (char *)py_bin;
     if (use_dash_s) args[idx++] = "-S";
     args[idx++] = (char *)script_path;
     for (int i = 0; i < extra_argc; i++) {
         args[idx++] = extra_argv[i];
     }
     args[idx] = NULL;
-    execvp("python3", args);
+    execvp(py_bin, args);
     _exit(127);
 }
 
@@ -348,6 +350,7 @@ static bool is_daemon_fast_cli(int argc, char **argv) {
         return true;
     }
     if (strcmp(c, "forge") == 0 && argc >= 2 && strcmp(argv[1], "match") == 0) return true;
+    if (strcmp(c, "codemode") == 0 && argc >= 2 && strcmp(argv[1], "stubs") == 0) return true;
     return false;
 }
 
@@ -397,7 +400,11 @@ int main(int argc, char **argv) {
             return 1;
         }
         Buf stdin_buf = {0};
-        read_all_fd(0, &stdin_buf);
+        if (!read_all_fd(0, &stdin_buf)) {
+            fputs("{\"decision\":\"deny\",\"reason\":\"Fail-closed: hook payload exceeded 4MB cap\"}\n", stdout);
+            free(stdin_buf.data);
+            return 0;
+        }
 
         Buf req = {0};
         bool ok = true;
@@ -411,7 +418,7 @@ int main(int argc, char **argv) {
             ok = buf_append_json_escaped(&req, oh, strlen(oh)) && ok;
         }
         const char *ring = getenv("OMEGA_CALLER_RING");
-        if (ok && ring && ring[0]) {
+        if (ok && ring != NULL) {
             ok = buf_append_str(&req, ",\"caller_ring\":") && ok;
             ok = buf_append_json_escaped(&req, ring, strlen(ring)) && ok;
         }
@@ -419,7 +426,8 @@ int main(int argc, char **argv) {
         if (ok) ok = buf_append_str(&req, "}");
 
         Buf resp = {0};
-        if (ok && try_daemon_rpc(req.data, req.len, &resp) == 0) {
+        /* 250ms send + 1500ms recv bound: avoids false double-exec on busy locks while killing 4s stalls */
+        if (ok && try_daemon_rpc(req.data, req.len, &resp, 1500) == 0) {
             int rc = emit_daemon_response(&resp);
             free(resp.data);
             free(req.data);
@@ -454,7 +462,7 @@ int main(int argc, char **argv) {
         if (ok) ok = buf_append_str(&req, "}") && ok;
 
         Buf resp = {0};
-        if (ok && try_daemon_rpc(req.data, req.len, &resp) == 0) {
+        if (ok && try_daemon_rpc(req.data, req.len, &resp, 2000) == 0) {
             int rc = emit_daemon_response(&resp);
             free(resp.data);
             free(req.data);
