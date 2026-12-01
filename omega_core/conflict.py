@@ -81,8 +81,7 @@ class ConflictVisibilityProtocol:
     """Enforces conflict visibility across multi-agent handoffs."""
 
     def __init__(self, paths: Any | None = None):
-        from . import get_paths
-        from . import ensure_dirs
+        from . import ensure_dirs, get_paths
         self.paths = paths or get_paths()
         ensure_dirs(self.paths)
         self._init_tables()

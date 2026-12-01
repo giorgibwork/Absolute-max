@@ -20,12 +20,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sqlite3
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
-
 
 VALID_TOOL_CLASSES = ("NONE", "READ", "EDIT", "SHELL", "NET", "DEVICE")
 VALID_RISK_TIERS = ("T0", "T1", "T2", "T3")
@@ -110,7 +108,7 @@ class Ticket:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, d: dict[str, Any]) -> "Ticket":
+    def from_dict(cls, d: dict[str, Any]) -> Ticket:
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
     def requires_approval(self) -> bool:
@@ -126,13 +124,11 @@ class TicketRegistry:
 
     def __init__(self, paths):
         from . import ensure_dirs
-        from . import OmegaPaths
         self.paths = paths
         ensure_dirs(paths)
         self._init_table()
 
     def _connect(self):
-        import sqlite3
         conn = sqlite3.connect(self.paths.missions_db, timeout=5.0)
         conn.row_factory = sqlite3.Row
         return conn

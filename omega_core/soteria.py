@@ -9,11 +9,10 @@ $0.00, pure stdlib, deterministic.
 """
 from __future__ import annotations
 
-import hashlib
-import json
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
+from types import MappingProxyType
 from typing import Any
 
 
@@ -71,7 +70,7 @@ class PlanVerifier:
     - No step references undefined preconditions
     """
 
-    RISK_ORDER = {"T0": 0, "T1": 1, "T2": 2, "T3": 3}
+    RISK_ORDER = MappingProxyType({"T0": 0, "T1": 1, "T2": 2, "T3": 3})
 
     def __init__(self, policy_rules: list[str] | None = None):
         self.policy_rules = policy_rules or []

@@ -11,9 +11,6 @@ $0.00, pure stdlib, deterministic.
 """
 from __future__ import annotations
 
-import hashlib
-import json
-import re
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -78,7 +75,7 @@ class FormalizerEngine:
                     requirement_id=requirement_id,
                     requirement_text=requirement_text,
                     verdict="holds",
-                    witness=f"Artifact contains return/output references",
+                    witness="Artifact contains return/output references",
                     confidence=0.7,
                     engine=self.engine_id,
                 )
@@ -236,9 +233,7 @@ class FCPVerifier:
             overall = "violated"
         elif agreement:
             overall = "holds"
-        elif conflicts:
-            overall = "question"
-        elif any(c.verdict == "question" for c in all_checks):
+        elif conflicts or any(c.verdict == "question" for c in all_checks):
             overall = "question"
         else:
             overall = "unsupported"

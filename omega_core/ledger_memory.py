@@ -13,7 +13,6 @@ Complements HEAMS, DISCERN, CoReMem. $0.00, pure stdlib.
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import sqlite3
 import time

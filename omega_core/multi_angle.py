@@ -17,19 +17,18 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sqlite3
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
+from types import MappingProxyType
 from typing import Any
-
 
 # =====================================================================
 # ANGLE DEFINITIONS (15 independent perspectives from the protocol)
 # =====================================================================
 
-ANGLES: dict[str, dict[str, str]] = {
+ANGLES: MappingProxyType = MappingProxyType({
     "first_principles": {
         "name": "First-Principles",
         "method": "Rebuild from fundamental truths, reject inherited assumptions.",
@@ -105,7 +104,7 @@ ANGLES: dict[str, dict[str, str]] = {
         "method": "Start from desired result, work backward to necessary conditions.",
         "key_question": "If the solution already existed, what had to be true?",
     },
-}
+})
 
 
 # =====================================================================

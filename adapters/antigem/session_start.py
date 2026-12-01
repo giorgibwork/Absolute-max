@@ -43,6 +43,15 @@ def main() -> None:
                 start_new_session=True,
             )
 
+    # Auto-warm resident omegactld Unix-domain socket daemon (eliminates 200ms cold-daemon p99 spike)
+    if not os.path.exists(os.path.expanduser("~/.antigem/state/omegactld.sock")):
+        omega_bin = os.path.expanduser("~/.local/bin/omega")
+        if os.path.isfile(omega_bin):
+            try:
+                subprocess.Popen([omega_bin, "daemon", "start"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            except Exception:
+                pass
+
     # Strictly deterministic static global L1 prefix -> maximizes cross-turn & cross-session KV-cache hits!
     try:
         kf = KnowledgeFabric()

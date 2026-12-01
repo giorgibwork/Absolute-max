@@ -33,6 +33,7 @@ MODE_CAPS = {
     "FAST": {"max_urls": 6, "timeout_s": 25, "deep_indexes": False, "use_jury": False},
     "STANDARD": {"max_urls": 12, "timeout_s": 45, "deep_indexes": True, "use_jury": False},
     "DEEP": {"max_urls": 24, "timeout_s": 90, "deep_indexes": True, "use_jury": True},
+    "MASSIVE": {"max_urls": 60, "timeout_s": 180, "deep_indexes": True, "use_jury": False},
 }
 
 DATE_SENSITIVE_RX = re.compile(
@@ -1357,3 +1358,116 @@ class ResearchEngine:
             "total_ms": total_ms,
             "errors": errors,
         }
+
+
+def deep_harvest(
+    topic: str,
+    *,
+    max_pages: int = 500,
+    max_depth: int = 2,
+    max_workers: int = 20,
+    paths: OmegaPaths | None = None,
+) -> dict[str, Any]:
+    """500+ Page High-Speed Scrapling 0.5.2 + curl_cffi + 33-Index Recursive Harvester ($0.00).
+
+    1. Seeds frontier from all 33 Chinese + Russian + Google + Hostile + Academic + Primary indexes.
+    2. Rewrites arXiv abstracts -> full PDFs (parsed via pypdf) and resolves OpenAlex OA PDFs.
+    3. Fetches in parallel via `omega_core.stealth` (curl_cffi TLS impersonation + Scrapling 0.5.2 Selector).
+    4. Expands high-relevance outgoing links (same-domain/technical/Chinese/Russian/arXiv/GitHub) up to `max_pages`.
+    5. Persists every harvested page into `omega_corpus.db` FTS5 for <5ms 0-token recall!
+    """
+    import sqlite3
+    from collections import deque
+
+    from .stealth import stealth_fetch
+
+    t0 = time.monotonic()
+    p = paths or get_paths()
+    discovered, indexes_hit = live_discover_multi_index(topic, date_sensitive=is_date_sensitive(topic), deep_indexes=True)
+    topic_toks = {t.lower() for t in tokenize_multilingual(topic + " " + expand_chinese_query(topic) + " " + expand_russian_query(topic), min_latin=2, min_cjk=2, max_tokens=24)}
+
+    queue: deque[tuple[str, str, int]] = deque()
+    seen: set[str] = set()
+    for d in discovered:
+        u = (d.get("url") or "").strip()
+        if not u:
+            continue
+        # Auto-upgrade arXiv abs -> full PDF so pypdf extracts complete paper text
+        if "arxiv.org/abs/" in u:
+            u = u.replace("/abs/", "/pdf/") + ("" if u.endswith(".pdf") else ".pdf")
+        cu = u.rstrip("/")
+        if cu not in seen:
+            seen.add(cu)
+            queue.append((u, str(d.get("lane") or "primary"), 0))
+
+    corpus_db = os.path.join(os.path.dirname(p.vault_db), "omega_corpus.db")
+    os.makedirs(os.path.dirname(corpus_db), exist_ok=True)
+    con = sqlite3.connect(corpus_db, timeout=10.0)
+    con.execute("CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE, title TEXT, source TEXT, lane TEXT, text TEXT)")
+    con.commit()
+
+    fetched_ok = 0
+    failed = 0
+    cap = max(10, min(600, int(max_pages)))
+    batch_sz = max(8, min(24, int(max_workers)))
+    domains_hit: set[str] = set()
+
+    while queue and (fetched_ok + failed) < cap:
+        batch: list[tuple[str, str, int]] = []
+        while queue and len(batch) < batch_sz and (fetched_ok + failed + len(batch)) < cap:
+            batch.append(queue.popleft())
+        if not batch:
+            break
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(batch)) as ex:
+            futs = {ex.submit(stealth_fetch, u, 8, p, 1): (u, lane, depth) for u, lane, depth in batch}
+            for fut in concurrent.futures.as_completed(futs, timeout=20):
+                u, lane, depth = futs[fut]
+                try:
+                    res = fut.result(timeout=1).to_dict()
+                except Exception:
+                    failed += 1
+                    continue
+                if res.get("ok") and res.get("text"):
+                    fetched_ok += 1
+                    host = urllib.parse.urlparse(res.get("final_url") or res.get("url") or u).netloc.lower().removeprefix("www.")
+                    if host:
+                        domains_hit.add(host)
+                    try:
+                        con.execute(
+                            "INSERT OR IGNORE INTO docs(url, title, source, lane, text) VALUES (?, ?, ?, ?, ?)",
+                            (res.get("final_url") or res.get("url") or u, str(res.get("title") or u)[:200], f"harvest:{res.get('engine','stealth')}", lane, str(res["text"])[:20000]),
+                        )
+                    except Exception:
+                        pass
+                    if depth < max_depth and len(seen) < cap * 3:
+                        for lk in (res.get("links") or [])[:12]:
+                            lku = str(lk).strip()
+                            if not lku.startswith(("http://", "https://")):
+                                continue
+                            cl = lku.rstrip("/")
+                            if cl in seen:
+                                continue
+                            low = lku.lower()
+                            if any(bad in low for bad in ("login", "signup", "privacy", "terms", "cookie", ".png", ".jpg", ".svg", ".css", ".js")):
+                                continue
+                            # Prioritize links matching topic tokens or high-signal tech domains
+                            if any(t in low for t in topic_toks) or any(h in low for h in ("github.com", "arxiv.org", "juejin.cn", "v2ex.com", "habr.com", "cyberleninka.ru", "gitee.com")):
+                                seen.add(cl)
+                                queue.append((lku, lane, depth + 1))
+                else:
+                    failed += 1
+        con.commit()
+
+    con.close()
+    return {
+        "ok": fetched_ok > 0,
+        "topic": topic,
+        "seed_indexes_hit": len(indexes_hit),
+        "seed_urls": len(discovered),
+        "pages_fetched": fetched_ok,
+        "pages_failed": failed,
+        "target_cap": cap,
+        "distinct_domains": len(domains_hit),
+        "corpus_db": corpus_db,
+        "total_s": round(time.monotonic() - t0, 2),
+    }

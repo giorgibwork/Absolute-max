@@ -18,9 +18,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import re
-import sqlite3
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -200,7 +197,7 @@ def check_S6_cost_booking(state: HarnessState) -> InvariantResult:
     budget = state.turn.get("cost_budget", 0.0)
     booked = state.turn.get("cost_booked", 0.0)
     enforced = state.turn.get("budget_stop_enforced", True)
-    if booked > budget and budget > 0:
+    if booked > budget > 0:
         return InvariantResult("S6", "State", False, f"Cost booked {booked} exceeds budget {budget}", "cost_booking")
     if not enforced and booked > budget:
         return InvariantResult("S6", "State", False, "Budget stop not enforced despite overrun", "budget_stop")

@@ -29,8 +29,8 @@ import json
 import sqlite3
 import time
 from dataclasses import asdict, dataclass, field
+from types import MappingProxyType
 from typing import Any
-
 
 VALID_STATUS = ("candidate", "accepted", "demoted", "archived")
 VALID_CONFIDENCE = ("directly_observed", "externally_sourced", "independently_verified",
@@ -78,11 +78,11 @@ class AriseMemory:
 
     # Model-strength -> how many guidelines to serve (paper: the right amount of
     # memory is a property of the MODEL, not of the memory system).
-    STRENGTH_BUDGET = {"strong": None, "medium": 30, "weak": 20}  # None = full set
+    # MappingProxyType: genuinely read-only constant, not a mutable class attribute.
+    STRENGTH_BUDGET = MappingProxyType({"strong": None, "medium": 30, "weak": 20})  # None = full set
 
     def __init__(self, paths: Any | None = None):
-        from . import get_paths
-        from . import ensure_dirs
+        from . import ensure_dirs, get_paths
         self.paths = paths or get_paths()
         ensure_dirs(self.paths)
         self._init_tables()

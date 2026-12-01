@@ -752,11 +752,28 @@ class ObsidianSync:
                     try:
                         with open(fpath, "r", encoding="utf-8", errors="replace") as _fr:
                             raw_md = _fr.read()
+                        # Semantic multi-hop cross-links to exact skills/hubs mentioned in the note
+                        sem_map = {
+                            "be-delusional": "Skill-be-delusional",
+                            "domain-expert": "Skill-domain-expert",
+                            "armwrestling": "Hub-Life-Training",
+                            "polymarket": "Hub-Finance-Markets",
+                            "vermeer": "Hub-POCO-Vermeer",
+                            "hyperos": "Hub-POCO-Vermeer",
+                            "scrapling": "Hub-Research-Alpha",
+                            "cyberleninka": "Hub-Research-Alpha",
+                            "omega-pre-tool": "Native-omega-pre-tool",
+                            "dgm": "Hub-RSI-Evolution",
+                        }
+                        low_md = raw_md.lower()
+                        extra_links = [f"[[{t}]]" for kw, t in sem_map.items() if kw in low_md and f"[[{t}]]" not in raw_md]
                         if "[[" not in raw_md:
-                            # Inject clean backlink header so legacy chats never become graph orphans
-                            header = f"---\ntags: [{ftag}]\n---\n\n- **Hub:** [[{target_hub}]] · [[OMEGA-APEX]]\n\n"
+                            header = f"---\ntags: [{ftag}]\n---\n\n- **Hub:** [[{target_hub}]] · [[OMEGA-APEX]]" + (" · " + " ".join(extra_links[:6]) if extra_links else "") + "\n\n"
                             with open(fpath, "w", encoding="utf-8") as fw:
                                 fw.write(header + raw_md)
+                        elif extra_links and "## Semantic Links" not in raw_md:
+                            with open(fpath, "a", encoding="utf-8") as fa:
+                                fa.write("\n\n## Semantic Links\n" + " · ".join(extra_links[:8]) + "\n")
                     except Exception:
                         pass
         if os.path.isfile(os.path.join(self.vault_dir, "Today.md")):

@@ -42,7 +42,6 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-
 VALID_NODE_TYPES = ("observation", "finding", "plan", "unresolved_question", "lesson")
 VALID_ORIGINS = ("TOOL", "USER", "EXTERNAL", "WEB", "INFERRED", "SYSTEM")
 EDITOR_KINDS = ("role", "coordination", "memory_policy")
@@ -88,8 +87,7 @@ class SharedEvidenceGraph:
     """The SciMARS shared evidence graph + editor/probe/compose loop."""
 
     def __init__(self, paths: Any | None = None):
-        from . import get_paths
-        from . import ensure_dirs
+        from . import ensure_dirs, get_paths
         self.paths = paths or get_paths()
         ensure_dirs(self.paths)
         self._init_tables()

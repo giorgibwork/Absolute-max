@@ -21,7 +21,6 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-
 # Trust levels (lower = less trusted)
 TRUST_UNTRUSTED = 0      # web_source, external_tool, inferred
 TRUST_TRUSTED = 1        # user_explicit, verified_log
@@ -43,11 +42,11 @@ class TaintMark:
         self.trust = max(0, min(2, int(self.trust)))
         self.sens = max(0, min(2, int(self.sens)))
 
-    def dominates(self, other: "TaintMark") -> bool:
+    def dominates(self, other: TaintMark) -> bool:
         """True if this mark dominates (is >= in both dimensions than) other."""
         return self.trust >= other.trust and self.sens >= other.sens
 
-    def join(self, other: "TaintMark") -> "TaintMark":
+    def join(self, other: TaintMark) -> TaintMark:
         """Least upper bound: combine two taint marks."""
         return TaintMark(max(self.trust, other.trust), max(self.sens, other.sens))
 

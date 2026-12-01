@@ -1,12 +1,23 @@
 #!/usr/bin/env python3
-"""Thin AntiGem PreToolUse adapter -> omega_core.kernel.evaluate_tool_call (strictly fail-closed)."""
+"""Thin AntiGem PreToolUse adapter -> omega_core.kernel.evaluate_tool_call (strictly fail-closed).
+
+NOTE on the native fast path: the C accelerator `native/omega-pre-tool` gives a
+~7.6x faster path (measured 130ms -> 17ms for a verified-safe read tool with a
+declared caller ring on this phone). It is only faster when the host invokes it
+DIRECTLY — routing Python through a subprocess cannot help, because Python's
+~118ms interpreter start is already paid before the child can be spawned.
+
+So the host hook config should point at the C binary (or ~/tools/hooks/, which
+the host reads), with this Python adapter as the documented fail-closed fallback
+used when the binary is missing.
+"""
 from __future__ import annotations
 
 import json
 import os
 import sys
 
-_REPO = os.path.expanduser("~/projects/Absolute-max")
+_REPO = os.environ.get("OMEGA_REPO") or os.path.expanduser("~/projects/Absolute-max")
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 

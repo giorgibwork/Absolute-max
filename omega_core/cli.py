@@ -839,7 +839,7 @@ def build_parser() -> argparse.ArgumentParser:
     # research
     pr = sub.add_parser("research", help="Full 29-index Chinese-first + Google + Hostile + Academic research (maximum by default)")
     pr.add_argument("question")
-    pr.add_argument("--mode", default="STANDARD", choices=["FAST", "STANDARD", "DEEP"])
+    pr.add_argument("--mode", default="STANDARD", choices=["FAST", "STANDARD", "DEEP", "MASSIVE"])
     pr.add_argument("--url", action="append")
     pr.add_argument("--mission-id", default="")
     pr.add_argument("--corpus-query", default="")
@@ -1230,6 +1230,10 @@ def build_parser() -> argparse.ArgumentParser:
     prsi_sub = prsi.add_subparsers(dest="action", required=True)
     prsi_sub.add_parser("cycle")
     prsi_sub.add_parser("evolve", help="Empirical RSI check using ruff + hyperfine + cache-audit + DGM archive")
+    prsi_bp = prsi_sub.add_parser("bench-patch", help="Isolated git-worktree A/B patch test & DGM promotion")
+    prsi_bp.add_argument("patch_file")
+    prsi_bp.add_argument("--axis", default="tool_use")
+    prsi_sub.add_parser("hybridize", help="Mendel cross-lineage champion hybridizer")
     prsi_rec = prsi_sub.add_parser("record")
     prsi_rec.add_argument("axis")
     prsi_rec.add_argument("title")
@@ -1246,9 +1250,58 @@ def build_parser() -> argparse.ArgumentParser:
     pva.add_argument("--slowmo", type=float, default=0.0, help="Optional slow-mo speed factor (e.g. 0.25 for 4x slower hit analysis)")
     pva.add_argument("--start", type=float, default=0.0, help="Start second for slow-mo clip")
     pva.add_argument("--dur", type=float, default=2.5, help="Duration in seconds for slow-mo clip")
+    pva.add_argument("--auto-hit", action="store_true", help="Auto-detect peak motion hit timestamp via ffmpeg+numpy & auto-slice 0.25x slow-mo")
     pva.add_argument("--audio", action="store_true", help="Also extract 16kHz mono audio track")
     pva.add_argument("--out-dir", default="")
     pva.set_defaults(func=cmd_video_analyze)
+
+    # run — Auto-compressed CLI runner (5x-15x fewer uncached output tokens)
+    prun = sub.add_parser("run", help="Run shell command with auto-compressed output (<25 lines)")
+    prun.add_argument("command")
+    prun.add_argument("--max-lines", type=int, default=24)
+    prun.set_defaults(func=cmd_run_compressed)
+
+    # config-stage — Deferred skill/rule edit staging (99.5%+ KV-cache prefix lock)
+    pcs = sub.add_parser("config-stage", help="Stage ~/.gemini/config/ edits for session-end apply (protects 99%%+ KV-cache)")
+    pcs.add_argument("action", choices=["add", "list", "apply"])
+    pcs.add_argument("target", nargs="?", default="")
+    pcs.add_argument("source", nargs="?", default="")
+    pcs.set_defaults(func=cmd_config_stage)
+
+    # code-slice — AST symbol-only extractor (10x fewer read tokens)
+    pcsl = sub.add_parser("code-slice", help="Extract exact Python function/class AST slice by symbol name")
+    pcsl.add_argument("filepath")
+    pcsl.add_argument("symbol")
+    pcsl.set_defaults(func=cmd_code_slice)
+
+    # handoff-brief — Lossless <400-token fresh-chat handoff brief
+    phb = sub.add_parser("handoff-brief", help="Generate lossless <400-token handoff brief in Obsidian")
+    phb.add_argument("--note", default="")
+    phb.set_defaults(func=cmd_handoff_brief)
+
+    # deep-harvest — 500-page Scrapling + curl_cffi + 33-index recursive crawler
+    pdh = sub.add_parser("deep-harvest", help="500-page Scrapling 0.5.2 + curl_cffi + 33-index recursive harvester -> omega_corpus.db")
+    pdh.add_argument("topic")
+    pdh.add_argument("--pages", type=int, default=500)
+    pdh.add_argument("--depth", type=int, default=2)
+    pdh.add_argument("--workers", type=int, default=20)
+    pdh.set_defaults(func=cmd_deep_harvest)
+
+    # yt-digest — YouTube + Chinese Bilibili subtitle harvester (0 LLM tokens)
+    pytd = sub.add_parser("yt-digest", help="Harvest YouTube/Bilibili transcripts at 0 LLM tokens -> omega_corpus.db")
+    pytd.add_argument("url")
+    pytd.set_defaults(func=cmd_yt_digest)
+
+    # quant-sql — Native ARM64 DuckDB 2.0.1 vectorized SQL over polymarket-scout / meme_paper.db
+    pqsql = sub.add_parser("quant-sql", help="Run vectorized DuckDB 2.0.1 SQL over polymarket-scout or meme_paper.db")
+    pqsql.add_argument("sql")
+    pqsql.add_argument("--db", default="polymarket")
+    pqsql.set_defaults(func=cmd_quant_sql)
+
+    # doctor — <1s self-healing OMEGA sentinel
+    pdoc = sub.add_parser("doctor", help="<1s self-healing OMEGA OS sentinel & auto-repair")
+    pdoc.add_argument("--no-heal", action="store_true")
+    pdoc.set_defaults(func=cmd_doctor)
 
     # today — Generate /sdcard/Documents/OmegaVault/Today.md executive morning dashboard
     ptd = sub.add_parser("today", help="Generate Obsidian Today.md dashboard (AI/CN/RU pulse + KV-cache + RSI champions)")
@@ -1591,6 +1644,14 @@ def cmd_rsi(args) -> None:
         _jprint(res)
         return
 
+    if args.action == "bench-patch":
+        from omega_core.power_tools import rsi_bench_patch
+        _jprint(rsi_bench_patch(args.patch_file, axis=args.axis))
+        return
+    if args.action == "hybridize":
+        from omega_core.power_tools import rsi_hybridize
+        _jprint(rsi_hybridize())
+        return
     if args.action == "evolve":
         import json as _json
         import shutil
@@ -1610,11 +1671,17 @@ def cmd_rsi(args) -> None:
             tmp_j = os.path.join(os.environ.get("TMPDIR") or paths.state_dir, "omega_hf.json")
             b = os.path.expanduser("~/.local/bin/omega-pre-tool")
             if os.path.isfile(b):
+                tmp_in = os.path.join(os.environ.get("TMPDIR") or paths.state_dir, "omega_hf_in.json")
+                with open(tmp_in, "w", encoding="utf-8") as fi:
+                    fi.write('{"toolCall":{"name":"read_file","args":{"Path":"README.md"}}}\n')
                 subprocess.run(
-                    ["hyperfine", "--warmup", "2", "--runs", "8", "--export-json", tmp_j,
-                     f"printf '{{\"toolCall\":{{\"name\":\"read_file\",\"args\":{{\"Path\":\"README.md\"}}}}}}' | {b}"],
+                    ["hyperfine", "--shell", "/data/user/0/ai.antigem/files/usr/bin/bash", "--warmup", "2", "--runs", "8", "--export-json", tmp_j, f"{b} < {tmp_in}"],
                     capture_output=True, timeout=15,
                 )
+                try:
+                    os.remove(tmp_in)
+                except OSError:
+                    pass
                 if os.path.isfile(tmp_j):
                     try:
                         with open(tmp_j, "r", encoding="utf-8") as fj:
@@ -2070,97 +2137,13 @@ def cmd_bench_hooks(args) -> None:
 
 
 def cmd_video_analyze(args) -> None:
-    import json as _json
-    import re
-    import shutil
-    import subprocess
+    from omega_core.power_tools import video_analyze_autohit
+    _jprint(video_analyze_autohit(
+        args.video, frames=args.frames, slowmo=args.slowmo, start=args.start,
+        dur=args.dur, auto_hit=bool(getattr(args, "auto_hit", False)),
+        audio=bool(args.audio), out_dir=args.out_dir,
+    ))
 
-    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
-        _jprint({"ok": False, "error": "ffmpeg/ffprobe not installed"})
-        return
-    src = os.path.expanduser(args.video)
-    if not os.path.isfile(src):
-        _jprint({"ok": False, "error": f"video not found: {src}"})
-        return
-    stem = re.sub(r"[^a-zA-Z0-9_-]", "_", os.path.splitext(os.path.basename(src))[0])[:40]
-    out_dir = os.path.expanduser(args.out_dir) if args.out_dir else os.path.join(os.environ.get("TMPDIR") or os.path.expanduser("~"), f"omega_vid_{stem}")
-    os.makedirs(out_dir, exist_ok=True)
-
-    # 1. Exact ffprobe metadata
-    pr = subprocess.run(
-        ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", src],
-        capture_output=True, text=True, timeout=15,
-    )
-    meta = {}
-    dur_s = 0.0
-    try:
-        j = _json.loads(pr.stdout or "{}")
-        dur_s = float((j.get("format") or {}).get("duration") or 0.0)
-        vs = next((s for s in (j.get("streams") or []) if s.get("codec_type") == "video"), {})
-        meta = {
-            "duration_s": round(dur_s, 2),
-            "width": vs.get("width"),
-            "height": vs.get("height"),
-            "fps": vs.get("r_frame_rate"),
-            "codec": vs.get("codec_name"),
-        }
-    except Exception:
-        pass
-
-    # 2. Full-resolution motion-peak keyframe extraction (scene-change detection, fallback uniform timestamps)
-    n_frames = max(2, min(12, int(args.frames)))
-    pattern = os.path.join(out_dir, "key_%02d.jpg")
-    for fn in os.listdir(out_dir):
-        if fn.startswith("key_") and fn.endswith(".jpg"):
-            os.remove(os.path.join(out_dir, fn))
-    # First try motion/scene-change peak detection at native full resolution (-q:v 2)
-    subprocess.run(
-        ["ffmpeg", "-y", "-i", src, "-vf", "select='gt(scene,0.08)'", "-vsync", "vfr", "-frames:v", str(n_frames), "-q:v", "2", pattern],
-        capture_output=True, text=True, timeout=60,
-    )
-    frames = sorted(os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.startswith("key_") and f.endswith(".jpg"))
-    mode = "motion_peaks"
-    if len(frames) < 2 and dur_s > 0:
-        # Fallback: full-resolution evenly spaced frames across the whole movement
-        fps_rate = max(0.2, n_frames / max(0.5, dur_s))
-        subprocess.run(
-            ["ffmpeg", "-y", "-i", src, "-vf", f"fps={fps_rate:.3f}", "-frames:v", str(n_frames), "-q:v", "2", pattern],
-            capture_output=True, text=True, timeout=60,
-        )
-        frames = sorted(os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.startswith("key_") and f.endswith(".jpg"))
-        mode = "uniform_fullres"
-
-    # 3. Optional slow-motion critical-window clip (e.g. 0.25x for armwrestling hit/pronation mechanics)
-    slowmo_path = ""
-    if args.slowmo and 0.05 <= float(args.slowmo) < 1.0:
-        pts_mult = round(1.0 / float(args.slowmo), 2)
-        slowmo_path = os.path.join(out_dir, f"slowmo_{args.slowmo}x.mp4")
-        subprocess.run(
-            ["ffmpeg", "-y", "-ss", str(max(0.0, float(args.start))), "-t", str(max(0.2, float(args.dur))),
-             "-i", src, "-vf", f"setpts={pts_mult}*PTS", "-an", "-c:v", "mpeg4", "-q:v", "3", slowmo_path],
-            capture_output=True, text=True, timeout=60,
-        )
-        if not os.path.isfile(slowmo_path):
-            slowmo_path = ""
-
-    # 4. Optional clean 16kHz mono audio track
-    audio_path = ""
-    if args.audio:
-        audio_path = os.path.join(out_dir, "audio_16k.wav")
-        subprocess.run(["ffmpeg", "-y", "-i", src, "-vn", "-ac", "1", "-ar", "16000", audio_path], capture_output=True, text=True, timeout=30)
-        if not os.path.isfile(audio_path):
-            audio_path = ""
-
-    _jprint({
-        "ok": bool(frames),
-        "mode": mode,
-        "meta": meta,
-        "out_dir": out_dir,
-        "keyframes_count": len(frames),
-        "keyframes": frames,
-        "slowmo_clip": slowmo_path,
-        "audio_track": audio_path,
-    })
 
 
 def cmd_today(args) -> None:
@@ -2212,6 +2195,46 @@ def cmd_today(args) -> None:
     with open(out_path, "w", encoding="utf-8") as f:
         f.write("\n".join(md))
     _jprint({"ok": True, "path": out_path, "pulse_items": len(pulse_lines), "dgm_variants": dgm.get("total_variants", 0)})
+
+
+def cmd_run_compressed(args) -> None:
+    from omega_core.power_tools import run_compressed
+    _jprint(run_compressed(args.command, max_lines=args.max_lines))
+
+
+def cmd_config_stage(args) -> None:
+    from omega_core.power_tools import config_stage
+    _jprint(config_stage(args.action, args.target, args.source))
+
+
+def cmd_code_slice(args) -> None:
+    from omega_core.power_tools import code_slice
+    _jprint(code_slice(args.filepath, args.symbol))
+
+
+def cmd_handoff_brief(args) -> None:
+    from omega_core.power_tools import handoff_brief
+    _jprint(handoff_brief(note=args.note))
+
+
+def cmd_deep_harvest(args) -> None:
+    from omega_core.research import deep_harvest
+    _jprint(deep_harvest(args.topic, max_pages=args.pages, max_depth=args.depth, max_workers=args.workers))
+
+
+def cmd_yt_digest(args) -> None:
+    from omega_core.power_tools import yt_digest
+    _jprint(yt_digest(args.url))
+
+
+def cmd_quant_sql(args) -> None:
+    from omega_core.power_tools import quant_sql
+    _jprint(quant_sql(args.sql, db=args.db))
+
+
+def cmd_doctor(args) -> None:
+    from omega_core.power_tools import omega_doctor
+    _jprint(omega_doctor(auto_heal=not args.no_heal))
 
 
 def main() -> None:
