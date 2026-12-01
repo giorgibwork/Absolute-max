@@ -252,7 +252,26 @@ def jit_hydrate_memories(
 
     hits = [h for h in hits if h["key"] not in ex_keys][:3]
     skills = [s for s in skills if s["skill_id"] not in ex_skills][:2]
-    if not hits and not skills:
+    # Automatic Scar-Tissue Trap Radar (MemoHarness episodic_bank -> prevents repeating solved bugs!)
+    scars: list[dict] = []
+    if os.path.isfile(paths.evolution_db):
+        try:
+            import sqlite3
+            ec = sqlite3.connect(paths.evolution_db, timeout=1.0)
+            ec.row_factory = sqlite3.Row
+            has_ep = ec.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='episodic_fts'").fetchone()
+            if has_ep:
+                srows = ec.execute(
+                    "SELECT b.ep_id, b.domain, b.lesson FROM episodic_bank b JOIN episodic_fts f ON b.ep_id = f.ep_id "
+                    "WHERE b.lesson != '' AND episodic_fts MATCH ? ORDER BY bm25(episodic_fts) LIMIT 2",
+                    (query,),
+                ).fetchall()
+                scars = [dict(r) for r in srows if f"scar/{r['ep_id']}" not in ex_keys]
+            ec.close()
+        except Exception:
+            scars = []
+
+    if not hits and not skills and not scars:
         return "", [], []
 
     blocks: list[str] = []
@@ -286,6 +305,14 @@ def jit_hydrate_memories(
         slines.append("</jit_forged_skills>")
         if added_skills:
             blocks.append("\n".join(slines))
+
+    if scars:
+        tlines = ["<jit_scar_tissue>"]
+        for sc in scars:
+            tlines.append(f"- [TRAP:{sc['domain']}] {sc['lesson'][:180]}")
+            added_keys.append(f"scar/{sc['ep_id']}")
+        tlines.append("</jit_scar_tissue>")
+        blocks.append("\n".join(tlines))
 
     return "\n".join(blocks), added_keys, added_skills
 

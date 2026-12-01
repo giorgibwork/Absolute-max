@@ -167,6 +167,31 @@ def expand_russian_query(question: str) -> str:
     return f"{core_en} {ru_anchor}".strip()
 
 
+
+def native_chinese_query(question: str) -> str:
+    """Pure 2-term native Hanzi query for Chinese news/ecosystems (no English AND-starvation!)."""
+    if re.search(r"[\u4e00-\u9fff]", question):
+        return extract_anchor_terms(question, max_terms=2)
+    for rx, zh in ZH_TERM_MAP:
+        if rx.search(question):
+            toks = zh.split()
+            return " ".join(toks[:2])
+    return expand_chinese_query(question)
+
+
+def native_russian_query(question: str) -> str:
+    """Pure 2-term native Cyrillic query for Russian news & CyberLeninka journals (no English AND-starvation!)."""
+    if re.search(r"[\u0400-\u04ff]", question):
+        return extract_anchor_terms(question, max_terms=2)
+    for rx, ru in RU_TERM_MAP:
+        if rx.search(question):
+            toks = [w for w in ru.split() if w.lower() not in {"оптимизация", "разбор", "практика", "методика", "исследование"}]
+            if len(toks) >= 2:
+                return " ".join(toks[:2])
+            return " ".join(ru.split()[:2])
+    return extract_anchor_terms(question, max_terms=2)
+
+
 def _http_get_json(url: str, timeout: int = 8) -> Any:
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
     try:
@@ -583,7 +608,7 @@ def _discover_arxiv(query: str, limit: int = 4) -> list[dict[str, str]]:
 
 def _discover_google_news(query: str, *, zh: bool = False, limit: int = 5) -> list[dict[str, str]]:
     """Google News RSS index (EN or ZH-CN) — zero-cost Google-indexed discovery."""
-    q_text = expand_chinese_query(query) if zh else query
+    q_text = native_chinese_query(query) if zh else query
     if zh:
         params = f"q={urllib.parse.quote(q_text)}&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
         src, lane = "google_news_zh", "multilingual"
@@ -679,7 +704,7 @@ def _discover_juejin_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
 
 def _discover_bing_news_zh(query: str, limit: int = 4) -> list[dict[str, str]]:
     """Bing News Chinese RSS — broad Chinese technical & industry index."""
-    q_zh = expand_chinese_query(query)
+    q_zh = native_chinese_query(query)
     url = f"https://www.bing.com/news/search?q={urllib.parse.quote(q_zh)}&format=rss&mkt=zh-CN"
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
@@ -873,7 +898,7 @@ def _discover_crates_io(query: str, limit: int = 3) -> list[dict[str, str]]:
 
 def _discover_google_news_ru(query: str, limit: int = 5) -> list[dict[str, str]]:
     """Google News Russian RSS index — Russian engineering, sports science & research."""
-    ru_q = expand_russian_query(query)
+    ru_q = native_russian_query(query)
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote(ru_q)}&hl=ru&gl=RU&ceid=RU:ru"
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
@@ -894,7 +919,7 @@ def _discover_google_news_ru(query: str, limit: int = 5) -> list[dict[str, str]]
 
 def _discover_bing_news_ru(query: str, limit: int = 4) -> list[dict[str, str]]:
     """Bing News Russian RSS index."""
-    ru_q = expand_russian_query(query)
+    ru_q = native_russian_query(query)
     url = f"https://www.bing.com/news/search?q={urllib.parse.quote(ru_q)}&format=rss&mkt=ru-RU"
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
@@ -915,7 +940,7 @@ def _discover_bing_news_ru(query: str, limit: int = 4) -> list[dict[str, str]]:
 
 def _discover_ru_wikipedia(query: str, limit: int = 3) -> list[dict[str, str]]:
     """Russian Wikipedia OpenSearch — authoritative Russian sports science, biomechanics & technical concepts."""
-    ru_q = expand_russian_query(query)
+    ru_q = native_russian_query(query)
     url = f"https://ru.wikipedia.org/w/api.php?action=opensearch&search={urllib.parse.quote(ru_q)}&limit={limit}&format=json"
     data = _http_get_json(url, timeout=6)
     if not isinstance(data, list) or len(data) < 4:
@@ -929,13 +954,7 @@ def _discover_ru_wikipedia(query: str, limit: int = 3) -> list[dict[str, str]]:
 
 def _discover_cyberleninka_ru(query: str, limit: int = 4) -> list[dict[str, str]]:
     """CyberLeninka Russian open-access peer-reviewed academic journals (sports science, biomechanics, CS)."""
-    cleaned_q = re.sub(r"\b(?:cli|os|ui|ux|io|db|api|sdk|mcp)\b", "", query, flags=re.IGNORECASE)
-    ru_q = expand_russian_query(cleaned_q or query)
-    cyr_words = [w for w in re.findall(r"[\u0400-\u04ff]{3,}", ru_q) if w.lower() not in {"оптимизация", "разбор", "практика", "методика", "исследование"}]
-    if len(cyr_words) >= 2:
-        ru_q = " ".join(cyr_words[:4])
-    else:
-        ru_q = extract_anchor_terms(cleaned_q or query, max_terms=3)
+    ru_q = native_russian_query(query)
     body = json.dumps({"mode": "articles", "q": ru_q[:80], "size": limit, "from": 0}).encode("utf-8")
     req = urllib.request.Request(
         "https://cyberleninka.ru/api/search",
@@ -998,7 +1017,7 @@ def _filter_relevant_hits(query: str, items: list[dict[str, str]], domain: str) 
     anchors = {
         t.lower()
         for t in tokenize_multilingual(
-            query + " " + expand_chinese_query(query) + " " + expand_russian_query(query),
+            query + " " + expand_chinese_query(query) + " " + native_chinese_query(query) + " " + expand_russian_query(query) + " " + native_russian_query(query),
             min_latin=2, min_cjk=2, max_tokens=36,
         )
         if t.lower() not in STOPWORDS and t.lower() not in {"оптимизация", "разбор", "практика", "优化", "实战", "踩坑"}
