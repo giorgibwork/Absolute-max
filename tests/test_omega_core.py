@@ -235,7 +235,7 @@ class OmegaCoreTests(unittest.TestCase):
         self.assertGreaterEqual(sres["nodes_written"], 20)
         with open(os.path.join(vdir, ".obsidian", "graph.json"), "r", encoding="utf-8") as f:
             gcfg = json.load(f)
-        self.assertEqual(len(gcfg["colorGroups"]), 10)
+        self.assertGreaterEqual(len(gcfg["colorGroups"]), 14)
         self.assertFalse(gcfg["showTags"])
         self.assertTrue(os.path.exists(os.path.join(vdir, "OMEGA-APEX.md")))
 

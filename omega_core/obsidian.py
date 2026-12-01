@@ -60,6 +60,10 @@ GRAPH_CONFIG: dict[str, Any] = {
         {"query": "tag:#research", "color": {"a": 1, "rgb": 16765286}},     # Gold #FFD166
         {"query": "tag:#models", "color": {"a": 1, "rgb": 448160}},         # Emerald #06D6A0
         {"query": "tag:#os", "color": {"a": 1, "rgb": 62932}},              # Neon Cyan #00F5D4
+        {"query": "tag:#skills", "color": {"a": 1, "rgb": 8454002}},        # Neon Lime #80FF72
+        {"query": "tag:#rsi", "color": {"a": 1, "rgb": 16734558}},          # Electric Coral #FF595E
+        {"query": "tag:#chat", "color": {"a": 1, "rgb": 48121}},            # Electric Sky #00BBF9
+        {"query": "tag:#dashboard", "color": {"a": 1, "rgb": 16704576}},    # Solar Gold #FEE440
         {"query": "tag:#concept", "color": {"a": 1, "rgb": 16744319}},      # Magenta Glow #FF7FBF
         {"query": "tag:#config", "color": {"a": 1, "rgb": 11066076}},       # Ice #A8DADC
     ],
@@ -579,6 +583,7 @@ class ObsidianSync:
                 ("trading_research_corpus.db", "Cluster-Trading-Alpha", "Hub-Finance-Markets", "finance", 40),
                 ("strategy_research_corpus.db", "Cluster-Quant-Strategy", "Hub-Finance-Markets", "finance", 40),
                 ("research_corpus.db", "Cluster-AI-Harness-Papers", "Hub-Research-Alpha", "research", 35),
+                ("omega_corpus.db", "Cluster-Live-33Index-Pulse", "Hub-Research-Alpha", "research", 45),
             ]
             for db_name, cluster_name, domain_hub, dom_tag, limit_n in corpora:
                 db_path = os.path.join(mem_dir, db_name)
@@ -654,6 +659,110 @@ class ObsidianSync:
                 + "\n".join(f"- [[{x}]]" for x in uniq),
             )
 
+        # 8b. Project AntiGem Skills, Rules & 6 Native C Hooks -> Hub-Skills-Hooks (#skills)
+        hubs["Hub-Skills-Hooks"] = ("skills", [])
+        hubs["Hub-RSI-Evolution"] = ("rsi", [])
+        hubs["Hub-Chats-History"] = ("chat", [])
+
+        gemini_cfg = os.path.expanduser("~/.gemini/config")
+        skills_dir = os.path.join(gemini_cfg, "skills")
+        if os.path.isdir(skills_dir):
+            for sk in sorted(os.listdir(skills_dir)):
+                sk_md = os.path.join(skills_dir, sk, "SKILL.md")
+                if os.path.isfile(sk_md):
+                    nname = f"Skill-{_slug(sk)}"
+                    hubs["Hub-Skills-Hooks"][1].append(nname)
+                    hubs["Hub-OMEGA-OS"][1].append(nname)
+                    with open(sk_md, "r", encoding="utf-8", errors="replace") as _f:
+                        preview = _f.read(900)
+                    write_node(
+                        nname,
+                        "skills",
+                        f"# Skill: {sk}\n\n"
+                        f"- **Hubs:** [[Hub-Skills-Hooks]] · [[Hub-OMEGA-OS]] · [[OMEGA-APEX]]\n"
+                        f"- **Source:** `{sk_md}`\n\n"
+                        f"{preview}\n",
+                    )
+        rules_dir = os.path.join(gemini_cfg, "rules")
+        if os.path.isdir(rules_dir):
+            for rf in sorted(os.listdir(rules_dir)):
+                if rf.endswith(".md"):
+                    nname = f"Rule-{_slug(rf[:-3])}"
+                    hubs["Hub-Skills-Hooks"][1].append(nname)
+                    hubs["Hub-Config"][1].append(nname)
+                    with open(os.path.join(rules_dir, rf), "r", encoding="utf-8", errors="replace") as _f:
+                        preview = _f.read(700)
+                    write_node(
+                        nname,
+                        "skills",
+                        f"# Rule: {rf[:-3]}\n\n"
+                        f"- **Hubs:** [[Hub-Skills-Hooks]] · [[Hub-Config]] · [[OMEGA-APEX]]\n\n"
+                        f"{preview}\n",
+                    )
+        for cbin in ("omega-pre-tool", "omega-post-tool", "omega-pre-invoke", "omega-stop-verify", "omega-statusline", "omega-fast"):
+            if os.path.isfile(os.path.expanduser(f"~/.local/bin/{cbin}")):
+                nname = f"Native-{_slug(cbin)}"
+                hubs["Hub-Skills-Hooks"][1].append(nname)
+                hubs["Hub-OMEGA-OS"][1].append(nname)
+                write_node(
+                    nname,
+                    "os",
+                    f"# Native ARM64 C Binary: `{cbin}`\n\n"
+                    f"- **Hubs:** [[Hub-Skills-Hooks]] · [[Hub-OMEGA-OS]] · [[OMEGA-APEX]]\n"
+                    f"- **Path:** `~/.local/bin/{cbin}` (compiled `clang -O3`)\n",
+                )
+
+        # 8c. Project Darwin/Mendel Gödel Machine RSI Archive + Failure Signatures -> Hub-RSI-Evolution (#rsi)
+        if os.path.isfile(self.paths.evolution_db):
+            try:
+                ec = sqlite3.connect(self.paths.evolution_db, timeout=3.0)
+                ec.row_factory = sqlite3.Row
+                tables = {r[0] for r in ec.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "dgm_archive" in tables:
+                    for row in ec.execute("SELECT * FROM dgm_archive ORDER BY fitness DESC LIMIT 25").fetchall():
+                        nname = f"RSI-{_slug(row['variant_id'])}"
+                        hubs["Hub-RSI-Evolution"][1].append(nname)
+                        hubs["Hub-OMEGA-OS"][1].append(nname)
+                        write_node(
+                            nname,
+                            "rsi",
+                            f"# DGM Champion: {row['title']}\n\n"
+                            f"- **Hubs:** [[Hub-RSI-Evolution]] · [[Hub-OMEGA-OS]] · [[OMEGA-APEX]]\n"
+                            f"- **Axis:** `{row['axis']}` · **Fitness:** `{row['fitness']}` · **Latency Δ:** `{row['latency_delta_ms']} ms` · **Cache Δ:** `{row['cache_delta_pct']}%`\n"
+                            f"- **Evidence:** {row['evidence']}\n",
+                        )
+                ec.close()
+            except Exception:
+                pass
+
+        # 8d. Auto-connect ALL Chats/, Notes/, Inbox/, and Today.md -> ZERO ORPHANS EVER!
+        for sub_folder, target_hub, ftag in (
+            ("Chats", "Hub-Chats-History", "chat"),
+            ("Notes", "Hub-OMEGA-OS", "os"),
+            ("Inbox", "Hub-Config", "config"),
+        ):
+            fdir = os.path.join(self.vault_dir, sub_folder)
+            if os.path.isdir(fdir):
+                for fn in sorted(os.listdir(fdir)):
+                    if not fn.endswith(".md"):
+                        continue
+                    stem = fn[:-3]
+                    hubs[target_hub][1].append(stem)
+                    fpath = os.path.join(fdir, fn)
+                    try:
+                        with open(fpath, "r", encoding="utf-8", errors="replace") as _fr:
+                            raw_md = _fr.read()
+                        if "[[" not in raw_md:
+                            # Inject clean backlink header so legacy chats never become graph orphans
+                            header = f"---\ntags: [{ftag}]\n---\n\n- **Hub:** [[{target_hub}]] · [[OMEGA-APEX]]\n\n"
+                            with open(fpath, "w", encoding="utf-8") as fw:
+                                fw.write(header + raw_md)
+                    except Exception:
+                        pass
+        if os.path.isfile(os.path.join(self.vault_dir, "Today.md")):
+            hubs["Hub-OMEGA-OS"][1].append("Today")
+            hubs["Hub-Research-Alpha"][1].append("Today")
+
         # 9. Domain Hubs (each glows in its own cluster color & links to OMEGA-APEX star!)
         for hub_name, (tag, children) in hubs.items():
             uniq = sorted(set(children))
@@ -685,10 +794,15 @@ class ObsidianSync:
             "tags: [center]\n"
             "---\n\n"
             f"# OMEGA APEX / Absolute Max OS ({VERSION})\n\n"
-            "## Constellation Hubs\n"
-            "- [[Hub-OMEGA-OS]] (Cyan) — 13 Subsystems & Core Engine\n"
+            "## Constellation Hubs (10-Color Neon Single-Galaxy Graph)\n"
+            "- [[Today]] (Solar Gold) — Daily Executive Dashboard & Overnight Pulse\n"
+            "- [[OMEGA-APEX-v9.5-Master-Note]] (Cyan) — Master Architecture, Audit & Frontier Roadmap\n"
+            "- [[Hub-OMEGA-OS]] (Cyan) — Subsystems, Core Modules & Architecture\n"
+            "- [[Hub-Skills-Hooks]] (Neon Lime) — `/be-delusional`, `domain-expert`, Rules & 6 Native C Binaries\n"
+            "- [[Hub-RSI-Evolution]] (Electric Coral) — Darwin/Mendel Gödel Machine Champions & Experiments\n"
+            "- [[Hub-Chats-History]] (Electric Sky) — All Archived AntiGem Chats & Voice Notes\n"
             f"- [[Hub-Models-Workforce]] (Emerald) — {len(base_models)} Qualified Gemini Base Models & {len(pools)} Gemini Quota Pools\n"
-            "- [[Hub-Research-Alpha]] (Gold) — Tri-Lingual Chinese + GitHub Research & Evidence\n"
+            "- [[Hub-Research-Alpha]] (Gold) — 33-Index Chinese + Russian + Google Research, Live Pulse & Evidence\n"
             "- [[Hub-POCO-Vermeer]] (Violet) — POCO F6 Pro (`vermeer`) + Chinese GitHub Corpus + TSB\n"
             "- [[Hub-Finance-Markets]] (Blue) — Polymarket, Quant Strategy & GitHub Bounties\n"
             "- [[Hub-Life-Training]] (Amber) — Armwrestling, Indoor Gym, Weight Loss & UK 2027\n"
