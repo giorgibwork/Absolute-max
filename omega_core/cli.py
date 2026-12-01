@@ -1239,14 +1239,16 @@ def build_parser() -> argparse.ArgumentParser:
     prsi_rec.add_argument("--evidence", default="")
     prsi.set_defaults(func=cmd_rsi)
 
-    # video-grid — ffmpeg contact-sheet extractor for armwrestling/training form analysis (10x fewer video tokens)
-    pvg = sub.add_parser("video-grid", help="Extract key-frame contact sheet from a video via ffmpeg for form/biomechanics analysis")
-    pvg.add_argument("video")
-    pvg.add_argument("--fps", type=float, default=1.0)
-    pvg.add_argument("--cols", type=int, default=4)
-    pvg.add_argument("--rows", type=int, default=4)
-    pvg.add_argument("--out", default="")
-    pvg.set_defaults(func=cmd_video_grid)
+    # video-analyze — Full-resolution motion-peak keyframe & slow-motion biomechanics analyzer (no blurry contact sheets!)
+    pva = sub.add_parser("video-analyze", help="Extract full-res motion-peak keyframes, slow-mo hit clip, metadata & audio via ffmpeg/ffprobe")
+    pva.add_argument("video")
+    pva.add_argument("--frames", type=int, default=6, help="Max full-res keyframes to extract around peak motion")
+    pva.add_argument("--slowmo", type=float, default=0.0, help="Optional slow-mo speed factor (e.g. 0.25 for 4x slower hit analysis)")
+    pva.add_argument("--start", type=float, default=0.0, help="Start second for slow-mo clip")
+    pva.add_argument("--dur", type=float, default=2.5, help="Duration in seconds for slow-mo clip")
+    pva.add_argument("--audio", action="store_true", help="Also extract 16kHz mono audio track")
+    pva.add_argument("--out-dir", default="")
+    pva.set_defaults(func=cmd_video_analyze)
 
     # today — Generate /sdcard/Documents/OmegaVault/Today.md executive morning dashboard
     ptd = sub.add_parser("today", help="Generate Obsidian Today.md dashboard (AI/CN/RU pulse + KV-cache + RSI champions)")
@@ -2067,21 +2069,98 @@ def cmd_bench_hooks(args) -> None:
         sys.exit(1)
 
 
-def cmd_video_grid(args) -> None:
+def cmd_video_analyze(args) -> None:
+    import json as _json
+    import re
     import shutil
     import subprocess
 
-    if not shutil.which("ffmpeg"):
-        _jprint({"ok": False, "error": "ffmpeg not installed (run: pkg install ffmpeg)"})
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        _jprint({"ok": False, "error": "ffmpeg/ffprobe not installed"})
         return
     src = os.path.expanduser(args.video)
     if not os.path.isfile(src):
         _jprint({"ok": False, "error": f"video not found: {src}"})
         return
-    out = os.path.expanduser(args.out) if args.out else os.path.join(os.environ.get("TMPDIR") or os.path.expanduser("~"), f"{os.path.splitext(os.path.basename(src))[0]}_grid.jpg")
-    vf = f"fps={args.fps},scale=480:-1,tile={args.cols}x{args.rows}"
-    r = subprocess.run(["ffmpeg", "-y", "-i", src, "-vf", vf, "-frames:v", "1", "-q:v", "2", out], capture_output=True, text=True, timeout=60)
-    _jprint({"ok": r.returncode == 0 and os.path.isfile(out), "output": out, "grid": f"{args.cols}x{args.rows}", "fps": args.fps, "err": "" if r.returncode == 0 else r.stderr[-200:]})
+    stem = re.sub(r"[^a-zA-Z0-9_-]", "_", os.path.splitext(os.path.basename(src))[0])[:40]
+    out_dir = os.path.expanduser(args.out_dir) if args.out_dir else os.path.join(os.environ.get("TMPDIR") or os.path.expanduser("~"), f"omega_vid_{stem}")
+    os.makedirs(out_dir, exist_ok=True)
+
+    # 1. Exact ffprobe metadata
+    pr = subprocess.run(
+        ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", src],
+        capture_output=True, text=True, timeout=15,
+    )
+    meta = {}
+    dur_s = 0.0
+    try:
+        j = _json.loads(pr.stdout or "{}")
+        dur_s = float((j.get("format") or {}).get("duration") or 0.0)
+        vs = next((s for s in (j.get("streams") or []) if s.get("codec_type") == "video"), {})
+        meta = {
+            "duration_s": round(dur_s, 2),
+            "width": vs.get("width"),
+            "height": vs.get("height"),
+            "fps": vs.get("r_frame_rate"),
+            "codec": vs.get("codec_name"),
+        }
+    except Exception:
+        pass
+
+    # 2. Full-resolution motion-peak keyframe extraction (scene-change detection, fallback uniform timestamps)
+    n_frames = max(2, min(12, int(args.frames)))
+    pattern = os.path.join(out_dir, "key_%02d.jpg")
+    for fn in os.listdir(out_dir):
+        if fn.startswith("key_") and fn.endswith(".jpg"):
+            os.remove(os.path.join(out_dir, fn))
+    # First try motion/scene-change peak detection at native full resolution (-q:v 2)
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", src, "-vf", "select='gt(scene,0.08)'", "-vsync", "vfr", "-frames:v", str(n_frames), "-q:v", "2", pattern],
+        capture_output=True, text=True, timeout=60,
+    )
+    frames = sorted(os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.startswith("key_") and f.endswith(".jpg"))
+    mode = "motion_peaks"
+    if len(frames) < 2 and dur_s > 0:
+        # Fallback: full-resolution evenly spaced frames across the whole movement
+        fps_rate = max(0.2, n_frames / max(0.5, dur_s))
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", src, "-vf", f"fps={fps_rate:.3f}", "-frames:v", str(n_frames), "-q:v", "2", pattern],
+            capture_output=True, text=True, timeout=60,
+        )
+        frames = sorted(os.path.join(out_dir, f) for f in os.listdir(out_dir) if f.startswith("key_") and f.endswith(".jpg"))
+        mode = "uniform_fullres"
+
+    # 3. Optional slow-motion critical-window clip (e.g. 0.25x for armwrestling hit/pronation mechanics)
+    slowmo_path = ""
+    if args.slowmo and 0.05 <= float(args.slowmo) < 1.0:
+        pts_mult = round(1.0 / float(args.slowmo), 2)
+        slowmo_path = os.path.join(out_dir, f"slowmo_{args.slowmo}x.mp4")
+        subprocess.run(
+            ["ffmpeg", "-y", "-ss", str(max(0.0, float(args.start))), "-t", str(max(0.2, float(args.dur))),
+             "-i", src, "-vf", f"setpts={pts_mult}*PTS", "-an", "-c:v", "mpeg4", "-q:v", "3", slowmo_path],
+            capture_output=True, text=True, timeout=60,
+        )
+        if not os.path.isfile(slowmo_path):
+            slowmo_path = ""
+
+    # 4. Optional clean 16kHz mono audio track
+    audio_path = ""
+    if args.audio:
+        audio_path = os.path.join(out_dir, "audio_16k.wav")
+        subprocess.run(["ffmpeg", "-y", "-i", src, "-vn", "-ac", "1", "-ar", "16000", audio_path], capture_output=True, text=True, timeout=30)
+        if not os.path.isfile(audio_path):
+            audio_path = ""
+
+    _jprint({
+        "ok": bool(frames),
+        "mode": mode,
+        "meta": meta,
+        "out_dir": out_dir,
+        "keyframes_count": len(frames),
+        "keyframes": frames,
+        "slowmo_clip": slowmo_path,
+        "audio_track": audio_path,
+    })
 
 
 def cmd_today(args) -> None:

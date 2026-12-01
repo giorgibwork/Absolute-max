@@ -126,6 +126,15 @@ static int run_sync(const char *buf, size_t len) {
         if (dup2(pipefd[0], STDIN_FILENO) < 0) _exit(126);
         close(pipefd[0]);
         setenv(HOOK_DELEGATED_ENV, "1", 1);
+        const char *home = getenv("HOME");
+        if (home && !getenv("OMEGA_HOME")) {
+            char fast_bin[512];
+            snprintf(fast_bin, sizeof(fast_bin), "%s/.local/bin/omega-fast", home);
+            if (access(fast_bin, X_OK) == 0) {
+                char *fargv[] = {fast_bin, "hook", "post_tool", NULL};
+                execv(fast_bin, fargv);
+            }
+        }
         char *argv[] = {"python3", "-S", (char *)audit_script(), NULL};
         execvp("python3", argv);
         _exit(127);

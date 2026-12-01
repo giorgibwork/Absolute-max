@@ -119,6 +119,31 @@ static bool extract_tool_name(const char *buf, char *out, size_t out_sz) {
     return false;
 }
 
+static bool is_safe_workspace_write(const char *buf) {
+    const char *p = strstr(buf, "\"Path\"");
+    if (!p) p = strstr(buf, "\"file_path\"");
+    if (!p) p = strstr(buf, "\"TargetFile\"");
+    if (!p) return false;
+    p = strchr(p, ':');
+    if (!p) return false;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p != '"') return false;
+    p++;
+    const char *end = strchr(p, '"');
+    if (!end || end <= p || (size_t)(end - p) > 512) return false;
+    char path[520];
+    size_t plen = (size_t)(end - p);
+    memcpy(path, p, plen);
+    path[plen] = '\0';
+    if (strstr(path, "..") || strstr(path, "\\")) return false;
+    bool in_ws = (strncmp(path, "/data/user/0/ai.antigem/files/home/projects/", 44) == 0) ||
+                 (strncmp(path, "/sdcard/Documents/OmegaVault/", 29) == 0);
+    if (!in_ws) return false;
+    if (strstr(path, ".git/") || strstr(path, ".env") || strstr(path, ".secret") || strstr(path, ".key") || strstr(path, ".pem")) return false;
+    return true;
+}
+
 static bool is_safe_fast_tool(const char *tool) {
     for (int i = 0; SAFE_FAST_TOOLS[i]; i++) {
         if (strcmp(tool, SAFE_FAST_TOOLS[i]) == 0) return true;
@@ -149,6 +174,15 @@ static int delegate_to_python(const char *buf, size_t len) {
         close(pipefd[0]);
         /* Mark delegation so an adapter that re-execs this binary cannot recurse */
         setenv(HOOK_DELEGATED_ENV, "1", 1);
+        const char *home = getenv("HOME");
+        if (home && !getenv("OMEGA_HOME")) {
+            char fast_bin[512];
+            snprintf(fast_bin, sizeof(fast_bin), "%s/.local/bin/omega-fast", home);
+            if (access(fast_bin, X_OK) == 0) {
+                char *fargv[] = {fast_bin, "hook", "pre_tool", NULL};
+                execv(fast_bin, fargv);
+            }
+        }
         char *argv[] = {"python3", "-S", (char *)guard_script(), NULL};
         execvp("python3", argv);
         _exit(127);
@@ -247,9 +281,12 @@ int main(void) {
     }
 
     char tool[64];
+    long caller_ring = 2;
+    if (ring_env && ring_env[0]) caller_ring = strtol(ring_env, NULL, 10);
     if (extract_tool_name(buf, tool, sizeof(tool)) &&
-        is_safe_fast_tool(tool) &&
-        !has_sensitive_or_injection(buf)) {
+        !has_sensitive_or_injection(buf) &&
+        (is_safe_fast_tool(tool) ||
+         (caller_ring >= 2 && (strcmp(tool, "edit_file") == 0 || strcmp(tool, "write_file") == 0) && is_safe_workspace_write(buf)))) {
         puts("{\"decision\": \"allow\"}");
         free(buf);
         return 0;
