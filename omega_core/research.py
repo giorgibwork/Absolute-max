@@ -67,12 +67,11 @@ JA_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
 ]
 
 RU_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\b(?:agent|llm|ai|gemini|antigravity|mcp|rag|prompt|harness)\b", re.IGNORECASE), "ИИ агенты практика разбор архитектура"),
-    (re.compile(r"\b(?:android|hyperos|shizuku|axmanager|poco|kernel|linux|security|reverse|perf|sqlite|c|rust)\b", re.IGNORECASE), "оптимизация разбор практика производительность"),
-    (re.compile(r"\b(?:armwrestling|arm\s*wrestl|pronation|supination|riser|cupping|backpressure|sidepressure|hook|toproll|tendon|wrist|forearm)\b", re.IGNORECASE), "армрестлинг тренировка пронация кисть связки периодизация биомеханика"),
+    (re.compile(r"\b(?:agent|llm|ai|gemini|antigravity|mcp|rag|prompt|harness)\b", re.IGNORECASE), "языковые модели ИИ агенты архитектура нейросети"),
+    (re.compile(r"\b(?:android|hyperos|shizuku|axmanager|poco|kernel|linux|security|reverse|sqlite|rust|fts5|cache)\b", re.IGNORECASE), "Linux ядро Android SQLite производительность алгоритмы"),
+    (re.compile(r"\b(?:armwrestling|arm\s*wrestl|pronation|supination|riser|cupping|backpressure|sidepressure|hook|toproll|tendon|wrist|forearm)\b", re.IGNORECASE), "армрестлинг тренировка пронация предплечье связки биомеханика"),
     (re.compile(r"\b(?:weightlifting|strength|powerlifting|hypertrophy|gym|program|split|schedule|workout|cut|fat\s*loss|recovery)\b", re.IGNORECASE), "силовая тренировка периодизация микроцикл биомеханика спортнаука"),
-    (re.compile(r"\b(?:trading|quant|polymarket|crypto|market|arbitrage)\b", re.IGNORECASE), "трейдинг кванты стратегия бэктест"),
-    (re.compile(r"\b(?:math|physics|science|paper|research|study|biology|physiology)\b", re.IGNORECASE), "исследование научная статья методика"),
+    (re.compile(r"\b(?:trading|quant|polymarket|crypto|market|arbitrage)\b", re.IGNORECASE), "алгоритмический трейдинг кванты стратегия рынок"),
 ]
 
 KO_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
@@ -93,6 +92,8 @@ STOPWORDS = {
     "the", "and", "for", "with", "what", "how", "does", "from", "that", "this",
     "are", "was", "were", "into", "about", "best", "latest", "newest", "current",
     "benchmark", "comparison", "guide", "tutorial", "review", "2025", "2026",
+    "open", "source", "new", "make", "using", "use", "things", "stuff", "tools",
+    "optimization", "optimize", "improve", "maximize", "system", "method", "approach",
 }
 
 
@@ -928,12 +929,13 @@ def _discover_ru_wikipedia(query: str, limit: int = 3) -> list[dict[str, str]]:
 
 def _discover_cyberleninka_ru(query: str, limit: int = 4) -> list[dict[str, str]]:
     """CyberLeninka Russian open-access peer-reviewed academic journals (sports science, biomechanics, CS)."""
-    # Strip ambiguous English acronyms (e.g. 'cli' -> medical 'Critical Limb Ischemia') and prioritize Cyrillic terms
-    cleaned_q = re.sub(r"\b(?:cli|os|ai|ui|ux|io|db|api|sdk|mcp|rag)\b", "", query, flags=re.IGNORECASE)
+    cleaned_q = re.sub(r"\b(?:cli|os|ui|ux|io|db|api|sdk|mcp)\b", "", query, flags=re.IGNORECASE)
     ru_q = expand_russian_query(cleaned_q or query)
-    cyr = " ".join(re.findall(r"[\u0400-\u04ff]{3,}", ru_q))
-    if len(cyr) >= 8:
-        ru_q = cyr
+    cyr_words = [w for w in re.findall(r"[\u0400-\u04ff]{3,}", ru_q) if w.lower() not in {"оптимизация", "разбор", "практика", "методика", "исследование"}]
+    if len(cyr_words) >= 2:
+        ru_q = " ".join(cyr_words[:4])
+    else:
+        ru_q = extract_anchor_terms(cleaned_q or query, max_terms=3)
     body = json.dumps({"mode": "articles", "q": ru_q[:80], "size": limit, "from": 0}).encode("utf-8")
     req = urllib.request.Request(
         "https://cyberleninka.ru/api/search",
@@ -968,9 +970,73 @@ def _discover_cyberleninka_ru(query: str, limit: int = 4) -> list[dict[str, str]
         return []
 
 
+
+# --- Anti-Shitty-Research Quality Layer (Domain Routing + Collision Blocker + Relevance Gate) ---
+SLOP_DOMAINS = (
+    "pinterest.", "facebook.", "instagram.", "tiktok.", "quora.",
+    "brainly.", "chegg.", "coursehero.", "scribd.", "slideshare.",
+    "w3schools.com", "geeksforgeeks.org",
+)
+SPORTS_RX = re.compile(r"\b(?:armwrestl|pronation|supination|tendon|forearm|wrist|hypertrophy|weightlift|powerlift|strength|biomechanic|periodization|workout|gym|muscle|fat\s*loss|diet|nutrition|recovery|athletic)\b", re.IGNORECASE)
+TECH_RX = re.compile(r"\b(?:python|rust|c\+\+|sqlite|fts5|kernel|linux|android|hyperos|llm|agent|harness|kv\s*cache|rag|mcp|github|code|coding|compiler|scraper|scrapling|http|api|cli|database|benchmark|neural|transformer|docker|gpu)\b", re.IGNORECASE)
+MED_COLLISION_RX = re.compile(r"\b(?:ischemia|cultivation|ginkgo|biloba|soil|patient|clinical\s+trial|chemotherapy|carcinoma|tumor|arterial\s+occlusive)\b", re.IGNORECASE)
+ARM_CPU_COLLISION_RX = re.compile(r"(?:ARM体系结构|ARM64|ARMv[789]|Cortex-[AMR]|微处理器|嵌入式|单片机|assembly\s+arm|arm\s+processor|arm\s+architecture)", re.IGNORECASE)
+
+
+def _classify_query_domain(query: str) -> str:
+    is_sports = bool(SPORTS_RX.search(query))
+    is_tech = bool(TECH_RX.search(query))
+    if is_sports and not is_tech:
+        return "sports_health"
+    if is_tech and not is_sports:
+        return "tech_code"
+    return "general"
+
+
+def _filter_relevant_hits(query: str, items: list[dict[str, str]], domain: str) -> list[dict[str, str]]:
+    """Eliminate off-topic noise, SEO slop, and cross-domain collisions (e.g., ARM CPU on armwrestling, medical on CLI)."""
+    anchors = {
+        t.lower()
+        for t in tokenize_multilingual(
+            query + " " + expand_chinese_query(query) + " " + expand_russian_query(query),
+            min_latin=2, min_cjk=2, max_tokens=36,
+        )
+        if t.lower() not in STOPWORDS and t.lower() not in {"оптимизация", "разбор", "практика", "优化", "实战", "踩坑"}
+    }
+    # Require distinctive tokens (len >= 3 for Latin or >= 2 for CJK/Cyrillic)
+    strong_anchors = {a for a in anchors if (len(a) >= 3 or any(ord(ch) > 127 for ch in a))}
+    is_armwrestling = bool(re.search(r"\b(?:armwrestl|pronation|cupping|toproll|riser|backpressure|sidepressure)\b", query, re.IGNORECASE))
+    query_is_med = bool(re.search(r"\b(?:disease|cancer|ischemia|patient|clinical|drug|surgery|hospital)\b", query, re.IGNORECASE))
+
+    kept: list[dict[str, str]] = []
+    for it in items:
+        url = str(it.get("url") or "").lower()
+        title = str(it.get("title") or "")
+        snip = str(it.get("snippet") or "")
+        blob = f"{title} {snip}"
+        blob_low = blob.lower()
+
+        # 1. Drop known SEO-slop & walled-garden junk domains
+        if any(bad in url for bad in SLOP_DOMAINS):
+            continue
+        # 2. Block notorious cross-domain collisions
+        if is_armwrestling and ARM_CPU_COLLISION_RX.search(blob):
+            continue
+        if not query_is_med and MED_COLLISION_RX.search(blob):
+            continue
+        # 3. Require at least 1 strong topical anchor match in title or snippet (prevents random HN/Ginkgo/Netflix noise!)
+        title_hits = sum(1 for a in strong_anchors if a in title.lower())
+        snip_hits = sum(1 for a in strong_anchors if a in blob_low)
+        if strong_anchors and title_hits == 0 and snip_hits < 1:
+            continue
+        it["relevance_hits"] = title_hits * 2 + snip_hits
+        kept.append(it)
+    return kept
+
+
 def _score_leverage(item: dict[str, Any]) -> float:
     """Rank discovered items by real-world leverage & utility (NOT wording)."""
-    score = float(item.get("leverage_hint") or 0)
+    score = float(item.get("leverage_hint") or 0) + min(12.0, float(item.get("relevance_hits") or 0) * 2.0)
     src = str(item.get("source") or "")
     lane = str(item.get("lane") or "")
     snip = str(item.get("snippet") or "")
@@ -1000,47 +1066,54 @@ def live_discover_multi_index(
 ) -> tuple[list[dict[str, str]], list[str]]:
     """Run parallel high-signal 33-index discovery (Chinese + Russian + Google + Hostile + Academic + Primary)."""
     anchor_q = extract_anchor_terms(query, max_terms=3)
-    anchor_2 = extract_anchor_terms(query, max_terms=2)
-    # ALWAYS-ON core (19 orthogonal indexes: Chinese + Russian + Google + Hostile + Primary + Academic)
+    anchor_2 = extract_anchor_terms(query, max_terms=3)  # Keep 3 distinctive anchors (prevents generic 2-word HN noise!)
+    domain = _classify_query_domain(query)
+
+    # Domain-aware index selection (never run npm/crates/juejin-IT on sports, never run europe_pmc medical on pure coding!)
     tasks: list[tuple[str, Any, tuple]] = [
-        ("github_repos_cn", lambda q: _discover_github_repos(q, chinese=True, limit=4), (query,)),
-        ("gitee_cn", _discover_gitee_cn, (query, 4)),
         ("google_news_zh", lambda q: _discover_google_news(q, zh=True, limit=5), (query,)),
-        ("v2ex_cn", _discover_v2ex_cn, (query, 4)),
-        ("juejin_cn", _discover_juejin_cn, (query, 4)),
-        ("habr_ru", _discover_habr_ru, (query, 4)),
+        ("bing_news_zh", _discover_bing_news_zh, (query, 4)),
         ("google_news_ru", _discover_google_news_ru, (query, 5)),
         ("bing_news_ru", _discover_bing_news_ru, (query, 4)),
-        ("cyberleninka_ru", _discover_cyberleninka_ru, (query, 4)),
+        ("cyberleninka_ru", _discover_cyberleninka_ru, (query, 5)),
         ("ru_wikipedia", _discover_ru_wikipedia, (query, 3)),
         ("google_news_en", lambda q: _discover_google_news(q, zh=False, limit=5), (anchor_q,)),
-        ("hn_hostile_comments", lambda q: _discover_hn_comments(q, limit=5, hostile=True), (anchor_2,)),
-        ("github_issues", _discover_github_issues, (anchor_2, 4)),
-        ("github_repos_en", _discover_github_repos, (anchor_q,)),
-        ("arxiv", _discover_arxiv, (anchor_q, 4)),
-        ("huggingface_papers", _discover_huggingface_papers, (anchor_2, 4)),
-        ("hn_stories_pts5", _discover_hn_stories, (anchor_2, date_sensitive, 5)),
-        ("qiita_jp", _discover_qiita_jp, (query, 4)),
-        ("lobsters", _discover_lobsters, (query, 4)),
+        ("reddit_json", _discover_reddit_json, (anchor_q, 5)),
+        ("openalex", _discover_openalex, (anchor_q, 5)),
+        ("semantic_scholar", _discover_semantic_scholar, (anchor_q, 4)),
+        ("crossref", _discover_crossref, (anchor_q, 4)),
+        ("wikipedia", _discover_wikipedia, (anchor_q, 2)),
     ]
-    if deep_indexes:
-        # Full 33-index sweep (+14 orthogonal deep indexes)
+    if domain != "sports_health":
         tasks += [
-            ("bing_news_zh", _discover_bing_news_zh, (query, 4)),
+            ("github_repos_cn", lambda q: _discover_github_repos(q, chinese=True, limit=4), (query,)),
+            ("gitee_cn", _discover_gitee_cn, (query, 4)),
+            ("v2ex_cn", _discover_v2ex_cn, (query, 4)),
+            ("juejin_cn", _discover_juejin_cn, (query, 4)),
+            ("habr_ru", _discover_habr_ru, (query, 4)),
+            ("hn_hostile_comments", lambda q: _discover_hn_comments(q, limit=5, hostile=True), (anchor_2,)),
+            ("github_issues", _discover_github_issues, (anchor_2, 4)),
+            ("github_repos_en", _discover_github_repos, (anchor_q,)),
+            ("arxiv", _discover_arxiv, (anchor_q, 4)),
+            ("huggingface_papers", _discover_huggingface_papers, (anchor_2, 4)),
+            ("hn_stories_pts5", _discover_hn_stories, (anchor_2, date_sensitive, 5)),
+            ("qiita_jp", _discover_qiita_jp, (query, 4)),
+            ("lobsters", _discover_lobsters, (query, 4)),
+        ]
+    if domain in ("sports_health", "general"):
+        tasks += [("europe_pmc", _discover_europe_pmc, (anchor_q, 5))]
+    if deep_indexes and domain != "sports_health":
+        tasks += [
             ("geeknews_kr", _discover_geeknews_kr, (query, 4)),
-            ("openalex", _discover_openalex, (anchor_q, 4)),
-            ("semantic_scholar", _discover_semantic_scholar, (anchor_q, 4)),
-            ("crossref", _discover_crossref, (anchor_q, 3)),
-            ("europe_pmc", _discover_europe_pmc, (anchor_q, 3)),
-            ("reddit_json", _discover_reddit_json, (anchor_q, 4)),
             ("stackoverflow", _discover_stackexchange, (anchor_q, 4)),
             ("gitlab_repos", _discover_gitlab_repos, (anchor_2, 3)),
             ("dev_to", _discover_dev_to, (anchor_2, 3)),
             ("npm_registry", _discover_npm_registry, (anchor_2, 3)),
             ("crates_io", _discover_crates_io, (anchor_2, 3)),
-            ("wikipedia", _discover_wikipedia, (anchor_2, 2)),
             ("ddg_instant", _discover_ddg, (anchor_q, 2)),
         ]
+    elif deep_indexes:
+        tasks += [("ddg_instant", _discover_ddg, (anchor_q, 2))]
 
     discovered: list[dict[str, str]] = []
     indexes_used: list[str] = []
@@ -1063,7 +1136,12 @@ def live_discover_multi_index(
                     fut.cancel()
     finally:
         ex.shutdown(wait=False, cancel_futures=True)
-    # Sort discovered items by leverage score (Chinese + hostile + primary + quantitative impact > wording)
+    # Strict Anti-Noise Relevance Filter: drop off-topic hits, SEO slop, and cross-domain collisions
+    filtered = _filter_relevant_hits(query, discovered, domain)
+    if filtered:
+        discovered = filtered
+        indexes_used = sorted({str(d.get("source") or "") for d in discovered if d.get("source")})
+    # Sort strictly by topical relevance + real-world leverage (Chinese + Russian + Hostile + Primary > wording)
     discovered.sort(key=_score_leverage, reverse=True)
     return discovered, sorted(indexes_used)
 
