@@ -837,9 +837,9 @@ def build_parser() -> argparse.ArgumentParser:
     pmod.set_defaults(func=cmd_models)
 
     # research
-    pr = sub.add_parser("research", help="Adaptive FAST/STANDARD/DEEP research with live web grounding")
+    pr = sub.add_parser("research", help="Full 29-index Chinese-first + Google + Hostile + Academic research (maximum by default)")
     pr.add_argument("question")
-    pr.add_argument("--mode", default="FAST", choices=["FAST", "STANDARD", "DEEP"])
+    pr.add_argument("--mode", default="STANDARD", choices=["FAST", "STANDARD", "DEEP"])
     pr.add_argument("--url", action="append")
     pr.add_argument("--mission-id", default="")
     pr.add_argument("--corpus-query", default="")
@@ -1197,6 +1197,15 @@ def build_parser() -> argparse.ArgumentParser:
     _pma_status = pma_sub.add_parser("status")
     pma.set_defaults(func=cmd_multi_angle)
 
+    # hooks — native C hook diagnostics/install/bench
+    phk = sub.add_parser("hooks", help="Native C PreToolUse/PostToolUse hooks: status, build, install, bench")
+    phk_sub = phk.add_subparsers(dest="action", required=True)
+    phk_sub.add_parser("status")
+    phk_sub.add_parser("build")
+    phk_sub.add_parser("install")
+    phk_sub.add_parser("bench")
+    phk.set_defaults(func=cmd_hooks)
+
     # stealth — session-coherent stealth fetch layer
     psl = sub.add_parser("stealth", help="Stealth fetch: browser impersonation, identity pinning, escalation ladder")
     psl_sub = psl.add_subparsers(dest="action", required=True)
@@ -1293,6 +1302,89 @@ def build_parser() -> argparse.ArgumentParser:
     psc.set_defaults(func=cmd_scimars)
 
     return p
+
+
+def cmd_hooks(args) -> None:
+    import subprocess
+
+    from omega_core import get_paths
+    paths = get_paths()
+    native = os.path.join(paths.repo_root, "native")
+    host_hooks = os.path.expanduser("~/tools/hooks")
+
+    if args.action == "status":
+        pre = os.path.join(native, "omega-pre-tool")
+        post = os.path.join(native, "omega-post-tool")
+        report = {
+            "native_pre_tool": {"path": pre, "present": os.path.isfile(pre), "executable": os.access(pre, os.X_OK) if os.path.isfile(pre) else False},
+            "native_post_tool": {"path": post, "present": os.path.isfile(post), "executable": os.access(post, os.X_OK) if os.path.isfile(post) else False},
+            "host_hooks_dir": {"path": host_hooks, "exists": os.path.isdir(host_hooks)},
+            "host_installed": [],
+            "python_adapters": {
+                "pre_tool_guard": os.path.isfile(os.path.join(paths.repo_root, "adapters/antigem/pre_tool_guard.py")),
+                "post_tool_audit": os.path.isfile(os.path.join(paths.repo_root, "adapters/antigem/post_tool_audit.py")),
+            },
+        }
+        for b in ("omega-pre-tool", "omega-post-tool"):
+            hp = os.path.join(host_hooks, b)
+            report["host_installed"].append({"binary": b, "present": os.path.isfile(hp)})
+        _jprint(report)
+
+    elif args.action == "build":
+        r = subprocess.run(["make"], cwd=native, capture_output=True, text=True, timeout=180)
+        _jprint({"rc": r.returncode, "stdout_tail": (r.stdout + r.stderr)[-400:]})
+
+    elif args.action == "install":
+        os.makedirs(host_hooks, exist_ok=True)
+        installed = []
+        for b in ("omega-pre-tool", "omega-post-tool"):
+            src = os.path.join(native, b)
+            dst = os.path.join(host_hooks, b)
+            if os.path.isfile(src):
+                import shutil
+                shutil.copy2(src, dst)
+                os.chmod(dst, 0o755)
+                installed.append({"binary": b, "installed_to": dst})
+            else:
+                installed.append({"binary": b, "error": "source_not_built"})
+        # keep the python adapters reachable from the host hooks dir (fail-closed fallbacks)
+        for name in ("pre_tool_guard.py", "post_tool_audit.py"):
+            src = os.path.join(paths.repo_root, "adapters/antigem", name)
+            dst = os.path.join(host_hooks, name)
+            if os.path.isfile(src):
+                if os.path.islink(dst) or os.path.isfile(dst):
+                    os.remove(dst)
+                os.symlink(src, dst)
+        _jprint({"installed": installed, "hooks_dir": host_hooks})
+
+    elif args.action == "bench":
+        pre = os.path.join(native, "omega-pre-tool")
+        if not (os.path.isfile(pre) and os.access(pre, os.X_OK)):
+            _jprint({"error": "native/omega-pre-tool not built — run `omega hooks build`"})
+            return
+        payload = json.dumps({"toolCall": {"name": "read_file", "args": {"Path": "/etc/hostname"}}})
+        import time
+
+        def bench(ring: str | None, n: int = 10) -> float:
+            env = dict(os.environ)
+            env["OMEGA_REPO"] = paths.repo_root
+            if ring is None:
+                env.pop("OMEGA_CALLER_RING", None)
+            else:
+                env["OMEGA_CALLER_RING"] = ring
+            t0 = time.monotonic()
+            for _ in range(n):
+                subprocess.run([pre], input=payload.encode(), capture_output=True, timeout=30, env=env)
+            return (time.monotonic() - t0) / n * 1000
+
+        fast = bench("2")
+        no_ring = bench(None)
+        _jprint({
+            "metric": "omega-pre-tool wall time per safe read",
+            "with_declared_ring_ms": round(fast, 1),
+            "without_ring_ms": round(no_ring, 1),
+            "note": "fast path requires a VALID declared ring (0-3); a blank/absent ring still delegates via python",
+        })
 
 
 def cmd_conflict(args) -> None:

@@ -605,13 +605,22 @@ def _discover_google_news(query: str, *, zh: bool = False, limit: int = 5) -> li
 
 
 def _discover_v2ex_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
-    """V2EX Chinese senior developer discussions (hot/latest filtered by query anchors)."""
-    data = _http_get_json("https://www.v2ex.com/api/topics/hot.json", timeout=6)
-    if not isinstance(data, list):
+    """V2EX Chinese senior developer discussions (hot + latest union filtered by query anchors)."""
+    items: list[dict[str, Any]] = []
+    for ep in ("https://www.v2ex.com/api/topics/hot.json", "https://www.v2ex.com/api/topics/latest.json"):
+        d = _http_get_json(ep, timeout=6)
+        if isinstance(d, list):
+            items.extend(d)
+    if not items:
         return []
     toks = {t.lower() for t in tokenize_multilingual(query + " " + expand_chinese_query(query), min_latin=2, min_cjk=2, max_tokens=20)}
+    seen_ids: set[Any] = set()
     scored = []
-    for it in data:
+    for it in items:
+        tid = it.get("id")
+        if tid in seen_ids:
+            continue
+        seen_ids.add(tid)
         title = str(it.get("title") or "")
         content = str(it.get("content") or "")[:300]
         blob = (title + " " + content).lower()
@@ -755,7 +764,18 @@ def _discover_crossref(query: str, limit: int = 3) -> list[dict[str, str]]:
 def _discover_reddit_json(query: str, limit: int = 4) -> list[dict[str, str]]:
     """Reddit JSON search — candid real-world practitioner failures & benchmarks."""
     url = f"https://www.reddit.com/search.json?q={urllib.parse.quote(query)}&sort=relevance&limit={limit}"
-    data = _http_get_json(url, timeout=7)
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=7) as r:
+            data = json.loads(r.read(131072).decode("utf-8", "replace"))
+    except Exception:
+        return []
     if not isinstance(data, dict):
         return []
     out = []
@@ -969,7 +989,7 @@ class ResearchEngine:
         self,
         question: str,
         *,
-        mode: str = "FAST",
+        mode: str = "STANDARD",
         urls: list[str] | None = None,
         mission_id: str = "",
         corpus_query: str = "",
