@@ -51,7 +51,7 @@ You are running on **POCO F6 Pro (`vermeer`, Android 16 / Termux aarch64)** with
   - `omega video-analyze <vid.mp4> --auto-hit` — `ffmpeg 9.1` + `numpy` motion-velocity hit detector extracting full-res keyframes + `0.25×` slow-mo clip (never blurry contact sheets).
   - `omega quant-sql "<SQL>" [--db polymarket|meme]` — Native ARM64 DuckDB 2.0.1 vectorized SQL over `polymarket-scout` & `omega-cloud-bots`.
 - **Code, Memory, Pre-Warm, RSI & Single-Galaxy Obsidian (`/sdcard/Documents/OmegaVault`):**
-  - `omega prewarm` · `omega doctor` (`<1s` self-healing sentinel) · `omega preflight` · `omega bench-hooks` (6 native C binaries) · `omega cache-audit`.
+  - `omega self-audit` · `omega self-heal` · `omega replay-gate` · `omega prewarm` · `omega doctor` (`<1s` self-healing sentinel) · `omega preflight` · `omega bench-hooks` (6 native C binaries) · `omega cache-audit`.
   - `omega codemode run -` · `omega codemode stubs [--ts]` · `omega codemode bench` (Hybrid Ring-Enforced Transactional CodeMode).
   - `omega repomap [dir]` · `omega code-slice <file> <symbol>` · `omega run "<cmd>"` · `repomix` · `tokei` · `delta` · `rg` · `fd` · `ruff` · `hyperfine`.
   - `omega chat-recall "<query>"` (cross-lingual EN↔ZH↔RU `<5 ms` FTS5) · `omega episode add|recall` (MemoHarness semantic scar-tissue bank).

@@ -584,12 +584,25 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
     ca = audit_transcript(tp) if tp else {}
     checks["kv_cache"] = {"peak_pct": ca.get("peak_cache_hit_pct"), "stable_prefix_pct": ca.get("stable_prefix_cache_hit_pct")}
 
+    # 7. Cold-Start Parity & Drift Sentinel (new-chat tool docs, symlinks, C binary SHA-256 sync, backup coverage)
+    from .self_heal import check_cold_start_parity
+    parity = check_cold_start_parity(auto_heal=auto_heal)
+    healed.extend(parity.get("healed", []))
+    checks["cold_start_parity"] = {
+        "ok": parity["ok"],
+        "issues": parity["issues"],
+        "symlinks_ok": parity["symlinks_ok"],
+        "stale_binaries": parity["stale_binaries"],
+        "backup_coverage_ok": parity["backup_coverage_ok"],
+    }
+
     overall_ok = (
         checks["native_c_binaries"]["ok"]
         and checks["omegactld_warm"]["ok"]
         and all(tools.values())
         and all(mods_ok.values())
         and checks["obsidian_galaxy"]["ok"]
+        and parity["ok"]
     )
     return {
         "ok": overall_ok,

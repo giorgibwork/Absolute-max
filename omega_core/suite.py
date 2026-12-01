@@ -886,6 +886,31 @@ def run_suite(*, write_baseline_path: str | None = None) -> dict[str, Any]:
             "stubs_chars": len(stubs),
         }
 
+    def m_ag() -> dict[str, Any]:
+        from .self_heal import build_friction_alert, record_friction, run_benign_replay_gate
+
+        record_friction("hook_block", tool="run_command", decision="force_ask", action_class="SPIDES_TAINT", reason="test1", conv_id="ag_conv", paths=spaths)
+        record_friction("hook_block", tool="run_command", decision="force_ask", action_class="SPIDES_TAINT", reason="test2", conv_id="ag_conv", paths=spaths)
+        alert, nts = build_friction_alert("ag_conv", last_seen_ts=0, paths=spaths)
+        alert2, _ = build_friction_alert("ag_conv", last_seen_ts=nts, paths=spaths)
+        rg = run_benign_replay_gate(include_live_audit=False, test_native_binary=False, paths=spaths)
+        ok = (
+            "<self_heal_alert>" in alert
+            and alert2 == ""
+            and bool(rg["ok"])
+            and len(rg["false_positives"]) == 0
+            and len(rg["false_negatives"]) == 0
+        )
+        return {
+            "ok": ok,
+            "friction_alert_fired": "<self_heal_alert>" in alert,
+            "kv_silent_after_ack": alert2 == "",
+            "benign_tested": rg["benign_tested"],
+            "malicious_tested": rg["malicious_tested"],
+            "false_positives": len(rg["false_positives"]),
+            "false_negatives": len(rg["false_negatives"]),
+        }
+
     missions = [
         ("A", "Direct-response lightest routing", m_a),
         ("B", "Unfamiliar-problem Intent + Pro2 Problem State", m_b),
@@ -919,6 +944,7 @@ def run_suite(*, write_baseline_path: str | None = None) -> dict[str, Any]:
         ("AD", "SciMARS — graph carry-forward, probe gate, compose, reflect", m_ad),
         ("AE", "Native C hooks — fail-closed parity + proven fast path", m_ae),
         ("AF", "Hybrid CodeMode — ring sandbox, immutable proxy, atomic rollback, secret redaction", m_af),
+        ("AG", "Closed-Loop Self-Heal — friction radar, KV-safe alert, benign+malicious replay fuzz gate", m_ag),
     ]
 
     t_all = time.monotonic()

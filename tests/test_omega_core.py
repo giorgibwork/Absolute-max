@@ -959,8 +959,8 @@ class OmegaCoreTests(unittest.TestCase):
 
     def test_full_acceptance_suite(self):
         rep = run_suite()
-        self.assertEqual(rep["passed"], 32, msg=json.dumps(rep, indent=2))
-        self.assertEqual(rep["total"], 32)
+        self.assertEqual(rep["passed"], 33, msg=json.dumps(rep, indent=2))
+        self.assertEqual(rep["total"], 33)
 
 
 if __name__ == "__main__":

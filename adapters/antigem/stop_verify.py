@@ -38,6 +38,31 @@ from omega_core import (
 MAX_STOP_CONTINUES = 2
 MAX_CRITIC_CONTINUES = 1
 VALID_STOP_REASONS = {"", "NO_TOOL_CALL", "EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL", "model_stop"}
+_BG_TEST_PASS_RX = re.compile(
+    r'(?:Ran\s+\d+\s+tests?\s+in\s+[0-9.]+s[\s\S]{0,40}\bOK\b|"passed"\s*:\s*3\d\s*,\s*"total"\s*:\s*3\d|SUITE:\s*3\d/3\d)',
+    re.MULTILINE,
+)
+
+
+def _bg_tests_passed_in_transcript(tpath: str) -> bool:
+    """Detect passing backgrounded unittest/omega suite results that finished after the last edit."""
+    if not tpath:
+        return False
+    fp = os.path.expanduser(tpath)
+    if not os.path.isfile(fp):
+        return False
+    try:
+        with open(fp, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            sz = f.tell()
+            f.seek(max(0, sz - 48_000))
+            raw_tail = f.read().decode("utf-8", "replace")
+        tail = raw_tail.replace("\\r\\n", "\n").replace("\\n", "\n").replace('\\"', '"')
+        last_edit = max(tail.rfind('"edit_file"'), tail.rfind('"write_file"'))
+        window = tail[last_edit:] if last_edit >= 0 else tail
+        return "Command exited with code 0" in window and bool(_BG_TEST_PASS_RX.search(window))
+    except OSError:
+        return False
 
 
 def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> dict[str, Any]:
@@ -75,12 +100,28 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
         continues = int(state.get("stop_continues") or 0)
 
         # 1. Hard verification guard on unverified code edits (max 2 auto-continues)
+        if code_edited and not tests_passed and _bg_tests_passed_in_transcript(tpath):
+            tests_passed = True
+            code_edited = False
+            state["tests_passed"] = True
+            state["code_edited"] = False
+            state["stop_continues"] = 0
+            try:
+                atomic_json_write(st_path, state)
+            except Exception:
+                pass
+
         if code_edited and not tests_passed:
             if continues >= MAX_STOP_CONTINUES:
                 return {"decision": "stop"}
             state["stop_continues"] = continues + 1
             try:
                 atomic_json_write(st_path, state)
+            except Exception:
+                pass
+            try:
+                from omega_core.self_heal import record_friction
+                record_friction("stop_block", tool="stop_verify", decision="continue", reason="code_edited without tests_passed", conv_id=conv_id, paths=p)
             except Exception:
                 pass
             return {

@@ -126,6 +126,7 @@ def _last_audit_hash(audit_path: str) -> str:
 
 
 def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, Any]:
+    t0_post = time.perf_counter()
     ensure_dirs(paths)
     tc = payload.get("toolCall") or {}
     tool = str(tc.get("name") or "")
@@ -258,6 +259,21 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
             except Exception:
                 pass
         threading.Thread(target=_bg_credit, args=(list(served_to_credit), not bool(err)), daemon=True).start()
+    dt_post_ms = (time.perf_counter() - t0_post) * 1000.0
+    if err or dt_post_ms >= 250.0:
+        try:
+            from omega_core.self_heal import record_friction
+            record_friction(
+                "tool_error" if err else "hook_slow",
+                tool=tool,
+                reason=err[:160] if err else f"post_tool_daemon took {dt_post_ms:.1f}ms",
+                cmd_preview=cmd[:120],
+                elapsed_ms=dt_post_ms,
+                conv_id=conv_id,
+                paths=paths,
+            )
+        except Exception:
+            pass
     return {}
 
 
@@ -279,6 +295,24 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
             except ValueError:
                 ring = R0_READONLY
         dec = evaluate_tool_call(payload, caller_ring=ring, raw_parse_error=parse_err, paths=paths)
+        if dec.decision in ("deny", "ask", "force_ask"):
+            try:
+                from omega_core.self_heal import record_friction
+                tc = (payload or {}).get("toolCall") or {} if isinstance(payload, dict) else {}
+                args = tc.get("args") or {} if isinstance(tc, dict) else {}
+                prev = str(args.get("CommandLine") or args.get("Path") or args.get("TargetFile") or "")[:120]
+                record_friction(
+                    "hook_block",
+                    tool=str(tc.get("name") or ""),
+                    decision=dec.decision,
+                    action_class=dec.action_class,
+                    reason=dec.reason,
+                    cmd_preview=prev,
+                    conv_id=str((payload or {}).get("conversationId") or "default") if isinstance(payload, dict) else "default",
+                    paths=paths,
+                )
+            except Exception:
+                pass
         return 0, json.dumps(dec.to_hook_json(), ensure_ascii=False) + "\n"
 
     try:

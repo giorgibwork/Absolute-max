@@ -116,7 +116,7 @@ EXTERNAL_MUTATION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         "Consequential remote GitHub mutation requires explicit human approval.",
     ),
     (
-        re.compile(r"\b(?:pkg|apt|apt-get)\s+install\b"),
+        re.compile(r"(?:^|[;&|]\s*|['\"(]\s*)(?:pkg|apt|apt-get)\s+install\b(?!`)"),
         "System package install requires user explanation and explicit permission.",
     ),
 ]

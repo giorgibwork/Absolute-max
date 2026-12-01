@@ -381,6 +381,19 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 st["injected_keys"] = list(dict.fromkeys(list(st.get("injected_keys") or []) + new_keys))[-40:]
                 st["injected_skills"] = list(dict.fromkeys(list(st.get("injected_skills") or []) + new_skills))[-20:]
 
+            try:
+                from .self_heal import build_friction_alert
+                alert_txt, new_fts = build_friction_alert(
+                    conv_id,
+                    last_seen_ts=int(st.get("last_friction_ts") or 0),
+                    paths=p,
+                )
+                if alert_txt:
+                    parts.append(alert_txt)
+                    st["last_friction_ts"] = new_fts
+            except Exception:
+                pass
+
         if is_new_user_msg or compacted_now:
             try:
                 atomic_json_write(st_path, st)

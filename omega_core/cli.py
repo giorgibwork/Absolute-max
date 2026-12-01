@@ -1457,6 +1457,23 @@ def build_parser() -> argparse.ArgumentParser:
     pcm_sub.add_parser("bench", help="Run honest live CodeMode vs serialized multi-step benchmark")
     pcm.set_defaults(func=cmd_codemode)
 
+    # self-audit / self-heal / replay-gate — Closed-Loop Autonomous Self-Healing Engine
+    psa = sub.add_parser("self-audit", help="Scan live transcripts, friction, parity & benign replay gate; auto-heal safe drift")
+    psa.add_argument("--hours", type=int, default=24)
+    psa.add_argument("--no-heal", action="store_true")
+    psa.add_argument("--no-obsidian", action="store_true")
+    psa.add_argument("--no-scars", action="store_true")
+    psa.set_defaults(func=cmd_self_audit)
+
+    psh = sub.add_parser("self-heal", help="Run deterministic self-repair or 5-gate isolated worktree patch verification")
+    psh.add_argument("--patch", default="", help="Optional candidate git diff patch to test in isolated worktree")
+    psh.add_argument("--no-auto", action="store_true")
+    psh.set_defaults(func=cmd_self_heal)
+
+    prg = sub.add_parser("replay-gate", help="Run Benign + Malicious Replay Fuzz Gate against kernel.py & native C hook")
+    prg.add_argument("--no-live-audit", action="store_true")
+    prg.set_defaults(func=cmd_replay_gate)
+
     return p
 
 
@@ -2259,7 +2276,7 @@ def cmd_today(args) -> None:
     md = [
         f"# OMEGA Executive Dashboard — {today_str}",
         "",
-        "- **Hub:** [[OMEGA-APEX]] · [[OMEGA-APEX-v9.5-Master-Note]] · `#dashboard`",
+        "- **Hub:** [[OMEGA-APEX]] · [[OMEGA-APEX-v9.5-Master-Note]] · [[Self-Audit-Latest]] · `#dashboard`",
         f"- **KV-Cache Health:** steady `{cache.get('steady_state_cache_hit_pct', 'n/a')}%` · stable-prefix `{cache.get('stable_prefix_cache_hit_pct', 'n/a')}%` · peak `{cache.get('peak_cache_hit_pct', 'n/a')}%`",
         f"- **DGM/MGM RSI Archive:** `{dgm.get('total_variants', 0)}` variants across `{', '.join(dgm.get('axes_covered', [])) or 'none'}`",
         "",
@@ -2388,6 +2405,35 @@ def cmd_codemode(args) -> None:
         auto_rollback=not args.no_rollback,
         conv_id=args.conv_id,
     )
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
+def cmd_self_audit(args) -> None:
+    from omega_core.self_heal import run_self_audit
+    res = run_self_audit(
+        hours=args.hours,
+        auto_heal=not args.no_heal,
+        write_obsidian=not args.no_obsidian,
+        record_scars=not args.no_scars,
+    )
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
+def cmd_self_heal(args) -> None:
+    from omega_core.self_heal import run_worktree_self_repair
+    res = run_worktree_self_repair(patch_file=args.patch, auto_safe=not args.no_auto)
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
+def cmd_replay_gate(args) -> None:
+    from omega_core.self_heal import run_benign_replay_gate
+    res = run_benign_replay_gate(include_live_audit=not args.no_live_audit, test_native_binary=True)
     _jprint(res)
     if not res.get("ok"):
         sys.exit(1)

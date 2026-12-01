@@ -47,6 +47,23 @@ def main() -> None:
             # Fail-closed to R0_READONLY on malformed caller ring env var
             ring = R0_READONLY
     dec = evaluate_tool_call(payload, caller_ring=ring, raw_parse_error=parse_err)
+    if dec.decision in ("deny", "ask", "force_ask"):
+        try:
+            from omega_core.self_heal import record_friction
+            tc = (payload or {}).get("toolCall") or {} if isinstance(payload, dict) else {}
+            args = tc.get("args") or {} if isinstance(tc, dict) else {}
+            prev = str(args.get("CommandLine") or args.get("Path") or args.get("TargetFile") or "")[:120]
+            record_friction(
+                "hook_block",
+                tool=str(tc.get("name") or ""),
+                decision=dec.decision,
+                action_class=dec.action_class,
+                reason=dec.reason,
+                cmd_preview=prev,
+                conv_id=str((payload or {}).get("conversationId") or "default") if isinstance(payload, dict) else "default",
+            )
+        except Exception:
+            pass
     print(json.dumps(dec.to_hook_json(), ensure_ascii=False))
 
 
