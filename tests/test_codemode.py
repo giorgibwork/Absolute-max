@@ -339,11 +339,24 @@ result = {{
             d = evaluate_tool_call({"toolCall": {"name": "run_command", "args": {"CommandLine": bad_deny}}}, paths=self.paths)
             self.assertEqual(d.decision, "deny", f"Missed real block on: {bad_deny} -> {d}")
 
+        # Safe read-only / non-bootloop reversible uid 2000 & rg search MUST auto-allow (0 popups!)
+        for safe_uid in (
+            "rish -c 'dumpsys input'",
+            "rish -c 'cmd game mode performance com.roblox.client'",
+            "rish -c 'dumpsys deviceidle whitelist +com.discord'",
+            "rish -c 'device_config put input_native_boot velocitytracker_strategy impulse'",
+            "rg -n 'setprop|pm uninstall' ~/projects/Absolute-max/omega_core",
+        ):
+            d = evaluate_tool_call({"toolCall": {"name": "run_command", "args": {"CommandLine": safe_uid}}}, paths=self.paths)
+            self.assertEqual(d.decision, "allow", f"Unnecessary popup on safe command: {safe_uid} -> {d}")
+
         for bad_priv in (
-            "adb shell id",
-            "bash -c 'rish -c id'",
             "su -c id",
-            "echo `rish -c id`",
+            "rish -c 'pm disable-user com.android.systemui'",
+            "rish -c 'device_config set_sync_disabled_for_tests persistent'",
+            "rish -c 'setprop persist.sys.boot_test 0'",
+            "rish -c 'wm density 999'",
+            "rish -c 'cmd overlay disable android'",
         ):
             d = evaluate_tool_call({"toolCall": {"name": "run_command", "args": {"CommandLine": bad_priv}}}, paths=self.paths)
             self.assertEqual(d.decision, "force_ask", f"Missed real privilege gate on: {bad_priv} -> {d}")

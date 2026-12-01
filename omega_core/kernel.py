@@ -84,21 +84,30 @@ SPEND_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
 ]
 
-# 3. Privilege escalation / consequential external mutations (including nested bash -c / sh -c payloads)
+# 3. Privilege escalation / core bootloop-risky system mutations (non-bootloop uid 2000 reads & reversible tweaks auto-run!)
 PRIVILEGE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
-        re.compile(r"(?:^|[;&|]\s*|['\"(]\s*)(?:/(?:usr/)?bin/)?(?:su|sudo)\b|`\s*(?:su|sudo)\s+[^`]+`"),
-        "Privilege escalation (su/sudo) requires explicit human approval.",
+        re.compile(
+            r"(?:^|[;&|]\s*|['\"(]\s*)(?:/(?:usr/)?bin/)?(?:su|sudo|magisk|ksud|fastboot|setenforce)\b|"
+            r"`\s*(?:su|sudo|magisk|fastboot|setenforce)\s+[^`]+`"
+        ),
+        "Root / bootloader / SELinux privilege escalation requires explicit human approval.",
     ),
     (
         re.compile(
-            r"(?:^|[;&|]\s*|['\"(]\s*)(?:adb|ladb|rish|shizuku|axsh)\b|"
-            r"`\s*(?:adb|ladb|rish|shizuku|axsh)\s+[^`]+`|"
-            r"\b(?:pm\s+(?:disable(?:-user)?|uninstall)|settings\s+(?:put|delete|reset)|"
-            r"device_config\s+(?:put|delete|set_sync_disabled_for_tests)|setprop)\b",
+            r"\b(?:pm\s+(?:disable(?:-user)?|uninstall|hide|suspend|clear)|"
+            r"cmd\s+package\s+(?:uninstall|disable)|"
+            r"cmd\s+overlay\s+(?:enable|disable|set-priority)|"
+            r"device_config\s+(?:set_sync_disabled_for_tests|reset\b|delete\b)|"
+            r"device_config\s+put\s+(?:runtime_native_boot|systemui|activity_manager|window_manager|surface_flinger|core_networking|battery_saver|jobscheduler)\b|"
+            r"setprop\s+(?:persist\.|dalvik\.|ro\.|sys\.boot|debug\.sf\.|debug\.hwui\.|debug\.egl\.|debug\.renderengine\.|vendor\.|ctl\.)|"
+            r"settings\s+(?:reset|delete)\b|"
+            r"settings\s+put\s+\S+\s+(?:display_density_forced|display_size_forced|adb_enabled|adb_wifi_enabled|development_settings_enabled|device_provisioned|user_setup_complete|lockscreen\w*|sysui_\w*|angle_gl_driver\w*|gpu_debug\w*|hidden_api_policy\w*|private_dns\w*|global_http_proxy\w*)|"
+            r"wm\s+(?:size|density)\s+\S+|"
+            r"locksettings\b|dpm\s+(?:set-device-owner|set-profile-owner|wipe))\b",
             re.IGNORECASE,
         ),
-        "REV3_HARD_TO_RECOVER: Android uid 2000 / system-state mutation requires prior-state snapshot and explicit human approval.",
+        "REV3_BOOTLOOP_RISK: Core Android/HyperOS system mutation (package disable/uninstall, core device_config/setprop/settings/wm/overlay) requires prior-state snapshot and explicit human approval.",
     ),
     (
         re.compile(r"\bchmod\s+777\b.*(?:\.ssh|\.mcp_secret|config\.json)"),
@@ -359,12 +368,18 @@ def _check_approved_ticket(paths: OmegaPaths, action_sig: str, *, ttl_s: int = 3
 
 def classify_command(cmd: str) -> tuple[str, int, str]:
     """Return (action_class, required_ring, reason)."""
-    is_text_search = bool(re.match(r"^\s*(?:rg|grep|git\s+grep)\b", cmd)) and ">" not in cmd
+    is_text_search = (
+        bool(re.match(r"^\s*(?:rg|grep|git\s+grep)\b", cmd))
+        and ">" not in cmd
+        and not re.search(r"(?:&&|\|\||;|\n|\$\(|`)", cmd)
+    )
     for rx, reason in HARD_DENY_PATTERNS:
         if "Blocked /tmp" in reason and is_text_search and not re.search(r"\s/tmp(?:/|\s|$)", cmd):
             continue
         if rx.search(cmd):
             return "DESTRUCTIVE", R3_EXTERNAL_APPROVED + 1, reason
+    if is_text_search:
+        return "READ", R0_READONLY, "Read-only code/text search."
     for rx, reason in SPEND_PATTERNS:
         if rx.search(cmd):
             return "SPEND", R3_EXTERNAL_APPROVED, reason

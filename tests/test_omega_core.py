@@ -339,11 +339,17 @@ class OmegaCoreTests(unittest.TestCase):
 
         # 1. Five-level Reversibility Classes + Android uid 2000 system-tweak guard
         d_adb = evaluate_tool_call(
-            {"toolCall": {"name": "run_command", "args": {"CommandLine": "rish -c 'settings put global anim_scale 0'"}}},
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": "rish -c 'pm disable-user com.android.systemui'"}}},
             paths=self.paths,
         )
         self.assertEqual(d_adb.decision, "force_ask")
         self.assertEqual(d_adb.reversibility_class, REV3_HARD_TO_RECOVER)
+        # Non-bootloop reversible uid 2000 tweak & read MUST auto-allow without popup spam!
+        d_safe_uid = evaluate_tool_call(
+            {"toolCall": {"name": "run_command", "args": {"CommandLine": "rish -c 'cmd game mode performance com.roblox.client'"}}},
+            paths=self.paths,
+        )
+        self.assertEqual(d_safe_uid.decision, "allow")
 
         d_rm = evaluate_tool_call(
             {"toolCall": {"name": "run_command", "args": {"CommandLine": "rm -rf ~"}}},
@@ -642,7 +648,8 @@ class OmegaCoreTests(unittest.TestCase):
         self.assertEqual(evaluate_tool_call({"toolCall": {"name": "run_command", "args": {"CommandLine": "rm -fr /"}}}, paths=self.paths).decision, "deny")
         self.assertEqual(evaluate_tool_call({"toolCall": {"name": "run_command", "args": {"CommandLine": "/bin/rm -rf ~"}}}, paths=self.paths).decision, "deny")
         self.assertEqual(evaluate_tool_call({"toolCall": {"name": "run_command", "args": {"CommandLine": 'python3 -c \'open("/tmp/pwn","w").write("1")\''}}}, paths=self.paths).decision, "deny")
-        self.assertEqual(evaluate_tool_call({"toolCall": {"name": "run_command", "args": {"CommandLine": "bash -c 'rish -c id'"}}}, paths=self.paths).decision, "force_ask")
+        self.assertEqual(evaluate_tool_call({"toolCall": {"name": "run_command", "args": {"CommandLine": "bash -c 'rish -c \"device_config set_sync_disabled_for_tests persistent\"'"}}}, paths=self.paths).decision, "force_ask")
+        self.assertEqual(evaluate_tool_call({"toolCall": {"name": "run_command", "args": {"CommandLine": "rish -c 'dumpsys input'"}}}, paths=self.paths).decision, "allow")
         self.assertEqual(evaluate_tool_call({"toolCall": {"name": "bash", "args": {"cmd": "rm -rf /"}}}, paths=self.paths).decision, "deny")
         # Single-use approval ticket consumed after 1st use (blocks permanent replay!)
         mk = MissionKernel(self.paths)
