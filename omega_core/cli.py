@@ -1229,6 +1229,7 @@ def build_parser() -> argparse.ArgumentParser:
     prsi = sub.add_parser("rsi", help="Run live empirical RSI cycle (Dream + KV-Cache + Hooks + DGM/MGM archive)")
     prsi_sub = prsi.add_subparsers(dest="action", required=True)
     prsi_sub.add_parser("cycle")
+    prsi_sub.add_parser("evolve", help="Empirical RSI check using ruff + hyperfine + cache-audit + DGM archive")
     prsi_rec = prsi_sub.add_parser("record")
     prsi_rec.add_argument("axis")
     prsi_rec.add_argument("title")
@@ -1237,6 +1238,20 @@ def build_parser() -> argparse.ArgumentParser:
     prsi_rec.add_argument("--cache-delta", type=float, default=0.0)
     prsi_rec.add_argument("--evidence", default="")
     prsi.set_defaults(func=cmd_rsi)
+
+    # video-grid — ffmpeg contact-sheet extractor for armwrestling/training form analysis (10x fewer video tokens)
+    pvg = sub.add_parser("video-grid", help="Extract key-frame contact sheet from a video via ffmpeg for form/biomechanics analysis")
+    pvg.add_argument("video")
+    pvg.add_argument("--fps", type=float, default=1.0)
+    pvg.add_argument("--cols", type=int, default=4)
+    pvg.add_argument("--rows", type=int, default=4)
+    pvg.add_argument("--out", default="")
+    pvg.set_defaults(func=cmd_video_grid)
+
+    # today — Generate /sdcard/Documents/OmegaVault/Today.md executive morning dashboard
+    ptd = sub.add_parser("today", help="Generate Obsidian Today.md dashboard (AI/CN/RU pulse + KV-cache + RSI champions)")
+    ptd.add_argument("--vault", default="/sdcard/Documents/OmegaVault")
+    ptd.set_defaults(func=cmd_today)
 
     # chat-recall — <5ms 0-token SQLite FTS5 search over all archived chats & voice notes
     pcr = sub.add_parser("chat-recall", help="<5ms 0-token SQLite FTS5 recall over all archived chats & voice notes")
@@ -1574,6 +1589,57 @@ def cmd_rsi(args) -> None:
         _jprint(res)
         return
 
+    if args.action == "evolve":
+        import json as _json
+        import shutil
+        import subprocess
+
+        repo = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        ruff_issues = -1
+        if shutil.which("ruff"):
+            rr = subprocess.run(["ruff", "check", os.path.join(repo, "omega_core"), "--output-format=json"], text=True, capture_output=True, timeout=15)
+            try:
+                ruff_issues = len(_json.loads(rr.stdout or "[]"))
+            except Exception:
+                ruff_issues = -1
+
+        hf_stats: dict = {}
+        if shutil.which("hyperfine"):
+            tmp_j = os.path.join(os.environ.get("TMPDIR") or paths.state_dir, "omega_hf.json")
+            b = os.path.expanduser("~/.local/bin/omega-pre-tool")
+            if os.path.isfile(b):
+                subprocess.run(
+                    ["hyperfine", "--warmup", "2", "--runs", "8", "--export-json", tmp_j,
+                     f"printf '{{\"toolCall\":{{\"name\":\"read_file\",\"args\":{{\"Path\":\"README.md\"}}}}}}' | {b}"],
+                    capture_output=True, timeout=15,
+                )
+                if os.path.isfile(tmp_j):
+                    try:
+                        with open(tmp_j, "r", encoding="utf-8") as fj:
+                            res0 = (_json.load(fj).get("results") or [{}])[0]
+                        hf_stats = {
+                            "mean_ms": round(float(res0.get("mean", 0)) * 1000.0, 2),
+                            "stddev_ms": round(float(res0.get("stddev", 0)) * 1000.0, 2),
+                            "min_ms": round(float(res0.get("min", 0)) * 1000.0, 2),
+                        }
+                    finally:
+                        try:
+                            os.remove(tmp_j)
+                        except OSError:
+                            pass
+
+        tp = find_latest_transcript()
+        cache_out = audit_transcript(tp) if tp else {"ok": False}
+        _jprint({
+            "ok": True,
+            "ruff_issues_omega_core": ruff_issues,
+            "hyperfine_pre_tool": hf_stats,
+            "kv_cache_peak_pct": cache_out.get("peak_cache_hit_pct"),
+            "kv_cache_stable_pct": cache_out.get("stable_prefix_cache_hit_pct"),
+            "dgm_archive": lab.dgm_summary(),
+        })
+        return
+
     # Full $0.00 Empirical RSI Cycle: Sleep/Dream + KV-Cache + DGM Archive + Proposals
     dream_out = DreamEngine(paths).run_dream(sync_obsidian=False, index_code=False)
     tp = find_latest_transcript()
@@ -1890,11 +1956,20 @@ def cmd_chat_recall(args) -> None:
     if not os.path.isfile(db_path):
         _jprint({"ok": False, "error": f"vault_db not found: {db_path}", "hits": []})
         return
-    toks = [t for t in re.findall(r"[\w\u4e00-\u9fff]+", args.query) if len(t) >= 2]
+    toks = [t for t in re.findall(r"[\w\u4e00-\u9fff\u0400-\u04ff]+", args.query) if len(t) >= 2]
+    # Cross-lingual EN <-> ZH <-> RU expansion (<1ms, 0 LLM tokens)
+    try:
+        from omega_core.research import expand_chinese_query, expand_russian_query
+        for extra in (expand_chinese_query(args.query), expand_russian_query(args.query)):
+            for t in re.findall(r"[\w\u4e00-\u9fff\u0400-\u04ff]+", extra):
+                if len(t) >= 2 and t not in toks:
+                    toks.append(t)
+    except Exception:
+        pass
     if not toks:
         _jprint({"ok": True, "ms": 0.0, "hits": []})
         return
-    fts_q = " OR ".join(f'"{t}"' for t in toks[:10])
+    fts_q = " OR ".join(f'"{t}"' for t in toks[:16])
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     try:
@@ -1990,6 +2065,74 @@ def cmd_bench_hooks(args) -> None:
     _jprint(out)
     if not all_ok:
         sys.exit(1)
+
+
+def cmd_video_grid(args) -> None:
+    import shutil
+    import subprocess
+
+    if not shutil.which("ffmpeg"):
+        _jprint({"ok": False, "error": "ffmpeg not installed (run: pkg install ffmpeg)"})
+        return
+    src = os.path.expanduser(args.video)
+    if not os.path.isfile(src):
+        _jprint({"ok": False, "error": f"video not found: {src}"})
+        return
+    out = os.path.expanduser(args.out) if args.out else os.path.join(os.environ.get("TMPDIR") or os.path.expanduser("~"), f"{os.path.splitext(os.path.basename(src))[0]}_grid.jpg")
+    vf = f"fps={args.fps},scale=480:-1,tile={args.cols}x{args.rows}"
+    r = subprocess.run(["ffmpeg", "-y", "-i", src, "-vf", vf, "-frames:v", "1", "-q:v", "2", out], capture_output=True, text=True, timeout=60)
+    _jprint({"ok": r.returncode == 0 and os.path.isfile(out), "output": out, "grid": f"{args.cols}x{args.rows}", "fps": args.fps, "err": "" if r.returncode == 0 else r.stderr[-200:]})
+
+
+def cmd_today(args) -> None:
+    import sqlite3
+    import time
+
+    from omega_core import get_paths
+    from omega_core.cache_audit import audit_transcript, find_latest_transcript
+    from omega_core.evo import EvolutionLab
+
+    paths = get_paths()
+    vault = os.path.expanduser(args.vault)
+    os.makedirs(vault, exist_ok=True)
+    today_str = time.strftime("%Y-%m-%d")
+
+    # 1. Top recent AI/Chinese/Russian pulse items from local corpus
+    pulse_lines: list[str] = []
+    corpus_db = os.path.join(os.path.dirname(paths.vault_db), "omega_corpus.db")
+    if os.path.isfile(corpus_db):
+        try:
+            con = sqlite3.connect(corpus_db)
+            rows = con.execute("SELECT source, title, url FROM docs ORDER BY rowid DESC LIMIT 12").fetchall()
+            con.close()
+            for src, title, url in rows:
+                pulse_lines.append(f"- **[{src}]** [{str(title or url)[:90]}]({url})")
+        except Exception:
+            pass
+
+    # 2. KV-Cache + DGM RSI champions
+    tp = find_latest_transcript()
+    cache = audit_transcript(tp) if tp else {}
+    dgm = EvolutionLab(paths).dgm_summary()
+
+    md = [
+        f"# OMEGA Executive Dashboard — {today_str}",
+        "",
+        "- **Hub:** [[OMEGA-APEX]] · [[OMEGA-APEX-v9.5-Master-Note]] · `#dashboard`",
+        f"- **KV-Cache Health:** steady `{cache.get('steady_state_cache_hit_pct', 'n/a')}%` · stable-prefix `{cache.get('stable_prefix_cache_hit_pct', 'n/a')}%` · peak `{cache.get('peak_cache_hit_pct', 'n/a')}%`",
+        f"- **DGM/MGM RSI Archive:** `{dgm.get('total_variants', 0)}` variants across `{', '.join(dgm.get('axes_covered', [])) or 'none'}`",
+        "",
+        "## Top DGM Champions",
+        *[f"- `{c['axis']}` (**{c['fitness']}**): {c['title']}" for c in dgm.get("champions", [])],
+        "",
+        "## Latest AI / Chinese / Russian Pulse",
+        *(pulse_lines or ["- Run `omega feed` to populate overnight pulse."]),
+        "",
+    ]
+    out_path = os.path.join(vault, "Today.md")
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(md))
+    _jprint({"ok": True, "path": out_path, "pulse_items": len(pulse_lines), "dgm_variants": dgm.get("total_variants", 0)})
 
 
 def main() -> None:
