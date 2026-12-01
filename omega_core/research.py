@@ -928,7 +928,12 @@ def _discover_ru_wikipedia(query: str, limit: int = 3) -> list[dict[str, str]]:
 
 def _discover_cyberleninka_ru(query: str, limit: int = 4) -> list[dict[str, str]]:
     """CyberLeninka Russian open-access peer-reviewed academic journals (sports science, biomechanics, CS)."""
-    ru_q = expand_russian_query(query)
+    # Strip ambiguous English acronyms (e.g. 'cli' -> medical 'Critical Limb Ischemia') and prioritize Cyrillic terms
+    cleaned_q = re.sub(r"\b(?:cli|os|ai|ui|ux|io|db|api|sdk|mcp|rag)\b", "", query, flags=re.IGNORECASE)
+    ru_q = expand_russian_query(cleaned_q or query)
+    cyr = " ".join(re.findall(r"[\u0400-\u04ff]{3,}", ru_q))
+    if len(cyr) >= 8:
+        ru_q = cyr
     body = json.dumps({"mode": "articles", "q": ru_q[:80], "size": limit, "from": 0}).encode("utf-8")
     req = urllib.request.Request(
         "https://cyberleninka.ru/api/search",

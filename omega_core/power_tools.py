@@ -532,3 +532,143 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
         "healed": healed,
         "checks": checks,
     }
+
+
+# ---------------------------------------------------------------------------
+# MemoHarness (2026 arXiv): Dual-Layer Episodic Experience Bank (<3ms FTS5)
+# ---------------------------------------------------------------------------
+def _connect_episodes(paths: OmegaPaths | None = None) -> sqlite3.Connection:
+    p = paths or get_paths()
+    con = sqlite3.connect(p.evolution_db, timeout=5.0)
+    con.row_factory = sqlite3.Row
+    con.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS episodic_bank (
+            ep_id TEXT PRIMARY KEY,
+            ts INTEGER NOT NULL,
+            domain TEXT NOT NULL,
+            goal TEXT NOT NULL,
+            strategy TEXT NOT NULL,
+            tools_used TEXT NOT NULL DEFAULT '',
+            outcome TEXT NOT NULL,
+            leverage_metric TEXT NOT NULL DEFAULT '',
+            lesson TEXT NOT NULL DEFAULT ''
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS episodic_fts USING fts5(
+            ep_id, domain, goal, strategy, lesson, tokenize='unicode61'
+        );
+        """
+    )
+    return con
+
+
+def episode_add(
+    domain: str,
+    goal: str,
+    strategy: str,
+    *,
+    outcome: str = "win",
+    tools_used: str = "",
+    leverage_metric: str = "",
+    lesson: str = "",
+    paths: OmegaPaths | None = None,
+) -> dict[str, Any]:
+    import uuid
+    eid = f"EP-{uuid.uuid4().hex[:8]}"
+    con = _connect_episodes(paths)
+    try:
+        con.execute(
+            "INSERT INTO episodic_bank(ep_id, ts, domain, goal, strategy, tools_used, outcome, leverage_metric, lesson) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (eid, int(time.time()), domain[:60], goal[:240], strategy[:500], tools_used[:240], outcome[:40], leverage_metric[:160], lesson[:500]),
+        )
+        con.execute(
+            "INSERT INTO episodic_fts(ep_id, domain, goal, strategy, lesson) VALUES (?, ?, ?, ?, ?)",
+            (eid, domain[:60], goal[:240], strategy[:500], lesson[:500]),
+        )
+        con.commit()
+    finally:
+        con.close()
+    return {"ok": True, "ep_id": eid, "domain": domain, "outcome": outcome}
+
+
+def episode_recall(query: str, *, limit: int = 5, paths: OmegaPaths | None = None) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    toks = [t for t in re.findall(r"[\w\u4e00-\u9fff\u0400-\u04ff]+", query) if len(t) >= 2]
+    con = _connect_episodes(paths)
+    try:
+        if toks:
+            fts_q = " OR ".join(f'"{t}"' for t in toks[:12])
+            rows = con.execute(
+                "SELECT b.* FROM episodic_bank b JOIN episodic_fts f ON b.ep_id = f.ep_id "
+                "WHERE episodic_fts MATCH ? ORDER BY bm25(episodic_fts) LIMIT ?",
+                (fts_q, max(1, int(limit))),
+            ).fetchall()
+        else:
+            rows = con.execute("SELECT * FROM episodic_bank ORDER BY ts DESC LIMIT ?", (max(1, int(limit)),)).fetchall()
+        hits = [dict(r) for r in rows]
+    finally:
+        con.close()
+    return {"ok": True, "ms": round((time.perf_counter() - t0) * 1000.0, 2), "count": len(hits), "episodes": hits}
+
+
+# ---------------------------------------------------------------------------
+# Symbol Delta Repo-Map (SDL / Code-as-Agent-Harness arXiv:2605.18747)
+# ---------------------------------------------------------------------------
+def repo_map(root_dir: str = ".", *, max_files: int = 80) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    root = os.path.abspath(os.path.expanduser(root_dir))
+    if not os.path.isdir(root):
+        return {"ok": False, "error": f"dir not found: {root}"}
+    skip = {".git", ".venv", "__pycache__", "node_modules", ".ruff_cache", "dist", "build"}
+    entries: list[dict[str, Any]] = []
+    total_symbols = 0
+
+    for cur, dirs, fns in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in skip and not d.startswith("."))
+        for fn in sorted(fns):
+            if len(entries) >= max_files:
+                break
+            if not fn.endswith((".py", ".c", ".h", ".ts", ".js", ".rs")):
+                continue
+            full = os.path.join(cur, fn)
+            rel = os.path.relpath(full, root)
+            syms: list[str] = []
+            try:
+                with open(full, "r", encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+                if fn.endswith(".py"):
+                    tree = ast.parse(text, filename=rel)
+                    for node in tree.body:
+                        if isinstance(node, ast.ClassDef):
+                            meths = [n.name for n in node.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and not n.name.startswith("__")][:8]
+                            syms.append(f"class {node.name}({','.join(meths)}) L{node.lineno}-{node.end_lineno}")
+                        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            args = [a.arg for a in node.args.args][:5]
+                            syms.append(f"def {node.name}({','.join(args)}) L{node.lineno}-{node.end_lineno}")
+                elif fn.endswith((".c", ".h")):
+                    for idx, ln in enumerate(text.splitlines(), 1):
+                        m = re.match(r"^(?:static\s+)?(?:inline\s+)?[a-zA-Z_][a-zA-Z0-9_*\s]+\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\([^;]*\)\s*\{", ln)
+                        if m:
+                            syms.append(f"fn {m.group(1)} L{idx}")
+                elif fn.endswith((".ts", ".js", ".rs")):
+                    for idx, ln in enumerate(text.splitlines(), 1):
+                        m = re.match(r"^\s*(?:export\s+)?(?:pub\s+)?(?:async\s+)?(?:function|class|fn|struct|impl)\s+([a-zA-Z_][a-zA-Z0-9_]*)", ln)
+                        if m:
+                            syms.append(f"{m.group(1)} L{idx}")
+            except Exception:
+                continue
+            if syms:
+                total_symbols += len(syms)
+                entries.append({"file": rel, "symbols": syms[:20]})
+
+    compact = "\n".join(f"{e['file']}: " + " | ".join(e["symbols"][:10]) for e in entries)
+    return {
+        "ok": True,
+        "root": root,
+        "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        "files_mapped": len(entries),
+        "total_symbols": total_symbols,
+        "map_chars": len(compact),
+        "entries": entries,
+    }

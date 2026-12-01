@@ -1298,6 +1298,28 @@ def build_parser() -> argparse.ArgumentParser:
     pqsql.add_argument("--db", default="polymarket")
     pqsql.set_defaults(func=cmd_quant_sql)
 
+    # episode — MemoHarness Dual-Layer Episodic Experience Bank (<3ms FTS5)
+    pep = sub.add_parser("episode", help="MemoHarness episodic experience bank (add/recall winning trajectories)")
+    pep_sub = pep.add_subparsers(dest="action", required=True)
+    pep_a = pep_sub.add_parser("add")
+    pep_a.add_argument("domain")
+    pep_a.add_argument("goal")
+    pep_a.add_argument("strategy")
+    pep_a.add_argument("--outcome", default="win")
+    pep_a.add_argument("--tools", default="")
+    pep_a.add_argument("--metric", default="")
+    pep_a.add_argument("--lesson", default="")
+    pep_r = pep_sub.add_parser("recall")
+    pep_r.add_argument("query", nargs="?", default="")
+    pep_r.add_argument("--limit", type=int, default=5)
+    pep.set_defaults(func=cmd_episode)
+
+    # repomap — Symbol Delta Repo-Map (10x-50x fewer codebase read tokens)
+    prm = sub.add_parser("repomap", help="Build ultra-compact Symbol Delta Repo-Map (Python/C/TS/JS/Rust)")
+    prm.add_argument("dir", nargs="?", default=".")
+    prm.add_argument("--max-files", type=int, default=80)
+    prm.set_defaults(func=cmd_repomap)
+
     # doctor — <1s self-healing OMEGA sentinel
     pdoc = sub.add_parser("doctor", help="<1s self-healing OMEGA OS sentinel & auto-repair")
     pdoc.add_argument("--no-heal", action="store_true")
@@ -2244,6 +2266,19 @@ def cmd_yt_digest(args) -> None:
 def cmd_quant_sql(args) -> None:
     from omega_core.power_tools import quant_sql
     _jprint(quant_sql(args.sql, db=args.db))
+
+
+def cmd_episode(args) -> None:
+    from omega_core.power_tools import episode_add, episode_recall
+    if args.action == "add":
+        _jprint(episode_add(args.domain, args.goal, args.strategy, outcome=args.outcome, tools_used=args.tools, leverage_metric=args.metric, lesson=args.lesson))
+    else:
+        _jprint(episode_recall(args.query, limit=args.limit))
+
+
+def cmd_repomap(args) -> None:
+    from omega_core.power_tools import repo_map
+    _jprint(repo_map(args.dir, max_files=args.max_files))
 
 
 def cmd_doctor(args) -> None:
