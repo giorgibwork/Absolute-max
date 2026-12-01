@@ -1218,7 +1218,25 @@ def build_parser() -> argparse.ArgumentParser:
     psl_rs = psl_sub.add_parser("reset")
     psl_rs.add_argument("host")
     _psl_pr = psl_sub.add_parser("profiles")
+    psl_ex = psl_sub.add_parser("extract", help="Fetch with curl_cffi + extract via Scrapling 0.5.2 (supports --adaptive self-healing selectors)")
+    psl_ex.add_argument("url")
+    psl_ex.add_argument("--css", required=True, help="CSS selector to extract")
+    psl_ex.add_argument("--adaptive", action="store_true", help="Enable Scrapling adaptive element relocation across DOM changes")
+    psl_ex.add_argument("--timeout", type=int, default=15)
     psl.set_defaults(func=cmd_stealth)
+
+    # rsi — Darwin/Mendel Gödel Machine + Sleep Consolidation + KV-Cache + Hook RSI Cycle
+    prsi = sub.add_parser("rsi", help="Run live empirical RSI cycle (Dream + KV-Cache + Hooks + DGM/MGM archive)")
+    prsi_sub = prsi.add_subparsers(dest="action", required=True)
+    prsi_sub.add_parser("cycle")
+    prsi_rec = prsi_sub.add_parser("record")
+    prsi_rec.add_argument("axis")
+    prsi_rec.add_argument("title")
+    prsi_rec.add_argument("--fitness", type=float, required=True)
+    prsi_rec.add_argument("--latency-delta", type=float, default=0.0)
+    prsi_rec.add_argument("--cache-delta", type=float, default=0.0)
+    prsi_rec.add_argument("--evidence", default="")
+    prsi.set_defaults(func=cmd_rsi)
 
     # chat-recall — <5ms 0-token SQLite FTS5 search over all archived chats & voice notes
     pcr = sub.add_parser("chat-recall", help="<5ms 0-token SQLite FTS5 recall over all archived chats & voice notes")
@@ -1508,8 +1526,88 @@ def cmd_stealth(args) -> None:
     elif args.action == "reset":
         IdentityStore(paths).reset(args.host)
         _jprint({"host": args.host, "reset_to": ANDROID_PROFILES[0]})
+    elif args.action == "extract":
+        from scrapling.parser import Selector  # type: ignore
+
+        sf = StealthFetcher(paths)
+        r = sf.get(args.url, timeout=args.timeout)
+        raw_html = ""
+        try:
+            from curl_cffi import requests as cffi_req  # type: ignore
+            resp = cffi_req.get(args.url, impersonate=r.profile or "chrome", timeout=args.timeout)
+            raw_html = resp.text
+        except Exception:
+            raw_html = r.text
+        storage_path = os.path.join(paths.state_dir, "scrapling_adaptive.db")
+        sel = Selector(raw_html, url=args.url, adaptive=bool(args.adaptive), storage_args={"storage_file": storage_path})
+        items = [el.get_all_text(strip=True) if hasattr(el, "get_all_text") else str(el.get() or "").strip() for el in sel.css(args.css, auto_save=bool(args.adaptive), adaptive=bool(args.adaptive))]
+        _jprint({
+            "ok": bool(items),
+            "url": args.url,
+            "css": args.css,
+            "adaptive": bool(args.adaptive),
+            "profile": r.profile,
+            "count": len(items),
+            "items": [x[:400] for x in items[:20]],
+        })
     elif args.action == "profiles":
         _jprint({"ladder": PROFILE_LADDER, "android_defaults": ANDROID_PROFILES})
+
+
+def cmd_rsi(args) -> None:
+    from omega_core import get_paths
+    from omega_core.cache_audit import audit_transcript, find_latest_transcript
+    from omega_core.dream import DreamEngine
+    from omega_core.evo import EvolutionLab
+
+    paths = get_paths()
+    lab = EvolutionLab(paths)
+    if args.action == "record":
+        res = lab.record_archive_variant(
+            args.axis,
+            args.title,
+            fitness=args.fitness,
+            latency_delta_ms=args.latency_delta,
+            cache_delta_pct=args.cache_delta,
+            evidence=args.evidence,
+        )
+        _jprint(res)
+        return
+
+    # Full $0.00 Empirical RSI Cycle: Sleep/Dream + KV-Cache + DGM Archive + Proposals
+    dream_out = DreamEngine(paths).run_dream(sync_obsidian=False, index_code=False)
+    tp = find_latest_transcript()
+    cache_out = audit_transcript(tp) if tp else {"ok": False}
+    dgm_out = lab.dgm_summary()
+    proposals: list[dict] = []
+    if cache_out.get("ok") and cache_out.get("steady_state_cache_hit_pct", 100.0) < 99.0:
+        proposals.append({
+            "axis": "context_mgmt",
+            "priority": "P0",
+            "target": f"Lift steady KV-cache from {cache_out['steady_state_cache_hit_pct']}% -> >=99.0% (stable_prefix={cache_out.get('stable_prefix_cache_hit_pct')}%)",
+            "fixes": cache_out.get("actionable_fixes", []),
+        })
+    if dream_out.get("new_signatures", 0) > 0:
+        proposals.append({
+            "axis": "tool_use",
+            "priority": "P1",
+            "target": f"Eliminate {dream_out['new_signatures']} recurring tool failure signatures clustered by Dreaming.",
+        })
+    _jprint({
+        "ok": True,
+        "dream": {k: dream_out.get(k) for k in ("new_signatures", "edges_created", "files_indexed") if k in dream_out},
+        "kv_cache": {
+            "grade": cache_out.get("grade"),
+            "steady_pct": cache_out.get("steady_state_cache_hit_pct"),
+            "stable_prefix_pct": cache_out.get("stable_prefix_cache_hit_pct"),
+            "peak_pct": cache_out.get("peak_cache_hit_pct"),
+            "model_switches": cache_out.get("model_switches"),
+            "prefix_mutations": cache_out.get("prefix_mutations"),
+            "fixes": cache_out.get("actionable_fixes"),
+        },
+        "dgm_archive": dgm_out,
+        "rsi_proposals": proposals,
+    })
 
 
 def cmd_ticket(args) -> None:

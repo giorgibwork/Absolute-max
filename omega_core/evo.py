@@ -291,3 +291,85 @@ class EvolutionLab:
             return dict(row) if row else None
         finally:
             conn.close()
+
+    # --- Darwin / Mendel Gödel Machine (DGM/MGM) Empirical Quality-Diversity Archive ---
+    def _ensure_dgm_table(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS dgm_archive (
+                variant_id TEXT PRIMARY KEY,
+                ts INTEGER NOT NULL,
+                axis TEXT NOT NULL,
+                title TEXT NOT NULL,
+                parent_a TEXT NOT NULL DEFAULT '',
+                parent_b TEXT NOT NULL DEFAULT '',
+                fitness REAL NOT NULL,
+                latency_delta_ms REAL NOT NULL DEFAULT 0.0,
+                cache_delta_pct REAL NOT NULL DEFAULT 0.0,
+                evidence TEXT NOT NULL DEFAULT ''
+            );
+            """
+        )
+
+    def record_archive_variant(
+        self,
+        axis: str,
+        title: str,
+        *,
+        fitness: float,
+        latency_delta_ms: float = 0.0,
+        cache_delta_pct: float = 0.0,
+        parent_a: str = "",
+        parent_b: str = "",
+        evidence: str = "",
+    ) -> dict[str, Any]:
+        """Record an empirically verified harness variant into the DGM/MGM archive."""
+        vid = f"DGM-{uuid.uuid4().hex[:8]}"
+        ax = axis if axis in MODULAR_AXES else "tool_use"
+        conn = _connect(self.paths)
+        try:
+            self._ensure_dgm_table(conn)
+            conn.execute(
+                """
+                INSERT INTO dgm_archive (
+                    variant_id, ts, axis, title, parent_a, parent_b,
+                    fitness, latency_delta_ms, cache_delta_pct, evidence
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (vid, int(time.time()), ax, title[:180], parent_a, parent_b, float(fitness), float(latency_delta_ms), float(cache_delta_pct), evidence[:500]),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        return {"variant_id": vid, "axis": ax, "title": title, "fitness": float(fitness)}
+
+    def sample_hybrid_parents(self) -> list[dict[str, Any]]:
+        """Mendel Gödel Machine cross-lineage selection: pick the highest-fitness champion per distinct axis."""
+        conn = _connect(self.paths)
+        try:
+            self._ensure_dgm_table(conn)
+            rows = conn.execute(
+                """
+                SELECT a.* FROM dgm_archive a
+                INNER JOIN (SELECT axis, MAX(fitness) AS max_f FROM dgm_archive GROUP BY axis) b
+                ON a.axis = b.axis AND a.fitness = b.max_f
+                ORDER BY a.fitness DESC
+                """
+            ).fetchall()
+            return [dict(r) for r in rows]
+        finally:
+            conn.close()
+
+    def dgm_summary(self) -> dict[str, Any]:
+        conn = _connect(self.paths)
+        try:
+            self._ensure_dgm_table(conn)
+            total = conn.execute("SELECT COUNT(*) FROM dgm_archive").fetchone()[0]
+            champions = self.sample_hybrid_parents()
+            return {
+                "total_variants": int(total),
+                "axes_covered": sorted({c["axis"] for c in champions}),
+                "champions": champions[:5],
+            }
+        finally:
+            conn.close()

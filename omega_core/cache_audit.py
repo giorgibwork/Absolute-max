@@ -65,14 +65,20 @@ def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> di
     total_cached = 0
     steady_uncached = 0
     steady_cached = 0
+    stable_uncached = 0
+    stable_cached = 0
     peak_pct = 0.0
     turns = 0
     steady_turns = 0
+    stable_turns = 0
     dips: list[dict[str, Any]] = []
     compactions = 0
     sys_injections = 0
+    model_switches = 0
+    prefix_mutations = 0
 
     prev_type = ""
+    prev_model = ""
     just_compacted = False
     for st in steps:
         stype = str(st.get("type") or "")
@@ -96,6 +102,11 @@ def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> di
             continue
 
         turns += 1
+        cur_model = str(st.get("model") or "")
+        switched_model = bool(prev_model and cur_model and cur_model != prev_model)
+        if switched_model:
+            model_switches += 1
+
         # Antigravity transcript records uncached delta in input_tokens & cached prefix in cache_read_tokens
         denom = inp + cr
         pct = round((cr / denom * 100.0), 2) if denom > 0 else 0.0
@@ -105,16 +116,27 @@ def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> di
         total_cached += cr
 
         is_cold = (turns == 1) or just_compacted
+        is_prefix_mutation = (not is_cold) and (not switched_model) and (cr == 0) and (inp >= 12000)
+        if is_prefix_mutation:
+            prefix_mutations += 1
         if not is_cold:
             steady_turns += 1
             steady_uncached += inp
             steady_cached += cr
+            if not switched_model and not is_prefix_mutation:
+                stable_turns += 1
+                stable_uncached += inp
+                stable_cached += cr
 
         if pct < threshold_pct:
             if turns == 1:
                 cause = "COLD_SESSION_START"
             elif just_compacted:
                 cause = "POST_COMPACT_PREFIX_RESET"
+            elif switched_model:
+                cause = f"MODEL_SWITCH ({prev_model} -> {cur_model}: resets KV cache)"
+            elif is_prefix_mutation:
+                cause = f"SYSTEM_PREFIX_MUTATION ({inp} uncached: skill/rule edited mid-chat)"
             elif inp >= 12000:
                 cause = f"LARGE_NEW_CONTEXT ({inp} uncached tokens — prefer omega code slices)"
             elif prev_type == "SYSTEM_MESSAGE":
@@ -123,22 +145,27 @@ def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> di
                 cause = "NORMAL_TOOL_OUTPUT_DELTA"
             dips.append({
                 "step_index": st.get("step_index"),
-                "model": st.get("model", ""),
+                "model": cur_model,
                 "uncached_tokens": inp,
                 "cache_read_tokens": cr,
                 "cache_hit_pct": pct,
                 "cause": cause,
             })
+        if cur_model:
+            prev_model = cur_model
         just_compacted = False
         prev_type = stype
 
     overall_denom = total_uncached + total_cached
     steady_denom = steady_uncached + steady_cached
+    stable_denom = stable_uncached + stable_cached
     overall_pct = round((total_cached / overall_denom * 100.0), 2) if overall_denom > 0 else 0.0
     steady_pct = round((steady_cached / steady_denom * 100.0), 2) if steady_denom > 0 else 0.0
+    stable_pct = round((stable_cached / stable_denom * 100.0), 2) if stable_denom > 0 else steady_pct
     if steady_turns == 0:
         # Single-turn or cold-only transcripts: grade on overall, not a spurious 0.0.
         steady_pct = overall_pct
+        stable_pct = overall_pct
 
     # Dollar-equivalent savings under Gemini 4 Neon implicit caching ($3.00 vs $0.15 / 1M)
     cost_without_cache = (overall_denom / 1_000_000.0) * NEON_UNCACHED_PER_1M
@@ -146,6 +173,13 @@ def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> di
     saved_usd = max(0.0, cost_without_cache - cost_with_cache)
 
     grade = "SINGULARITY_99" if steady_pct >= 98.5 else ("ELITE_98" if steady_pct >= 97.5 else ("GOOD_95" if steady_pct >= 95.0 else "NEEDS_OPTIMIZATION"))
+    fixes: list[str] = []
+    if model_switches > 0:
+        fixes.append(f"Avoid mid-chat model/effort switches ({model_switches} detected; each wipes KV cache to 0%).")
+    if prefix_mutations > 0:
+        fixes.append(f"Batch ~/.gemini/config/ skill/rule edits at session end ({prefix_mutations} mid-chat prefix resets detected).")
+    if not fixes and steady_pct < 99.0:
+        fixes.append("Keep tool outputs compact (<30 lines) and batch parallel tool calls to lock >=99% steady cache hits.")
 
     return {
         "ok": True,
@@ -155,14 +189,18 @@ def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> di
         "steady_turns": steady_turns,
         "compactions": compactions,
         "system_injections": sys_injections,
+        "model_switches": model_switches,
+        "prefix_mutations": prefix_mutations,
         "total_uncached_tokens": total_uncached,
         "total_cache_read_tokens": total_cached,
         "overall_cache_hit_pct": overall_pct,
         "steady_state_cache_hit_pct": steady_pct,
+        "stable_prefix_cache_hit_pct": stable_pct,
         "peak_cache_hit_pct": round(peak_pct, 2),
         "threshold_pct": threshold_pct,
         "dips_below_threshold": len(dips),
         "top_dips": sorted(dips, key=lambda d: d["cache_hit_pct"])[:8],
+        "actionable_fixes": fixes,
         "neon_equiv_cost_without_cache_usd": round(cost_without_cache, 2),
         "neon_equiv_cost_with_cache_usd": round(cost_with_cache, 2),
         "neon_equiv_cache_savings_usd": round(saved_usd, 2),
