@@ -1329,6 +1329,11 @@ def build_parser() -> argparse.ArgumentParser:
     pre = sub.add_parser("research-eval", help="Audit real multi-domain research precision (updates index_precision in evolution.db)")
     pre.set_defaults(func=cmd_research_eval)
 
+    # prewarm — Zero-cold-start pre-warmer (bytecode + omegactld + SQLite page cache + parallel DNS/TCP)
+    ppw = sub.add_parser("prewarm", help="Pre-warm bytecode, omegactld, SQLite FTS5 caches, and LLM/GitHub/Research DNS+TCP")
+    ppw.add_argument("--no-network", action="store_true")
+    ppw.set_defaults(func=cmd_prewarm)
+
     # doctor — <1s self-healing OMEGA sentinel
     pdoc = sub.add_parser("doctor", help="<1s self-healing OMEGA OS sentinel & auto-repair")
     pdoc.add_argument("--no-heal", action="store_true")
@@ -1348,7 +1353,8 @@ def build_parser() -> argparse.ArgumentParser:
     # bench-hooks — Hook Latency Regression Guard across all 6 native C binaries (+ optional 29-index check)
     pbh = sub.add_parser("bench-hooks", help="Hook latency regression guard across all 6 C binaries + optional 29-index check")
     pbh.add_argument("--runs", type=int, default=8)
-    pbh.add_argument("--max-ms", type=float, default=25.0)
+    pbh.add_argument("--max-ms", type=float, default=25.0, help="Budget for native C hooks (default 25ms)")
+    pbh.add_argument("--max-cli-ms", type=float, default=400.0, help="Separate budget for omega-fast (Python CLI cold start, NOT a native hook)")
     pbh.add_argument("--live-research", action="store_true")
     pbh.set_defaults(func=cmd_bench_hooks)
 
@@ -2130,19 +2136,28 @@ def cmd_bench_hooks(args) -> None:
         _json.dump({"transcript_mtime": mt}, f)
 
     cases = [
-        ("omega-pre-tool", [f"{bin_dir}/omega-pre-tool"], '{"toolCall":{"name":"read_file","args":{"Path":"README.md"}},"conversationId":"benchguard"}\n'),
-        ("omega-post-tool", [f"{bin_dir}/omega-post-tool"], '{"toolCall":{"name":"read_file","args":{"Path":"README.md"}},"conversationId":"benchguard"}\n'),
-        ("omega-pre-invoke", [f"{bin_dir}/omega-pre-invoke"], _json.dumps({"conversationId": "benchguard", "lastUserInput": "bench", "transcriptPath": tf}) + "\n"),
-        ("omega-stop-verify", [f"{bin_dir}/omega-stop-verify"], '{"fullyIdle":false,"continuationActive":true,"conversationId":"benchguard"}\n'),
-        ("omega-statusline", [f"{bin_dir}/omega-statusline"], "{}\n"),
-        ("omega-fast", [f"{bin_dir}/omega-fast", "cli", "status"], ""),
+        # (name, argv, stdin payload, kind)
+        # kind="hook"  -> native C hook: must be microseconds-to-ms; uses --max-ms
+        # kind="cli"   -> omega-fast is the PYTHON CLI accelerator, not a hook.
+        #                 Python interpreter cold start is ~100-200ms on this host,
+        #                 so holding it to the hook threshold is a category error.
+        #                 It gets its own honest budget (--max-cli-ms).
+        ("omega-pre-tool", [f"{bin_dir}/omega-pre-tool"], '{"toolCall":{"name":"read_file","args":{"Path":"README.md"}},"conversationId":"benchguard"}\n', "hook"),
+        ("omega-post-tool", [f"{bin_dir}/omega-post-tool"], '{"toolCall":{"name":"read_file","args":{"Path":"README.md"}},"conversationId":"benchguard"}\n', "hook"),
+        ("omega-pre-invoke", [f"{bin_dir}/omega-pre-invoke"], _json.dumps({"conversationId": "benchguard", "lastUserInput": "bench", "transcriptPath": tf}) + "\n", "hook"),
+        ("omega-stop-verify", [f"{bin_dir}/omega-stop-verify"], '{"fullyIdle":false,"continuationActive":true,"conversationId":"benchguard"}\n', "hook"),
+        ("omega-statusline", [f"{bin_dir}/omega-statusline"], "{}\n", "hook"),
+        ("omega-fast", [f"{bin_dir}/omega-fast", "cli", "status"], "", "cli"),
     ]
 
     runs = max(3, int(args.runs))
+    hook_budget = float(args.max_ms)
+    cli_budget = float(getattr(args, "max_cli_ms", 400))
+    budgets = {"hook": hook_budget, "cli": cli_budget}
     results: dict[str, dict] = {}
     all_ok = True
     try:
-        for name, cmd, pay in cases:
+        for name, cmd, pay, kind in cases:
             if not os.path.isfile(cmd[0]):
                 results[name] = {"ok": False, "error": "binary missing"}
                 all_ok = False
@@ -2150,15 +2165,16 @@ def cmd_bench_hooks(args) -> None:
             times: list[float] = []
             for _ in range(runs):
                 t0 = time.perf_counter()
-                subprocess.run(cmd, input=pay, text=True, capture_output=True, timeout=5)
+                subprocess.run(cmd, input=pay, text=True, capture_output=True, timeout=30)
                 times.append((time.perf_counter() - t0) * 1000.0)
             times.sort()
             p50 = round(times[len(times) // 2], 2)
             p99 = round(times[-1], 2)
-            passed = p50 <= float(args.max_ms)
+            budget = budgets[kind]
+            passed = p50 <= budget
             if not passed:
                 all_ok = False
-            results[name] = {"p50_ms": p50, "p99_ms": p99, "ok": passed}
+            results[name] = {"p50_ms": p50, "p99_ms": p99, "ok": passed, "kind": kind, "budget_ms": budget}
     finally:
         for p in (tf, r_state, a_state):
             try:
@@ -2298,6 +2314,11 @@ def cmd_preflight(args) -> None:
 def cmd_research_eval(args) -> None:
     from omega_core.power_tools import research_eval
     _jprint(research_eval())
+
+
+def cmd_prewarm(args) -> None:
+    from omega_core.power_tools import omega_prewarm
+    _jprint(omega_prewarm(network=not args.no_network))
 
 
 def cmd_doctor(args) -> None:

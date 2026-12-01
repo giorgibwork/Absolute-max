@@ -437,25 +437,90 @@ def video_analyze_autohit(
 def quant_sql(sql: str, *, db: str = "polymarket") -> dict[str, Any]:
     if not shutil.which("duckdb"):
         return {"ok": False, "error": "duckdb CLI not installed"}
+    # Resolve the REAL on-disk locations. The meme paper ledger lives under
+    # omega-cloud-bots/data/, and the polymarket-scout DB is only present after
+    # a scan has actually run (the GitHub Actions runner commits it as an artifact,
+    # so a fresh clone legitimately has no DB yet).
     db_map = {
         "polymarket": os.path.join(HOME, "projects", "polymarket-scout", "scout.sqlite3"),
-        "meme": os.path.join(HOME, "projects", "omega-cloud-bots", "meme_paper.db"),
+        "meme": os.path.join(HOME, "projects", "omega-cloud-bots", "data", "meme_paper.db"),
     }
     target = db_map.get(db, os.path.expanduser(db))
     t0 = time.perf_counter()
-    # DuckDB natively queries SQLite databases directly via ATTACH or direct path!
-    if os.path.isfile(target):
-        r = subprocess.run(["duckdb", "-json", target, "-c", sql], capture_output=True, text=True, timeout=30)
-    else:
-        r = subprocess.run(["duckdb", "-json", "-c", sql], capture_output=True, text=True, timeout=30)
+
+    # Fail closed on a missing DB. DuckDB silently CREATES a new database file
+    # when handed a non-existent path, which would report bogus empty results
+    # and litter the filesystem — that is a silent DB failure, never acceptable.
+    if not os.path.isfile(target):
+        return {
+            "ok": False,
+            "ms": 0.0,
+            "target": target,
+            "error": f"database_not_found: {target} (run a scan first, or pass an explicit path)",
+        }
+    try:
+        sz = os.path.getsize(target)
+        if sz == 0:
+            return {"ok": False, "ms": 0.0, "target": target, "error": "database_empty (0 bytes)"}
+    except OSError as e:
+        return {"ok": False, "ms": 0.0, "target": target, "error": f"stat_failed: {e}"}
+
+    # DuckDB natively queries SQLite databases directly via direct path.
+    r = subprocess.run(["duckdb", "-json", target, "-c", sql], capture_output=True, text=True, timeout=30)
     dt = round((time.perf_counter() - t0) * 1000.0, 1)
     if r.returncode != 0:
-        return {"ok": False, "ms": dt, "target": target, "error": r.stderr.strip()[:300]}
+        duckdb_err = r.stderr.strip()[:300]
+        # Termux's DuckDB build ships WITHOUT the sqlite_scanner extension, so it
+        # cannot read a .sqlite3 file at all. Rather than dead-ending, execute the
+        # same SQL through the stdlib sqlite3 engine and return an identical shape.
+        if "sqlite_scanner" in duckdb_err or "Failed to install local extension" in duckdb_err:
+            return _sqlite_fallback(sql, target, dt, duckdb_err)
+        return {"ok": False, "ms": dt, "target": target, "error": duckdb_err}
     try:
         rows = json.loads(r.stdout or "[]")
     except Exception:
         rows = r.stdout.strip().splitlines()[:30]
     return {"ok": True, "ms": dt, "target": target, "rows_count": len(rows) if isinstance(rows, list) else 1, "rows": rows[:30] if isinstance(rows, list) else rows}
+
+
+def _sqlite_fallback(sql: str, target: str, dt: float, duckdb_err: str) -> dict[str, Any]:
+    """Run the same SQL against a SQLite file via stdlib sqlite3.
+
+    Used when DuckDB lacks the sqlite_scanner extension (Termux ARM64 build).
+    Same JSON shape as the DuckDB path; `engine` records which one answered.
+    """
+    import sqlite3
+
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=10)
+        conn.row_factory = sqlite3.Row
+        cur = conn.execute(sql)
+        rows = [dict(r) for r in cur.fetchall()[:30]]
+        return {
+            "ok": True,
+            "ms": dt,
+            "target": target,
+            "engine": "stdlib_sqlite3",
+            "duckdb_note": "sqlite_scanner extension unavailable on this build",
+            "rows_count": len(rows),
+            "rows": rows,
+        }
+    except Exception as e:
+        return {
+            "ok": False,
+            "ms": dt,
+            "target": target,
+            "engine": "stdlib_sqlite3",
+            "error": f"{type(e).__name__}: {e}",
+            "duckdb_error": duckdb_err,
+        }
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 # ---------------------------------------------------------------------------
@@ -830,3 +895,104 @@ def semantic_rerank(query: str, docs: list[dict[str, Any]], text_key: str = "bod
         scored.append((sim, d_copy))
     scored.sort(key=lambda x: x[0], reverse=True)
     return [d for _, d in scored[:top_k]]
+
+
+# ---------------------------------------------------------------------------
+# Zero-Cold-Start Pre-Warming Engine (`omega prewarm`) — AntiGem + OpenCode
+# ---------------------------------------------------------------------------
+def omega_prewarm(*, network: bool = True) -> dict[str, Any]:
+    """Pre-warm Python bytecode, warm omegactld daemon, SQLite FTS5 page caches, and parallel DNS/TLS."""
+    import compileall
+    import concurrent.futures
+    import socket
+
+    t0 = time.perf_counter()
+    report: dict[str, Any] = {}
+
+    # 1. Pre-compile .pyc bytecode across omega_core/ & adapters/
+    t1 = time.perf_counter()
+    compileall.compile_dir(os.path.join(REPO_ROOT, "omega_core"), quiet=2, force=False)
+    compileall.compile_dir(os.path.join(REPO_ROOT, "adapters"), quiet=2, force=False)
+    report["bytecode_ms"] = round((time.perf_counter() - t1) * 1000.0, 1)
+
+    # 2. Ensure warm resident omegactld Unix-domain socket daemon is alive & responsive
+    t2 = time.perf_counter()
+    sock_p = os.path.join(HOME, ".antigem", "state", "omegactld.sock")
+    if not os.path.exists(sock_p):
+        subprocess.run([os.path.join(HOME, ".local", "bin", "omega"), "daemon", "start"], capture_output=True, timeout=8)
+    fast_bin = os.path.join(HOME, ".local", "bin", "omega-fast")
+    if os.path.isfile(fast_bin):
+        subprocess.run([fast_bin, "cli", "status"], capture_output=True, timeout=5)
+    report["daemon_warm_ms"] = round((time.perf_counter() - t2) * 1000.0, 1)
+
+    # 3. Touch SQLite WAL + FTS5 B-tree pages into Linux OS page cache (<5ms future recall!)
+    t3 = time.perf_counter()
+    dbs = [
+        os.path.join(HOME, ".antigem", "memory", "omega_vault.db"),
+        os.path.join(HOME, ".antigem", "memory", "omega_corpus.db"),
+        os.path.join(HOME, ".antigem", "omega", "evolution.db"),
+        os.path.join(HOME, ".antigem", "omega", "missions.db"),
+        os.path.join(HOME, ".antigem", "omega", "models.db"),
+    ]
+    warmed_dbs = 0
+    for db in dbs:
+        if not os.path.isfile(db):
+            continue
+        try:
+            con = sqlite3.connect(db, timeout=2.0)
+            con.execute("PRAGMA cache_size=-16000")
+            for (tbl,) in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()[:8]:
+                con.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()
+            con.close()
+            warmed_dbs += 1
+        except Exception:
+            pass
+    report["sqlite_dbs_warmed"] = warmed_dbs
+    report["sqlite_ms"] = round((time.perf_counter() - t3) * 1000.0, 1)
+
+    # 4. Parallel DNS + TCP port-443 warmup for LLM APIs, OpenCode, GitHub & top 33-index endpoints
+    if network:
+        t4 = time.perf_counter()
+        hosts = [
+            "generativelanguage.googleapis.com",
+            "api.github.com",
+            "github.com",
+            "openrouter.ai",
+            "api.stepfun.com",
+            "opencode.ai",
+            "news.google.com",
+            "hn.algolia.com",
+            "api.juejin.cn",
+            "cyberleninka.ru",
+            "api.openalex.org",
+            "export.arxiv.org",
+            "habr.com",
+        ]
+
+        def _warm_host(h: str) -> bool:
+            try:
+                infos = socket.getaddrinfo(h, 443, type=socket.SOCK_STREAM)
+                if not infos:
+                    return False
+                af, stype, proto, _, sa = infos[0]
+                s = socket.socket(af, stype, proto)
+                s.settimeout(1.2)
+                try:
+                    s.connect(sa)
+                    return True
+                finally:
+                    s.close()
+            except Exception:
+                return False
+
+        ok_hosts = 0
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(hosts)) as ex:
+            for res in ex.map(_warm_host, hosts):
+                if res:
+                    ok_hosts += 1
+        report["network_hosts_warmed"] = f"{ok_hosts}/{len(hosts)}"
+        report["network_ms"] = round((time.perf_counter() - t4) * 1000.0, 1)
+
+    report["ok"] = True
+    report["total_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+    return report

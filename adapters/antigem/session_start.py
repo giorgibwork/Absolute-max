@@ -43,12 +43,25 @@ def main() -> None:
                 start_new_session=True,
             )
 
+    # Detached 10-min pre-warm sentinel (bytecode + omegactld + SQLite page cache + parallel DNS/TCP)
+    _pw_stamp = os.path.expanduser("~/.antigem/state/last_prewarm.ts")
+    try:
+        import time as _t
+        _age = _t.time() - os.path.getmtime(_pw_stamp) if os.path.isfile(_pw_stamp) else 9999
+        if _age > 600:
+            open(_pw_stamp, "w").close()
+            _ob = os.path.expanduser("~/.local/bin/omega")
+            if os.path.isfile(_ob):
+                subprocess.Popen([_ob, "prewarm"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except Exception:
+        pass
+
     # Auto-warm resident omegactld Unix-domain socket daemon (eliminates 200ms cold-daemon p99 spike)
     if not os.path.exists(os.path.expanduser("~/.antigem/state/omegactld.sock")):
         omega_bin = os.path.expanduser("~/.local/bin/omega")
         if os.path.isfile(omega_bin):
             try:
-                subprocess.Popen([omega_bin, "daemon", "start"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                subprocess.Popen([omega_bin, "prewarm"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             except Exception:
                 pass
 
