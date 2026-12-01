@@ -609,7 +609,7 @@ def live_discover_multi_index(
 
     discovered: list[dict[str, str]] = []
     indexes_used: list[str] = []
-    ex = concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(tasks)))
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=min(16, len(tasks)))
     try:
         fut_map = {ex.submit(fn, *args): name for name, fn, args in tasks}
         try:
@@ -749,12 +749,33 @@ class ResearchEngine:
                     else:
                         positive_snippets.append(line)
 
-        # Step 5: Deduplication across user URLs + discovered URLs
-        raw_urls = list(urls or []) + [d["url"] for d in discovered_meta if d.get("url")]
+        # Step 5: Orthogonal Round-Robin Lane Deduplication (prevents fast-API lane starvation!)
+        # Guarantees hostile, primary, academic, multilingual, and practitioner lanes are all represented.
+        lane_order = ("hostile", "primary", "academic", "multilingual", "practitioner")
+        lane_buckets: dict[str, list[str]] = {ln: [] for ln in lane_order}
+        other_urls: list[str] = []
+        for d in discovered_meta:
+            u = (d.get("url") or "").strip()
+            if not u:
+                continue
+            ln = str(d.get("lane") or "practitioner")
+            if ln in lane_buckets:
+                lane_buckets[ln].append(u)
+            else:
+                other_urls.append(u)
+
+        interleaved_urls: list[str] = list(urls or [])
+        max_bucket = max((len(v) for v in lane_buckets.values()), default=0)
+        for idx in range(max_bucket):
+            for ln in lane_order:
+                if idx < len(lane_buckets[ln]):
+                    interleaved_urls.append(lane_buckets[ln][idx])
+        interleaved_urls.extend(other_urls)
+
         dedup_urls: list[str] = []
         seen: set[str] = set()
         duplicates_dropped = 0
-        for u in raw_urls:
+        for u in interleaved_urls:
             cu = u.strip().rstrip("/")
             if not cu:
                 continue
@@ -861,9 +882,22 @@ class ResearchEngine:
 
         total_ms = round((time.monotonic() - t0) * 1000.0, 1)
         lane_counts: dict[str, int] = {}
+        distinct_domains: set[str] = set()
         for d in discovered_meta:
             ln = str(d.get("lane") or "general")
             lane_counts[ln] = lane_counts.get(ln, 0) + 1
+            host = urllib.parse.urlparse(d.get("url") or "").netloc.lower().removeprefix("www.")
+            if host:
+                distinct_domains.add(host)
+        selected_lanes = sorted({url_lane_map.get(u.strip().rstrip("/"), "user") for u in dedup_urls})
+        total_disc = max(1, len(discovered_meta))
+        non_consensus_signal = {
+            "orthogonal_lanes_discovered": len(lane_counts),
+            "selected_fetch_lanes": selected_lanes,
+            "hostile_ratio": round(lane_counts.get("hostile", 0) / total_disc, 3),
+            "multilingual_hits": lane_counts.get("multilingual", 0),
+            "distinct_domains": len(distinct_domains),
+        }
         return {
             "mode": m,
             "date": today,
@@ -875,6 +909,7 @@ class ResearchEngine:
             "indexes_hit": indexes_hit,
             "indexes_count": len(indexes_hit),
             "lane_counts": lane_counts,
+            "non_consensus_signal": non_consensus_signal,
             "hostile_snippets_count": len(hostile_snippets),
             "prior_memory_hits": len(prior_mems),
             "live_discovered_urls": len(discovered_meta),
