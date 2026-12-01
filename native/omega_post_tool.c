@@ -22,7 +22,18 @@
 #include <unistd.h>
 
 #define MAX_FAST_BUF 65536
-#define AUDIT_SCRIPT "/data/user/0/ai.antigem/files/home/projects/Absolute-max/adapters/antigem/post_tool_audit.py"
+#define AUDIT_SCRIPT_DEFAULT "/data/user/0/ai.antigem/files/home/projects/Absolute-max/adapters/antigem/post_tool_audit.py"
+
+/* Env-overridable audit script path + delegation marker + env payload, so a
+   Python adapter can route through us without recursing. */
+static const char *audit_script(void) {
+    const char *env = getenv("OMEGA_AUDIT_SCRIPT");
+    if (env && env[0]) return env;
+    return AUDIT_SCRIPT_DEFAULT;
+}
+
+#define HOOK_DELEGATED_ENV "OMEGA_NATIVE_HOOK_DELEGATED"
+#define HOOK_PAYLOAD_ENV "OMEGA_HOOK_PAYLOAD"
 
 static const char *ASYNC_READONLY_TOOLS[] = {
     "read_file",
@@ -114,7 +125,8 @@ static int run_sync(const char *buf, size_t len) {
         close(pipefd[1]);
         if (dup2(pipefd[0], STDIN_FILENO) < 0) _exit(126);
         close(pipefd[0]);
-        char *argv[] = {"python3", "-S", AUDIT_SCRIPT, NULL};
+        setenv(HOOK_DELEGATED_ENV, "1", 1);
+        char *argv[] = {"python3", "-S", (char *)audit_script(), NULL};
         execvp("python3", argv);
         _exit(127);
     }
@@ -159,7 +171,8 @@ static int run_detached(const char *buf, size_t len) {
                 dup2(devnull, STDERR_FILENO);
                 close(devnull);
             }
-            char *argv[] = {"python3", "-S", AUDIT_SCRIPT, NULL};
+            setenv(HOOK_DELEGATED_ENV, "1", 1);
+            char *argv[] = {"python3", "-S", (char *)audit_script(), NULL};
             execvp("python3", argv);
             _exit(127);
         }
@@ -183,9 +196,14 @@ int main(void) {
         return 0;
     }
 
+    const char *env_payload = getenv(HOOK_PAYLOAD_ENV);
     size_t len = 0;
     bool truncated = false;
-    while (len < MAX_FAST_BUF) {
+    if (env_payload && env_payload[0]) {
+        len = strlen(env_payload);
+        if (len > MAX_FAST_BUF) { len = MAX_FAST_BUF; truncated = true; }
+        memcpy(buf, env_payload, len);
+    } else while (len < MAX_FAST_BUF) {
         ssize_t r = read(STDIN_FILENO, buf + len, MAX_FAST_BUF - len);
         if (r < 0) {
             if (errno == EINTR) continue;

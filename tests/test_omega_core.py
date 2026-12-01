@@ -950,7 +950,8 @@ class OmegaCoreTests(unittest.TestCase):
             r = kf.compile_context(task_family="general", caller_ring=2, budget_chars=5600, conv_id="c1")
             self.assertEqual(r["manifest"]["memories_included"], ["mem1"])
             import json
-            st = json.load(open(os.path.join(td, "state", "c1.json")))
+            with open(os.path.join(td, "state", "c1.json"), "r", encoding="utf-8") as _sf:
+                st = json.load(_sf)
             self.assertEqual(st["served_memory_keys"], ["mem1"])
             out = kf.record_memory_feedback("mem1", positive=True, note="turn ok")
             self.assertEqual(out["status"], "UPDATED")
@@ -958,8 +959,8 @@ class OmegaCoreTests(unittest.TestCase):
 
     def test_full_acceptance_suite(self):
         rep = run_suite()
-        self.assertEqual(rep["passed"], 27, msg=json.dumps(rep, indent=2))
-        self.assertEqual(rep["total"], 27)
+        self.assertEqual(rep["passed"], 31, msg=json.dumps(rep, indent=2))
+        self.assertEqual(rep["total"], 31)
 
 
 if __name__ == "__main__":

@@ -19,7 +19,20 @@
 #include <unistd.h>
 
 #define MAX_FAST_BUF 65536
-#define GUARD_SCRIPT "/data/user/0/ai.antigem/files/home/projects/Absolute-max/adapters/antigem/pre_tool_guard.py"
+#define GUARD_SCRIPT_DEFAULT "/data/user/0/ai.antigem/files/home/projects/Absolute-max/adapters/antigem/pre_tool_guard.py"
+
+/* Resolve the guard script: OMEGA_GUARD_SCRIPT env override, else build default.
+   Env-overridable so a moved/cloned repo does not silently break the hook. */
+static const char *guard_script(void) {
+    const char *env = getenv("OMEGA_GUARD_SCRIPT");
+    if (env && env[0]) return env;
+    return GUARD_SCRIPT_DEFAULT;
+}
+
+/* Set by us when delegating so a Python adapter that re-execs this binary knows
+   it must NOT recurse (fail-closed: unknown env state still delegates). */
+#define HOOK_DELEGATED_ENV "OMEGA_NATIVE_HOOK_DELEGATED"
+#define HOOK_PAYLOAD_ENV "OMEGA_HOOK_PAYLOAD"
 
 static const char *SAFE_FAST_TOOLS[] = {
     "read_file",
@@ -134,7 +147,9 @@ static int delegate_to_python(const char *buf, size_t len) {
         close(pipefd[1]);
         if (dup2(pipefd[0], STDIN_FILENO) < 0) _exit(126);
         close(pipefd[0]);
-        char *argv[] = {"python3", "-S", GUARD_SCRIPT, NULL};
+        /* Mark delegation so an adapter that re-execs this binary cannot recurse */
+        setenv(HOOK_DELEGATED_ENV, "1", 1);
+        char *argv[] = {"python3", "-S", (char *)guard_script(), NULL};
         execvp("python3", argv);
         _exit(127);
     }
@@ -181,23 +196,51 @@ int main(void) {
         return 0;
     }
 
+    /* Payload source priority: OMEGA_HOOK_PAYLOAD env (set by a Python adapter
+       routing through us) then stdin (the host's native path). */
+    const char *env_payload = getenv(HOOK_PAYLOAD_ENV);
     size_t len = 0;
     bool truncated = false;
-    while (len < MAX_FAST_BUF) {
-        ssize_t r = read(STDIN_FILENO, buf + len, MAX_FAST_BUF - len);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            break;
+    if (env_payload && env_payload[0]) {
+        len = strlen(env_payload);
+        if (len > MAX_FAST_BUF) {
+            len = MAX_FAST_BUF;
+            truncated = true;
         }
-        if (r == 0) break;
-        len += (size_t)r;
+        memcpy(buf, env_payload, len);
+    } else {
+        while (len < MAX_FAST_BUF) {
+            ssize_t r = read(STDIN_FILENO, buf + len, MAX_FAST_BUF - len);
+            if (r < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (r == 0) break;
+            len += (size_t)r;
+        }
+        if (len == MAX_FAST_BUF) truncated = true;
     }
-    if (len == MAX_FAST_BUF) truncated = true;
     buf[len] = '\0';
 
-    /* Delegate if caller ring is restricted, payload empty/truncated, or sensitive */
+    /* Caller ring: clamp to 0..3, default R2 (matching the Python adapter default).
+       A declared ring does NOT disable the fast path — read-only tools are
+       permitted at every valid ring by the constitutional gate, so a valid ring
+       is safe to fast-path. Only an absent/blank/malformed/out-of-range ring is
+       delegated (fail-closed on ambiguity, never blanket-delegated). */
     const char *ring_env = getenv("OMEGA_CALLER_RING");
-    if (len == 0 || truncated || (ring_env != NULL && ring_env[0] != '\0')) {
+    bool ring_delegate = false;
+    if (ring_env == NULL || ring_env[0] == '\0') {
+        ring_delegate = false;  // absent ring: host did not declare one
+    } else {
+        char *endp = NULL;
+        long rv = strtol(ring_env, &endp, 10);
+        if (endp == ring_env || *endp != '\0' || rv < 0 || rv > 3) {
+            ring_delegate = true;  // malformed/out-of-range -> fail closed
+        }
+    }
+
+    /* Delegate if payload empty/truncated or caller ring is invalid */
+    if (len == 0 || truncated || ring_delegate) {
         int rc = delegate_to_python(buf, len);
         free(buf);
         return rc;

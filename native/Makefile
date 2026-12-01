@@ -4,7 +4,7 @@ BIN_DIR := $(HOME)/.local/bin
 
 .PHONY: all install clean
 
-all: omega-statusline omega-fast omega-pre-tool omega-post-tool
+all: omega-statusline omega-fast omega-pre-tool omega-post-tool omega-pre-invoke omega-stop-verify
 
 omega-statusline: omega_statusline.c
 	$(CC) $(CFLAGS) -o $@ $<
@@ -18,13 +18,21 @@ omega-pre-tool: omega_pre_tool.c
 omega-post-tool: omega_post_tool.c
 	$(CC) $(CFLAGS) -o $@ $<
 
+omega-pre-invoke: omega_pre_invoke.c
+	$(CC) $(CFLAGS) -o $@ $< -lm
+
+omega-stop-verify: omega_stop_verify.c
+	$(CC) $(CFLAGS) -o $@ $<
+
 install: all
 	mkdir -p $(BIN_DIR)
 	install -m 755 omega-statusline $(BIN_DIR)/omega-statusline
 	install -m 755 omega-fast $(BIN_DIR)/omega-fast
 	install -m 755 omega-pre-tool $(BIN_DIR)/omega-pre-tool
 	install -m 755 omega-post-tool $(BIN_DIR)/omega-post-tool
+	install -m 755 omega-pre-invoke $(BIN_DIR)/omega-pre-invoke
+	install -m 755 omega-stop-verify $(BIN_DIR)/omega-stop-verify
 	# `omega` remains the Python CLI wrapper; do not clobber with C binary
 
 clean:
-	rm -f omega-statusline omega-fast omega-pre-tool omega-post-tool
+	rm -f omega-statusline omega-fast omega-pre-tool omega-post-tool omega-pre-invoke omega-stop-verify

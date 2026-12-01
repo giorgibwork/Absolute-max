@@ -72,7 +72,7 @@ BLOCKED_SIGNATURES = (
 
 
 class _SimpleHTML(html.parser.HTMLParser):
-    SKIP = {"script", "style", "noscript", "svg", "nav", "footer", "aside"}
+    SKIP = frozenset({"script", "style", "noscript", "svg", "nav", "footer", "aside"})
 
     def __init__(self, base_url: str):
         super().__init__()
@@ -133,24 +133,44 @@ def extract_clean_text(html_txt: str, url: str = "") -> tuple[str, str, list[str
     title = p.title
     links = list(dict.fromkeys(p.links))[:40]
 
-    # 1. Trafilatura (highest quality article -> Markdown)
+    # 1. Trafilatura (highest quality article -> Markdown) + Scrapling code-block rescue
     try:
         import trafilatura  # type: ignore
 
         md = trafilatura.extract(html_txt, url=url or None, output_format="markdown", include_links=False)
         if md and len(md.strip()) > 80:
-            return title, md.strip(), links
+            md_clean = md.strip()
+            if "```" not in md_clean and "<pre" in html_txt.lower():
+                try:
+                    from scrapling.parser import Selector  # type: ignore
+
+                    sel = Selector(html_txt)
+                    codes = [c.strip() for c in sel.css("pre code::text, pre::text").getall() if len(c.strip()) >= 20]
+                    if codes:
+                        md_clean += "\n\n## Code Snippets\n```\n" + "\n---\n".join(codes[:4])[:2500] + "\n```"
+                except Exception:
+                    pass
+            return title, md_clean, links
     except Exception:
         pass
 
-    # 2. Scrapling Selector (adaptive CSS/DOM extraction if installed)
+    # 2. Scrapling 0.5.2 Selector (adaptive CSS/DOM extraction for articles, tables, code & CN sites)
     try:
         from scrapling.parser import Selector  # type: ignore
 
         sel = Selector(html_txt)
-        body_txt = " ".join(t.strip() for t in sel.css("article ::text, main ::text, p ::text").getall() if t.strip())
-        if len(body_txt) > 120:
-            return title, re.sub(r"\s+", " ", body_txt), links
+        if not title:
+            stitle = (sel.css("title::text, h1::text").get() or "").strip()
+            if stitle:
+                title = stitle[:200]
+        parts = [
+            t.strip()
+            for t in sel.css("article h1::text, article h2::text, article h3::text, article p::text, article pre::text, main p::text, main pre::text, main table td::text, p::text").getall()
+            if t and t.strip()
+        ]
+        body_txt = re.sub(r"\s+", " ", " ".join(parts)).strip()
+        if len(body_txt) > 100:
+            return title, body_txt, links
     except Exception:
         pass
 
