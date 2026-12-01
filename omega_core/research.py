@@ -66,10 +66,12 @@ JA_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
 ]
 
 RU_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\b(?:agent|llm|ai|gemini|antigravity|mcp|rag)\b", re.IGNORECASE), "ИИ агенты практика разбор"),
-    (re.compile(r"\b(?:android|hyperos|shizuku|axmanager|poco|kernel|linux|security|reverse|perf|sqlite)\b", re.IGNORECASE), "оптимизация разбор практика"),
-    (re.compile(r"\b(?:armwrestling|strength|gym|pronation|tendon)\b", re.IGNORECASE), "армрестлинг тренировка биомеханика"),
-    (re.compile(r"\b(?:trading|quant|polymarket|crypto|market)\b", re.IGNORECASE), "трейдинг кванты стратегия"),
+    (re.compile(r"\b(?:agent|llm|ai|gemini|antigravity|mcp|rag|prompt|harness)\b", re.IGNORECASE), "ИИ агенты практика разбор архитектура"),
+    (re.compile(r"\b(?:android|hyperos|shizuku|axmanager|poco|kernel|linux|security|reverse|perf|sqlite|c|rust)\b", re.IGNORECASE), "оптимизация разбор практика производительность"),
+    (re.compile(r"\b(?:armwrestling|arm\s*wrestl|pronation|supination|riser|cupping|backpressure|sidepressure|hook|toproll|tendon|wrist|forearm)\b", re.IGNORECASE), "армрестлинг тренировка пронация кисть связки периодизация биомеханика"),
+    (re.compile(r"\b(?:weightlifting|strength|powerlifting|hypertrophy|gym|program|split|schedule|workout|cut|fat\s*loss|recovery)\b", re.IGNORECASE), "силовая тренировка периодизация микроцикл биомеханика спортнаука"),
+    (re.compile(r"\b(?:trading|quant|polymarket|crypto|market|arbitrage)\b", re.IGNORECASE), "трейдинг кванты стратегия бэктест"),
+    (re.compile(r"\b(?:math|physics|science|paper|research|study|biology|physiology)\b", re.IGNORECASE), "исследование научная статья методика"),
 ]
 
 KO_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
@@ -867,14 +869,110 @@ def _discover_crates_io(query: str, limit: int = 3) -> list[dict[str, str]]:
     return out
 
 
+def _discover_google_news_ru(query: str, limit: int = 5) -> list[dict[str, str]]:
+    """Google News Russian RSS index — Russian engineering, sports science & research."""
+    ru_q = expand_russian_query(query)
+    url = f"https://news.google.com/rss/search?q={urllib.parse.quote(ru_q)}&hl=ru&gl=RU&ceid=RU:ru"
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=7) as r:
+            xml_raw = r.read(131072)
+        root = ET.fromstring(xml_raw)
+        out = []
+        for item in root.findall(".//item")[:limit]:
+            link = (item.findtext("link") or "").strip()
+            title = re.sub(r"\s+", " ", (item.findtext("title") or "")).strip()
+            pub = (item.findtext("pubDate") or "")[:25]
+            if link.startswith(("http://", "https://")):
+                out.append({"lane": "multilingual", "source": "google_news_ru", "url": link, "title": title[:180], "snippet": title[:320], "published_at": pub})
+        return out
+    except Exception:
+        return []
+
+
+def _discover_bing_news_ru(query: str, limit: int = 4) -> list[dict[str, str]]:
+    """Bing News Russian RSS index."""
+    ru_q = expand_russian_query(query)
+    url = f"https://www.bing.com/news/search?q={urllib.parse.quote(ru_q)}&format=rss&mkt=ru-RU"
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=7) as r:
+            xml_raw = r.read(131072)
+        root = ET.fromstring(xml_raw)
+        out = []
+        for item in root.findall(".//item")[:limit]:
+            link = (item.findtext("link") or "").strip()
+            title = re.sub(r"\s+", " ", (item.findtext("title") or "")).strip()
+            desc = re.sub(r"<[^>]+>", "", (item.findtext("description") or "")).strip()
+            if link.startswith(("http://", "https://")):
+                out.append({"lane": "multilingual", "source": "bing_news_ru", "url": link, "title": title[:180], "snippet": desc[:320]})
+        return out
+    except Exception:
+        return []
+
+
+def _discover_ru_wikipedia(query: str, limit: int = 3) -> list[dict[str, str]]:
+    """Russian Wikipedia OpenSearch — authoritative Russian sports science, biomechanics & technical concepts."""
+    ru_q = expand_russian_query(query)
+    url = f"https://ru.wikipedia.org/w/api.php?action=opensearch&search={urllib.parse.quote(ru_q)}&limit={limit}&format=json"
+    data = _http_get_json(url, timeout=6)
+    if not isinstance(data, list) or len(data) < 4:
+        return []
+    out = []
+    for title, desc, link in zip(data[1], data[2], data[3]):
+        if str(link).startswith(("http://", "https://")):
+            out.append({"lane": "multilingual", "source": "ru_wikipedia", "url": str(link), "title": str(title)[:180], "snippet": str(desc)[:320]})
+    return out
+
+
+def _discover_cyberleninka_ru(query: str, limit: int = 4) -> list[dict[str, str]]:
+    """CyberLeninka Russian open-access peer-reviewed academic journals (sports science, biomechanics, CS)."""
+    ru_q = expand_russian_query(query)
+    body = json.dumps({"mode": "articles", "q": ru_q[:80], "size": limit, "from": 0}).encode("utf-8")
+    req = urllib.request.Request(
+        "https://cyberleninka.ru/api/search",
+        data=body,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=7) as r:
+            data = json.loads(r.read(131072).decode("utf-8", "replace"))
+        out = []
+        for art in (data.get("articles") or [])[:limit]:
+            link = str(art.get("link") or "")
+            if link and not link.startswith("http"):
+                link = "https://cyberleninka.ru" + link
+            name = re.sub(r"<[^>]+>", "", str(art.get("name") or "")).strip()
+            ann = re.sub(r"<[^>]+>", "", str(art.get("annotation") or "")).strip()
+            if link.startswith("https://"):
+                out.append({
+                    "lane": "academic",
+                    "source": "cyberleninka_ru",
+                    "url": link,
+                    "title": name[:180],
+                    "snippet": f"[RU paper {art.get('year','')}] {ann[:320]}",
+                    "leverage_hint": 6,
+                })
+        return out
+    except Exception:
+        return []
+
+
 def _score_leverage(item: dict[str, Any]) -> float:
     """Rank discovered items by real-world leverage & utility (NOT wording)."""
     score = float(item.get("leverage_hint") or 0)
     src = str(item.get("source") or "")
     lane = str(item.get("lane") or "")
     snip = str(item.get("snippet") or "")
-    # Chinese deep ecosystems & hostile failure evidence get top leverage priority
-    if src in ("github_repos_cn", "gitee_cn", "v2ex_cn", "juejin_cn", "google_news_zh", "bing_news_zh"):
+    # Chinese & Russian deep ecosystems + hostile failure evidence get top leverage priority
+    if src in (
+        "github_repos_cn", "gitee_cn", "v2ex_cn", "juejin_cn", "google_news_zh", "bing_news_zh",
+        "habr_ru", "google_news_ru", "bing_news_ru", "ru_wikipedia", "cyberleninka_ru",
+    ):
         score += 4.0
     if lane == "hostile":
         score += 3.5
@@ -883,7 +981,7 @@ def _score_leverage(item: dict[str, Any]) -> float:
     if src in ("google_news_en", "huggingface_papers", "semantic_scholar"):
         score += 2.0
     # Concrete quantitative/benchmark signals boost leverage regardless of phrasing
-    if re.search(r"\b\d+(?:\.\d+)?\s*(?:x|×|%|ms|fps|mb|gb)\b", snip, re.IGNORECASE):
+    if re.search(r"\b\d+(?:\.\d+)?\s*(?:x|×|%|ms|fps|mb|gb|kg|reps|sets)\b", snip, re.IGNORECASE):
         score += 2.5
     return score
 
@@ -894,16 +992,21 @@ def live_discover_multi_index(
     date_sensitive: bool,
     deep_indexes: bool = False,
 ) -> tuple[list[dict[str, str]], list[str]]:
-    """Run parallel high-signal 28-index discovery (Chinese-first + Google + Hostile + Academic + Primary + Global)."""
+    """Run parallel high-signal 33-index discovery (Chinese + Russian + Google + Hostile + Academic + Primary)."""
     anchor_q = extract_anchor_terms(query, max_terms=3)
     anchor_2 = extract_anchor_terms(query, max_terms=2)
-    # ALWAYS-ON core (14 orthogonal indexes: Chinese ecosystem + Google + Hostile + Primary + Academic)
+    # ALWAYS-ON core (19 orthogonal indexes: Chinese + Russian + Google + Hostile + Primary + Academic)
     tasks: list[tuple[str, Any, tuple]] = [
         ("github_repos_cn", lambda q: _discover_github_repos(q, chinese=True, limit=4), (query,)),
         ("gitee_cn", _discover_gitee_cn, (query, 4)),
         ("google_news_zh", lambda q: _discover_google_news(q, zh=True, limit=5), (query,)),
         ("v2ex_cn", _discover_v2ex_cn, (query, 4)),
         ("juejin_cn", _discover_juejin_cn, (query, 4)),
+        ("habr_ru", _discover_habr_ru, (query, 4)),
+        ("google_news_ru", _discover_google_news_ru, (query, 5)),
+        ("bing_news_ru", _discover_bing_news_ru, (query, 4)),
+        ("cyberleninka_ru", _discover_cyberleninka_ru, (query, 4)),
+        ("ru_wikipedia", _discover_ru_wikipedia, (query, 3)),
         ("google_news_en", lambda q: _discover_google_news(q, zh=False, limit=5), (anchor_q,)),
         ("hn_hostile_comments", lambda q: _discover_hn_comments(q, limit=5, hostile=True), (anchor_2,)),
         ("github_issues", _discover_github_issues, (anchor_2, 4)),
@@ -915,10 +1018,9 @@ def live_discover_multi_index(
         ("lobsters", _discover_lobsters, (query, 4)),
     ]
     if deep_indexes:
-        # Full 28-index sweep (+14 orthogonal deep indexes)
+        # Full 33-index sweep (+14 orthogonal deep indexes)
         tasks += [
             ("bing_news_zh", _discover_bing_news_zh, (query, 4)),
-            ("habr_ru", _discover_habr_ru, (query, 4)),
             ("geeknews_kr", _discover_geeknews_kr, (query, 4)),
             ("openalex", _discover_openalex, (anchor_q, 4)),
             ("semantic_scholar", _discover_semantic_scholar, (anchor_q, 4)),
