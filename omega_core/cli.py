@@ -1320,6 +1320,15 @@ def build_parser() -> argparse.ArgumentParser:
     prm.add_argument("--max-files", type=int, default=80)
     prm.set_defaults(func=cmd_repomap)
 
+    # preflight — <50ms syntax + ruff runtime + argparse pre-flight compiler
+    ppf = sub.add_parser("preflight", help="<50ms pre-flight compiler (py_compile + ruff F/E9 + argparse)")
+    ppf.add_argument("target", nargs="?", default="")
+    ppf.set_defaults(func=cmd_preflight)
+
+    # research-eval — Empirical multi-domain research precision auditor (signal vs noise)
+    pre = sub.add_parser("research-eval", help="Audit real multi-domain research precision (updates index_precision in evolution.db)")
+    pre.set_defaults(func=cmd_research_eval)
+
     # doctor — <1s self-healing OMEGA sentinel
     pdoc = sub.add_parser("doctor", help="<1s self-healing OMEGA OS sentinel & auto-repair")
     pdoc.add_argument("--no-heal", action="store_true")
@@ -2279,6 +2288,16 @@ def cmd_episode(args) -> None:
 def cmd_repomap(args) -> None:
     from omega_core.power_tools import repo_map
     _jprint(repo_map(args.dir, max_files=args.max_files))
+
+
+def cmd_preflight(args) -> None:
+    from omega_core.power_tools import preflight_check
+    _jprint(preflight_check(args.target))
+
+
+def cmd_research_eval(args) -> None:
+    from omega_core.power_tools import research_eval
+    _jprint(research_eval())
 
 
 def cmd_doctor(args) -> None:

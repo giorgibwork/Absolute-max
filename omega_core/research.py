@@ -1034,6 +1034,27 @@ def _filter_relevant_hits(query: str, items: list[dict[str, str]], domain: str) 
     return kept
 
 
+_INDEX_PREC_CACHE: dict[str, float] | None = None
+
+
+def _get_index_precision(src_name: str) -> float:
+    global _INDEX_PREC_CACHE
+    if _INDEX_PREC_CACHE is None:
+        _INDEX_PREC_CACHE = {}
+        try:
+            import sqlite3
+            edb = get_paths().evolution_db
+            if os.path.isfile(edb):
+                con = sqlite3.connect(edb, timeout=1.0)
+                for row in con.execute("SELECT source, precision FROM index_precision").fetchall():
+                    _INDEX_PREC_CACHE[str(row[0])] = float(row[1])
+                con.close()
+        except Exception:
+            pass
+    base = str(src_name).split("(")[0]
+    return _INDEX_PREC_CACHE.get(base, 0.85)
+
+
 def _score_leverage(item: dict[str, Any]) -> float:
     """Rank discovered items by real-world leverage & utility (NOT wording)."""
     score = float(item.get("leverage_hint") or 0) + min(12.0, float(item.get("relevance_hits") or 0) * 2.0)
@@ -1055,7 +1076,8 @@ def _score_leverage(item: dict[str, Any]) -> float:
     # Concrete quantitative/benchmark signals boost leverage regardless of phrasing
     if re.search(r"\b\d+(?:\.\d+)?\s*(?:x|×|%|ms|fps|mb|gb|kg|reps|sets)\b", snip, re.IGNORECASE):
         score += 2.5
-    return score
+    # Weight by empirical historical precision from evolution.db (self-evolving research quality!)
+    return score * (0.4 + 0.6 * _get_index_precision(src))
 
 
 def live_discover_multi_index(
