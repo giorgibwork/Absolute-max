@@ -1384,6 +1384,14 @@ def deep_harvest(
     t0 = time.monotonic()
     p = paths or get_paths()
     discovered, indexes_hit = live_discover_multi_index(topic, date_sensitive=is_date_sensitive(topic), deep_indexes=True)
+    # Multi-facet 4-query expansion when harvesting >80 pages (guarantees rich 500-page frontier across CN+RU+EN+Academic+Hostile)
+    if int(max_pages) > 80:
+        idx_set = set(indexes_hit)
+        for suffix in ("architecture implementation benchmark", "failure limitation issue", "paper study research"):
+            d_extra, ix_extra = live_discover_multi_index(f"{topic} {suffix}", date_sensitive=is_date_sensitive(topic), deep_indexes=True)
+            discovered.extend(d_extra)
+            idx_set.update(ix_extra)
+        indexes_hit = sorted(idx_set)
     topic_toks = {t.lower() for t in tokenize_multilingual(topic + " " + expand_chinese_query(topic) + " " + expand_russian_query(topic), min_latin=2, min_cjk=2, max_tokens=24)}
 
     queue: deque[tuple[str, str, int]] = deque()
@@ -1403,10 +1411,11 @@ def deep_harvest(
     corpus_db = os.path.join(os.path.dirname(p.vault_db), "omega_corpus.db")
     os.makedirs(os.path.dirname(corpus_db), exist_ok=True)
     con = sqlite3.connect(corpus_db, timeout=10.0)
-    con.execute("CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE, title TEXT, source TEXT, lane TEXT, text TEXT)")
+    con.execute("CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, published TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, fetched_at INTEGER NOT NULL, lane TEXT NOT NULL DEFAULT 'general')")
     con.commit()
 
     fetched_ok = 0
+    docs_saved = 0
     failed = 0
     cap = max(10, min(600, int(max_pages)))
     batch_sz = max(8, min(24, int(max_workers)))
@@ -1433,10 +1442,12 @@ def deep_harvest(
                     if host:
                         domains_hit.add(host)
                     try:
-                        con.execute(
-                            "INSERT OR IGNORE INTO docs(url, title, source, lane, text) VALUES (?, ?, ?, ?, ?)",
-                            (res.get("final_url") or res.get("url") or u, str(res.get("title") or u)[:200], f"harvest:{res.get('engine','stealth')}", lane, str(res["text"])[:20000]),
+                        cur = con.execute(
+                            "INSERT OR IGNORE INTO docs(url, title, source, published, text, fetched_at, lane) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (res.get("final_url") or res.get("url") or u, str(res.get("title") or u)[:200], f"harvest:{res.get('engine','stealth')}", "", str(res["text"])[:20000], int(time.time()), lane),
                         )
+                        if cur.rowcount == 1:
+                            docs_saved += 1
                     except Exception:
                         pass
                     if depth < max_depth and len(seen) < cap * 3:
@@ -1465,6 +1476,7 @@ def deep_harvest(
         "seed_indexes_hit": len(indexes_hit),
         "seed_urls": len(discovered),
         "pages_fetched": fetched_ok,
+        "docs_saved_to_fts5": docs_saved,
         "pages_failed": failed,
         "target_cap": cap,
         "distinct_domains": len(domains_hit),

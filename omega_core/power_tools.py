@@ -238,8 +238,8 @@ def yt_digest(url: str, *, save_corpus: bool = True) -> dict[str, Any]:
             try:
                 con = sqlite3.connect(corpus_db, timeout=3.0)
                 con.execute(
-                    "INSERT OR IGNORE INTO docs(url, title, source, lane, text) VALUES (?, ?, ?, ?, ?)",
-                    (url, title, f"video:{engine}", "multilingual", text[:25000]),
+                    "INSERT OR IGNORE INTO docs(url, title, source, published, text, fetched_at, lane) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (url, title, f"video:{engine}", "", text[:25000], int(time.time()), "multilingual"),
                 )
                 con.commit()
                 con.close()

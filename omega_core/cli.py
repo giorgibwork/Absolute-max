@@ -1685,12 +1685,26 @@ def cmd_rsi(args) -> None:
                 if os.path.isfile(tmp_j):
                     try:
                         with open(tmp_j, "r", encoding="utf-8") as fj:
-                            res0 = (_json.load(fj).get("results") or [{}])[0]
-                        hf_stats = {
-                            "mean_ms": round(float(res0.get("mean", 0)) * 1000.0, 2),
-                            "stddev_ms": round(float(res0.get("stddev", 0)) * 1000.0, 2),
-                            "min_ms": round(float(res0.get("min", 0)) * 1000.0, 2),
-                        }
+                            hfd = _json.load(fj)
+                        res0 = (hfd.get("results") or [{}])[0]
+                        # Support both hyperfine v2 (measurements list) and v1 (flat keys)
+                        meas = res0.get("measurements")
+                        if isinstance(meas, list) and meas:
+                            import statistics
+                            wts = [float((m.get("time_wall_clock") or {}).get("value", 0)) * 1000.0 for m in meas if isinstance(m, dict) and m.get("time_wall_clock")]
+                            mems = [float((m.get("memory_peak_resident") or {}).get("value", 0)) / (1024 * 1024) for m in meas if isinstance(m, dict) and m.get("memory_peak_resident")]
+                            hf_stats = {
+                                "mean_ms": round(statistics.mean(wts), 2) if wts else 0.0,
+                                "stddev_ms": round(statistics.stdev(wts), 2) if len(wts) > 1 else 0.0,
+                                "min_ms": round(min(wts), 2) if wts else 0.0,
+                                "memory_mib": round(statistics.mean(mems), 2) if mems else None,
+                            }
+                        else:
+                            hf_stats = {
+                                "mean_ms": round(float(res0.get("mean", 0)) * 1000.0, 2),
+                                "stddev_ms": round(float(res0.get("stddev", 0)) * 1000.0, 2),
+                                "min_ms": round(float(res0.get("min", 0)) * 1000.0, 2),
+                            }
                     finally:
                         try:
                             os.remove(tmp_j)

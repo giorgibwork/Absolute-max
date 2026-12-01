@@ -367,12 +367,14 @@ class StealthFetcher:
     # -- shared finish path (content extraction is delegated to omni) --
     def _finish(self, r: Any, url: str, profile: str, attempts: list[dict[str, Any]], t0: float) -> StealthResult:
         from .omni import MAX_PAGE_BYTES, _extract_response_content
-        raw = r.content[:MAX_PAGE_BYTES] if hasattr(r, "content") else r.text.encode("utf-8", "replace")
         ct = ""
         try:
             ct = r.headers.get("content-type", "") or ""
         except Exception:
             pass
+        is_pdf = ("pdf" in ct.lower()) or str(url).lower().endswith(".pdf") or (hasattr(r, "content") and r.content[:5] == b"%PDF-")
+        byte_cap = (4 * 1024 * 1024) if is_pdf else MAX_PAGE_BYTES
+        raw = r.content[:byte_cap] if hasattr(r, "content") else r.text.encode("utf-8", "replace")
         title, text, links, err = _extract_response_content(raw, str(r.url), ct)
         if err:
             return StealthResult(
