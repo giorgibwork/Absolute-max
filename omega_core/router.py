@@ -101,6 +101,10 @@ COMPACT_RX = re.compile(
     r"(?:^|\s)/compact\b|\b(?:compact\s+(?:this\s+chat|now)|run\s+compact|do\s+compact)\b",
     re.IGNORECASE,
 )
+ANDROID_UID2000_RX = re.compile(
+    r"\b(?:shizuku\w*|axman\w*|rish|axsh|velocity\s*tracker|lsq2|touch\s+latency|multi[- ]touch|optimize\s+my\s+phone|tweak\s+my\s+phone|hyperos|roblox\s+tsb)\b",
+    re.IGNORECASE,
+)
 
 
 def classify_user_intent(user_input: str) -> list[dict[str, str]]:
@@ -113,7 +117,7 @@ def classify_user_intent(user_input: str) -> list[dict[str, str]]:
     if DEEP_RESEARCH_RX.search(txt):
         routes.append({
             "intent": "DEEP_RESEARCH",
-            "directive": "[Omega->DEEP] Use `omega expert \"<topic>\" --acquire` or `omega crawl \"<topic>\" --pages 200` (0 tokens, 18 multilingual/hostile lanes) + `non_consensus_gate.py --strict`.",
+            "directive": "[Omega->DEEP] Run `omega research \"<topic>\"` (full 33-index CN+RU+EN+Academic+Hostile sweep) + `omega deep-harvest \"<topic>\" --pages 500` + `omega expert \"<topic>\" --acquire --markdown`.",
         })
     elif FAST_RESEARCH_RX.search(txt):
         routes.append({
@@ -196,7 +200,17 @@ def classify_user_intent(user_input: str) -> list[dict[str, str]]:
     if CRAWL_RX.search(txt):
         routes.append({
             "intent": "BULK_CRAWL",
-            "directive": "[Omega->CRAWL] Run `omega crawl \"<topic>\" --pages 300` (0 tokens, local SQLite FTS5) and synthesize from top lane-diverse BM25 hits.",
+            "directive": "[Omega->CRAWL] Run `omega deep-harvest \"<topic>\" --pages 500` (0 tokens, Scrapling + curl_cffi -> local SQLite FTS5) and synthesize from top lane-diverse BM25 hits.",
+        })
+
+    if ANDROID_UID2000_RX.search(txt):
+        routes.append({
+            "intent": "ANDROID_UID2000",
+            "directive": (
+                "[Omega->ANDROID_UID2000] Auto-run `omega research` first to filter Android 16/HyperOS myths & bootloop risks; "
+                "ALWAYS auto-batch ALL read-only rish/axsh probes + prior-state rollback backup into ONE command, and ALL verified "
+                "reversible writes (preserving Discord/AntiGem/user app whitelists) into ONE script — zero per-tweak popup spam, zero babysitting."
+            ),
         })
 
     return routes

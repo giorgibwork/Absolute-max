@@ -114,5 +114,20 @@ class TestSelfHeal(unittest.TestCase):
         self.assertFalse(rep2["ok"])
 
 
+    def test_router_auto_batches_android_uid2000_without_babysitting(self) -> None:
+        from omega_core.router import classify_user_intent
+
+        prompt = (
+            "connect to axmananager or Shizukus service to optimize my phone for Roblox tsb, "
+            "multi-touch lowest latency, switch to velocity tracker instead of lSQ2, keep discord and antigem running"
+        )
+        routes = classify_user_intent(prompt)
+        intents = [r["intent"] for r in routes]
+        self.assertIn("ANDROID_UID2000", intents)
+        directive = next(r["directive"] for r in routes if r["intent"] == "ANDROID_UID2000")
+        self.assertIn("ONE command", directive)
+        self.assertIn("ONE script", directive)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -19,7 +19,7 @@ You are running on **POCO F6 Pro (`vermeer`, Android 16 / Termux aarch64)** with
 ## 2. Hard Environment & Safety Invariants
 - **Android/Termux paths:** Home is `$HOME` (`/data/user/0/ai.antigem/files/home`); phone storage is `/sdcard`; temp dir is `$TMPDIR` (**never** use `/tmp`, `/usr`, `/etc`, or `/bin/sh` — bash is `/data/user/0/ai.antigem/files/usr/bin/bash`).
 - **Packages:** Default to `pnpm` for Node.js. Never silently run `pkg install` / `apt install` without explaining and getting user approval first.
-- **Root / ADB / Shizuku:** Never run `su`, `adb`, `rish`, or `uid 2000` mutations unless the user explicitly asks.
+- **Root / ADB / Shizuku (Zero-Babysitting Batching):** Never run `su`, `adb`, `rish`, `axsh`, or `uid 2000` mutations unless the user explicitly asks. When explicitly asked to optimize the phone, **automatically** run 33-index research first (filter Android 16/HyperOS placebo myths & bootloop risks), batch ALL read-only probes + prior-state rollback snapshot into **ONE command**, and batch ALL safe reversible writes (preserving Discord/AntiGem/wanted app whitelists) into **ONE script** — never spam per-tweak popups or force the user to remind you to batch.
 
 ---
 
