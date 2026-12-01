@@ -577,39 +577,346 @@ def _discover_arxiv(query: str, limit: int = 4) -> list[dict[str, str]]:
         return []
 
 
+def _discover_google_news(query: str, *, zh: bool = False, limit: int = 5) -> list[dict[str, str]]:
+    """Google News RSS index (EN or ZH-CN) — zero-cost Google-indexed discovery."""
+    q_text = expand_chinese_query(query) if zh else query
+    if zh:
+        params = f"q={urllib.parse.quote(q_text)}&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+        src, lane = "google_news_zh", "multilingual"
+    else:
+        params = f"q={urllib.parse.quote(q_text)}&hl=en-US&gl=US&ceid=US:en"
+        src, lane = "google_news_en", "practitioner"
+    url = f"https://news.google.com/rss/search?{params}"
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=7) as r:
+            xml_raw = r.read(131072)
+        root = ET.fromstring(xml_raw)
+        out = []
+        for item in root.findall(".//item")[:limit]:
+            link = (item.findtext("link") or "").strip()
+            title = re.sub(r"\s+", " ", (item.findtext("title") or "")).strip()
+            pub = (item.findtext("pubDate") or "")[:25]
+            if link.startswith(("http://", "https://")):
+                out.append({"lane": lane, "source": src, "url": link, "title": title[:180], "snippet": title[:300], "published_at": pub})
+        return out
+    except Exception:
+        return []
+
+
+def _discover_v2ex_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
+    """V2EX Chinese senior developer discussions (hot/latest filtered by query anchors)."""
+    data = _http_get_json("https://www.v2ex.com/api/topics/hot.json", timeout=6)
+    if not isinstance(data, list):
+        return []
+    toks = {t.lower() for t in tokenize_multilingual(query + " " + expand_chinese_query(query), min_latin=2, min_cjk=2, max_tokens=20)}
+    scored = []
+    for it in data:
+        title = str(it.get("title") or "")
+        content = str(it.get("content") or "")[:300]
+        blob = (title + " " + content).lower()
+        hits = sum(1 for t in toks if t in blob)
+        if hits > 0:
+            scored.append((hits, int(it.get("replies") or 0), it))
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    out = []
+    for _, replies, it in scored[:limit]:
+        u = str(it.get("url") or "")
+        if u.startswith(("http://", "https://")):
+            out.append({
+                "lane": "multilingual",
+                "source": "v2ex_cn",
+                "url": u,
+                "title": str(it.get("title") or "")[:180],
+                "snippet": f"[V2EX replies={replies}] " + str(it.get("content") or "")[:320],
+                "leverage_hint": min(10, 3 + replies // 10),
+            })
+    return out
+
+
+def _discover_juejin_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
+    """Juejin (掘金) Chinese deep engineering articles API."""
+    q_zh = expand_chinese_query(query)
+    url = "https://api.juejin.cn/search_api/v1/search"
+    body = json.dumps({"key_word": q_zh[:60], "id_type": 2, "cursor": "0", "limit": limit, "search_type": 0, "sort_type": 0}).encode("utf-8")
+    req = urllib.request.Request(url, data=body, headers={"User-Agent": UA, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=7) as r:
+            data = json.loads(r.read(131072).decode("utf-8", "replace"))
+        out = []
+        for it in (data.get("data") or [])[:limit]:
+            rm = (it.get("result_model") or {})
+            info = (rm.get("article_info") or {})
+            aid = str(info.get("article_id") or "")
+            title = re.sub(r"<[^>]+>", "", str(info.get("title") or "")).strip()
+            brief = re.sub(r"<[^>]+>", "", str(info.get("brief_content") or "")).strip()
+            if aid:
+                out.append({
+                    "lane": "multilingual",
+                    "source": "juejin_cn",
+                    "url": f"https://juejin.cn/post/{aid}",
+                    "title": title[:180],
+                    "snippet": brief[:360],
+                    "leverage_hint": min(10, 4 + int(info.get("digg_count") or 0) // 25),
+                })
+        return out
+    except Exception:
+        return []
+
+
+def _discover_bing_news_zh(query: str, limit: int = 4) -> list[dict[str, str]]:
+    """Bing News Chinese RSS — broad Chinese technical & industry index."""
+    q_zh = expand_chinese_query(query)
+    url = f"https://www.bing.com/news/search?q={urllib.parse.quote(q_zh)}&format=rss&mkt=zh-CN"
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    try:
+        with urllib.request.urlopen(req, timeout=7) as r:
+            xml_raw = r.read(131072)
+        root = ET.fromstring(xml_raw)
+        out = []
+        for item in root.findall(".//item")[:limit]:
+            link = (item.findtext("link") or "").strip()
+            title = re.sub(r"\s+", " ", (item.findtext("title") or "")).strip()
+            desc = re.sub(r"<[^>]+>", "", (item.findtext("description") or "")).strip()
+            if link.startswith(("http://", "https://")):
+                out.append({"lane": "multilingual", "source": "bing_news_zh", "url": link, "title": title[:180], "snippet": desc[:320]})
+        return out
+    except Exception:
+        return []
+
+
+def _discover_huggingface_papers(query: str, limit: int = 4) -> list[dict[str, str]]:
+    """HuggingFace Daily Papers search API."""
+    url = f"https://huggingface.co/api/papers/search?q={urllib.parse.quote(query)}"
+    data = _http_get_json(url, timeout=7)
+    if not isinstance(data, list):
+        return []
+    out = []
+    for it in data[:limit]:
+        p = it.get("paper") or it
+        pid = str(p.get("id") or "")
+        title = str(p.get("title") or "")
+        summary = str(p.get("summary") or "")[:360]
+        upvotes = int(p.get("upvotes") or 0)
+        if pid:
+            out.append({
+                "lane": "academic",
+                "source": "huggingface_papers",
+                "url": f"https://huggingface.co/papers/{pid}",
+                "title": title[:180],
+                "snippet": f"[HF upvotes={upvotes}] {summary}",
+                "leverage_hint": min(10, 4 + upvotes // 15),
+            })
+    return out
+
+
+def _discover_semantic_scholar(query: str, limit: int = 4) -> list[dict[str, str]]:
+    """Semantic Scholar Graph API — citation-weighted academic papers."""
+    url = (
+        f"https://api.semanticscholar.org/graph/v1/paper/search"
+        f"?query={urllib.parse.quote(query)}&limit={limit}&fields=title,url,citationCount,year,abstract"
+    )
+    data = _http_get_json(url, timeout=7)
+    if not isinstance(data, dict):
+        return []
+    out = []
+    for it in (data.get("data") or [])[:limit]:
+        u = str(it.get("url") or "")
+        cites = int(it.get("citationCount") or 0)
+        if u.startswith(("http://", "https://")):
+            out.append({
+                "lane": "academic",
+                "source": "semantic_scholar",
+                "url": u,
+                "title": str(it.get("title") or "")[:180],
+                "snippet": f"[cites={cites}|yr={it.get('year','')}] " + str(it.get("abstract") or "")[:320],
+                "leverage_hint": min(10, 3 + cites // 50),
+            })
+    return out
+
+
+def _discover_crossref(query: str, limit: int = 3) -> list[dict[str, str]]:
+    """Crossref peer-reviewed DOI metadata."""
+    url = f"https://api.crossref.org/works?query={urllib.parse.quote(query)}&rows={limit}"
+    data = _http_get_json(url, timeout=7)
+    if not isinstance(data, dict):
+        return []
+    out = []
+    for it in ((data.get("message") or {}).get("items") or [])[:limit]:
+        u = str(it.get("URL") or "")
+        titles = it.get("title") or []
+        title = str(titles[0]) if titles else ""
+        cites = int(it.get("is-referenced-by-count") or 0)
+        if u.startswith(("http://", "https://")):
+            out.append({"lane": "academic", "source": "crossref", "url": u, "title": title[:180], "snippet": f"[DOI cites={cites}] {title[:260]}"})
+    return out
+
+
+def _discover_reddit_json(query: str, limit: int = 4) -> list[dict[str, str]]:
+    """Reddit JSON search — candid real-world practitioner failures & benchmarks."""
+    url = f"https://www.reddit.com/search.json?q={urllib.parse.quote(query)}&sort=relevance&limit={limit}"
+    data = _http_get_json(url, timeout=7)
+    if not isinstance(data, dict):
+        return []
+    out = []
+    for ch in ((data.get("data") or {}).get("children") or [])[:limit]:
+        d = ch.get("data") or {}
+        perm = str(d.get("permalink") or "")
+        score = int(d.get("score") or 0)
+        if perm:
+            out.append({
+                "lane": "hostile",
+                "source": "reddit_json",
+                "url": f"https://www.reddit.com{perm}",
+                "title": str(d.get("title") or "")[:180],
+                "snippet": f"[r/{d.get('subreddit','')} score={score}] " + str(d.get("selftext") or "")[:320],
+                "leverage_hint": min(10, 3 + score // 30),
+            })
+    return out
+
+
+def _discover_gitlab_repos(query: str, limit: int = 3) -> list[dict[str, str]]:
+    """GitLab public projects API — primary code outside GitHub."""
+    url = f"https://gitlab.com/api/v4/projects?search={urllib.parse.quote(query)}&order_by=star_count&sort=desc&per_page={limit}"
+    data = _http_get_json(url, timeout=7)
+    if not isinstance(data, list):
+        return []
+    out = []
+    for it in data[:limit]:
+        u = str(it.get("web_url") or "")
+        stars = int(it.get("star_count") or 0)
+        if u.startswith(("http://", "https://")):
+            out.append({"lane": "primary", "source": "gitlab_repos", "url": u, "title": str(it.get("name_with_namespace") or "")[:180], "snippet": f"[stars={stars}] " + str(it.get("description") or "")[:300]})
+    return out
+
+
+def _discover_wikipedia(query: str, limit: int = 2) -> list[dict[str, str]]:
+    """Wikipedia OpenSearch API."""
+    url = f"https://en.wikipedia.org/w/api.php?action=opensearch&search={urllib.parse.quote(query)}&limit={limit}&format=json"
+    data = _http_get_json(url, timeout=6)
+    if not isinstance(data, list) or len(data) < 4:
+        return []
+    out = []
+    for title, desc, link in zip(data[1], data[2], data[3]):
+        if str(link).startswith(("http://", "https://")):
+            out.append({"lane": "academic", "source": "wikipedia", "url": str(link), "title": str(title)[:180], "snippet": str(desc)[:300]})
+    return out
+
+
+def _discover_dev_to(query: str, limit: int = 3) -> list[dict[str, str]]:
+    """Dev.to practitioner articles."""
+    tag = re.sub(r"[^a-z0-9]", "", extract_anchor_terms(query, max_terms=1).lower())
+    if not tag:
+        return []
+    data = _http_get_json(f"https://dev.to/api/articles?tag={urllib.parse.quote(tag)}&per_page={limit}", timeout=6)
+    if not isinstance(data, list):
+        return []
+    out = []
+    for it in data[:limit]:
+        u = str(it.get("url") or "")
+        if u.startswith(("http://", "https://")):
+            out.append({"lane": "practitioner", "source": "dev_to", "url": u, "title": str(it.get("title") or "")[:180], "snippet": str(it.get("description") or "")[:300]})
+    return out
+
+
+def _discover_npm_registry(query: str, limit: int = 3) -> list[dict[str, str]]:
+    """npm Registry search API."""
+    data = _http_get_json(f"https://registry.npmjs.org/-/v1/search?text={urllib.parse.quote(query)}&size={limit}", timeout=6)
+    if not isinstance(data, dict):
+        return []
+    out = []
+    for obj in (data.get("objects") or [])[:limit]:
+        pkg = obj.get("package") or {}
+        u = str((pkg.get("links") or {}).get("npm") or "")
+        if u.startswith(("http://", "https://")):
+            out.append({"lane": "primary", "source": "npm_registry", "url": u, "title": str(pkg.get("name") or "")[:180], "snippet": str(pkg.get("description") or "")[:300]})
+    return out
+
+
+def _discover_crates_io(query: str, limit: int = 3) -> list[dict[str, str]]:
+    """Rust crates.io API."""
+    data = _http_get_json(f"https://crates.io/api/v1/crates?q={urllib.parse.quote(query)}&per_page={limit}", timeout=6)
+    if not isinstance(data, dict):
+        return []
+    out = []
+    for cr in (data.get("crates") or [])[:limit]:
+        name = str(cr.get("id") or "")
+        dl = int(cr.get("downloads") or 0)
+        if name:
+            out.append({"lane": "primary", "source": "crates_io", "url": f"https://crates.io/crates/{name}", "title": name[:180], "snippet": f"[downloads={dl}] " + str(cr.get("description") or "")[:300]})
+    return out
+
+
+def _score_leverage(item: dict[str, Any]) -> float:
+    """Rank discovered items by real-world leverage & utility (NOT wording)."""
+    score = float(item.get("leverage_hint") or 0)
+    src = str(item.get("source") or "")
+    lane = str(item.get("lane") or "")
+    snip = str(item.get("snippet") or "")
+    # Chinese deep ecosystems & hostile failure evidence get top leverage priority
+    if src in ("github_repos_cn", "gitee_cn", "v2ex_cn", "juejin_cn", "google_news_zh", "bing_news_zh"):
+        score += 4.0
+    if lane == "hostile":
+        score += 3.5
+    if lane in ("primary", "academic"):
+        score += 2.5
+    if src in ("google_news_en", "huggingface_papers", "semantic_scholar"):
+        score += 2.0
+    # Concrete quantitative/benchmark signals boost leverage regardless of phrasing
+    if re.search(r"\b\d+(?:\.\d+)?\s*(?:x|×|%|ms|fps|mb|gb)\b", snip, re.IGNORECASE):
+        score += 2.5
+    return score
+
+
 def live_discover_multi_index(
     query: str,
     *,
     date_sensitive: bool,
     deep_indexes: bool = False,
 ) -> tuple[list[dict[str, str]], list[str]]:
-    """Run parallel high-signal multi-index discovery (EN + ZH + JA + RU + Hostile + Academic)."""
+    """Run parallel high-signal 28-index discovery (Chinese-first + Google + Hostile + Academic + Primary + Global)."""
     anchor_q = extract_anchor_terms(query, max_terms=3)
     anchor_2 = extract_anchor_terms(query, max_terms=2)
+    # ALWAYS-ON core (14 orthogonal indexes: Chinese ecosystem + Google + Hostile + Primary + Academic)
     tasks: list[tuple[str, Any, tuple]] = [
-        ("hn_stories_pts5", _discover_hn_stories, (anchor_2, date_sensitive, 5)),
-        ("hn_hostile_comments", lambda q: _discover_hn_comments(q, limit=5, hostile=True), (anchor_2,)),
-        ("github_repos_en", _discover_github_repos, (anchor_q,)),
         ("github_repos_cn", lambda q: _discover_github_repos(q, chinese=True, limit=4), (query,)),
+        ("gitee_cn", _discover_gitee_cn, (query, 4)),
+        ("google_news_zh", lambda q: _discover_google_news(q, zh=True, limit=5), (query,)),
+        ("v2ex_cn", _discover_v2ex_cn, (query, 4)),
+        ("juejin_cn", _discover_juejin_cn, (query, 4)),
+        ("google_news_en", lambda q: _discover_google_news(q, zh=False, limit=5), (anchor_q,)),
+        ("hn_hostile_comments", lambda q: _discover_hn_comments(q, limit=5, hostile=True), (anchor_2,)),
         ("github_issues", _discover_github_issues, (anchor_2, 4)),
+        ("github_repos_en", _discover_github_repos, (anchor_q,)),
         ("arxiv", _discover_arxiv, (anchor_q, 4)),
-        ("ddg_instant", _discover_ddg, (anchor_q, 2)),
+        ("huggingface_papers", _discover_huggingface_papers, (anchor_2, 4)),
+        ("hn_stories_pts5", _discover_hn_stories, (anchor_2, date_sensitive, 5)),
         ("qiita_jp", _discover_qiita_jp, (query, 4)),
         ("lobsters", _discover_lobsters, (query, 4)),
     ]
     if deep_indexes:
+        # Full 28-index sweep (+14 orthogonal deep indexes)
         tasks += [
-            ("gitee_cn", _discover_gitee_cn, (query, 4)),
+            ("bing_news_zh", _discover_bing_news_zh, (query, 4)),
             ("habr_ru", _discover_habr_ru, (query, 4)),
             ("geeknews_kr", _discover_geeknews_kr, (query, 4)),
             ("openalex", _discover_openalex, (anchor_q, 4)),
-            ("stackoverflow", _discover_stackexchange, (anchor_q, 4)),
+            ("semantic_scholar", _discover_semantic_scholar, (anchor_q, 4)),
+            ("crossref", _discover_crossref, (anchor_q, 3)),
             ("europe_pmc", _discover_europe_pmc, (anchor_q, 3)),
+            ("reddit_json", _discover_reddit_json, (anchor_q, 4)),
+            ("stackoverflow", _discover_stackexchange, (anchor_q, 4)),
+            ("gitlab_repos", _discover_gitlab_repos, (anchor_2, 3)),
+            ("dev_to", _discover_dev_to, (anchor_2, 3)),
+            ("npm_registry", _discover_npm_registry, (anchor_2, 3)),
+            ("crates_io", _discover_crates_io, (anchor_2, 3)),
+            ("wikipedia", _discover_wikipedia, (anchor_2, 2)),
+            ("ddg_instant", _discover_ddg, (anchor_q, 2)),
         ]
 
     discovered: list[dict[str, str]] = []
     indexes_used: list[str] = []
-    ex = concurrent.futures.ThreadPoolExecutor(max_workers=min(16, len(tasks)))
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=min(24, len(tasks)))
     try:
         fut_map = {ex.submit(fn, *args): name for name, fn, args in tasks}
         try:
@@ -628,6 +935,8 @@ def live_discover_multi_index(
                     fut.cancel()
     finally:
         ex.shutdown(wait=False, cancel_futures=True)
+    # Sort discovered items by leverage score (Chinese + hostile + primary + quantitative impact > wording)
+    discovered.sort(key=_score_leverage, reverse=True)
     return discovered, sorted(indexes_used)
 
 
@@ -751,7 +1060,7 @@ class ResearchEngine:
 
         # Step 5: Orthogonal Round-Robin Lane Deduplication (prevents fast-API lane starvation!)
         # Guarantees hostile, primary, academic, multilingual, and practitioner lanes are all represented.
-        lane_order = ("hostile", "primary", "academic", "multilingual", "practitioner")
+        lane_order = ("multilingual", "hostile", "primary", "academic", "practitioner")
         lane_buckets: dict[str, list[str]] = {ln: [] for ln in lane_order}
         other_urls: list[str] = []
         for d in discovered_meta:
