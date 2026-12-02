@@ -596,6 +596,49 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
         "backup_coverage_ok": parity["backup_coverage_ok"],
     }
 
+    # 8. Entrypoint symlink (~/.local/bin/omega -> omega-fast + omega-py fallback)
+    omega_link = os.path.join(HOME, ".local", "bin", "omega")
+    omega_py = os.path.join(HOME, ".local", "bin", "omega-py")
+    link_target = os.readlink(omega_link) if os.path.islink(omega_link) else ""
+    ep_ok = (os.path.basename(link_target) == "omega-fast") and os.access(omega_py, os.X_OK)
+    if not ep_ok and auto_heal and os.access(os.path.join(HOME, ".local", "bin", "omega-fast"), os.X_OK):
+        try:
+            if not os.access(omega_py, os.X_OK):
+                with open(omega_py, "w", encoding="utf-8") as _f:
+                    _f.write(f"#!{REPO_ROOT}/.venv/bin/python3\nimport sys\nsys.path.insert(0, {REPO_ROOT!r})\nfrom omega_core.cli import main\nmain()\n")
+                os.chmod(omega_py, 0o755)
+            if os.path.lexists(omega_link):
+                os.unlink(omega_link)
+            os.symlink("omega-fast", omega_link)
+            link_target = "omega-fast"
+            ep_ok = True
+            healed.append("relinked_omega_entrypoint")
+        except Exception:
+            pass
+    checks["omega_entrypoint"] = {"ok": ep_ok, "target": link_target, "omega_py": os.access(omega_py, os.X_OK)}
+
+    # 9. Backup health marker (~/.antigem/state/backup_fail.json)
+    bk_fail = os.path.join(HOME, ".antigem", "state", "backup_fail.json")
+    bk_err = None
+    if os.path.isfile(bk_fail):
+        try:
+            bk_err = json.loads(open(bk_fail, encoding="utf-8").read())
+        except Exception:
+            bk_err = {"error": "unreadable backup_fail.json"}
+    checks["backup_health"] = {"ok": bk_err is None, "last_failure": bk_err}
+
+    # 10. Context override visibility (F10)
+    env_ctx = os.environ.get("AGY_CLI_AUTO_COMPACT_OVERRIDE", "")
+    omega_env_has = False
+    oe = os.path.join(HOME, ".omega_env")
+    if os.path.isfile(oe):
+        omega_env_has = "AGY_CLI_AUTO_COMPACT_OVERRIDE" in open(oe, encoding="utf-8", errors="ignore").read()
+    checks["context_override"] = {
+        "in_process_env": env_ctx or None,
+        "in_omega_env": omega_env_has,
+        "note": "Inherited in Termux/CLI shells; AntiGem GUI spawns agy with app env." if not env_ctx else "Active in current process.",
+    }
+
     overall_ok = (
         checks["native_c_binaries"]["ok"]
         and checks["omegactld_warm"]["ok"]
@@ -603,6 +646,8 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
         and all(mods_ok.values())
         and checks["obsidian_galaxy"]["ok"]
         and parity["ok"]
+        and ep_ok
+        and bk_err is None
     )
     return {
         "ok": overall_ok,

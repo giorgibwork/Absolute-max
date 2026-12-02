@@ -32,7 +32,9 @@ install: all
 	install -m 755 omega-post-tool $(BIN_DIR)/omega-post-tool
 	install -m 755 omega-pre-invoke $(BIN_DIR)/omega-pre-invoke
 	install -m 755 omega-stop-verify $(BIN_DIR)/omega-stop-verify
-	# `omega` remains the Python CLI wrapper; do not clobber with C binary
+	printf '#!/data/user/0/ai.antigem/files/home/projects/Absolute-max/.venv/bin/python3\nimport sys\nsys.path.insert(0, "/data/user/0/ai.antigem/files/home/projects/Absolute-max")\nfrom omega_core.cli import main\nmain()\n' > $(BIN_DIR)/omega-py
+	chmod 755 $(BIN_DIR)/omega-py
+	./omega-fast --help >/dev/null 2>&1 && ln -sf omega-fast $(BIN_DIR)/omega || ln -sf omega-py $(BIN_DIR)/omega
 
 clean:
 	rm -f omega-statusline omega-fast omega-pre-tool omega-post-tool omega-pre-invoke omega-stop-verify

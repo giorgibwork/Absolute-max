@@ -556,10 +556,7 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
             mf = int(_flag_val("--max-files", "80") or 80)
             return 0, _j(repo_map(target, max_files=mf))
 
-        if cmd == "replay-gate":
-            from omega_core.self_heal import run_benign_replay_gate
-            res = run_benign_replay_gate(include_live_audit=not _flag_present("--no-live-audit"), test_native_binary=True)
-            return (0 if res.get("ok") else 1), _j(res)
+
 
     except Exception as e:
         return 1, json.dumps({"error": f"{type(e).__name__}: {e}"}) + "\n"

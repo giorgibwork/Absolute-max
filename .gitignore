@@ -13,3 +13,9 @@ __pycache__/
 *.secret
 *.key
 *.pem
+native/omega-fast
+native/omega-statusline
+native/omega-pre-tool
+native/omega-post-tool
+native/omega-pre-invoke
+native/omega-stop-verify
