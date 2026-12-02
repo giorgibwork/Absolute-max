@@ -469,50 +469,65 @@ def _record_critic_evolution(user_request: str, result: dict[str, Any]) -> None:
         _sw("critic_evolution", _exc, hot=True)
 
 
+REST_CRITIC_CHAIN = (
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-flash-latest",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-lite-latest",
+)
+
+
 def _invoke_gemini_rest_critic(model_id: str, prompt: str, timeout_s: int = 30) -> dict[str, Any]:
-    """Tier-2 pure-stdlib Gemini REST API critic (`responseMimeType: application/json` + JSON schema)."""
+    """Fresh-context pure-stdlib Gemini REST API critic with live Gemini 3 fallback chain."""
     api_key = _load_gemini_api_key()
     if not api_key:
         return {"ok": False, "error": "no_gemini_api_key"}
 
-    base_model = re.sub(r"-(?:xhigh|high|medium|low|minimal)$", "", model_id.strip().lower())
-    effort_m = re.search(r"-(xhigh|high|medium|low|minimal)$", model_id.strip().lower())
-    thinking_level = effort_m.group(1) if effort_m else "high"
-    if base_model == "gemini-4-carbon" and thinking_level == "xhigh":
-        thinking_level = "high"
+    req_base = re.sub(r"-(?:xhigh|high|medium|low|minimal)$", "", (model_id or "").strip().lower())
+    candidates: list[str] = []
+    if req_base and not req_base.startswith("gemini-4-"):
+        candidates.append(req_base)
+    for m in REST_CRITIC_CHAIN:
+        if m not in candidates:
+            candidates.append(m)
 
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{base_model}:generateContent"
-    payload = {
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "responseMimeType": "application/json",
-            "responseJsonSchema": CRITIC_JSON_SCHEMA,
-            "thinkingConfig": {"thinkingLevel": thinking_level},
-            "temperature": 0.1,
-        },
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
-        method="POST",
-    )
     t0 = time.perf_counter()
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            body = json.loads(resp.read().decode("utf-8", errors="replace"))
-        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-        cands = body.get("candidates") or []
-        parts = (((cands[0] if cands else {}).get("content") or {}).get("parts") or [])
-        txt = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought")).strip()
-        parsed = json.loads(txt) if txt else None
-        if isinstance(parsed, dict) and parsed.get("verdict") in ("PASS", "REVISE"):
-            return {"ok": True, "mode": "gemini_rest", "critic_model": model_id, "structured": parsed, "latency_ms": elapsed_ms}
-        return {"ok": False, "error": "invalid_json_schema_response", "latency_ms": elapsed_ms}
-    except urllib.error.HTTPError as e:
-        return {"ok": False, "error": f"http_{e.code}:{e.reason}", "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1)}
-    except Exception as e:
-        return {"ok": False, "error": f"{type(e).__name__}:{e}", "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1)}
+    errors: list[str] = []
+    for base_model in candidates:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{base_model}:generateContent"
+        payload = {
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "responseJsonSchema": CRITIC_JSON_SCHEMA,
+                "temperature": 0.1,
+            },
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            cands = body.get("candidates") or []
+            parts = (((cands[0] if cands else {}).get("content") or {}).get("parts") or [])
+            txt = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict) and not p.get("thought")).strip()
+            parsed = _extract_json_obj(txt)
+            if isinstance(parsed, dict) and parsed.get("verdict") in ("PASS", "REVISE"):
+                return {"ok": True, "mode": "gemini_rest", "critic_model": base_model, "structured": parsed, "latency_ms": elapsed_ms}
+            errors.append(f"{base_model}:invalid_json")
+        except urllib.error.HTTPError as e:
+            errors.append(f"{base_model}:http_{e.code}")
+            if e.code in (401, 403):
+                break
+        except Exception as e:
+            errors.append(f"{base_model}:{type(e).__name__}")
+    return {"ok": False, "error": ";".join(errors) or "rest_failed", "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1)}
 
 
 def _safe_score(v: Any, default: float = 0.5) -> float:
@@ -571,7 +586,31 @@ def critique_response(
 
     llm_errors: list[str] = []
 
-    # Try Tier-1A fresh-context `gemini` CLI first (unless a custom test invoker was explicitly passed)
+    # Try Tier-1A direct Gemini REST API first when GEMINI_API_KEY is configured (<5s, zero node-pty overhead)
+    if invoker is None and _load_gemini_api_key():
+        rest_fast = _invoke_gemini_rest_critic(critic_model, prompt, timeout_s=timeout_s)
+        if rest_fast.get("ok"):
+            st = rest_fast["structured"]
+            merged_verdict = "REVISE" if (det["verdict"] == "REVISE" or st["verdict"] == "REVISE") else "PASS"
+            out = {
+                "verdict": merged_verdict,
+                "mode": "gemini_rest",
+                "critic_model": str(rest_fast.get("critic_model") or critic_model),
+                "score": min(float(det["score"]), _safe_score(st.get("score", 0.5))),
+                "missed_requirements": list(dict.fromkeys(det["missed_requirements"] + list(st.get("missed_requirements") or []))),
+                "unverified_claims": list(dict.fromkeys(det["unverified_claims"] + list(st.get("unverified_claims") or []))),
+                "defects": list(det["defects"]) + list(st.get("defects") or []),
+                "critique": str(st.get("critique") or det["critique"]),
+                "deterministic_verdict": det["verdict"],
+                "llm_critic_status": "ok:gemini_rest",
+                "elapsed_ms": round(float(det["elapsed_ms"]) + float(rest_fast.get("latency_ms", 0.0)), 1),
+            }
+            _record_critic_evolution(user_request, out)
+            return out
+        if rest_fast.get("error"):
+            llm_errors.append(f"rest:{rest_fast['error']}")
+
+    # Try Tier-1B fresh-context `gemini` CLI (unless a custom test invoker was explicitly passed)
     if invoker is None:
         gcli = _invoke_gemini_cli_critic(prompt, model_id=critic_model, timeout_s=timeout_s)
         if gcli.get("ok"):
@@ -642,8 +681,8 @@ def critique_response(
             if "auth_required" in err_s or res.get("rc") == 401:
                 break  # Don't retry second model if CLI OAuth isn't signed in
 
-    # Try Tier-2 direct Gemini REST API if GEMINI_API_KEY is available
-    rest_res = _invoke_gemini_rest_critic(critic_model, prompt, timeout_s=timeout_s)
+    # Try Tier-2 direct Gemini REST API if not already tried in Tier-1A
+    rest_res = {"ok": False} if (invoker is None and _load_gemini_api_key()) else _invoke_gemini_rest_critic(critic_model, prompt, timeout_s=timeout_s)
     if rest_res.get("ok"):
         st = rest_res["structured"]
         merged_verdict = "REVISE" if (det["verdict"] == "REVISE" or st["verdict"] == "REVISE") else "PASS"

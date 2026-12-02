@@ -66,7 +66,7 @@ class P0InvariantsTests(IsolatedOmegaTest):
                 "critique": "Add edge case test.",
             },
         }
-        with patch("omega_core.critic._invoke_gemini_cli_critic", return_value=fake):
+        with patch("omega_core.critic._load_gemini_api_key", return_value=""), patch("omega_core.critic._invoke_gemini_cli_critic", return_value=fake):
             res = critique_response("Fix parser and test edge cases", "Fixed parser.", use_llm=True)
         self.assertEqual(res["verdict"], "REVISE")
         self.assertEqual(res["mode"], "gemini_cli")
