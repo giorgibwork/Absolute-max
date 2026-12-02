@@ -1337,6 +1337,33 @@ def build_parser() -> argparse.ArgumentParser:
     pep_r.add_argument("--limit", type=int, default=5)
     pep.set_defaults(func=cmd_episode)
 
+    # doc-read — Universal document/table reader (.pdf/.docx/.xlsx/.html/.csv)
+    pdr = sub.add_parser("doc-read", help="Universal document reader (.pdf, .docx, .xlsx, .html, .csv, .md)")
+    pdr.add_argument("file")
+    pdr.add_argument("--max-chars", type=int, default=24000)
+    pdr.set_defaults(func=cmd_doc_read)
+
+    # math — Exact symbolic math, calculus & equation solver (SymPy)
+    pma = sub.add_parser("math", help="Exact symbolic math & equation solver (SymPy)")
+    pma.add_argument("expr", nargs="+")
+    pma.add_argument("--solve", default=None, help="Variable to solve for")
+    pma.add_argument("--diff", default=None, help="Variable to differentiate wrt")
+    pma.add_argument("--integrate", default=None, help="Variable to integrate wrt")
+    pma.set_defaults(func=cmd_math)
+
+    # code-metrics — Tokei LOC + NetworkX import-graph PageRank & circular-import detector
+    pcm = sub.add_parser("code-metrics", help="Tokei LOC + NetworkX import-graph PageRank & circular dependency audit")
+    pcm.add_argument("dir", nargs="?", default=".")
+    pcm.set_defaults(func=cmd_code_metrics)
+
+    # ast-search — True Python AST structural code search
+    pas = sub.add_parser("ast-search", help="True Python AST structural search (func|async_func|class|try_except|subprocess|sql|call)")
+    pas.add_argument("kind")
+    pas.add_argument("dir", nargs="?", default=".")
+    pas.add_argument("--name", default="", help="Optional regex filter on matched symbol")
+    pas.add_argument("--limit", "-n", type=int, default=40)
+    pas.set_defaults(func=cmd_ast_search)
+
     # recall — Unified parallel 0-token local recall across vault + episodes + corpus + memory (RRF)
     prc = sub.add_parser("recall", help="Unified parallel 0-token local recall (vault+episodes+corpus+memory RRF)")
     prc.add_argument("query", nargs="+")
@@ -2391,6 +2418,26 @@ def cmd_episode(args) -> None:
         _jprint(episode_add(args.domain, args.goal, args.strategy, outcome=args.outcome, tools_used=args.tools, leverage_metric=args.metric, lesson=args.lesson))
     else:
         _jprint(episode_recall(args.query, limit=args.limit))
+
+
+def cmd_doc_read(args) -> None:
+    from omega_core.oss_arsenal import doc_read
+    _jprint(doc_read(args.file, max_chars=args.max_chars))
+
+
+def cmd_math(args) -> None:
+    from omega_core.oss_arsenal import solve_math
+    _jprint(solve_math(" ".join(args.expr), solve_for=args.solve, diff_var=args.diff, integrate_var=args.integrate))
+
+
+def cmd_code_metrics(args) -> None:
+    from omega_core.oss_arsenal import code_metrics
+    _jprint(code_metrics(args.dir))
+
+
+def cmd_ast_search(args) -> None:
+    from omega_core.oss_arsenal import ast_search
+    _jprint(ast_search(args.kind, args.dir, name_rx=args.name, limit=args.limit))
 
 
 def cmd_recall(args) -> None:
