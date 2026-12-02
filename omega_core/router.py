@@ -135,7 +135,7 @@ def classify_user_intent(user_input: str) -> list[dict[str, str]]:
     if CRITIC_RX.search(txt):
         routes.append({
             "intent": "SKEPTICAL_CRITIC",
-            "directive": "[Omega->CRITIC] Invoke clean-slate `omega-prosecutor` subagent (and/or `omega critic --transcript <path> --llm`) against user's exact request before declaring done.",
+            "directive": "[Omega->CRITIC] Run `omega critic --llm --transcript <path>` FIRST ($0 fresh-context Gemini REST critic + MemoHarness auto-evolution); only spawn `omega-prosecutor` subagent for deep multi-file code audits.",
         })
 
     if CODEGRAPH_RX.search(txt):
