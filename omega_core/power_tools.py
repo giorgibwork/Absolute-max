@@ -700,11 +700,11 @@ def unified_recall(query: str, *, limit: int = 10, paths: Any = None) -> dict[st
             c = sqlite3.connect(f"file:{p.vault_db}?mode=ro", uri=True, timeout=2.0)
             c.row_factory = sqlite3.Row
             rows = c.execute(
-                "SELECT title, source, substr(content,1,240) AS snip FROM chunks_fts WHERE chunks_fts MATCH ? LIMIT ?",
+                "SELECT title, heading, substr(body,1,240) AS snip FROM chats_fts WHERE chats_fts MATCH ? ORDER BY bm25(chats_fts) LIMIT ?",
                 (fts_q, limit),
             ).fetchall()
             c.close()
-            return [{"source": "vault", "title": r["title"] or r["source"] or "vault", "snippet": (r["snip"] or "").replace("\n", " ")[:220]} for r in rows]
+            return [{"source": "vault", "title": (r["title"] or r["heading"] or "chat")[:120], "snippet": (r["snip"] or "").replace("\n", " ")[:220]} for r in rows]
         except Exception as _exc:
             _omega_swallow("recall_vault", _exc, hot=True)
             return []
@@ -733,13 +733,17 @@ def unified_recall(query: str, *, limit: int = 10, paths: Any = None) -> dict[st
             return []
 
     def _memory() -> list[dict[str, Any]]:
+        if not os.path.isfile(p.vault_db):
+            return []
         try:
-            from .memory import KnowledgeFabric
-            rows = KnowledgeFabric(p).search(q, limit=limit)
-            return [
-                {"source": "memory", "title": (r.get("key") or r.get("title") or "memory")[:120], "snippet": str(r.get("value") or r.get("content") or "")[:220]}
-                for r in (rows or [])
-            ]
+            c = sqlite3.connect(f"file:{p.vault_db}?mode=ro", uri=True, timeout=2.0)
+            c.row_factory = sqlite3.Row
+            rows = c.execute(
+                "SELECT key, tags, substr(text,1,240) AS snip FROM memories_fts WHERE memories_fts MATCH ? ORDER BY bm25(memories_fts) LIMIT ?",
+                (fts_q, limit),
+            ).fetchall()
+            c.close()
+            return [{"source": "memory", "title": (r["key"] or "memory")[:120], "snippet": (r["snip"] or "").replace("\n", " ")[:220]} for r in rows]
         except Exception as _exc:
             _omega_swallow("recall_memory", _exc, hot=True)
             return []
