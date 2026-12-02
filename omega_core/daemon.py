@@ -716,7 +716,7 @@ def serve(sock_path: str | None = None) -> None:
                 oh = req.get("omega_home") or None
                 paths = get_paths(oh)
                 if op == "hook":
-                    rc, out = handle_hook(str(req.get("event", "")), str(req.get("payload", "")), paths)
+                    rc, out = handle_hook(str(req.get("event") or ""), str(req.get("stdin") or ""), paths, req.get("caller_ring"))
                 elif op == "cli":
                     argv = req.get("argv") or []
                     if argv == ["status"]:

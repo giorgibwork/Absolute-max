@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define MAX_STDIN_BYTES (64 * 1024)
 
@@ -137,7 +138,7 @@ static long read_ram_avail_mb(void) {
 int main(void) {
     char *buf = (char *)malloc(MAX_STDIN_BYTES + 1);
     if (!buf) {
-        puts("\x1b[36mOMEGA v9.11\x1b[0m");
+        puts("\x1b[36mOMEGA v10\x1b[0m");
         return 0;
     }
     size_t total = 0;
@@ -264,7 +265,12 @@ int main(void) {
     } else if (cw_size >= 1000.0) {
         snprintf(cw_cap, sizeof(cw_cap), "/%dk", (int)(cw_size / 1000.0 + 0.5));
     }
-    printf("\x1b[36mOMEGA v9.11\x1b[0m | \x1b[32m%s\x1b[0m | ctx:\x1b[33m%.1f%%%s\x1b[0m", model_disp, used_pct, cw_cap);
+    const char *ac_env = getenv("AGY_CLI_AUTO_COMPACT_OVERRIDE");
+    char ac_badge[32] = "";
+    if (ac_env && ac_env[0]) {
+        snprintf(ac_badge, sizeof(ac_badge), "[%.12s]", ac_env);
+    }
+    printf("\x1b[36mOMEGA v10\x1b[0m | \x1b[32m%s\x1b[0m | ctx:\x1b[33m%.1f%%%s%s\x1b[0m", model_disp, used_pct, cw_cap, ac_badge);
     if (cache_pct > 0) {
         const char *c_col = (cache_pct >= 97) ? "\x1b[32m" : "\x1b[35m";
         printf(" | cache:%s%d%%\x1b[0m", c_col, cache_pct);
@@ -277,6 +283,14 @@ int main(void) {
     }
     if (ram_mb > 0) {
         printf(" | ram:%ldM", ram_mb);
+    }
+    const char *home_dir = getenv("HOME");
+    if (home_dir && home_dir[0]) {
+        char bk_path[512];
+        snprintf(bk_path, sizeof(bk_path), "%s/.antigem/state/backup_fail.json", home_dir);
+        if (access(bk_path, F_OK) == 0) {
+            printf(" | \x1b[31m!bk\x1b[0m");
+        }
     }
     putchar('\n');
 

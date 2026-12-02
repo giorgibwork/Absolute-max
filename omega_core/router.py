@@ -415,8 +415,31 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             except Exception as _exc:
                 _omega_swallow("router", _exc, hot=True)
 
-        if not parts:
+        import hashlib as _hl
+        seen_hashes = list(st.get("injected_hashes") or [])
+        filtered: list[str] = []
+        budget = 1200
+        for part in parts:
+            is_anchor = "[Omega Lossless Anchor" in part or "[Omega Goal State" in part
+            hsh = _hl.sha1(part.encode("utf-8", errors="ignore")).hexdigest()[:12]
+            if not is_anchor and hsh in seen_hashes:
+                continue
+            if not is_anchor:
+                if budget <= 0:
+                    continue
+                if len(part) > budget:
+                    part = part[: max(64, budget - 3)].rstrip() + "..."
+                budget -= len(part)
+                seen_hashes.append(hsh)
+            filtered.append(part)
+        if seen_hashes != list(st.get("injected_hashes") or []):
+            st["injected_hashes"] = seen_hashes[-32:]
+            try:
+                atomic_json_write(st_path, st)
+            except Exception as _exc:
+                _omega_swallow("router", _exc, hot=True)
+        if not filtered:
             return {}
-        return {"injectSteps": [{"systemMessage": {"systemMessage": "\n".join(parts)}}]}
+        return {"injectSteps": [{"systemMessage": {"systemMessage": "\n".join(filtered)}}]}
 
     return locked_file_op(st_path + ".lock", _run_locked)
