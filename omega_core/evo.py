@@ -196,6 +196,25 @@ class EvolutionLab:
             with open(diff_path, "w", encoding="utf-8") as f:
                 f.writelines(diff_lines)
 
+            # Pre-promotion Goldfish zero-context diff gate (sees ONLY diff + test output)
+            try:
+                from omega_core.egm import goldfish_diff_review
+                gf = goldfish_diff_review(
+                    "".join(diff_lines),
+                    f"baseline={baseline_score} candidate={cand_score} delta={delta:+.3f} changed_lines={changed_lines}",
+                    use_llm=bool(os.environ.get("OMEGA_EVO_LLM_GOLDFISH")),
+                )
+                if gf.get("decision") in ("REVISE", "REDESIGN"):
+                    flaws = "; ".join((gf.get("fatal_flaws") or gf.get("android_traps") or [gf.get("summary", "goldfish rejected")])[:3])
+                    return self._record(
+                        exp_id, module, rationale, predicted_delta, delta, round_n, budget, changed_lines,
+                        baseline_score, cand_score, "REJECTED_GOLDFISH",
+                        f"Goldfish diff gate blocked promotion: {flaws[:220]}", diff_path, ""
+                    )
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+                _sw("evo_goldfish", _exc)
+
             mk = MissionKernel(self.paths)
             apr = mk.request_approval(
                 action_class="EVOLUTION_PROMOTE",

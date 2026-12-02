@@ -182,6 +182,28 @@ def run_egm_gate(spec_source: str, *, goal: str = "", timeout_s: int = 35) -> di
     return out
 
 
+def goldfish_diff_review(
+    diff_text: str,
+    test_output: str = "",
+    *,
+    use_llm: bool = True,
+    timeout_s: int = 25,
+) -> dict[str, Any]:
+    """Zero-context Goldfish diff reviewer: sees ONLY git diff + test output before cycle promotion."""
+    spec = (
+        "TASK: ZERO-CONTEXT DIFF PROMOTION REVIEW.\n"
+        "You see ONLY the candidate git diff and test output below. Hunt strictly for regressions, "
+        "silent failures, security bypasses, Android/Termux traps, or broken edge cases.\n\n"
+        f"<GIT_DIFF>\n{(diff_text or '')[:8000]}\n</GIT_DIFF>\n\n"
+        f"<TEST_OUTPUT>\n{(test_output or '(none)')[:2500]}\n</TEST_OUTPUT>\n"
+    )
+    if not use_llm:
+        from unittest.mock import patch
+        with patch("omega_core.egm._load_gemini_api_key", return_value=""):
+            return run_egm_gate(spec, goal="Pre-promotion Goldfish diff review", timeout_s=timeout_s)
+    return run_egm_gate(spec, goal="Pre-promotion Goldfish diff review", timeout_s=timeout_s)
+
+
 def run_evolve_loop(
     *,
     repo_dir: str = "",

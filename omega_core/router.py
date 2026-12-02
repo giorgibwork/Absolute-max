@@ -231,7 +231,7 @@ def classify_user_intent(user_input: str) -> list[dict[str, str]]:
             "directive": (
                 "[Omega->ANDROID_UID2000] Systems-level protocol (NO basic blog tweaks, NO 30x search_web spam, NO multi edit_file, NO DeepInvestigator subagent chains): "
                 "(1) Run `omega research` (33 indexes EN+ZH+RU) + `omega recall` for primary AOSP/InputFlinger/SurfaceFlinger/HyperOS 3 mechanisms; cap `search_web` to <=4 gap-fill queries. "
-                "(2) Batch ALL live read-only probes (`dumpsys input`, `dumpsys SurfaceFlinger`, `cmd device_config list input_native_boot`, `cmd game`, `getprop`) + full rollback snapshot into ONE `rish` script. "
+                "(2) Batch ALL live read-only probes (`dumpsys input`, `dumpsys SurfaceFlinger`, `cmd device_config list input_native_boot`, `cmd game`, `getprop`) + full rollback snapshot into ONE command, and ALL verified reversible writes into ONE script. "
                 "(3) Reject placebo props — every tweak MUST have a verified BEFORE/AFTER measurement (`dumpsys gfxinfo`, `SurfaceFlinger renderRate`, `dumpsys input` velocity strategy). "
                 "(4) Use `omega codemode run -` for 2+ file edits and `$0` `omega critic --llm` before replying; keep final output crisp & non-bloated."
             ),

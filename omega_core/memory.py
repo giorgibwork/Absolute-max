@@ -140,6 +140,27 @@ def connect_vault(paths: OmegaPaths, *, read_only: bool = False) -> sqlite3.Conn
         """
     )
     mark_schema_bit(conn, SCHEMA_BIT_MEMORY)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS past_fixes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            symptom TEXT NOT NULL,
+            root_cause TEXT NOT NULL,
+            verified_fix TEXT NOT NULL,
+            verification_cmd TEXT NOT NULL DEFAULT '',
+            provenance_uri TEXT NOT NULL DEFAULT 'local://chat',
+            created_at INTEGER NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS past_fixes_fts USING fts5(
+            symptom, root_cause, verified_fix, provenance_uri,
+            content='past_fixes', content_rowid='id'
+        );
+        """
+    )
     conn.commit()
     return conn
 
@@ -782,3 +803,81 @@ class KnowledgeFabric:
         if conv_id:
             self._record_served_keys(conv_id, served)
         return {"context": compiled_text, "manifest": manifest}
+
+
+def _ensure_past_fixes(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS past_fixes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            symptom TEXT NOT NULL,
+            root_cause TEXT NOT NULL,
+            verified_fix TEXT NOT NULL,
+            verification_cmd TEXT NOT NULL DEFAULT '',
+            provenance_uri TEXT NOT NULL DEFAULT 'local://chat',
+            created_at INTEGER NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS past_fixes_fts USING fts5(
+            symptom, root_cause, verified_fix, provenance_uri,
+            content='past_fixes', content_rowid='id'
+        );
+        """
+    )
+
+
+def add_past_fix(
+    symptom: str,
+    root_cause: str,
+    verified_fix: str,
+    *,
+    verification_cmd: str = "",
+    provenance_uri: str = "local://chat",
+    paths: OmegaPaths | None = None,
+) -> dict[str, Any]:
+    """Store a verified bug fix with strict provenance into omega_vault.db past_fixes + FTS5."""
+    prov = (provenance_uri or "").strip() or "local://chat"
+    p = paths or get_paths()
+    conn = connect_vault(p)
+    try:
+        _ensure_past_fixes(conn)
+        now = int(time.time())
+        cur = conn.execute(
+            "INSERT INTO past_fixes (symptom, root_cause, verified_fix, verification_cmd, provenance_uri, created_at) VALUES (?,?,?,?,?,?)",
+            (symptom.strip(), root_cause.strip(), verified_fix.strip(), verification_cmd.strip(), prov, now),
+        )
+        rid = int(cur.lastrowid or 0)
+        conn.execute(
+            "INSERT INTO past_fixes_fts (rowid, symptom, root_cause, verified_fix, provenance_uri) VALUES (?,?,?,?,?)",
+            (rid, symptom.strip(), root_cause.strip(), verified_fix.strip(), prov),
+        )
+        conn.commit()
+        return {"ok": True, "id": rid, "provenance_uri": prov}
+    finally:
+        conn.close()
+
+
+def search_past_fixes(query: str, *, limit: int = 6, paths: OmegaPaths | None = None) -> list[dict[str, Any]]:
+    """Query verified past_fixes by FTS5 before debugging."""
+    p = paths or get_paths()
+    if not os.path.isfile(p.vault_db):
+        return []
+    toks = [t for t in re.findall(r"[\w\u4e00-\u9fff\u0400-\u04ff]+", query or "") if len(t) >= 2]
+    fts_q = " OR ".join(f'"{t}"' for t in toks[:8]) if toks else f'"{(query or "").strip()}"'
+    conn = connect_vault(p)
+    try:
+        rows = conn.execute(
+            """SELECT pf.id, pf.symptom, pf.root_cause, pf.verified_fix, pf.verification_cmd, pf.provenance_uri, pf.created_at
+               FROM past_fixes_fts f JOIN past_fixes pf ON pf.id = f.rowid
+               WHERE past_fixes_fts MATCH ? ORDER BY bm25(past_fixes_fts) LIMIT ?""",
+            (fts_q, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    except Exception as _exc:
+        _omega_swallow("memory_past_fixes", _exc, hot=True)
+        return []
+    finally:
+        conn.close()

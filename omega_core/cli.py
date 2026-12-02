@@ -1337,6 +1337,21 @@ def build_parser() -> argparse.ArgumentParser:
     pep_r.add_argument("--limit", type=int, default=5)
     pep.set_defaults(func=cmd_episode)
 
+    # fix — Verified past_fixes memory bank with strict provenance (omega_vault.db)
+    pfx = sub.add_parser("fix", help="Store/search verified past_fixes with provenance in omega_vault.db")
+    pfx_sub = pfx.add_subparsers(dest="fix_cmd", required=True)
+    pfx_a = pfx_sub.add_parser("add", help="Record a verified bug fix")
+    pfx_a.add_argument("symptom")
+    pfx_a.add_argument("root_cause")
+    pfx_a.add_argument("verified_fix")
+    pfx_a.add_argument("--verify-cmd", default="")
+    pfx_a.add_argument("--provenance", default="local://chat")
+    pfx_a.set_defaults(func=cmd_fix)
+    pfx_s = pfx_sub.add_parser("search", help="Search past_fixes before debugging")
+    pfx_s.add_argument("query", nargs="+")
+    pfx_s.add_argument("--limit", "-n", type=int, default=6)
+    pfx_s.set_defaults(func=cmd_fix)
+
     # egm — Google Elephant-Goldfish Model zero-context design teardown gate ($0 Gemini 3 REST)
     pegm = sub.add_parser("egm", help="EGM Goldfish zero-context architecture review BEFORE coding")
     pegm.add_argument("spec", nargs="+", help="Path to design spec file or inline spec text")
@@ -2451,6 +2466,14 @@ def cmd_episode(args) -> None:
         _jprint(episode_add(args.domain, args.goal, args.strategy, outcome=args.outcome, tools_used=args.tools, leverage_metric=args.metric, lesson=args.lesson))
     else:
         _jprint(episode_recall(args.query, limit=args.limit))
+
+
+def cmd_fix(args) -> None:
+    from omega_core.memory import add_past_fix, search_past_fixes
+    if args.fix_cmd == "add":
+        _jprint(add_past_fix(args.symptom, args.root_cause, args.verified_fix, verification_cmd=args.verify_cmd, provenance_uri=args.provenance))
+    else:
+        _jprint({"ok": True, "hits": search_past_fixes(" ".join(args.query), limit=args.limit)})
 
 
 def cmd_egm(args) -> None:

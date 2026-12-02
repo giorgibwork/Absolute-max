@@ -765,8 +765,20 @@ def unified_recall(query: str, *, limit: int = 10, paths: Any = None) -> dict[st
             _omega_swallow("recall_memory", _exc, hot=True)
             return []
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-        futs = {name: ex.submit(fn) for name, fn in (("vault", _vault), ("episodes", _episodes), ("corpus", _corpus), ("memory", _memory))}
+    def _past_fixes() -> list[dict[str, Any]]:
+        try:
+            from .memory import search_past_fixes
+            rows = search_past_fixes(q, limit=limit, paths=p)
+            return [
+                {"source": "past_fixes", "title": f"[FIX] {r.get('symptom','')}"[:120], "snippet": f"cause={r.get('root_cause','')} | fix={r.get('verified_fix','')} ({r.get('provenance_uri','')})"[:220]}
+                for r in rows
+            ]
+        except Exception as _exc:
+            _omega_swallow("recall_past_fixes", _exc, hot=True)
+            return []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+        futs = {name: ex.submit(fn) for name, fn in (("vault", _vault), ("episodes", _episodes), ("corpus", _corpus), ("memory", _memory), ("past_fixes", _past_fixes))}
         per_src = {name: f.result() for name, f in futs.items()}
 
     # Reciprocal Rank Fusion (k=60)
