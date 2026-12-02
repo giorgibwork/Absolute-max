@@ -336,7 +336,7 @@ def _build_hostile_critic_prompt(
         "1. Compare DRAFT_RESPONSE line-by-line against USER_REQUEST.\n"
         "2. Check TOOL_TRACE and FAILED_TOOLS: if the draft claims something is fixed/verified without evidence "
         "in TOOL_TRACE, or glosses over a failure, verdict MUST be REVISE.\n"
-        "3. Flag any basic/shallow surface-level thinking, generic blog-list advice, overthinking trivial steps, missing concrete verification, or skipped parts of USER_REQUEST.\n"
+        "3. Flag any mainstream consensus fluff, mediocre 10% half-measures, basic/shallow surface-level thinking, abdicating ownership (\"should work\", \"you can try\"), missing concrete live verification, or skipped parts of USER_REQUEST.\n"
         "4. Return ONLY valid JSON matching the exact schema. Return PASS ONLY if genuinely thorough and verified.\n\n"
         f"<USER_REQUEST>\n{(user_request or '')[:2500]}\n</USER_REQUEST>\n\n"
         f"<TOOL_TRACE>\n{tools_blob}\n</TOOL_TRACE>\n\n"
