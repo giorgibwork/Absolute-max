@@ -1337,19 +1337,52 @@ def build_parser() -> argparse.ArgumentParser:
     pep_r.add_argument("--limit", type=int, default=5)
     pep.set_defaults(func=cmd_episode)
 
-    # doc-read — Universal document/table reader (.pdf/.docx/.xlsx/.html/.csv)
-    pdr = sub.add_parser("doc-read", help="Universal document reader (.pdf, .docx, .xlsx, .html, .csv, .md)")
-    pdr.add_argument("file")
-    pdr.add_argument("--max-chars", type=int, default=24000)
-    pdr.set_defaults(func=cmd_doc_read)
+    # egm — Google Elephant-Goldfish Model zero-context design teardown gate ($0 Gemini 3 REST)
+    pegm = sub.add_parser("egm", help="EGM Goldfish zero-context architecture review BEFORE coding")
+    pegm.add_argument("spec", nargs="+", help="Path to design spec file or inline spec text")
+    pegm.add_argument("--goal", default="", help="Optional design goal summary")
+    pegm.set_defaults(func=cmd_egm)
 
-    # math — Exact symbolic math, calculus & equation solver (SymPy)
-    pma = sub.add_parser("math", help="Exact symbolic math & equation solver (SymPy)")
-    pma.add_argument("expr", nargs="+")
-    pma.add_argument("--solve", default=None, help="Variable to solve for")
-    pma.add_argument("--diff", default=None, help="Variable to differentiate wrt")
-    pma.add_argument("--integrate", default=None, help="Variable to integrate wrt")
-    pma.set_defaults(func=cmd_math)
+    # evolve-loop — Autonomous self-evolving code loop (diff -> preflight -> metrics -> replay-gate -> Gemini critic)
+    pevl = sub.add_parser("evolve-loop", help="Autonomous diff audit & MemoHarness evolution loop")
+    pevl.add_argument("--base", default="HEAD~1", help="Base git ref if working tree is clean")
+    pevl.add_argument("--request", default="", help="Original user request for strict requirement check")
+    pevl.add_argument("--fast", action="store_true", help="Deterministic-only fast mode")
+    pevl.set_defaults(func=cmd_evolve_loop)
+
+    # quant-scan — Live Meme PnL/EV autopsy + Live Polymarket Gamma API whale-heat scanner
+    pqs = sub.add_parser("quant-scan", help="Live Meme + Polymarket quant intelligence & whale-heat scanner")
+    pqs.add_argument("--db", choices=["all", "meme", "polymarket"], default="all")
+    pqs.add_argument("--limit", "-n", type=int, default=10)
+    pqs.set_defaults(func=cmd_quant_scan)
+
+    # quant-backtest — Chronological 70/30 out-of-sample parameter optimizer over live meme_paper.db
+    pqb = sub.add_parser("quant-backtest", help="Out-of-sample 70/30 parameter grid-search optimizer on meme_paper.db")
+    pqb.set_defaults(func=cmd_quant_backtest)
+
+    # biomech — Streaming FFmpeg rep-velocity, sticking-point, bar-path & slow-mo biomechanics analyzer
+    pbm = sub.add_parser("biomech", help="Video biomechanics: rep velocity, sticking points, bar path SVG & slow-mo")
+    pbm.add_argument("video")
+    pbm.add_argument("--fps", type=int, default=20)
+    pbm.add_argument("--out-dir", default="")
+    pbm.add_argument("--no-slowmo", action="store_true")
+    pbm.set_defaults(func=cmd_biomech)
+
+    # browse — Hybrid Stealth Browser Action Engine (curl_cffi Chrome-131 + sandboxed Happy-DOM V8 + CDP WebSocket)
+    pbr = sub.add_parser("browse", help="Stealth browser action engine (TLS impersonation + V8 DOM/JS + CDP)")
+    pbr.add_argument("url", nargs="?", default="")
+    pbr.add_argument("--session", default="default")
+    pbr.add_argument("--fill", action="append", help="Fill input: 'selector=value' or 'selector::value'")
+    pbr.add_argument("--click", default="")
+    pbr.add_argument("--submit", default="")
+    pbr.add_argument("--extract", default="")
+    pbr.add_argument("--eval", default="")
+    pbr.add_argument("--js", action="store_true", help="Enable sandboxed V8 JS execution")
+    pbr.add_argument("--forms", action="store_true", help="List page forms")
+    pbr.add_argument("--links", action="store_true", help="List page links")
+    pbr.add_argument("--cdp", default="", help="Optional live CDP WebSocket URL (ws://...)")
+    pbr.add_argument("--screenshot", default="", help="PNG output path (CDP mode)")
+    pbr.set_defaults(func=cmd_browse)
 
     # code-metrics — Tokei LOC + NetworkX import-graph PageRank & circular-import detector
     pcm = sub.add_parser("code-metrics", help="Tokei LOC + NetworkX import-graph PageRank & circular dependency audit")
@@ -2420,14 +2453,50 @@ def cmd_episode(args) -> None:
         _jprint(episode_recall(args.query, limit=args.limit))
 
 
-def cmd_doc_read(args) -> None:
-    from omega_core.oss_arsenal import doc_read
-    _jprint(doc_read(args.file, max_chars=args.max_chars))
+def cmd_egm(args) -> None:
+    from omega_core.egm import run_egm_gate
+    _jprint(run_egm_gate(" ".join(args.spec), goal=args.goal))
 
 
-def cmd_math(args) -> None:
-    from omega_core.oss_arsenal import solve_math
-    _jprint(solve_math(" ".join(args.expr), solve_for=args.solve, diff_var=args.diff, integrate_var=args.integrate))
+def cmd_evolve_loop(args) -> None:
+    from omega_core.egm import run_evolve_loop
+    _jprint(run_evolve_loop(base_ref=args.base, request=args.request, use_llm=not args.fast))
+
+
+def cmd_quant_scan(args) -> None:
+    from omega_core.quant_engine import quant_scan
+    _jprint(quant_scan(db=args.db, limit=args.limit))
+
+
+def cmd_quant_backtest(args) -> None:
+    from omega_core.quant_engine import quant_backtest
+    _jprint(quant_backtest())
+
+
+def cmd_biomech(args) -> None:
+    from omega_core.biomechanics import analyze_biomechanics
+    _jprint(analyze_biomechanics(args.video, sample_fps=args.fps, out_dir=args.out_dir, render_slowmo=not args.no_slowmo))
+
+
+def cmd_browse(args) -> None:
+    from omega_core.browser_engine import browse, cdp_action
+    if args.cdp:
+        _jprint(cdp_action(args.cdp, navigate_url=args.url, eval_js=args.eval, screenshot_path=args.screenshot))
+        return
+    _jprint(
+        browse(
+            args.url,
+            session=args.session,
+            fills=args.fill or [],
+            click=args.click,
+            submit=args.submit,
+            extract=args.extract,
+            eval_js=args.eval,
+            enable_js=args.js,
+            list_forms=args.forms,
+            list_links=args.links,
+        )
+    )
 
 
 def cmd_code_metrics(args) -> None:

@@ -443,7 +443,7 @@ def quant_sql(sql: str, *, db: str = "polymarket") -> dict[str, Any]:
     # a scan has actually run (the GitHub Actions runner commits it as an artifact,
     # so a fresh clone legitimately has no DB yet).
     db_map = {
-        "polymarket": os.path.join(HOME, "projects", "polymarket-scout", "scout.sqlite3"),
+        "polymarket": os.path.join(HOME, ".polymarket_scout", "scout.sqlite3") if os.path.isfile(os.path.join(HOME, ".polymarket_scout", "scout.sqlite3")) else os.path.join(HOME, "projects", "polymarket-scout", "scout.sqlite3"),
         "meme": os.path.join(HOME, "projects", "omega-cloud-bots", "data", "meme_paper.db"),
     }
     target = db_map.get(db, os.path.expanduser(db))

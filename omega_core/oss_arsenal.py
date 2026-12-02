@@ -1,16 +1,13 @@
-"""OMEGA APEX v10.0 Open-Source Capability Arsenal (`omega_core/oss_arsenal.py`).
+"""OMEGA APEX v10.5 — High-Leverage Code Intelligence (`omega_core/oss_arsenal.py`).
 
-Fuses newly-installed OSS Python engines (`sympy`, `networkx`, `python-docx`, `openpyxl`)
-with existing native binaries (`tokei`, `pypdf`, `trafilatura`) into zero-token local tools:
-- `doc_read`: Universal document & spreadsheet reader (.pdf, .docx, .xlsx, .html, .csv, .json, .md)
-- `solve_math`: Exact symbolic math, calculus, and equation solver (`sympy`)
-- `code_metrics`: `tokei` LOC analytics + `networkx` PageRank & circular-import detector
+Stripped of generic filler (`sympy` math / Office doc readers removed via Radical Subtraction).
+Retains strictly high-leverage coding analytics:
+- `code_metrics`: `tokei` LOC breakdown + `networkx` Python import-graph PageRank & circular-import detector
 - `ast_search`: True Python AST structural code search (zero regex fragility)
 """
 from __future__ import annotations
 
 import ast
-import csv
 import json
 import os
 import re
@@ -23,141 +20,6 @@ from typing import Any
 from omega_core.errors import swallow as _omega_swallow
 
 
-def doc_read(file_path: str, *, max_chars: int = 24000, max_rows: int = 200) -> dict[str, Any]:
-    """Read .pdf, .docx, .xlsx, .html, .csv, .json, .md, or text into clean LLM-ready output."""
-    t0 = time.perf_counter()
-    p = Path(os.path.expanduser(file_path)).resolve()
-    if not p.is_file():
-        return {"ok": False, "error": f"file_not_found:{p}"}
-    ext = p.suffix.lower()
-    text = ""
-    meta: dict[str, Any] = {"file": str(p), "ext": ext, "bytes": p.stat().st_size}
-
-    try:
-        if ext == ".pdf":
-            from pypdf import PdfReader
-            reader = PdfReader(str(p))
-            meta["pages"] = len(reader.pages)
-            pages = [f"## Page {i}\n{(pg.extract_text() or '').strip()}" for i, pg in enumerate(reader.pages, 1)]
-            text = "\n\n".join(pages)
-        elif ext == ".docx":
-            import docx
-            d = docx.Document(str(p))
-            parts = [para.text.strip() for para in d.paragraphs if para.text.strip()]
-            for ti, tbl in enumerate(d.tables, 1):
-                rows = [" | ".join(c.text.strip().replace("\n", " ") for c in r.cells) for r in tbl.rows[:max_rows]]
-                if rows:
-                    parts.append(f"### Table {ti}\n" + "\n".join(rows))
-            meta["paragraphs"] = len(d.paragraphs)
-            meta["tables"] = len(d.tables)
-            text = "\n\n".join(parts)
-        elif ext in (".xlsx", ".xlsm"):
-            import openpyxl
-            wb = openpyxl.load_workbook(str(p), read_only=True, data_only=True)
-            sheets_out = []
-            for name in wb.sheetnames:
-                ws = wb[name]
-                rows = []
-                for idx, row in enumerate(ws.iter_rows(values_only=True)):
-                    if idx >= max_rows:
-                        break
-                    vals = ["" if v is None else str(v) for v in row]
-                    if any(vals):
-                        rows.append(" | ".join(vals))
-                if rows:
-                    sheets_out.append(f"## Sheet: {name}\n" + "\n".join(rows))
-            meta["sheets"] = wb.sheetnames
-            wb.close()
-            text = "\n\n".join(sheets_out)
-        elif ext in (".html", ".htm"):
-            raw = p.read_text(encoding="utf-8", errors="ignore")
-            try:
-                import trafilatura
-                text = trafilatura.extract(raw) or ""
-            except Exception as _exc:
-                _omega_swallow("oss_arsenal", _exc)
-            if not text:
-                from bs4 import BeautifulSoup
-                text = BeautifulSoup(raw, "lxml").get_text("\n", strip=True)
-        elif ext in (".csv", ".tsv"):
-            delim = "\t" if ext == ".tsv" else ","
-            rows = []
-            with open(p, "r", encoding="utf-8", errors="ignore", newline="") as f:
-                for idx, row in enumerate(csv.reader(f, delimiter=delim)):
-                    if idx >= max_rows:
-                        break
-                    rows.append(" | ".join(row))
-            meta["rows_shown"] = len(rows)
-            text = "\n".join(rows)
-        else:
-            text = p.read_text(encoding="utf-8", errors="ignore")
-    except Exception as e:
-        return {"ok": False, "error": f"{type(e).__name__}: {e}", **meta}
-
-    truncated = len(text) > max_chars
-    return {
-        "ok": True,
-        **meta,
-        "chars": len(text),
-        "truncated": truncated,
-        "content": text[:max_chars],
-        "ms": round((time.perf_counter() - t0) * 1000.0, 1),
-    }
-
-
-def solve_math(
-    expr: str,
-    *,
-    solve_for: str | None = None,
-    diff_var: str | None = None,
-    integrate_var: str | None = None,
-) -> dict[str, Any]:
-    """Exact symbolic math, calculus, and equation solver via SymPy."""
-    t0 = time.perf_counter()
-    try:
-        import sympy as sp
-        from sympy.parsing.sympy_parser import parse_expr, standard_transformations, implicit_multiplication_application
-
-        trans = standard_transformations + (implicit_multiplication_application,)
-        raw = (expr or "").strip()
-        if not raw:
-            return {"ok": False, "error": "empty_expression"}
-
-        if "=" in raw and "==" not in raw:
-            lhs_s, rhs_s = raw.split("=", 1)
-            parsed = sp.Eq(parse_expr(lhs_s, transformations=trans), parse_expr(rhs_s, transformations=trans))
-        else:
-            parsed = parse_expr(raw, transformations=trans)
-
-        out: dict[str, Any] = {"ok": True, "input": raw, "parsed": str(parsed)}
-        if solve_for:
-            sym = sp.Symbol(solve_for)
-            sols = sp.solve(parsed, sym)
-            out["operation"] = f"solve({solve_for})"
-            out["exact"] = [str(s) for s in sols]
-            out["numeric"] = [str(s.evalf(10)) if hasattr(s, "evalf") else str(s) for s in sols]
-        elif diff_var:
-            sym = sp.Symbol(diff_var)
-            res = sp.diff(parsed, sym)
-            out["operation"] = f"diff({diff_var})"
-            out["exact"] = str(sp.simplify(res))
-        elif integrate_var:
-            sym = sp.Symbol(integrate_var)
-            res = sp.integrate(parsed, sym)
-            out["operation"] = f"integrate({integrate_var})"
-            out["exact"] = str(sp.simplify(res))
-        else:
-            simp = sp.simplify(parsed)
-            out["operation"] = "simplify"
-            out["exact"] = str(simp)
-            if not simp.free_symbols:
-                out["numeric"] = str(simp.evalf(12))
-        out["ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
-        return out
-    except Exception as e:
-        return {"ok": False, "error": f"{type(e).__name__}: {e}", "ms": round((time.perf_counter() - t0) * 1000.0, 1)}
-
-
 def code_metrics(root_dir: str = ".") -> dict[str, Any]:
     """Fuse `tokei` LOC breakdown with `networkx` Python import-graph PageRank & cycle detection."""
     t0 = time.perf_counter()
@@ -165,7 +27,6 @@ def code_metrics(root_dir: str = ".") -> dict[str, Any]:
     if not root.exists():
         return {"ok": False, "error": f"path_not_found:{root}"}
 
-    # 1. Tokei summary (if installed)
     tokei_summary: dict[str, Any] = {}
     if shutil.which("tokei"):
         try:
@@ -185,8 +46,8 @@ def code_metrics(root_dir: str = ".") -> dict[str, Any]:
         except Exception as _exc:
             _omega_swallow("oss_arsenal_tokei", _exc)
 
-    # 2. NetworkX Python import graph (PageRank + circular dependencies)
     import networkx as nx
+    from networkx.algorithms.link_analysis.pagerank_alg import _pagerank_python
 
     g = nx.DiGraph()
     skip_dirs = {".git", ".venv", "venv", "node_modules", "__pycache__", ".ruff_cache"}
@@ -230,13 +91,11 @@ def code_metrics(root_dir: str = ".") -> dict[str, Any]:
     top_central: list[dict[str, Any]] = []
     cycles: list[list[str]] = []
     if g.number_of_nodes() > 0:
-        from networkx.algorithms.link_analysis.pagerank_alg import _pagerank_python
         pr = _pagerank_python(g) if g.number_of_edges() > 0 else {n: 1.0 / g.number_of_nodes() for n in g.nodes()}
         top_central = [
             {"module": m, "pagerank": round(sc, 4), "in_deg": g.in_degree(m), "out_deg": g.out_degree(m)}
             for m, sc in sorted(pr.items(), key=lambda kv: kv[1], reverse=True)[:10]
         ]
-        # Cap cycle enumeration so dense graphs never stall
         for idx, cyc in enumerate(nx.simple_cycles(g)):
             cycles.append(cyc)
             if idx >= 9:

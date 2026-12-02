@@ -45,8 +45,7 @@ class TestQuantSqlFailClosed(unittest.TestCase):
 
     def test_named_polymarket_missing_fails_closed(self):
         """The mapped polymarket DB is legitimately absent until a scan runs."""
-        target = os.path.join(_HOME, "projects", "polymarket-scout", "scout.sqlite3")
-        if os.path.isfile(target):
+        if any(os.path.isfile(os.path.join(_HOME, *rel)) for rel in ((".polymarket_scout", "scout.sqlite3"), ("projects", "polymarket-scout", "scout.sqlite3"))):
             self.skipTest("polymarket DB now exists locally")
         r = quant_sql("SELECT 1", db="polymarket")
         self.assertFalse(r["ok"])

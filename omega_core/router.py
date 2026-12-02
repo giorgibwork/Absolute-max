@@ -132,6 +132,27 @@ def classify_user_intent(user_input: str) -> list[dict[str, str]]:
             "directive": "[Omega->EXPERT] Run `omega expert \"<topic>\" --acquire` (0 tokens, EN/ZH/JA/RU/KO + hostile traps -> saves reusable SkillForge playbook for <3ms future recall).",
         })
 
+    if re.search(r"\b(?:polymarket|meme[ _-]?bot|quant|backtest|win.?rate|drawdown|whale.?heat|scout\.sqlite)\b", txt, re.I):
+        routes.append({
+            "intent": "QUANT",
+            "directive": "[Omega->QUANT] Run `omega quant-scan --db all` (live Meme PnL/EV + Polymarket Gamma whale-heat) and `omega quant-backtest` (70/30 OOS optimizer) before advising.",
+        })
+    if re.search(r"\b(?:biomech|bar.?path|rep.?velocity|sticking.?point|form.?check|armwrestling.?video|lift.?video)\b", txt, re.I):
+        routes.append({
+            "intent": "BIOMECH",
+            "directive": "[Omega->BIOMECH] Run `omega biomech <video>` for streaming FFmpeg rep velocity, sticking points, bar-path SVG, peak frames & 0.35x slow-mo.",
+        })
+    if re.search(r"\b(?:playwright|headless.?browser|click.?button|fill.?form|submit.?form|scrape.?spa|cdp)\b", txt, re.I):
+        routes.append({
+            "intent": "BROWSE",
+            "directive": "[Omega->BROWSE] Use `omega browse <url> --session <s> --fill/--click/--submit/--extract/--js` (Chrome-131 TLS + sandboxed Happy-DOM V8 + WebSocket CDP).",
+        })
+    if re.search(r"\b(?:egm|goldfish|design.?spec|architecture.?review)\b", txt, re.I):
+        routes.append({
+            "intent": "EGM",
+            "directive": "[Omega->EGM] Run `omega egm <spec>` for zero-context Goldfish pre-code architect teardown before writing code.",
+        })
+
     if CRITIC_RX.search(txt):
         routes.append({
             "intent": "SKEPTICAL_CRITIC",
