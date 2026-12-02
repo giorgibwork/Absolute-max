@@ -352,7 +352,7 @@ static bool is_daemon_fast_cli(int argc, char **argv) {
     if (strcmp(c, "forge") == 0 && argc >= 2 && strcmp(argv[1], "match") == 0) return true;
     if (strcmp(c, "codemode") == 0 && argc >= 2 && strcmp(argv[1], "stubs") == 0) return true;
     /* Fast path ONLY for p99 < 300ms commands (RPC recv timeout is 2000ms; a timeout re-runs via Python). */
-    if (strcmp(c, "chat-recall") == 0 || strcmp(c, "repomap") == 0) {
+    if (strcmp(c, "recall") == 0 || strcmp(c, "chat-recall") == 0 || strcmp(c, "repomap") == 0) {
         return true;
     }
     if (strcmp(c, "episode") == 0 && argc >= 2 && strcmp(argv[1], "recall") == 0) {

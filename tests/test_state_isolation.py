@@ -27,5 +27,26 @@ class P0InvariantsTests(IsolatedOmegaTest):
         self.assertNotIn("replay-gate", src[i0:i1])
 
 
+    def test_zero_bare_except_pass_in_omega_core(self) -> None:
+        import re
+        pat = re.compile(r"^([ \t]*)except Exception:[ \t]*(?:#[^\n]*)?\n([ \t]+)pass[ \t]*(?:#[^\n]*)?$", re.MULTILINE)
+        root = Path(__file__).resolve().parent.parent / "omega_core"
+        hits = []
+        for py in root.glob("*.py"):
+            if pat.search(py.read_text(encoding="utf-8")):
+                hits.append(py.name)
+        self.assertEqual(hits, [], f"Bare except Exception: pass found in {hits}")
+
+    def test_unified_recall_and_error_sink(self) -> None:
+        from omega_core.errors import get_error_summary_24h, swallow
+        from omega_core.power_tools import unified_recall
+        swallow("unit_test_tag", RuntimeError("boom"), hot=True)
+        summary = get_error_summary_24h()
+        self.assertGreaterEqual(summary["by_tag"].get("unit_test_tag", 0), 1)
+        res = unified_recall("omega", limit=5)
+        self.assertTrue(res["ok"])
+        self.assertIn("sources_hit", res)
+
+
 if __name__ == "__main__":
     unittest.main()

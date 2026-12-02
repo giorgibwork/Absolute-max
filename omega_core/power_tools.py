@@ -653,11 +653,123 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
         and ep_ok
         and bk_err is None
     )
+    # P4.2: Weighted 0-100 OS health score
+    score = 0
+    if checks["native_c_binaries"]["ok"]:
+        score += 20
+    if checks["omegactld_warm"]["ok"]:
+        score += 20
+    if ep_ok:
+        score += 15
+    if bk_err is None:
+        score += 15
+    if parity["ok"]:
+        score += 15
+    flagged_errs = len((checks.get("silent_errors_24h") or {}).get("flagged_gt_20") or {})
+    score += max(0, 15 - 3 * flagged_errs)
+
     return {
         "ok": overall_ok,
+        "health_score": score,
         "ms": round((time.perf_counter() - t0) * 1000.0, 1),
         "healed": healed,
         "checks": checks,
+    }
+
+
+def unified_recall(query: str, *, limit: int = 10, paths: Any = None) -> dict[str, Any]:
+    """P4.1: Parallel 0-token local recall across vault, episodes, corpus, and KnowledgeFabric merged via RRF."""
+    import concurrent.futures
+    import re
+    import sqlite3
+    from . import get_paths
+
+    t0 = time.perf_counter()
+    p = paths or get_paths()
+    q = (query or "").strip()
+    if not q:
+        return {"ok": False, "error": "empty_query", "hits": [], "sources_hit": {}, "ms": 0.0}
+
+    toks = [t for t in re.findall(r"[\w\u4e00-\u9fff\u0400-\u04ff]+", q) if len(t) >= 2]
+    fts_q = " OR ".join(f'"{t}"' for t in toks[:8]) if toks else f'"{q}"'
+
+    def _vault() -> list[dict[str, Any]]:
+        if not os.path.isfile(p.vault_db):
+            return []
+        try:
+            c = sqlite3.connect(f"file:{p.vault_db}?mode=ro", uri=True, timeout=2.0)
+            c.row_factory = sqlite3.Row
+            rows = c.execute(
+                "SELECT title, source, substr(content,1,240) AS snip FROM chunks_fts WHERE chunks_fts MATCH ? LIMIT ?",
+                (fts_q, limit),
+            ).fetchall()
+            c.close()
+            return [{"source": "vault", "title": r["title"] or r["source"] or "vault", "snippet": (r["snip"] or "").replace("\n", " ")[:220]} for r in rows]
+        except Exception as _exc:
+            _omega_swallow("recall_vault", _exc, hot=True)
+            return []
+
+    def _episodes() -> list[dict[str, Any]]:
+        try:
+            res = episode_recall(q, limit=limit)
+            return [
+                {"source": "episodes", "title": f"[{e.get('domain','')}] {e.get('goal','')}"[:120], "snippet": (e.get("lesson") or e.get("strategy") or "")[:220]}
+                for e in (res.get("episodes") or [])
+            ]
+        except Exception as _exc:
+            _omega_swallow("recall_episodes", _exc, hot=True)
+            return []
+
+    def _corpus() -> list[dict[str, Any]]:
+        try:
+            from .research import query_local_corpus
+            res = query_local_corpus(q, limit=limit, paths=p)
+            return [
+                {"source": "corpus", "title": (h.get("title") or h.get("url") or "corpus")[:140], "url": h.get("url", ""), "snippet": (h.get("snippet") or "")[:220]}
+                for h in (res.get("hits") or [])
+            ]
+        except Exception as _exc:
+            _omega_swallow("recall_corpus", _exc, hot=True)
+            return []
+
+    def _memory() -> list[dict[str, Any]]:
+        try:
+            from .memory import KnowledgeFabric
+            rows = KnowledgeFabric(p).search(q, limit=limit)
+            return [
+                {"source": "memory", "title": (r.get("key") or r.get("title") or "memory")[:120], "snippet": str(r.get("value") or r.get("content") or "")[:220]}
+                for r in (rows or [])
+            ]
+        except Exception as _exc:
+            _omega_swallow("recall_memory", _exc, hot=True)
+            return []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        futs = {name: ex.submit(fn) for name, fn in (("vault", _vault), ("episodes", _episodes), ("corpus", _corpus), ("memory", _memory))}
+        per_src = {name: f.result() for name, f in futs.items()}
+
+    # Reciprocal Rank Fusion (k=60)
+    merged: dict[str, dict[str, Any]] = {}
+    for src_name, items in per_src.items():
+        for rank, item in enumerate(items, 1):
+            key = (item.get("title", "").lower().strip()[:80] + "|" + item.get("snippet", "").lower().strip()[:40])
+            rrf = 1.0 / (60.0 + rank)
+            if key not in merged:
+                merged[key] = {**item, "rrf_score": rrf, "sources": [src_name]}
+            else:
+                merged[key]["rrf_score"] += rrf
+                if src_name not in merged[key]["sources"]:
+                    merged[key]["sources"].append(src_name)
+
+    ranked = sorted(merged.values(), key=lambda x: x["rrf_score"], reverse=True)[:limit]
+    for r in ranked:
+        r["rrf_score"] = round(r["rrf_score"], 5)
+    return {
+        "ok": True,
+        "query": q,
+        "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        "sources_hit": {k: len(v) for k, v in per_src.items()},
+        "hits": ranked,
     }
 
 

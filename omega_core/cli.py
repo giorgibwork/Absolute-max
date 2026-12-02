@@ -1337,6 +1337,12 @@ def build_parser() -> argparse.ArgumentParser:
     pep_r.add_argument("--limit", type=int, default=5)
     pep.set_defaults(func=cmd_episode)
 
+    # recall — Unified parallel 0-token local recall across vault + episodes + corpus + memory (RRF)
+    prc = sub.add_parser("recall", help="Unified parallel 0-token local recall (vault+episodes+corpus+memory RRF)")
+    prc.add_argument("query", nargs="+")
+    prc.add_argument("--limit", "-n", type=int, default=10)
+    prc.set_defaults(func=cmd_recall)
+
     # repomap — Symbol Delta Repo-Map (10x-50x fewer codebase read tokens)
     prm = sub.add_parser("repomap", help="Build ultra-compact Symbol Delta Repo-Map (Python/C/TS/JS/Rust)")
     prm.add_argument("dir", nargs="?", default=".")
@@ -2385,6 +2391,11 @@ def cmd_episode(args) -> None:
         _jprint(episode_add(args.domain, args.goal, args.strategy, outcome=args.outcome, tools_used=args.tools, leverage_metric=args.metric, lesson=args.lesson))
     else:
         _jprint(episode_recall(args.query, limit=args.limit))
+
+
+def cmd_recall(args) -> None:
+    from omega_core.power_tools import unified_recall
+    _jprint(unified_recall(" ".join(args.query), limit=args.limit))
 
 
 def cmd_repomap(args) -> None:

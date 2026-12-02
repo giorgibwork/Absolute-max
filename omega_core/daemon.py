@@ -528,6 +528,15 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
             lang = "ts" if _flag_present("--ts") else "python"
             return 0, render_codemode_stubs(lang=lang)
 
+        if cmd == "recall":
+            from omega_core.power_tools import unified_recall
+            pos = _pos_args({"--limit", "-n"})
+            q = " ".join(pos).strip()
+            if not q:
+                return 1, "Usage: omega recall <query> [--limit N]\n"
+            lim = int(_flag_val("--limit", _flag_val("-n", "10")) or 10)
+            return 0, _j(unified_recall(q, limit=lim, paths=paths))
+
         if cmd == "chat-recall":
             import contextlib
             import io
