@@ -15,7 +15,6 @@ Features:
 - Thread-pool concurrency (`max_workers=6`) + 4-byte big-endian length-prefixed framing.
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import concurrent.futures
 import fcntl
@@ -35,6 +34,7 @@ from typing import Any
 _REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
+from omega_core.errors import swallow as _omega_swallow  # noqa: E402
 
 from omega_core import (
     R0_READONLY,
@@ -674,7 +674,92 @@ def serve(sock_path: str | None = None) -> None:
                 _omega_swallow("daemon", _exc, hot=True)
             slots.release()
 
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=6)
+    hook_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="omega-hook")
+    cli_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="omega-cli")
+    _lat_lock = threading.Lock()
+    _op_latencies: dict[str, list[float]] = {}
+
+    def _dispatch_conn(c: socket.socket) -> None:
+        t0 = time.perf_counter()
+        try:
+            c.settimeout(1.5)
+            hdr = _recv_exact(c, 4)
+            if not hdr:
+                slots.release()
+                c.close()
+                return
+            (length,) = struct.unpack(">I", hdr)
+            if length == 0 or length > 4 * 1024 * 1024:
+                _reply(c, 1, json.dumps({"error": "invalid_request_size"}) + "\n")
+                slots.release()
+                c.close()
+                return
+            raw = _recv_exact(c, length)
+            if not raw:
+                slots.release()
+                c.close()
+                return
+            req = json.loads(raw.decode("utf-8", errors="replace"))
+            op = str(req.get("op", ""))
+        except Exception as _exc:
+            _omega_swallow("daemon", _exc, hot=True)
+            try:
+                _reply(c, 1, json.dumps({"error": f"{type(_exc).__name__}: {_exc}"}) + "\n")
+                c.close()
+            except Exception as _exc2:
+                _omega_swallow("daemon", _exc2, hot=True)
+            slots.release()
+            return
+
+        def _run_req() -> None:
+            try:
+                oh = req.get("omega_home") or None
+                paths = get_paths(oh)
+                if op == "hook":
+                    rc, out = handle_hook(str(req.get("event", "")), str(req.get("payload", "")), paths)
+                elif op == "cli":
+                    argv = req.get("argv") or []
+                    if argv == ["status"]:
+                        rc, out = handle_cli(argv, paths, cwd=req.get("cwd") or None)
+                        try:
+                            d = json.loads(out)
+                            with _lat_lock:
+                                d["daemon_op_p50_ms"] = {
+                                    k: round(sorted(v)[len(v) // 2], 2) for k, v in _op_latencies.items() if v
+                                }
+                            out = json.dumps(d, indent=2, ensure_ascii=False) + "\n"
+                        except Exception as _exc:
+                            _omega_swallow("daemon", _exc, hot=True)
+                    else:
+                        rc, out = handle_cli(argv, paths, cwd=req.get("cwd") or None)
+                elif op == "ping":
+                    rc, out = 0, json.dumps({"ok": True, "pid": os.getpid(), "version": VERSION}) + "\n"
+                else:
+                    rc, out = 1, json.dumps({"error": f"unknown_op:{op}"}) + "\n"
+                _reply(c, rc, out)
+                dt = (time.perf_counter() - t0) * 1000.0
+                key = f"{op}:{req.get('event') or (req.get('argv') or [''])[0]}"
+                with _lat_lock:
+                    buf = _op_latencies.setdefault(key, [])
+                    buf.append(dt)
+                    if len(buf) > 64:
+                        del buf[:-64]
+            except Exception as _exc:
+                _omega_swallow("daemon", _exc, hot=True)
+                try:
+                    _reply(c, 1, json.dumps({"error": f"{type(_exc).__name__}: {_exc}"}) + "\n")
+                except Exception as _exc2:
+                    _omega_swallow("daemon", _exc2, hot=True)
+            finally:
+                try:
+                    c.close()
+                except Exception as _exc:
+                    _omega_swallow("daemon", _exc, hot=True)
+                slots.release()
+
+        target_pool = hook_pool if op in ("hook", "ping") else cli_pool
+        target_pool.submit(_run_req)
+
     last_mtime_check = time.monotonic()
     try:
         while not stop_event.is_set():
@@ -690,7 +775,7 @@ def serve(sock_path: str | None = None) -> None:
                 continue
             try:
                 c, _ = srv.accept()
-                pool.submit(_serve_client, c)
+                _dispatch_conn(c)
             except TimeoutError:
                 slots.release()
                 continue
@@ -716,7 +801,8 @@ def serve(sock_path: str | None = None) -> None:
             lock_fd.close()
         except Exception as _exc:
             _omega_swallow("daemon", _exc, hot=True)
-        pool.shutdown(wait=True, cancel_futures=False)
+        hook_pool.shutdown(wait=True, cancel_futures=False)
+        cli_pool.shutdown(wait=True, cancel_futures=False)
 
 
 def daemon_status() -> dict[str, Any]:

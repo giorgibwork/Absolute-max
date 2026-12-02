@@ -19,16 +19,58 @@ import os
 import re
 import subprocess
 import time
-import urllib.parse
-import urllib.request
-import xml.etree.ElementTree as ET
 from typing import Any
 
 from . import OmegaPaths, get_paths, tokenize_multilingual
-from .fabric import IntelligenceFabric
-from .jury import AsymmetricJury
-from .memory import KnowledgeFabric, connect_vault
-from .obsidian import DEFAULT_VAULT_DIR, ObsidianSync
+
+
+class _LazyAttr:
+    __slots__ = ("_loader", "_val")
+
+    def __init__(self, loader):
+        object.__setattr__(self, "_loader", loader)
+        object.__setattr__(self, "_val", None)
+
+    def _get(self):
+        v = object.__getattribute__(self, "_val")
+        if v is None:
+            v = object.__getattribute__(self, "_loader")()
+            object.__setattr__(self, "_val", v)
+        return v
+
+    def __getattr__(self, item):
+        return getattr(self._get(), item)
+
+    def __call__(self, *a, **kw):
+        return self._get()(*a, **kw)
+
+    def __fspath__(self):
+        return os.fspath(self._get())
+
+    def __str__(self):
+        return str(self._get())
+
+
+class _LazyUrllib:
+    @property
+    def parse(self):
+        import urllib.parse
+        return urllib.parse
+
+    @property
+    def request(self):
+        import urllib.request
+        return urllib.request
+
+
+urllib = _LazyUrllib()
+ET = _LazyAttr(lambda: __import__("xml.etree.ElementTree", fromlist=["fromstring"]))
+IntelligenceFabric = _LazyAttr(lambda: __import__("omega_core.fabric", fromlist=["IntelligenceFabric"]).IntelligenceFabric)
+AsymmetricJury = _LazyAttr(lambda: __import__("omega_core.jury", fromlist=["AsymmetricJury"]).AsymmetricJury)
+KnowledgeFabric = _LazyAttr(lambda: __import__("omega_core.memory", fromlist=["KnowledgeFabric"]).KnowledgeFabric)
+connect_vault = _LazyAttr(lambda: __import__("omega_core.memory", fromlist=["connect_vault"]).connect_vault)
+ObsidianSync = _LazyAttr(lambda: __import__("omega_core.obsidian", fromlist=["ObsidianSync"]).ObsidianSync)
+DEFAULT_VAULT_DIR = os.path.join("/sdcard", "Documents", "OmegaVault")
 
 MODE_CAPS = {
     "FAST": {"max_urls": 6, "timeout_s": 25, "deep_indexes": False, "use_jury": False},
