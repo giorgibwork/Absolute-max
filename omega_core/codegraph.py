@@ -151,6 +151,12 @@ class CodeGraph:
                 pass
             self._ro_conn = None
 
+    def close(self) -> None:
+        self._invalidate_ro()
+
+    def __del__(self) -> None:
+        self._invalidate_ro()
+
     def index_directory(self, root_dir: str) -> dict[str, Any]:
         """Incrementally index all .py files under root_dir (skips unchanged files by SHA-256)."""
         t0 = time.monotonic()

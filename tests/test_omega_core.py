@@ -825,7 +825,7 @@ class OmegaCoreTests(unittest.TestCase):
                 timeout=3,
             )
             self.assertEqual(r.returncode, 0)
-            self.assertIn("OMEGA v9.5", r.stdout)
+            self.assertIn("OMEGA v9.11", r.stdout)
             self.assertIn("cache:", r.stdout)
             self.assertIn("99%", r.stdout)
 

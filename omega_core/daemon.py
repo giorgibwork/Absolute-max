@@ -527,6 +527,40 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
             lang = "ts" if _flag_present("--ts") else "python"
             return 0, render_codemode_stubs(lang=lang)
 
+        if cmd == "chat-recall":
+            import contextlib
+            import io
+            from types import SimpleNamespace
+            from omega_core.cli import cmd_chat_recall
+            pos = _pos_args({"--limit", "-n"})
+            q = " ".join(pos).strip()
+            if not q:
+                return 1, "Usage: omega chat-recall <query> [--limit N]\n"
+            lim = int(_flag_val("--limit", _flag_val("-n", "8")) or 8)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                cmd_chat_recall(SimpleNamespace(query=q, limit=lim))
+            return 0, buf.getvalue()
+
+        if cmd == "episode" and rest and rest[0] == "recall":
+            from omega_core.power_tools import episode_recall
+            pos = _pos_args({"--limit", "-n"})
+            q = " ".join(pos[1:]).strip()
+            lim = int(_flag_val("--limit", _flag_val("-n", "5")) or 5)
+            return 0, _j(episode_recall(q, limit=lim))
+
+        if cmd == "repomap":
+            from omega_core.power_tools import repo_map
+            pos = _pos_args({"--max-files"})
+            target = _resolve(pos[0]) if pos else (cwd or os.getcwd())
+            mf = int(_flag_val("--max-files", "80") or 80)
+            return 0, _j(repo_map(target, max_files=mf))
+
+        if cmd == "replay-gate":
+            from omega_core.self_heal import run_benign_replay_gate
+            res = run_benign_replay_gate(include_live_audit=not _flag_present("--no-live-audit"), test_native_binary=True)
+            return (0 if res.get("ok") else 1), _j(res)
+
     except Exception as e:
         return 1, json.dumps({"error": f"{type(e).__name__}: {e}"}) + "\n"
 

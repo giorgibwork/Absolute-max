@@ -137,7 +137,7 @@ static long read_ram_avail_mb(void) {
 int main(void) {
     char *buf = (char *)malloc(MAX_STDIN_BYTES + 1);
     if (!buf) {
-        puts("\x1b[36mOMEGA v9.5\x1b[0m");
+        puts("\x1b[36mOMEGA v9.11\x1b[0m");
         return 0;
     }
     size_t total = 0;
@@ -174,6 +174,7 @@ int main(void) {
     }
 
     double used_pct = 0.0;
+    double cw_size = 0.0;
     double inp = 0.0;
     double cached = 0.0;
     const char *cw = find_json_key(buf, end, "context_window");
@@ -181,6 +182,8 @@ int main(void) {
         const char *cw_end = find_block_end(cw, end);
         if (!extract_json_num(find_json_key(cw, cw_end, "used_percentage"), cw_end, &used_pct)
             || !isfinite(used_pct) || used_pct < 0.0) used_pct = 0.0;
+        if (!extract_json_num(find_json_key(cw, cw_end, "context_window_size"), cw_end, &cw_size)
+            || !isfinite(cw_size) || cw_size <= 0.0) cw_size = 0.0;
         const char *cu = find_json_key(cw, cw_end, "current_usage");
         if (cu && *cu == '{') {
             const char *cu_end = find_block_end(cu, cw_end);
@@ -255,7 +258,13 @@ int main(void) {
     int tasks = (int)tasks_d;
     long ram_mb = read_ram_avail_mb();
 
-    printf("\x1b[36mOMEGA v9.5\x1b[0m | \x1b[32m%s\x1b[0m | ctx:\x1b[33m%.1f%%\x1b[0m", model_disp, used_pct);
+    char cw_cap[24] = "";
+    if (cw_size >= 999500.0) {
+        snprintf(cw_cap, sizeof(cw_cap), "/%.1fM", cw_size / 1000000.0);
+    } else if (cw_size >= 1000.0) {
+        snprintf(cw_cap, sizeof(cw_cap), "/%dk", (int)(cw_size / 1000.0 + 0.5));
+    }
+    printf("\x1b[36mOMEGA v9.11\x1b[0m | \x1b[32m%s\x1b[0m | ctx:\x1b[33m%.1f%%%s\x1b[0m", model_disp, used_pct, cw_cap);
     if (cache_pct > 0) {
         const char *c_col = (cache_pct >= 97) ? "\x1b[32m" : "\x1b[35m";
         printf(" | cache:%s%d%%\x1b[0m", c_col, cache_pct);

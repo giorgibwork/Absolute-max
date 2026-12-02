@@ -305,7 +305,8 @@ class TestRunLoopGfxBranch(unittest.TestCase):
 
     def test_no_namerror_in_loop(self):
         """Directly assert the crashed variable name is gone from the source."""
-        src = open(fwm.__file__, encoding="utf-8").read()
+        with open(fwm.__file__, encoding="utf-8") as _f:
+            src = _f.read()
         self.assertNotIn("gfx_floor", src,
                          "gfx_floor is a stale rename; the gfx branch will NameError")
         self.assertIn("d_frames /", src)
@@ -334,7 +335,8 @@ class TestCostBounds(unittest.TestCase):
     def test_cadence_bounds_are_conservative(self):
         """Wakeup rate must stay bounded: the source must not probe or read gfx
         more often than the measured-safe cadence."""
-        src = open(fwm.__file__, encoding="utf-8").read()
+        with open(fwm.__file__, encoding="utf-8") as _f:
+            src = _f.read()
         # probe_every / gfx_every are the only cadence knobs
         for key, floor in (("probe_every = ", 60), ("gfx_every = ", 120)):
             line = [l for l in src.splitlines() if l.strip().startswith(key)]
@@ -346,7 +348,8 @@ class TestCostBounds(unittest.TestCase):
     def test_stop_global_is_checked_inside_the_loop(self):
         """Regression: stop-all used to only be seen at supervisor rollover, so
         an always-on session ran up to idle_stop_s before honouring it."""
-        src = open(fwm.__file__, encoding="utf-8").read()
+        with open(fwm.__file__, encoding="utf-8") as _f:
+            src = _f.read()
         run_body = src[src.index("def run("):src.index("def summarize(")]
         self.assertIn("_global_stop_path()", run_body,
                       "run() must check the global stop flag on every sample")
@@ -357,7 +360,8 @@ class TestIntervalFpsMath(unittest.TestCase):
     the window the deltas accumulated over, which reported 1500+ FPS on TikTok."""
 
     def test_fps_uses_the_accumulation_window(self):
-        src = open(fwm.__file__, encoding="utf-8").read()
+        with open(fwm.__file__, encoding="utf-8") as _f:
+            src = _f.read()
         # the divisor must be the captured window, never a recomputed ~0
         self.assertIn('"interval_fps": d_frames / gfx_window_s', src,
                       "interval_fps must divide by the pre-capture window")
