@@ -911,6 +911,29 @@ def run_suite(*, write_baseline_path: str | None = None) -> dict[str, Any]:
             "false_negatives": len(rg["false_negatives"]),
         }
 
+    def m_ah() -> dict[str, Any]:
+        from .research_pro import extract_best_passages, rrf_stage_aware_rerank
+
+        q = "stage-aware query decomposition reranking"
+        ranked = rrf_stage_aware_rerank(q, [
+            {"source": "hn", "url": "https://ex.com/a", "title": "Query notes", "snippet": "generic notes"},
+            {"source": "arxiv", "url": "https://arxiv.org/abs/2606.11111", "title": "Stage-Aware Query Decomposition Reranking", "snippet": "improves recall by 19%"},
+            {"source": "openalex", "url": "https://arxiv.org/pdf/2606.11111.pdf", "title": "Stage-Aware Query Decomposition Reranking", "snippet": "reranking study"},
+        ])
+        ps = extract_best_passages(
+            ("Cookie privacy sign in. " * 20) + "Stage-aware query decomposition reranking achieves 19.2% gain at 12ms latency.",
+            q,
+            max_passages=1,
+        )
+        ok = (
+            len(ranked) == 2
+            and len(ranked[0]["confirmed_by"]) == 2
+            and ranked[0]["facet_coverage"] >= 0.75
+            and bool(ps)
+            and "19.2%" in ps[0]["text"]
+        )
+        return {"ok": ok, "rrf_top_confirmed_by": len(ranked[0]["confirmed_by"]), "facet_cov": ranked[0]["facet_coverage"], "passage_hit": "19.2%" in ps[0]["text"]}
+
     missions = [
         ("A", "Direct-response lightest routing", m_a),
         ("B", "Unfamiliar-problem Intent + Pro2 Problem State", m_b),
@@ -945,6 +968,7 @@ def run_suite(*, write_baseline_path: str | None = None) -> dict[str, Any]:
         ("AE", "Native C hooks — fail-closed parity + proven fast path", m_ae),
         ("AF", "Hybrid CodeMode — ring sandbox, immutable proxy, atomic rollback, secret redaction", m_af),
         ("AG", "Closed-Loop Self-Heal — friction radar, KV-safe alert, benign+malicious replay fuzz gate", m_ag),
+        ("AH", "2026 Research Pro — Stage-Aware RRF reranking, passage extraction, citation verification", m_ah),
     ]
 
     t_all = time.monotonic()

@@ -701,13 +701,15 @@ def episode_recall(query: str, *, limit: int = 5, paths: OmegaPaths | None = Non
 def repo_map(root_dir: str = ".", *, max_files: int = 80) -> dict[str, Any]:
     t0 = time.perf_counter()
     root = os.path.abspath(os.path.expanduser(root_dir))
-    if not os.path.isdir(root):
-        return {"ok": False, "error": f"dir not found: {root}"}
+    is_single_file = os.path.isfile(root)
+    if not is_single_file and not os.path.isdir(root):
+        return {"ok": False, "error": f"path not found: {root}"}
     skip = {".git", ".venv", "__pycache__", "node_modules", ".ruff_cache", "dist", "build"}
     entries: list[dict[str, Any]] = []
     total_symbols = 0
 
-    for cur, dirs, fns in os.walk(root):
+    walk_iter = [(os.path.dirname(root), [], [os.path.basename(root)])] if is_single_file else os.walk(root)
+    for cur, dirs, fns in walk_iter:
         dirs[:] = sorted(d for d in dirs if d not in skip and not d.startswith("."))
         for fn in sorted(fns):
             if len(entries) >= max_files:
@@ -715,7 +717,7 @@ def repo_map(root_dir: str = ".", *, max_files: int = 80) -> dict[str, Any]:
             if not fn.endswith((".py", ".c", ".h", ".ts", ".js", ".rs")):
                 continue
             full = os.path.join(cur, fn)
-            rel = os.path.relpath(full, root)
+            rel = os.path.basename(full) if is_single_file else os.path.relpath(full, root)
             syms: list[str] = []
             try:
                 with open(full, "r", encoding="utf-8", errors="replace") as f:

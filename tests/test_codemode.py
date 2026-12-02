@@ -44,7 +44,7 @@ class TestCodeMode(unittest.TestCase):
         ts_stubs = render_codemode_stubs(lang="ts")
         self.assertIn("def h.multi_edit(", py_stubs)
         self.assertIn("returns:", py_stubs)
-        self.assertLess(len(py_stubs), 2600)
+        self.assertLess(len(py_stubs), 2900)
         self.assertIn("interface OmegaHarness", ts_stubs)
         self.assertIn("multi_edit(", ts_stubs)
         self.assertLess(len(ts_stubs), 2400)

@@ -95,7 +95,8 @@ CODEMODE_TOOLS_SPEC: list[dict[str, str]] = [
     {"name": "h.chat_recall", "params": "query, limit=6", "returns": "{ok,hits}", "desc": "<5ms EN/ZH/RU chats"},
     {"name": "h.episode_recall", "params": "query, limit=5", "returns": "{ok,episodes}", "desc": "<5ms scar-tissue"},
     {"name": "h.crawl_query", "params": "query, top_k=6", "returns": "{ok,hits}", "desc": "<5ms corpus FTS5"},
-    {"name": "h.research", "params": "topic, mode='STANDARD'", "returns": "{ok,hits,indexes_count}", "desc": "33-index CN/RU/EN sweep"},
+    {"name": "h.research", "params": "topic, mode='STANDARD'", "returns": "{ok,top_hits,top_passages,indexes_count}", "desc": "33-index RRF+2-hop sweep"},
+    {"name": "h.verify_citations", "params": "report, offline=False", "returns": "{ok,citation_accuracy_pct,dead_urls}", "desc": "Verify URLs/DOIs+entailment"},
     {"name": "h.quant_sql", "params": "sql, db='polymarket'", "returns": "{ok,columns,rows}", "desc": "DuckDB 2.0.1 SQL"},
     {"name": "h.calc", "params": "expr, label='calc'", "returns": "{value,evidence_id}", "desc": "Safe AST math"},
     {"name": "h.bavar", "params": "action_class, uncertainty=0.2, irreversible=False", "returns": "{tier,checks}", "desc": "Verification router"},
@@ -1026,6 +1027,18 @@ class OmegaHarness:
         self._record_op("research", topic[:60], True, (time.perf_counter() - t0) * 1000)
         return _redact_obj(res)
 
+    def verify_citations(self, report: str, *, offline: bool = False) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        if not offline and self.caller_ring < R2_WORKSPACE:
+            msg = f"Gate deny: live h.verify_citations() requires R2_WORKSPACE (caller is R{self.caller_ring})."
+            self._record_op("verify_citations", report[:60], False, (time.perf_counter() - t0) * 1000, msg)
+            return {"ok": False, "error": msg}
+        from .research_pro import verify_report_citations
+
+        res = verify_report_citations(report, offline=offline, paths=self.paths)
+        self._record_op("verify_citations", report[:60], bool(res.get("ok")), (time.perf_counter() - t0) * 1000)
+        return _redact_obj(res)
+
     def quant_sql(self, sql: str, db: str = "polymarket") -> dict[str, Any]:
         t0 = time.perf_counter()
         if re.search(r"\b(?:ATTACH|COPY|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|LOAD|INSTALL|PRAGMA\s+\w+\s*=|read_text|read_blob)\b", sql, re.IGNORECASE):
@@ -1063,7 +1076,7 @@ _PUBLIC_HARNESS_METHODS = frozenset({
     "read", "slice", "repomap", "rg", "find_symbol", "callers", "outline",
     "write", "edit", "multi_edit", "begin", "commit", "rollback", "transaction",
     "preflight", "test", "sh", "parallel", "mem_search", "chat_recall",
-    "episode_recall", "crawl_query", "research", "quant_sql", "calc", "bavar",
+    "episode_recall", "crawl_query", "research", "verify_citations", "quant_sql", "calc", "bavar",
 })
 
 

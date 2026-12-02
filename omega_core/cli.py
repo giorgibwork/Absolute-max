@@ -1496,6 +1496,12 @@ def build_parser() -> argparse.ArgumentParser:
     prg.add_argument("--no-live-audit", action="store_true")
     prg.set_defaults(func=cmd_replay_gate)
 
+    pvc = sub.add_parser("verify-citations", help="Verify URL/DOI/arXiv liveness + claim entailment overlap (2026 OpenDraft/DeepResearch Bench)")
+    pvc.add_argument("target", help="Path to markdown report file or raw markdown text")
+    pvc.add_argument("--offline", action="store_true", help="Check local omega_corpus.db only")
+    pvc.add_argument("--max", dest="max_citations", type=int, default=30)
+    pvc.set_defaults(func=cmd_verify_citations)
+
     return p
 
 
@@ -2478,6 +2484,14 @@ def cmd_self_heal(args) -> None:
 def cmd_replay_gate(args) -> None:
     from omega_core.self_heal import run_benign_replay_gate
     res = run_benign_replay_gate(include_live_audit=not args.no_live_audit, test_native_binary=True)
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
+def cmd_verify_citations(args) -> None:
+    from omega_core.research_pro import verify_report_citations
+    res = verify_report_citations(args.target, offline=bool(args.offline), max_citations=args.max_citations)
     _jprint(res)
     if not res.get("ok"):
         sys.exit(1)

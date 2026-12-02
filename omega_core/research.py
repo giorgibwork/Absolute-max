@@ -1182,8 +1182,14 @@ def live_discover_multi_index(
     if filtered:
         discovered = filtered
         indexes_used = sorted({str(d.get("source") or "") for d in discovered if d.get("source")})
-    # Sort strictly by topical relevance + real-world leverage (Chinese + Russian + Hostile + Primary > wording)
-    discovered.sort(key=_score_leverage, reverse=True)
+    # EMNLP 2026 Stage-Aware Decomposition + Precision-Weighted Multi-Index RRF + SAGE BM25 IDF
+    from .research_pro import rrf_stage_aware_rerank
+    discovered = rrf_stage_aware_rerank(
+        query,
+        discovered,
+        source_precision_fn=_get_index_precision,
+        leverage_fn=_score_leverage,
+    )
     return discovered, sorted(indexes_used)
 
 
@@ -1290,10 +1296,27 @@ class ResearchEngine:
         # Step 4: Multi-Index Parallel Discovery (EN + CN + GitHub Issues/Repos + Academic + HN Comments)
         discovered_meta: list[dict[str, str]] = []
         indexes_hit: list[str] = []
+        hop2_added = 0
         if not offline and live_search:
             discovered_meta, indexes_hit = live_discover_multi_index(
                 question, date_sensitive=date_sens, deep_indexes=cfg["deep_indexes"]
             )
+            # SAGE 2026 2-Hop Citation Graph Expansion on Hop-1 arXiv/DOI seeds
+            if discovered_meta and m != "FAST":
+                try:
+                    from .research_pro import hop2_citation_expand, rrf_stage_aware_rerank
+                    h2 = hop2_citation_expand(discovered_meta[:10], max_seeds=3, per_seed_limit=3, timeout_s=4)
+                    if h2:
+                        hop2_added = len(h2)
+                        discovered_meta = rrf_stage_aware_rerank(
+                            question,
+                            discovered_meta + h2,
+                            source_precision_fn=_get_index_precision,
+                            leverage_fn=_score_leverage,
+                        )
+                        indexes_hit = sorted(set(indexes_hit) | {str(x.get("source") or "") for x in h2 if x.get("source")})
+                except Exception:
+                    pass
             if discovered_meta and t_first is None:
                 t_first = round((time.monotonic() - t0) * 1000.0, 1)
             for d in discovered_meta:
@@ -1358,7 +1381,9 @@ class ResearchEngine:
         # instead of a raw Python client (which modern WAFs fingerprint-block).
         url_lane_map = {d["url"].strip().rstrip("/"): str(d.get("lane") or "primary") for d in discovered_meta if d.get("url")}
         fetched_ok = 0
+        top_passages: list[dict[str, Any]] = []
         if not offline and urls_to_fetch:
+            from .research_pro import extract_best_passages
             from .stealth import stealth_fetch
 
             targets = urls_to_fetch[: cfg["max_urls"]]
@@ -1389,10 +1414,21 @@ class ResearchEngine:
                             verification_status="verified",
                         )
                         evidence_ids.append(ev["evidence_id"])
+                        # Meng et al. (June 2026): passage-level evidence extraction beats blind header slicing
+                        best_ps = extract_best_passages(pg["text"], question, max_passages=3, max_total_chars=1200)
+                        best_blob = " [...] ".join(bp["text"] for bp in best_ps) if best_ps else pg["text"][:1000]
+                        if best_ps:
+                            top_passages.append({
+                                "url": pg["url"],
+                                "title": str(pg.get("title") or "")[:120],
+                                "lane": lane,
+                                "score": best_ps[0]["score"],
+                                "passage": best_ps[0]["text"][:450],
+                            })
                         if lane == "hostile":
-                            hostile_snippets.append(f"[hostile_page:{pg['url']}] {pg['text'][:1000]}")
+                            hostile_snippets.append(f"[hostile_page:{pg['url']}] {best_blob[:1200]}")
                         else:
-                            positive_snippets.append(f"[primary:{pg['url']}] {pg['text'][:1000]}")
+                            positive_snippets.append(f"[primary:{pg['url']}] {best_blob[:1200]}")
                     elif pg.get("error"):
                         errors.append(f"fetch:{pg.get('url','')[:60]}:{pg['error']}")
             except Exception as e:
@@ -1469,6 +1505,21 @@ class ResearchEngine:
             "hostile_snippets_count": len(hostile_snippets),
             "prior_memory_hits": len(prior_mems),
             "live_discovered_urls": len(discovered_meta),
+            "hop2_citations_added": hop2_added,
+            "top_hits": [
+                {
+                    "title": str(d.get("title") or "")[:160],
+                    "url": str(d.get("url") or ""),
+                    "source": str(d.get("source") or ""),
+                    "lane": str(d.get("lane") or ""),
+                    "confirmed_by": d.get("confirmed_by") or [str(d.get("source") or "")],
+                    "facet_coverage": d.get("facet_coverage", 0.0),
+                    "final_score": d.get("final_score", 0.0),
+                    "snippet": str(d.get("snippet") or "")[:240],
+                }
+                for d in discovered_meta[:12]
+            ],
+            "top_passages": sorted(top_passages, key=lambda x: x["score"], reverse=True)[:8],
             "urls_deduped": len(dedup_urls),
             "duplicates_dropped": duplicates_dropped,
             "verification_cache_hits": cache_hits,

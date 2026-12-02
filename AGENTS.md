@@ -44,7 +44,7 @@ You are running on **POCO F6 Pro (`vermeer`, Android 16 / Termux aarch64)** with
 - **33-Index Chinese + Russian + Google Research (Always Full Depth — Zero Mode Flags):**
   - `omega research "<topic>"` — Full 33-index HTTP/2 sweep (Chinese CN-GitHub/Gitee/V2EX/Juejin/Google-ZH/Bing-ZH + Russian CyberLeninka papers/Habr/Google-RU/Bing-RU/RU-Wiki + Google-EN + Hostile HN/GitHub-Issues/Reddit/Lobsters + Academic arXiv/HF/OpenAlex/S2/Crossref/Europe-PMC) with strict anti-slop relevance gate, domain routing, and pure native 2-word RU/ZH queries.
   - `omega deep-harvest "<topic>" --pages 500` — 500-page Scrapling 0.5.2 + `curl_cffi` + 4 MB full-PDF recursive crawler writing directly into `omega_corpus.db` FTS5 (`<5 ms` recall).
-  - `omega crawl "<topic>" --query-only` · `omega feed` · `omega expert "<topic>" --acquire --markdown` · `omega research-eval` · `omega yt-digest <url>`.
+  - `omega crawl "<topic>" --query-only` · `omega feed` · `omega expert "<topic>" --acquire --markdown` · `omega research-eval` · `omega verify-citations <report.md>` · `omega yt-digest <url>`.
   - Validate major non-consensus reports with `python3 ~/tools/non_consensus_gate.py <report.md> --max`.
 - **Stealth, Video & Quant Superpowers:**
   - `omega stealth extract <url> --css "<sel>" --adaptive` — `curl_cffi` JA4/HTTP2 impersonation + Scrapling 0.5.2 self-healing selectors.
