@@ -73,5 +73,18 @@ class P0InvariantsTests(IsolatedOmegaTest):
         self.assertIn("Missing edge-case test", res["missed_requirements"])
 
 
+    def test_anti_laziness_invariants_documented_and_wired(self) -> None:
+        home = Path.home()
+        gm = (home / ".gemini/config/GEMINI.md").read_text(encoding="utf-8")
+        ag = (home / ".config/opencode/AGENTS.md").read_text(encoding="utf-8")
+        for cmd in ("omega recall", "omega critic --llm", "omega codemode", "omega doctor", "omega replay-gate"):
+            self.assertIn(cmd, gm, f"{cmd} missing from GEMINI.md")
+            self.assertIn(cmd, ag, f"{cmd} missing from AGENTS.md")
+        rt = (Path(__file__).resolve().parent.parent / "omega_core/router.py").read_text(encoding="utf-8")
+        self.assertIn("omega critic --llm", rt, "router.py must prioritize $0 omega critic --llm")
+        env_txt = (home / ".omega_env").read_text(encoding="utf-8")
+        self.assertIn("UV_SYSTEM_CERTS", env_txt, "UV_SYSTEM_CERTS must be set so uv works on Android/Termux")
+
+
 if __name__ == "__main__":
     unittest.main()
