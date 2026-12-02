@@ -48,5 +48,30 @@ class P0InvariantsTests(IsolatedOmegaTest):
         self.assertIn("sources_hit", res)
 
 
+    def test_gemini_cli_critic_parsing_and_evolution(self) -> None:
+        from unittest.mock import patch
+        from omega_core.critic import _extract_json_obj, critique_response
+        self.assertEqual(_extract_json_obj('```json\n{"verdict":"REVISE","score":0.4}\n```')["verdict"], "REVISE")
+        fake = {
+            "ok": True,
+            "mode": "gemini_cli",
+            "critic_model": "gemini-cli-test",
+            "latency_ms": 42.0,
+            "structured": {
+                "verdict": "REVISE",
+                "score": 0.45,
+                "missed_requirements": ["Missing edge-case test"],
+                "unverified_claims": [],
+                "defects": [{"severity": "P1", "code": "missed_req", "detail": "Edge case skipped"}],
+                "critique": "Add edge case test.",
+            },
+        }
+        with patch("omega_core.critic._invoke_gemini_cli_critic", return_value=fake):
+            res = critique_response("Fix parser and test edge cases", "Fixed parser.", use_llm=True)
+        self.assertEqual(res["verdict"], "REVISE")
+        self.assertEqual(res["mode"], "gemini_cli")
+        self.assertIn("Missing edge-case test", res["missed_requirements"])
+
+
 if __name__ == "__main__":
     unittest.main()

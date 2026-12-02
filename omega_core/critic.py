@@ -363,6 +363,112 @@ def _load_gemini_api_key() -> str:
     return ""
 
 
+def _extract_json_obj(text: str) -> dict[str, Any] | None:
+    s = (text or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", s)
+        s = re.sub(r"\s*```$", "", s).strip()
+    try:
+        obj = json.loads(s)
+        if isinstance(obj, dict):
+            return obj
+    except json.JSONDecodeError:
+        pass
+    m = re.search(r"\{.*\}", s, re.DOTALL)
+    if m:
+        try:
+            obj = json.loads(m.group(0))
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            return None
+    return None
+
+
+def _invoke_gemini_cli_critic(prompt: str, model_id: str | None = None, timeout_s: int = 35) -> dict[str, Any]:
+    """Tier-1A fresh-context skeptical critic via headless `gemini -p ... --output-format json`."""
+    import shutil
+    import subprocess
+    import tempfile
+
+    gemini_bin = shutil.which("gemini") or os.path.expanduser("~/.local/bin/gemini")
+    if not os.access(gemini_bin, os.X_OK):
+        return {"ok": False, "error": "gemini_cli_not_installed"}
+
+    env = dict(os.environ)
+    api_key = _load_gemini_api_key()
+    if api_key and not env.get("GEMINI_API_KEY"):
+        env["GEMINI_API_KEY"] = api_key
+
+    # Strict fresh-context prompt demanding raw JSON matching CRITIC_JSON_SCHEMA
+    strict_prompt = (
+        prompt
+        + "\n\nOUTPUT FORMAT: Return ONLY a single valid JSON object with keys: "
+        '{"verdict": "PASS"|"REVISE", "score": 0.0-1.0, "missed_requirements": [...], '
+        '"unverified_claims": [...], "defects": [{"severity":"P0"|"P1"|"P2","code":"...","detail":"..."}], '
+        '"critique": "concise hostile summary + concrete fixes"}. No markdown prose outside the JSON.'
+    )
+    cmd = [gemini_bin, "-p", strict_prompt, "--output-format", "json"]
+    if model_id and not model_id.startswith("gemini-4-"):
+        cmd.extend(["-m", model_id])
+
+    t0 = time.perf_counter()
+    base_tmp = os.environ.get("TMPDIR") or tempfile.gettempdir()
+    iso_cwd = tempfile.mkdtemp(prefix="omega_gcritic_", dir=base_tmp)
+    try:
+        r = subprocess.run(cmd, cwd=iso_cwd, env=env, capture_output=True, text=True, timeout=timeout_s)
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        if r.returncode != 0:
+            err_msg = (r.stderr or r.stdout or f"rc={r.returncode}").strip()
+            if r.returncode == 41 or "Auth method" in err_msg or "GEMINI_API_KEY" in err_msg:
+                return {"ok": False, "error": "gemini_cli_auth_required", "rc": r.returncode, "latency_ms": elapsed_ms}
+            return {"ok": False, "error": err_msg[:220], "rc": r.returncode, "latency_ms": elapsed_ms}
+        env_obj = _extract_json_obj(r.stdout)
+        inner = env_obj.get("response") if isinstance(env_obj, dict) and "response" in env_obj else r.stdout
+        parsed = inner if isinstance(inner, dict) else _extract_json_obj(str(inner or ""))
+        if isinstance(parsed, dict) and parsed.get("verdict") in ("PASS", "REVISE"):
+            return {
+                "ok": True,
+                "mode": "gemini_cli",
+                "critic_model": (env_obj.get("model") if isinstance(env_obj, dict) else None) or model_id or "gemini-cli",
+                "structured": parsed,
+                "latency_ms": elapsed_ms,
+            }
+        return {"ok": False, "error": "invalid_json_response", "latency_ms": elapsed_ms}
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"timeout_{timeout_s}s", "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1)}
+    except Exception as e:
+        return {"ok": False, "error": f"{type(e).__name__}:{e}", "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1)}
+    finally:
+        shutil.rmtree(iso_cwd, ignore_errors=True)
+
+
+def _record_critic_evolution(user_request: str, result: dict[str, Any]) -> None:
+    """Persist fresh-context critic catches into MemoHarness so future chats evolve automatically."""
+    if result.get("verdict") != "REVISE" and not result.get("missed_requirements") and not result.get("unverified_claims"):
+        return
+    try:
+        from .power_tools import episode_add
+        lesson_parts = []
+        if result.get("missed_requirements"):
+            lesson_parts.append("Missed: " + "; ".join(str(x) for x in result["missed_requirements"][:3]))
+        if result.get("unverified_claims"):
+            lesson_parts.append("Unverified: " + "; ".join(str(x) for x in result["unverified_claims"][:3]))
+        if not lesson_parts and result.get("critique"):
+            lesson_parts.append(str(result["critique"])[:240])
+        episode_add(
+            "critic_evolution",
+            goal=(user_request or "response audit")[:140],
+            strategy=f"Fresh-context {result.get('mode','critic')} skeptic caught blind spots",
+            outcome="revised",
+            tools_used=str(result.get("mode", "gemini_cli")),
+            lesson=" | ".join(lesson_parts)[:300],
+        )
+    except Exception as _exc:
+        from .errors import swallow as _sw
+        _sw("critic_evolution", _exc, hot=True)
+
+
 def _invoke_gemini_rest_critic(model_id: str, prompt: str, timeout_s: int = 30) -> dict[str, Any]:
     """Tier-2 pure-stdlib Gemini REST API critic (`responseMimeType: application/json` + JSON schema)."""
     api_key = _load_gemini_api_key()
@@ -463,8 +569,33 @@ def critique_response(
     prompt = _build_hostile_critic_prompt(user_request, draft_response, tool_events, failed_tools)
     fn = invoker or invoke_agy
 
-    # Try Tier-1 headless separate model via `agy -p --json-schema`
     llm_errors: list[str] = []
+
+    # Try Tier-1A fresh-context `gemini` CLI first (unless a custom test invoker was explicitly passed)
+    if invoker is None:
+        gcli = _invoke_gemini_cli_critic(prompt, model_id=critic_model, timeout_s=timeout_s)
+        if gcli.get("ok"):
+            st = gcli["structured"]
+            merged_verdict = "REVISE" if (det["verdict"] == "REVISE" or st["verdict"] == "REVISE") else "PASS"
+            out = {
+                "verdict": merged_verdict,
+                "mode": "gemini_cli",
+                "critic_model": str(gcli.get("critic_model") or "gemini-cli"),
+                "score": min(float(det["score"]), _safe_score(st.get("score", 0.5))),
+                "missed_requirements": list(dict.fromkeys(det["missed_requirements"] + list(st.get("missed_requirements") or []))),
+                "unverified_claims": list(dict.fromkeys(det["unverified_claims"] + list(st.get("unverified_claims") or []))),
+                "defects": list(det["defects"]) + list(st.get("defects") or []),
+                "critique": str(st.get("critique") or det["critique"]),
+                "deterministic_verdict": det["verdict"],
+                "llm_critic_status": "ok:gemini_cli",
+                "elapsed_ms": round(float(det["elapsed_ms"]) + float(gcli.get("latency_ms", 0.0)), 1),
+            }
+            _record_critic_evolution(user_request, out)
+            return out
+        if gcli.get("error"):
+            llm_errors.append(f"gemini_cli:{gcli['error']}")
+
+    # Try Tier-1B headless separate model via `agy -p --json-schema`
     models_to_try = [critic_model, *[m for m in FALLBACK_CRITIC_MODELS if m != critic_model]]
     for mid in models_to_try[:2]:
         try:
@@ -536,7 +667,7 @@ def critique_response(
     det["llm_critic_status"] = "unavailable_fallback_deterministic"
     det["llm_errors"] = llm_errors
     det["setup_hint"] = (
-        "Run `agy` interactively once in Termux to cache CLI OAuth OR set GEMINI_API_KEY in ~/.omega_env "
-        "to enable automatic separate-model headless critique. Native `omega-prosecutor` subagent works right now."
+        "Run `gemini` once in Termux to sign in with Google OAuth OR add `export GEMINI_API_KEY=...` to ~/.omega_env "
+        "to activate the fresh-context Gemini CLI skeptical critic. Native `omega-prosecutor` subagent works right now."
     )
     return det

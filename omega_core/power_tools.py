@@ -637,6 +637,23 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
     from .errors import get_error_summary_24h
     checks["silent_errors_24h"] = get_error_summary_24h()
 
+    g_bin = shutil.which("gemini") or os.path.join(HOME, ".local", "bin", "gemini")
+    g_installed = os.access(g_bin, os.X_OK)
+    g_auth = bool(
+        os.environ.get("GEMINI_API_KEY")
+        or os.environ.get("GOOGLE_API_KEY")
+        or os.path.isfile(os.path.join(HOME, ".gemini", "settings.json"))
+        or os.path.isfile(os.path.join(HOME, ".gemini", "oauth_creds.json"))
+    )
+    if not g_auth and os.path.isfile(os.path.join(HOME, ".omega_env")):
+        oe_txt = open(os.path.join(HOME, ".omega_env"), encoding="utf-8", errors="ignore").read()
+        g_auth = ("GEMINI_API_KEY=" in oe_txt) or ("GOOGLE_API_KEY=" in oe_txt)
+    checks["gemini_cli_critic"] = {
+        "installed": g_installed,
+        "authenticated": g_auth,
+        "setup": "ready" if (g_installed and g_auth) else "Run `gemini` once in Termux (OAuth) or export GEMINI_API_KEY in ~/.omega_env",
+    }
+
     checks["context_override"] = {
         "in_process_env": env_ctx or None,
         "in_omega_env": omega_env_has,
