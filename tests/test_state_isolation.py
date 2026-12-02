@@ -82,6 +82,7 @@ class P0InvariantsTests(IsolatedOmegaTest):
             self.assertIn(cmd, ag, f"{cmd} missing from AGENTS.md")
         rt = (Path(__file__).resolve().parent.parent / "omega_core/router.py").read_text(encoding="utf-8")
         self.assertIn("omega critic --llm", rt, "router.py must prioritize $0 omega critic --llm")
+        self.assertIn("cmd device_config list input_native_boot", rt, "ANDROID_UID2000 route must enforce deep live AOSP probing")
         env_txt = (home / ".omega_env").read_text(encoding="utf-8")
         self.assertIn("UV_SYSTEM_CERTS", env_txt, "UV_SYSTEM_CERTS must be set so uv works on Android/Termux")
 
