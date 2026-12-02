@@ -22,6 +22,7 @@ OMEGA-Exclusive Superpowers:
   - Hard output secret redaction + auto-compression + bounded timeout.
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import ast
 import concurrent.futures
@@ -1126,8 +1127,8 @@ def _sync_harness_state(h: OmegaHarness, *, ok: bool, err: str = "") -> None:
                         if ln.strip():
                             prev = json.loads(ln).get("hash", prev)
                             break
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("codemode", _exc)
         rec["prev"] = prev
         rec["hash"] = hashlib.sha256(json.dumps(rec, sort_keys=True).encode("utf-8")).hexdigest()
         with open(h.paths.audit_log, "a", encoding="utf-8") as f:
@@ -1135,8 +1136,8 @@ def _sync_harness_state(h: OmegaHarness, *, ok: bool, err: str = "") -> None:
 
     try:
         locked_file_op(h.paths.audit_log + ".lock", _append_audit)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("codemode", _exc)
 
     try:
         append_grepmem_fast(
@@ -1145,15 +1146,15 @@ def _sync_harness_state(h: OmegaHarness, *, ok: bool, err: str = "") -> None:
             {"ops": len(h.ops), "files_changed": h.files_changed[:8], "ok": ok},
             task_family="runtime",
         )
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("codemode", _exc)
 
     # Update lossless anchor for modified files
     for fp in h.files_changed[-8:]:
         try:
             update_anchor_from_tool(h.conv_id, "edit_file", {"Path": fp}, ok=ok, err=err, paths=h.paths)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("codemode", _exc)
 
     # Sync session state (code_edited / tests_passed / tainted_web) for Stop hook accuracy
     st_path = os.path.join(h.paths.state_dir, f"{h.conv_id}.json")
@@ -1166,8 +1167,8 @@ def _sync_harness_state(h: OmegaHarness, *, ok: bool, err: str = "") -> None:
                     loaded = json.load(f)
                 if isinstance(loaded, dict):
                     st.update(loaded)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("codemode", _exc)
         if h.tainted_web:
             st["tainted_web"] = True
         if h.code_edited and not h.tests_passed:
@@ -1182,8 +1183,8 @@ def _sync_harness_state(h: OmegaHarness, *, ok: bool, err: str = "") -> None:
 
     try:
         locked_file_op(st_path + ".lock", _upd)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("codemode", _exc)
 
 
 def run_codemode(

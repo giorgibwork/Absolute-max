@@ -12,6 +12,7 @@ instant YouTube transcripts, and document parsing (PDF/DOCX/XLSX/YAML):
 - Document readers for PDF, DOCX, XLSX, YAML.
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import collections
 import concurrent.futures
@@ -128,8 +129,8 @@ def extract_clean_text(html_txt: str, url: str = "") -> tuple[str, str, list[str
     p = _SimpleHTML(url)
     try:
         p.feed(html_txt)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("omni", _exc)
     title = p.title
     links = list(dict.fromkeys(p.links))[:40]
 
@@ -148,11 +149,11 @@ def extract_clean_text(html_txt: str, url: str = "") -> tuple[str, str, list[str
                     codes = [c.strip() for c in sel.css("pre code::text, pre::text").getall() if len(c.strip()) >= 20]
                     if codes:
                         md_clean += "\n\n## Code Snippets\n```\n" + "\n---\n".join(codes[:4])[:2500] + "\n```"
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _omega_swallow("omni", _exc)
             return title, md_clean, links
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("omni", _exc)
 
     # 2. Scrapling 0.5.2 Selector (adaptive CSS/DOM extraction for articles, tables, code & CN sites)
     try:
@@ -171,8 +172,8 @@ def extract_clean_text(html_txt: str, url: str = "") -> tuple[str, str, list[str
         body_txt = re.sub(r"\s+", " ", " ".join(parts)).strip()
         if len(body_txt) > 100:
             return title, body_txt, links
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("omni", _exc)
 
     # 3. BeautifulSoup4 + html2text (clean Crawl4AI-style Markdown, zero C/Rust deps)
     try:
@@ -194,13 +195,13 @@ def extract_clean_text(html_txt: str, url: str = "") -> tuple[str, str, list[str
             md = re.sub(r"\n{3,}", "\n\n", h2t.handle(str(main_el))).strip()
             if len(md) > 80:
                 return title, md, links
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("omni", _exc)
         txt = "\n".join(ln.strip() for ln in main_el.get_text("\n").splitlines() if ln.strip())
         if len(txt) > 60:
             return title, txt, links
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("omni", _exc)
 
     return title, re.sub(r"\s+", " ", " ".join(p.chunks)).strip(), links
 
@@ -226,8 +227,8 @@ def _extract_response_content(raw: bytes, final_url: str, content_type: str = ""
             meta_title = ""
             try:
                 meta_title = str((reader.metadata or {}).get("/Title") or "").strip()
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("omni", _exc)
             return (meta_title or final_url, text, [], "")
         except Exception:
             return ("", "", [], "pdf_parse_failed")
@@ -334,8 +335,8 @@ def fetch_public_page(url: str, timeout: int = 7, client: Any | None = None, imp
                 }
         except ImportError:
             pass  # stealth stack unavailable in this interpreter — fall through
-        except Exception:
-            pass  # stealth tier error — fall through to the plain ladder
+        except Exception as _exc:
+            _omega_swallow("omni", _exc)
 
     try:
         if client is not None:
@@ -346,8 +347,8 @@ def fetch_public_page(url: str, timeout: int = 7, client: Any | None = None, imp
                         out_m = _finish(rm.content[:MAX_PAGE_BYTES], str(rm.url), rm.status_code, "httpx_http2_pool", rm.headers.get("content-type", ""))
                         if out_m.get("ok"):
                             return out_m
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _omega_swallow("omni", _exc)
             r = client.get(url, timeout=timeout)
             if r.status_code >= 400:
                 return {"ok": False, "url": url, "status": r.status_code, "error": f"HTTP {r.status_code}"}
@@ -362,8 +363,8 @@ def fetch_public_page(url: str, timeout: int = 7, client: Any | None = None, imp
                         out_m = _finish(rm.content[:MAX_PAGE_BYTES], str(rm.url), rm.status_code, "httpx_http2", rm.headers.get("content-type", ""))
                         if out_m.get("ok"):
                             return out_m
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _omega_swallow("omni", _exc)
             r = cli.get(url)
             if r.status_code >= 400:
                 return {"ok": False, "url": url, "status": r.status_code, "error": f"HTTP {r.status_code}"}
@@ -403,8 +404,8 @@ def discover_ddgs(query: str, max_results: int = 25) -> list[dict[str, str]]:
                     )
         if out:
             return out
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("omni", _exc)
 
     # Pure-Python fallback: Wikipedia OpenSearch/Query API + DuckDuckGo HTML public endpoint (skips any gate)
     out: list[dict[str, str]] = []
@@ -435,8 +436,8 @@ def discover_ddgs(query: str, max_results: int = 25) -> list[dict[str, str]]:
                                     "snippet": (sn.get_text(" ", strip=True) if sn else "")[:600],
                                 }
                             )
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("omni", _exc)
 
             # 2) Wikipedia public REST search API (high-signal encyclopedia & citation hub)
             try:
@@ -464,10 +465,10 @@ def discover_ddgs(query: str, max_results: int = 25) -> list[dict[str, str]]:
                                 "snippet": snip[:600],
                             }
                         )
-            except Exception:
-                pass
-    except Exception:
-        pass
+            except Exception as _exc:
+                _omega_swallow("omni", _exc)
+    except Exception as _exc:
+        _omega_swallow("omni", _exc)
     return out[:max_results]
 
 
@@ -914,8 +915,8 @@ def bulk_crawl(
         if shared_cli is not None:
             try:
                 shared_cli.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("omni", _exc)
 
     # Filter off-topic StackOverflow hits (multilingual-safe)
     topic_terms = [w.lower() for w in tokenize_multilingual(topic, min_latin=3, min_cjk=2, max_tokens=10) if w.lower() not in {"2025", "2026", "with", "from", "that", "this"}]

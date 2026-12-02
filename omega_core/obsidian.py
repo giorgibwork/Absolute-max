@@ -9,6 +9,7 @@ Projects the entire OMEGA APEX / Absolute Max OS into ONE massive, zero-orphan,
 - Inbox/: The single drop folder for user notes/rules (two-way ingested into SQLite)
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import json
 import os
@@ -522,8 +523,8 @@ class ObsidianSync:
                             f"# GitHub Bounty Leads ({len(bounty_nodes)} Tracked)\n\nHub: [[Hub-Finance-Markets]] · [[OMEGA-APEX]]\n\n"
                             + "\n".join(f"- [[{x}]]" for x in bounty_nodes),
                         )
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _omega_swallow("obsidian", _exc)
 
             # 7d. All v5.14 Contracts & Plugins (archived architectural specs)
             v514_root = os.path.join(self.paths.repo_root, "docs", "v5.14", "absolute-max-os-v5.14")
@@ -732,8 +733,8 @@ class ObsidianSync:
                             f"- **Evidence:** {row['evidence']}\n",
                         )
                 ec.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("obsidian", _exc)
 
         # 8d. Auto-connect ALL Chats/, Notes/, Inbox/, and Today.md -> ZERO ORPHANS EVER!
         for sub_folder, target_hub, ftag in (
@@ -774,8 +775,8 @@ class ObsidianSync:
                         elif extra_links and "## Semantic Links" not in raw_md:
                             with open(fpath, "a", encoding="utf-8") as fa:
                                 fa.write("\n\n## Semantic Links\n" + " · ".join(extra_links[:8]) + "\n")
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        _omega_swallow("obsidian", _exc)
         if os.path.isfile(os.path.join(self.vault_dir, "Today.md")):
             hubs["Hub-OMEGA-OS"][1].append("Today")
             hubs["Hub-Research-Alpha"][1].append("Today")

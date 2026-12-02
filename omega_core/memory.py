@@ -8,6 +8,7 @@ adding:
 - Deterministic, token-budgeted Context Compiler with Context Manifest
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import hashlib
 import json
@@ -629,8 +630,8 @@ class KnowledgeFabric:
             with open(tmp, "w", encoding="utf-8") as f:
                 _j.dump(state, f)
             os.replace(tmp, st_path)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("memory", _exc)
 
     def compile_context(
         self,
@@ -684,8 +685,8 @@ class KnowledgeFabric:
                         pin_lines = ["<pinned_constraints>"] + [f"- {c[:180]}" for c in pins] + ["</pinned_constraints>"]
                     if try_add("\n".join(pin_lines)):
                         manifest["pins"] = len(pins)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("memory", _exc)
 
         # Layer 2: Active Mission Contract + Open Pro² Problem State
         if mission_id:
@@ -704,8 +705,8 @@ class KnowledgeFabric:
                         manifest["problems_included"].append(pr["problem_id"])
                 lines.append("</active_mission>")
                 try_add("\n".join(lines))
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("memory", _exc)
 
         # Layer 3: Scoped-ORC + Ring-Filtered Memories (Telegraphic Pointer Index OR Full)
         conn = connect_vault(self.paths, read_only=True)

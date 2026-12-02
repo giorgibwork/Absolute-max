@@ -13,6 +13,7 @@ Design invariants:
    - Automatically surfaces `omega expert "<topic>"` & `omega critic` / `omega-prosecutor`.
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import hashlib
 import json
@@ -362,8 +363,8 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                     loaded = json.load(f)
                 if isinstance(loaded, dict):
                     st.update(loaded)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("router", _exc, hot=True)
 
         # On a fresh compaction checkpoint, reset session-injected sets so post-compact turns can re-hydrate if needed
         if compacted_now:
@@ -405,14 +406,14 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 if alert_txt:
                     parts.append(alert_txt)
                     st["last_friction_ts"] = new_fts
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("router", _exc, hot=True)
 
         if is_new_user_msg or compacted_now:
             try:
                 atomic_json_write(st_path, st)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("router", _exc, hot=True)
 
         if not parts:
             return {}

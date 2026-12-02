@@ -34,6 +34,7 @@ if (
 
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
+from omega_core.errors import swallow as _omega_swallow
 
 from omega_core import R2_WORKSPACE, VERSION, get_paths
 from omega_core.ticket import (
@@ -117,8 +118,8 @@ def cmd_mission(args) -> None:
         try:
             from omega_core.mission import MissionKernel
             mission_obj = MissionKernel().get_mission(args.mission_id).get("objective", "")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("cli", _exc)
 
         def _runner(node, dep_results):
             tid = node["task_id"]
@@ -384,8 +385,8 @@ def cmd_mcp_mode(args) -> None:
     try:
         st_obj = json.loads(r_st.stdout)
         configured = set((st_obj.get("servers") or {}).keys())
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("cli", _exc)
     if args.mode == "light":
         targets = [("disable", s) for s in ("browser_mcp", "gemini-api-docs", "google-developer-knowledge") if s in configured]
     elif args.mode == "ultra":
@@ -2169,8 +2170,8 @@ def cmd_chat_recall(args) -> None:
             for t in re.findall(r"[\w\u4e00-\u9fff\u0400-\u04ff]+", extra):
                 if len(t) >= 2 and t not in toks:
                     toks.append(t)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("cli", _exc)
     if not toks:
         _jprint({"ok": True, "ms": 0.0, "hits": []})
         return
@@ -2315,8 +2316,8 @@ def cmd_today(args) -> None:
             con.close()
             for src, title, url in rows:
                 pulse_lines.append(f"- **[{src}]** [{str(title or url)[:90]}]({url})")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("cli", _exc)
 
     # 2. KV-Cache + DGM RSI champions
     tp = find_latest_transcript()

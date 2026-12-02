@@ -6,6 +6,7 @@ symbols, signatures, docstrings, line ranges, and call edges so agents read
 only the exact 30 lines needed instead of whole files.
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import ast
 import hashlib
@@ -139,16 +140,16 @@ class CodeGraph:
                 self._ro_conn = _connect(self.paths, read_only=True, cross_thread=True)
                 try:
                     self._ro_conn.execute("PRAGMA query_only=ON")
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _omega_swallow("codegraph", _exc, hot=True)
             return self._ro_conn
 
     def _invalidate_ro(self) -> None:
         if self._ro_conn is not None:
             try:
                 self._ro_conn.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("codegraph", _exc, hot=True)
             self._ro_conn = None
 
     def close(self) -> None:

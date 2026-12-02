@@ -11,6 +11,7 @@ Implements Doctrine Part V + Giorgi's Non-Consensus & Multilingual standards:
 - Optional Pure Gemini 4 Parallel Asymmetric Jury (Neon XHigh + Carbon High + Hydrogen XHigh)
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import concurrent.futures
 import json
@@ -1068,8 +1069,8 @@ def _get_index_precision(src_name: str) -> float:
                 for row in con.execute("SELECT source, precision FROM index_precision").fetchall():
                     _INDEX_PREC_CACHE[str(row[0])] = float(row[1])
                 con.close()
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("research", _exc)
     base = str(src_name).split("(")[0]
     return _INDEX_PREC_CACHE.get(base, 0.85)
 
@@ -1169,8 +1170,8 @@ def live_discover_multi_index(
                     if res:
                         indexes_used.append(name)
                         discovered.extend(res)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _omega_swallow("research", _exc)
         except concurrent.futures.TimeoutError:
             for fut in fut_map:
                 if not fut.done():
@@ -1315,8 +1316,8 @@ class ResearchEngine:
                             leverage_fn=_score_leverage,
                         )
                         indexes_hit = sorted(set(indexes_hit) | {str(x.get("source") or "") for x in h2 if x.get("source")})
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _omega_swallow("research", _exc)
             if discovered_meta and t_first is None:
                 t_first = round((time.monotonic() - t0) * 1000.0, 1)
             for d in discovered_meta:
@@ -1623,8 +1624,8 @@ def deep_harvest(
                         )
                         if cur.rowcount == 1:
                             docs_saved += 1
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        _omega_swallow("research", _exc)
                     if depth < max_depth and len(seen) < cap * 3:
                         for lk in (res.get("links") or [])[:12]:
                             lku = str(lk).strip()

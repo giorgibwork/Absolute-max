@@ -15,6 +15,7 @@ Features:
 - Thread-pool concurrency (`max_workers=6`) + 4-byte big-endian length-prefixed framing.
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import concurrent.futures
 import fcntl
@@ -120,8 +121,8 @@ def _last_audit_hash(audit_path: str) -> str:
             for ln in reversed(f.read().decode("utf-8", "replace").splitlines()):
                 if ln.strip():
                     return json.loads(ln).get("hash", "0" * 64)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("daemon", _exc, hot=True)
     return "0" * 64
 
 
@@ -189,8 +190,8 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
             {"tool": tool, "cmd_preview": cmd[:120], "ok": rec["ok"], "err": rec["err"]},
             task_family="runtime",
         )
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("daemon", _exc, hot=True)
 
     st_path = os.path.join(paths.state_dir, f"{conv_id}.json")
     served_to_credit: list[str] = []
@@ -212,8 +213,8 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
                     loaded = json.load(sf)
                 if isinstance(loaded, dict):
                     state.update(loaded)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("daemon", _exc, hot=True)
 
         served = state.get("served_memory_keys") or []
         if isinstance(served, list) and served:
@@ -254,10 +255,10 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
                 for k in keys:
                     try:
                         kf.record_memory_feedback(k, positive=positive, note=f"turn:{'ok' if positive else 'fail'}")
-                    except Exception:
-                        pass
-            except Exception:
-                pass
+                    except Exception as _exc:
+                        _omega_swallow("daemon", _exc, hot=True)
+            except Exception as _exc:
+                _omega_swallow("daemon", _exc, hot=True)
         threading.Thread(target=_bg_credit, args=(list(served_to_credit), not bool(err)), daemon=True).start()
     dt_post_ms = (time.perf_counter() - t0_post) * 1000.0
     if err or dt_post_ms >= 250.0:
@@ -272,8 +273,8 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
                 conv_id=conv_id,
                 paths=paths,
             )
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("daemon", _exc, hot=True)
     return {}
 
 
@@ -311,8 +312,8 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
                     conv_id=str((payload or {}).get("conversationId") or "default") if isinstance(payload, dict) else "default",
                     paths=paths,
                 )
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("daemon", _exc, hot=True)
         return 0, json.dumps(dec.to_hook_json(), ensure_ascii=False) + "\n"
 
     try:
@@ -623,8 +624,8 @@ def serve(sock_path: str | None = None) -> None:
         stop_event.set()
         try:
             srv.close()  # unblock accept() immediately instead of waiting up to 1.5s
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("daemon", _exc, hot=True)
 
     signal.signal(signal.SIGTERM, _sig_handler)
     signal.signal(signal.SIGINT, _sig_handler)
@@ -633,8 +634,8 @@ def serve(sock_path: str | None = None) -> None:
         try:
             body = f"{rc}\n{out}".encode()
             conn.sendall(struct.pack("!I", len(body)) + body)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("daemon", _exc, hot=True)
 
     def _serve_client(conn: socket.socket) -> None:
         try:
@@ -669,8 +670,8 @@ def serve(sock_path: str | None = None) -> None:
         finally:
             try:
                 conn.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("daemon", _exc, hot=True)
             slots.release()
 
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=6)
@@ -703,8 +704,8 @@ def serve(sock_path: str | None = None) -> None:
         # Close + unlink before waiting so clients never see a dead accept loop.
         try:
             srv.close()
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("daemon", _exc, hot=True)
         if os.path.exists(sp):
             try:
                 os.unlink(sp)
@@ -713,8 +714,8 @@ def serve(sock_path: str | None = None) -> None:
         try:
             fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
             lock_fd.close()
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("daemon", _exc, hot=True)
         pool.shutdown(wait=True, cancel_futures=False)
 
 

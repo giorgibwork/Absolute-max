@@ -25,6 +25,7 @@ Measured on AntiGem Android/Termux (Bionic, aarch64, 2026-12-01):
 $0.00, no telemetry, no auth. Fails closed: never claims a bypass that did not happen.
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import hashlib
 import sqlite3
@@ -360,8 +361,8 @@ class StealthFetcher:
         # escalate one more rung so the next call starts from a fresh identity
         try:
             self.identities.escalate(host)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("stealth", _exc)
         return self._fallback(url, timeout, attempts, t0, reason=last_block or "all_impersonation_attempts_blocked")
 
     # -- shared finish path (content extraction is delegated to omni) --
@@ -370,8 +371,8 @@ class StealthFetcher:
         ct = ""
         try:
             ct = r.headers.get("content-type", "") or ""
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("stealth", _exc)
         is_pdf = ("pdf" in ct.lower()) or str(url).lower().endswith(".pdf") or (hasattr(r, "content") and r.content[:5] == b"%PDF-")
         byte_cap = (4 * 1024 * 1024) if is_pdf else MAX_PAGE_BYTES
         raw = r.content[:byte_cap] if hasattr(r, "content") else r.text.encode("utf-8", "replace")

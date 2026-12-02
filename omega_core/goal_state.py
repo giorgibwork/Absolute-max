@@ -1,5 +1,6 @@
 """Durable goal checkpoint for cross-compaction continuity (OMEGA APEX v9.5)."""
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import json
 import os
@@ -33,8 +34,8 @@ def load_goal_state(paths: OmegaPaths | None = None) -> dict[str, Any]:
                 for k, v in data.items():
                     if k not in base:
                         base[k] = v
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("goal_state", _exc)
     return base
 
 

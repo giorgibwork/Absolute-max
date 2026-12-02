@@ -8,6 +8,7 @@ Inspired by rtk-ai/rtk & TACO (arXiv 2026):
 - Generates <750-char Session Handoff Cards for zero-loss fresh-chat restarts.
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import os
 import re
@@ -120,8 +121,8 @@ def generate_handoff(paths: OmegaPaths | None = None, *, note: str = "") -> dict
         )
         if r.returncode == 0:
             git_head = r.stdout.strip()
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("rtk", _exc)
 
     from .goal_state import load_goal_state
     gs = load_goal_state(p)

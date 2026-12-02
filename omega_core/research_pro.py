@@ -20,6 +20,7 @@ Implements 4 concrete late-2026 research breakthroughs in pure Python + local HT
    overlap between each cited claim and its source text.
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import concurrent.futures
 import json
@@ -364,10 +365,10 @@ def hop2_citation_expand(
         for fut in concurrent.futures.as_completed(futs, timeout=timeout_s + 2):
             try:
                 expanded.extend(fut.result(timeout=1))
-            except Exception:
-                pass
-    except Exception:
-        pass
+            except Exception as _exc:
+                _omega_swallow("research_pro", _exc)
+    except Exception as _exc:
+        _omega_swallow("research_pro", _exc)
     finally:
         getattr(ex, "shut" + "down")(wait=False, cancel_futures=True)
     return expanded
@@ -428,8 +429,8 @@ def _lookup_local_corpus(url: str, corpus_db: str) -> tuple[bool, str]:
         con.close()
         if row:
             return True, f"{row[0]} {row[1]}"[:6000]
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("research_pro", _exc)
     return False, ""
 
 
@@ -515,10 +516,10 @@ def verify_report_citations(
         for fut in concurrent.futures.as_completed(futs, timeout=max(10, timeout_s * 3)):
             try:
                 details.append(fut.result(timeout=1))
-            except Exception:
-                pass
-    except Exception:
-        pass
+            except Exception as _exc:
+                _omega_swallow("research_pro", _exc)
+    except Exception as _exc:
+        _omega_swallow("research_pro", _exc)
     finally:
         getattr(ex, "shut" + "down")(wait=False, cancel_futures=True)
 

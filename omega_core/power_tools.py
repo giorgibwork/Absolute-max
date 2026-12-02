@@ -12,6 +12,7 @@ Implements:
 - `omega_doctor`: <1s self-healing sentinel auditing C hooks, omegactld, .venv, 33-index, Obsidian & KV-cache
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import ast
 import json
@@ -157,8 +158,8 @@ def handoff_brief(paths: OmegaPaths | None = None, *, note: str = "") -> dict[st
     head = ""
     try:
         head = subprocess.check_output(["git", "-C", REPO_ROOT, "log", "-n", "1", "--format=%h %s"], text=True, timeout=5).strip()
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("power_tools", _exc)
     brief = (
         f"# OMEGA Handoff Brief ({time.strftime('%Y-%m-%d %H:%M')})\n\n"
         f"- **Hub:** [[OMEGA-APEX]] · `#handoff`\n"
@@ -196,8 +197,8 @@ def yt_digest(url: str, *, save_corpus: bool = True) -> dict[str, Any]:
             fetched = api.fetch(vid, languages=["en", "zh-Hans", "zh-CN", "zh", "ru"])
             text = " ".join(getattr(sn, "text", "") for sn in fetched).strip()
             engine = "youtube_transcript_api"
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("power_tools", _exc)
 
     # 2. Fallback / Bilibili / non-YT via yt-dlp --write-auto-sub --skip-download
     if not text:
@@ -243,8 +244,8 @@ def yt_digest(url: str, *, save_corpus: bool = True) -> dict[str, Any]:
                 )
                 con.commit()
                 con.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("power_tools", _exc)
     return {
         "ok": bool(text),
         "url": url,
@@ -336,8 +337,8 @@ def video_analyze_autohit(
         dur_s = float((j.get("format") or {}).get("duration") or 0.0)
         vs = next((s for s in (j.get("streams") or []) if s.get("codec_type") == "video"), {})
         meta = {"duration_s": round(dur_s, 2), "width": vs.get("width"), "height": vs.get("height"), "fps": vs.get("r_frame_rate"), "codec": vs.get("codec_name")}
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("power_tools", _exc)
 
     # Compute frame-by-frame motion velocity curve via ffmpeg raw gray8 + numpy
     peak_hit_s: float | None = None
@@ -519,8 +520,8 @@ def _sqlite_fallback(sql: str, target: str, dt: float, duckdb_err: str) -> dict[
         if conn is not None:
             try:
                 conn.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("power_tools", _exc)
 
 
 # ---------------------------------------------------------------------------
@@ -558,8 +559,8 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
         rp = subprocess.run([venv_py, "-c", probe], capture_output=True, text=True, timeout=8)
         try:
             mods_ok = json.loads(rp.stdout or "{}")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("power_tools", _exc)
     checks["venv_stack"] = mods_ok
 
     # 5. Obsidian zero-orphan check
@@ -613,8 +614,8 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
             link_target = "omega-fast"
             ep_ok = True
             healed.append("relinked_omega_entrypoint")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("power_tools", _exc)
     checks["omega_entrypoint"] = {"ok": ep_ok, "target": link_target, "omega_py": os.access(omega_py, os.X_OK)}
 
     # 9. Backup health marker (~/.antigem/state/backup_fail.json)
@@ -633,6 +634,9 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
     oe = os.path.join(HOME, ".omega_env")
     if os.path.isfile(oe):
         omega_env_has = "AGY_CLI_AUTO_COMPACT_OVERRIDE" in open(oe, encoding="utf-8", errors="ignore").read()
+    from .errors import get_error_summary_24h
+    checks["silent_errors_24h"] = get_error_summary_24h()
+
     checks["context_override"] = {
         "in_process_env": env_ctx or None,
         "in_omega_env": omega_env_has,
@@ -1005,8 +1009,8 @@ def omega_prewarm(*, network: bool = True) -> dict[str, Any]:
                 con.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()
             con.close()
             warmed_dbs += 1
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("power_tools", _exc)
     report["sqlite_dbs_warmed"] = warmed_dbs
     report["sqlite_ms"] = round((time.perf_counter() - t3) * 1000.0, 1)
 

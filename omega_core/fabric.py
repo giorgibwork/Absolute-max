@@ -7,6 +7,7 @@ Implements:
 - Real Android host telemetry (/proc/meminfo, /proc/loadavg, disk statvfs)
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import json
 import os
@@ -146,8 +147,8 @@ def _agy_cli_auth_cached(paths: OmegaPaths | None = None, ttl_s: int = 300) -> b
                 st = json.load(f)
             if isinstance(st, dict) and (now - float(st.get("ts") or 0.0)) < ttl_s:
                 return bool(st.get("authed", False))
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("fabric", _exc)
 
     authed = False
     try:
@@ -169,8 +170,8 @@ def _agy_cli_auth_cached(paths: OmegaPaths | None = None, ttl_s: int = 300) -> b
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"ts": now, "authed": authed}, f)
         os.replace(tmp, cache_fp)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("fabric", _exc)
     return authed
 
 

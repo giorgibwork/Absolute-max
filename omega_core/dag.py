@@ -7,6 +7,7 @@ Pure Python 3.14 stdlib + SQLite ($0.00):
 - Bounded per-task retries, idempotency, and crash-resumable SQLite state
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import concurrent.futures
 import json
@@ -156,8 +157,8 @@ class MissionDAG:
         try:
             conn.execute("UPDATE dag_tasks SET state='PENDING' WHERE state='RUNNING'")
             conn.commit()
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("dag", _exc)
         finally:
             conn.close()
         tasks = {t["task_id"]: t for t in self.list_tasks()}

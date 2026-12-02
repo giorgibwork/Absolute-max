@@ -25,6 +25,7 @@ OMEGA detects and fixes regressions without requiring the user to screenshot or 
    boundary on any security-policy relaxation (`kernel.py` / `omega_pre_tool.c`).
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import hashlib
 import json
@@ -246,8 +247,8 @@ def record_friction(
 
     try:
         locked_file_op(fpath + ".lock", _append)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("self_heal", _exc)
     return rec
 
 
@@ -687,8 +688,8 @@ def _scan_recent_transcripts(hours: int = 24) -> dict[str, Any]:
                 "stable_prefix_pct": ca.get("stable_prefix_cache_hit_pct"),
                 "peak_pct": ca.get("peak_cache_hit_pct"),
             })
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("self_heal", _exc)
 
         try:
             with open(tf, "r", encoding="utf-8", errors="replace") as f:
@@ -728,8 +729,8 @@ def _scan_recent_transcripts(hours: int = 24) -> dict[str, Any]:
                                 "dur_s": dur_s,
                                 "preview": _redact(content.replace("\n", " "))[:110],
                             })
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        _omega_swallow("self_heal", _exc)
 
     return {
         "scanned": scanned,

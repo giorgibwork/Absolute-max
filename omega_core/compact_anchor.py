@@ -16,6 +16,7 @@ Solution:
     then advances `last_seen_checkpoint_step` so subsequent turns stay silent.
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import json
 import os
@@ -68,8 +69,8 @@ def load_anchor(conv_id: str, paths: OmegaPaths | None = None) -> dict[str, Any]
                 data = json.load(f)
             if isinstance(data, dict):
                 base.update(data)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("compact_anchor", _exc)
     return base
 
 

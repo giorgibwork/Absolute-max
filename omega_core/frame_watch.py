@@ -23,6 +23,7 @@ Own-cost discipline: sampling is interval-based (default 10s) and idle-tolerant.
 A watcher that introduces jank while measuring jank is broken.
 """
 from __future__ import annotations
+from omega_core.errors import swallow as _omega_swallow
 
 import json
 import os
@@ -256,8 +257,8 @@ class _HotZoneTracker:
                     v = _read_sysfs(path)
                     if v > 1000:
                         vals.append(v // 1000)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("frame_watch", _exc)
         vals.sort(reverse=True)
         return vals[:n]
 
@@ -707,8 +708,8 @@ def status() -> dict[str, Any]:
             with open(jl, "r", encoding="utf-8", errors="replace") as f:
                 last = list(f)[-1]
             cur_app = json.loads(last).get("app", "")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("frame_watch", _exc)
     return {"session_id": sid, "running": running, "pid": pid, "samples": n, "current_app": cur_app}
 
 
@@ -725,8 +726,8 @@ def _live_summary(sid: str) -> dict[str, Any]:
                 continue
             try:
                 rows.append(json.loads(line))
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("frame_watch", _exc)
     if not rows:
         return {"ok": False, "error": f"empty session {sid}"}
     apps: dict[str, int] = {}
@@ -782,8 +783,8 @@ def timeline(session_id: str = "", limit: int = 100) -> list[dict[str, Any]]:
             for line in list(f)[-limit:]:
                 try:
                     out.append(json.loads(line))
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _omega_swallow("frame_watch", _exc)
     return out
 
 
