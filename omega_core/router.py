@@ -419,6 +419,19 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 st["injected_keys"] = list(dict.fromkeys(list(st.get("injected_keys") or []) + new_keys))[-40:]
                 st["injected_skills"] = list(dict.fromkeys(list(st.get("injected_skills") or []) + new_skills))[-20:]
 
+            # Surface any unread background $0 Gemini 3 critic REVISE alert from previous turn (one-shot)
+            _ca_path = os.path.join(p.state_dir, f"critic_alert_{conv_id}.json")
+            if os.path.isfile(_ca_path):
+                try:
+                    _ca = json.loads(open(_ca_path, encoding="utf-8").read())
+                    os.unlink(_ca_path)
+                    _msg = str(_ca.get("critique") or "")[:360]
+                    _miss = "; ".join(str(x) for x in (_ca.get("missed") or [])[:2])
+                    if _msg or _miss:
+                        parts.append(f"<critic_alert model=\"{_ca.get('model','gemini')}\">Previous turn flagged REVISE: {_msg}" + (f" | Missed: {_miss}" if _miss else "") + "</critic_alert>")
+                except Exception as _exc:
+                    _omega_swallow("router_critic_alert", _exc, hot=True)
+
             try:
                 from .self_heal import build_friction_alert
                 alert_txt, new_fts = build_friction_alert(

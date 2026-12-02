@@ -147,7 +147,43 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
             req = last_user or turn["user_request"]
             draft = turn["assistant_response"]
             if len(draft) >= 240:
+                # Synchronous check stays fast (<2ms deterministic) unless OMEGA_LIVE_CRITIC=1 forces sync blocking.
                 live_llm = os.environ.get("OMEGA_LIVE_CRITIC", "0") == "1" and (len(draft) >= 600 or tests_passed)
+                # Always-on background $0 Gemini 3 fresh-context critic for EVERY substantive chat (0ms hook latency!)
+                # Skipped in isolated unit-test sandboxes (OMEGA_HOME set) or if explicitly disabled (=off).
+                if (
+                    not live_llm
+                    and os.environ.get("OMEGA_LIVE_CRITIC", "auto") != "off"
+                    and not os.environ.get("OMEGA_HOME")
+                    and (len(draft) >= 450 or code_edited or tests_passed)
+                ):
+                    now_ts = int(time.time())
+                    if now_ts - int(state.get("last_bg_critic_ts") or 0) >= 45:
+                        state["last_bg_critic_ts"] = now_ts
+                        try:
+                            atomic_json_write(st_path, state)
+                            import subprocess as _sp
+                            _alert_path = os.path.join(p.state_dir, f"critic_alert_{conv_id}.json")
+                            _py = os.path.join(p.repo_root, ".venv", "bin", "python3")
+                            if not os.access(_py, os.X_OK):
+                                _py = sys.executable
+                            _bg_code = (
+                                "import json,sys,time; from omega_core.critic import critique_response, extract_last_turn_from_transcript; "
+                                "from omega_core import atomic_json_write; "
+                                "tp, req_arg, ap = sys.argv[1], sys.argv[2], sys.argv[3]; "
+                                "t = extract_last_turn_from_transcript(tp); "
+                                "r = critique_response(req_arg or t['user_request'], t['assistant_response'], "
+                                "tool_events=t['tool_events'], failed_tools=t['failed_tools'], "
+                                "verification_ran=bool(t['verification_ran']), use_llm=True); "
+                                "r['verdict'] == 'REVISE' and atomic_json_write(ap, {'ts': int(time.time()), 'model': r.get('critic_model'), 'critique': r.get('critique',''), 'missed': r.get('missed_requirements',[])[:3], 'unverified': r.get('unverified_claims',[])[:3]})"
+                            )
+                            _sp.Popen(
+                                [_py, "-c", _bg_code, tpath, (req or "")[:1200], _alert_path],
+                                stdout=_sp.DEVNULL, stderr=_sp.DEVNULL, start_new_session=True,
+                            )
+                        except Exception as _exc:
+                            from omega_core.errors import swallow as _sw
+                            _sw("stop_verify_bg_critic", _exc, hot=True)
                 crit = critique_response(
                     req,
                     draft,
