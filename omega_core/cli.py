@@ -1588,6 +1588,17 @@ def build_parser() -> argparse.ArgumentParser:
     prc.add_argument("--limit", "-n", type=int, default=10)
     prc.set_defaults(func=cmd_recall)
 
+    # vault — single-index omega_vault.db recall (FTS5 + BM25 + recency + utility)
+    pv = sub.add_parser("vault", help="Vault management: recall/search the upgraded omega_vault.db index")
+    pv_sub = pv.add_subparsers(dest="vault_cmd", required=True)
+    pv_r = pv_sub.add_parser("recall", help="Recall from the single vault_docs index (provenance + sha256)")
+    pv_r.add_argument("query", nargs="+")
+    pv_r.add_argument("--limit", "-n", type=int, default=5)
+    pv_r.add_argument("--kind", default=None)
+    pv_r.set_defaults(func=cmd_vault_recall)
+    pv_s = pv_sub.add_parser("stats", help="Print vault schema/index stats and integrity")
+    pv_s.set_defaults(func=cmd_vault_stats)
+
     # repomap — Symbol Delta Repo-Map (10x-50x fewer codebase read tokens)
     prm = sub.add_parser("repomap", help="Build ultra-compact Symbol Delta Repo-Map (Python/C/TS/JS/Rust)")
     prm.add_argument("dir", nargs="?", default=".")
@@ -2793,6 +2804,29 @@ def cmd_ast_search(args) -> None:
 def cmd_recall(args) -> None:
     from omega_core.power_tools import unified_recall
     _jprint(unified_recall(" ".join(args.query), limit=args.limit))
+
+
+def cmd_vault_recall(args) -> None:
+    """omega vault recall <error> — single-index FTS5 recall with provenance."""
+    from omega_core.vault_upgrade import vault_recall
+    from omega_core import get_paths
+    res = vault_recall(get_paths().vault_db, " ".join(args.query),
+                       limit=args.limit, kind=args.kind)
+    _jprint(res)
+
+
+def cmd_vault_stats(args) -> None:
+    """omega vault stats — schema/index stats + integrity_check."""
+    import sqlite3
+    from omega_core import get_paths
+    p = get_paths()
+    conn = sqlite3.connect(p.vault_db, timeout=5.0)
+    try:
+        from omega_core.vault_upgrade import vault_stats, ensure_vault_schema
+        ensure_vault_schema(conn, repo_root=p.repo_root, index_docs=True)
+        _jprint(vault_stats(conn))
+    finally:
+        conn.close()
 
 
 def cmd_repomap(args) -> None:
