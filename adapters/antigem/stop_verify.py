@@ -220,7 +220,20 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                 if state.get("last_mined_user_hash") != _uh:
                     _turn = _ex_turn(tpath)
                     if _turn.get("assistant_response"):
-                        mine_text(conv_id, _turn["assistant_response"], source="stop_hook", p=p)
+                        _resp = _turn["assistant_response"]
+                        mine_text(conv_id, _resp, source="stop_hook", p=p)
+                        # Learn from shallow turns: record into the self-model, which the
+                        # router injects next turn so the mistake cannot silently repeat.
+                        from omega_core.depth_gate import assess_depth
+                        from omega_core.self_model import record_error
+                        _dg = assess_depth(_resp)
+                        if _dg["verdict"] == "REVISE":
+                            record_error(
+                                "shallow_synthesis",
+                                "coverage without depth: missing " + ", ".join(_dg["missing"][:2]),
+                                context="stop_hook",
+                                p=p,
+                            )
                         state["last_mined_user_hash"] = _uh
                         try:
                             atomic_json_write(st_path, state)
