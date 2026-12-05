@@ -20,11 +20,10 @@ USER: dict[str, Any] = {
     "tmp": "$TMPDIR (/data/user/0/ai.antigem/files/usr/tmp) — NEVER /tmp, /usr, /etc, /bin/sh",
     "cost": "$0.00 free-tier only. No cards, no API keys, no paid tiers.",
     "os_version": "OMEGA APEX v10.0 (omega -> omega-fast + warm dual-pool omegactld + 6 native C hooks)",
-    "repo": "$HOME/projects/Absolute-max (clean at commit 0ad2920)",
+    "repo": "$HOME/projects/Absolute-max",
     "repos": ["giorgibwork/Absolute-max (public)", "giorgibwork/antigem-omega-vault (private)"],
     "transcript_md": "$HOME/.antigem/uploads/4f084ac9d4714009/Implement_Omega_OS_Backend_20261204_192144.md",
     "transcript_turns": {"user": 72, "assistant": 72, "voice_notes_unavailable": 33},
-    "last_commit": "0ad2920 feat(dna): enforce non-consensus, be-delusional ambition, and total code ownership in critic and global rules",
     # ---------------------------------------------------------------------------
     # OPERATING STYLE (how the user works / expects the AI to work)
     # ---------------------------------------------------------------------------
@@ -161,7 +160,7 @@ def render() -> str:
         "=== OMEGA USER PROFILE (CODE, not prose) ===",
         f"Device: {USER['device']}",
         f"OS: {USER['os_version']}",
-        f"Repo: {USER['repo']} @ {USER['last_commit']}",
+        f"Repo: {USER['repo']}",
         f"Cost: {USER['cost']}",
         "",
         "Operating style:",
