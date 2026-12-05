@@ -37,17 +37,6 @@ if _REPO not in sys.path:
 from omega_core.errors import swallow as _omega_swallow
 
 from omega_core import R2_WORKSPACE, VERSION, get_paths
-from omega_core.user_profile import render, get_profile
-from omega_core.self_model import render_injection, record_error, stats as self_model_stats
-from omega_core.premortem import simulate_failure_modes, premortem_directive
-from omega_core.output_compressor import compress, enforce_token_budget
-from omega_core.thinking_allocator import allocate_thinking, thinking_directive
-from omega_core.depth_gate import assess_depth, depth_directive
-from omega_core.ticket import (
-    VALID_MODEL_TIERS,
-    VALID_RISK_TIERS,
-    VALID_TOOL_CLASSES,
-)
 
 
 def _jprint(obj) -> None:
@@ -88,6 +77,7 @@ def cmd_status(args) -> None:
 
 
 def cmd_profile(args) -> None:
+    from omega_core.user_profile import get_profile, render
     if getattr(args, "detail", False):
         _jprint(get_profile())
     else:
@@ -95,19 +85,23 @@ def cmd_profile(args) -> None:
 
 
 def cmd_self_model_stats(args) -> None:
+    from omega_core.self_model import stats as self_model_stats
     _jprint(self_model_stats())
 
 
 def cmd_self_model_record(args) -> None:
+    from omega_core.self_model import record_error
     record_error(args.error_type, args.pattern, args.context)
     _jprint({"ok": True, "recorded": {"error_type": args.error_type, "pattern": args.pattern}})
 
 
 def cmd_self_model_inject(args) -> None:
+    from omega_core.self_model import render_injection
     print(render_injection())
 
 
 def cmd_premortem(args) -> None:
+    from omega_core.premortem import premortem_directive, simulate_failure_modes
     res = simulate_failure_modes(args.path, args.content, args.op)
     _jprint(res)
     if res["verdict"] in ("REVISE", "BLOCK"):
@@ -115,6 +109,7 @@ def cmd_premortem(args) -> None:
 
 
 def cmd_output_compressor(args) -> None:
+    from omega_core.output_compressor import compress
     res = compress(args.text, max_chars=args.max_chars, strip_fluff=True)
     _jprint(res)
     if not res["within_budget"]:
@@ -122,6 +117,7 @@ def cmd_output_compressor(args) -> None:
 
 
 def cmd_thinking_allocate(args) -> None:
+    from omega_core.thinking_allocator import allocate_thinking, thinking_directive
     res = allocate_thinking(args.text)
     _jprint(res)
     print(thinking_directive(args.text))
@@ -154,6 +150,7 @@ def cmd_depth(args) -> None:
     if args.file_path:
         with open(args.file_path, encoding="utf-8", errors="replace") as f:
             text = f.read()
+    from omega_core.depth_gate import assess_depth, depth_directive
     res = assess_depth(text)
     _jprint(res)
     if res["verdict"] == "REVISE":
@@ -1220,6 +1217,7 @@ def build_parser() -> argparse.ArgumentParser:
     # ticket — Ticket-And-Tools v5.4 management
     ptk = sub.add_parser("ticket", help="Ticket-And-Tools v5.4: create, list, validate tickets")
     ptk_sub = ptk.add_subparsers(dest="action", required=True)
+    from omega_core.ticket import VALID_MODEL_TIERS, VALID_RISK_TIERS, VALID_TOOL_CLASSES
     ptk_new = ptk_sub.add_parser("new")
     ptk_new.add_argument("goal")
     ptk_new.add_argument("--success", required=True)
@@ -2909,6 +2907,11 @@ def cmd_verify_citations(args) -> None:
 
 
 def main() -> None:
+    _argv = sys.argv[1:]
+    # Fast path: skip building the full subcommand parser (~43 ms) for simple preflight calls.
+    if _argv and _argv[0] == "preflight" and len(_argv) <= 2 and not any(a.startswith("-") for a in _argv[1:]):
+        cmd_preflight(argparse.Namespace(target=_argv[1] if len(_argv) == 2 else ""))
+        return
     parser = build_parser()
     args = parser.parse_args()
     args.func(args)

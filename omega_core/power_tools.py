@@ -21,6 +21,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 from typing import Any
 
@@ -981,27 +982,54 @@ def preflight_check(target: str = "") -> dict[str, Any]:
                 if fn.endswith(".py"):
                     py_files.append(os.path.join(r, fn))
 
-    # Hash-cache: only recompile files whose (mtime, size) changed since last run.
+    # Hash-cache: only recompile files whose (mtime, size) changed since last run;
+    # skip the ruff subprocess entirely when every file (and ruff config) is unchanged
+    # and the previous ruff verdict was clean.
     import hashlib
     import json as _json
-    cache_path = os.path.join(os.path.expanduser("~"), ".antigem", "state", "preflight_cache.json")
-    cache: dict[str, str] = {}
+    _cache_key = hashlib.sha256(os.path.realpath(REPO_ROOT).encode("utf-8")).hexdigest()[:16]
+    cache_path = os.path.join(os.path.expanduser("~"), ".antigem", "state", f"preflight_cache.{_cache_key}.json")
+    cache_files: dict[str, str] = {}
+    prev_ruff_key = ""
+    prev_ruff_clean = False
+    prev_argparse_key = ""
+    prev_argparse_ok = False
     try:
         if os.path.isfile(cache_path):
             with open(cache_path, encoding="utf-8") as f:
-                cache = _json.load(f)
+                _raw_cache = _json.load(f)
+            if isinstance(_raw_cache, dict) and isinstance(_raw_cache.get("files"), dict):
+                cache_files = _raw_cache["files"]
+                prev_ruff_key = str(_raw_cache.get("ruff_key") or "")
+                prev_ruff_clean = bool(_raw_cache.get("ruff_clean"))
+                prev_argparse_key = str(_raw_cache.get("argparse_key") or "")
+                prev_argparse_ok = bool(_raw_cache.get("argparse_ok"))
+            elif isinstance(_raw_cache, dict):
+                cache_files = _raw_cache
     except (OSError, ValueError):
-        cache = {}
-    new_cache: dict[str, str] = {}
-    compile_errors: list[str] = []
+        cache_files = {}
+    sigs: dict[str, str] = {}
     for pf in py_files:
         try:
             st = os.stat(pf)
-            sig = f"{int(st.st_mtime)}:{st.st_size}"
+            sigs[pf] = f"{st.st_mtime_ns}:{st.st_size}"
         except OSError:
-            sig = ""
-        prev = cache.get(pf)
-        if prev == sig and sig:
+            sigs[pf] = ""
+    _cfg_sig = ""
+    for _cfg_name in ("pyproject.toml", "ruff.toml", ".ruff.toml"):
+        _cfg_path = os.path.join(REPO_ROOT, _cfg_name)
+        try:
+            _cst = os.stat(_cfg_path)
+            _cfg_sig += f"{_cfg_name}:{_cst.st_mtime_ns}:{_cst.st_size};"
+        except OSError:
+            pass
+    _ruff_key_src = "\n".join(f"{k}={sigs[k]}" for k in sorted(sigs)) + "|" + _cfg_sig + "|" + (shutil.which("ruff") or "")
+    ruff_key = hashlib.sha256(_ruff_key_src.encode("utf-8")).hexdigest()
+    new_cache: dict[str, str] = {}
+    compile_errors: list[str] = []
+    for pf in py_files:
+        sig = sigs.get(pf, "")
+        if cache_files.get(pf) == sig and sig:
             new_cache[pf] = sig
             continue
         try:
@@ -1009,28 +1037,58 @@ def preflight_check(target: str = "") -> dict[str, Any]:
             new_cache[pf] = sig
         except py_compile.PyCompileError as e:
             compile_errors.append(str(e)[:200])
-    try:
-        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-        with open(cache_path, "w", encoding="utf-8") as f:
-            _json.dump(new_cache, f)
-    except OSError:
-        pass
 
     ruff_errors: list[str] = []
+    ruff_clean = prev_ruff_clean
     if shutil.which("ruff") and py_files:
-        rr = subprocess.run(["ruff", "check", "--select=F821,F811,F823,E9", path], capture_output=True, text=True, timeout=15)
-        if rr.returncode != 0:
-            ruff_errors = [ln.strip() for ln in (rr.stdout or "").splitlines() if ln.strip()][:15]
+        if prev_ruff_clean and prev_ruff_key == ruff_key:
+            pass  # unchanged inputs + previously clean: skip subprocess
+        else:
+            rr = subprocess.run(["ruff", "check", "--select=F821,F811,F823,E9", path], capture_output=True, text=True, timeout=15)
+            ruff_clean = rr.returncode == 0
+            if rr.returncode != 0:
+                ruff_errors = [ln.strip() for ln in (rr.stdout or "").splitlines() if ln.strip()][:15]
 
     # Verify omega CLI argparse builds cleanly (catches Python 3.14 % help-string crashes!)
+    # Cached by cli.py+ticket.py signatures: unchanged parser inputs need no rebuild (~43 ms saved).
+    _ap_sigs = ""
+    for _ap_name in ("cli.py", "ticket.py"):
+        _ap_path = os.path.join(REPO_ROOT, "omega_core", _ap_name)
+        try:
+            _ast = os.stat(_ap_path)
+            _ap_sigs += f"{_ap_name}:{_ast.st_mtime_ns}:{_ast.st_size};"
+        except OSError:
+            _ap_sigs += f"{_ap_name}:missing;"
+    argparse_key = hashlib.sha256(_ap_sigs.encode("utf-8")).hexdigest()
     argparse_ok = True
     argparse_err = ""
-    try:
-        from .cli import build_parser
-        build_parser()
-    except Exception as e:
-        argparse_ok = False
-        argparse_err = f"{type(e).__name__}: {e}"
+    if prev_argparse_ok and prev_argparse_key == argparse_key:
+        pass  # unchanged parser inputs: previous successful build stands
+    else:
+        try:
+            # Reuse the already-loaded cli module (avoids a full second module exec, ~50 ms).
+            _bp = getattr(sys.modules.get("omega_core.cli"), "build_parser", None)
+            if _bp is None:
+                _bp = getattr(sys.modules.get("__main__"), "build_parser", None)
+            if _bp is None:
+                from .cli import build_parser as _bp
+            _bp()
+        except Exception as e:
+            argparse_ok = False
+            argparse_err = f"{type(e).__name__}: {e}"
+
+    _dirty = (
+        new_cache != cache_files
+        or (ruff_key, ruff_clean) != (prev_ruff_key, prev_ruff_clean)
+        or (argparse_key, argparse_ok) != (prev_argparse_key, prev_argparse_ok)
+    )
+    if _dirty:
+        try:
+            os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+            with open(cache_path, "w", encoding="utf-8") as f:
+                _json.dump({"files": new_cache, "ruff_key": ruff_key, "ruff_clean": ruff_clean, "argparse_key": argparse_key, "argparse_ok": argparse_ok}, f)
+        except OSError:
+            pass
 
     ok = (len(compile_errors) == 0) and (len(ruff_errors) == 0) and argparse_ok
     return {
