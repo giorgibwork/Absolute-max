@@ -234,6 +234,24 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                                 context="stop_hook",
                                 p=p,
                             )
+                        # Depth history: make depth a measured trend, not a feeling.
+                        try:
+                            _hist = os.path.join(p.state_dir, "depth_history.jsonl")
+                            with open(_hist, "a", encoding="utf-8") as _hf:
+                                _hf.write(json.dumps({
+                                    "ts": int(time.time()),
+                                    "conv": conv_id,
+                                    "score": _dg["depth_score"],
+                                    "verdict": _dg["verdict"],
+                                    "missing": _dg["missing"][:3],
+                                }, ensure_ascii=False) + "\n")
+                            if os.path.getsize(_hist) > 200_000:
+                                with open(_hist, encoding="utf-8", errors="ignore") as _hf:
+                                    _lines = _hf.readlines()[-500:]
+                                with open(_hist, "w", encoding="utf-8") as _hf:
+                                    _hf.writelines(_lines)
+                        except OSError:
+                            pass
                         state["last_mined_user_hash"] = _uh
                         try:
                             atomic_json_write(st_path, state)

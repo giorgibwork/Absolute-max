@@ -128,6 +128,28 @@ def cmd_thinking_allocate(args) -> None:
 
 
 def cmd_depth(args) -> None:
+    if getattr(args, "history", False):
+        import json as _json
+        hist_path = os.path.join(get_paths().state_dir, "depth_history.jsonl")
+        rows = []
+        if os.path.isfile(hist_path):
+            with open(hist_path, encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    try:
+                        rows.append(_json.loads(line))
+                    except ValueError:
+                        continue
+        recent = rows[-20:]
+        avg = round(sum(r.get("score", 0.0) for r in recent) / len(recent), 3) if recent else 0.0
+        revise_rate = round(sum(1 for r in recent if r.get("verdict") == "REVISE") / len(recent), 3) if recent else 0.0
+        _jprint({
+            "ok": True,
+            "entries": len(rows),
+            "recent_avg_depth": avg,
+            "recent_revise_rate": revise_rate,
+            "recent": [{"ts": r.get("ts"), "score": r.get("score"), "verdict": r.get("verdict")} for r in recent[-8:]],
+        })
+        return
     text = args.text
     if args.file_path:
         with open(args.file_path, encoding="utf-8", errors="replace") as f:
@@ -1614,6 +1636,7 @@ def build_parser() -> argparse.ArgumentParser:
     pdepth = sub.add_parser("depth", help="Score an output for depth vs coverage; emit depth contract if shallow")
     pdepth.add_argument("text", nargs="?", default="", help="Text to assess (or use --file)")
     pdepth.add_argument("--file", dest="file_path", default="", help="Read text from a file instead")
+    pdepth.add_argument("--history", action="store_true", help="Show the measured depth trend over time")
     pdepth.set_defaults(func=cmd_depth)
 
     # synthesis — Running per-conversation synthesis that compounds across turns
