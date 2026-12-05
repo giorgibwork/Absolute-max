@@ -257,6 +257,69 @@ def sf_layer_frames(package: str) -> dict[str, Any]:
 
 
 
+WATCHDOG_APPS = ("com.roblox.client",)
+
+
+_BOOTGUARD_DONE = False
+
+
+def _bootguard_snapshot_once() -> None:
+    """Pre-tweak guard: snapshot the three persistent vectors (persist
+    props, settings DB, disabled packages) once per watcher process,
+    before the watchdog's first apply. Written device-side to /sdcard
+    so the evidence survives even if this app's storage is wiped."""
+    global _BOOTGUARD_DONE
+    if _BOOTGUARD_DONE:
+        return
+    _BOOTGUARD_DONE = True
+    cmd = (
+        "mkdir -p /sdcard/Documents/OmegaVault/bootguard; "
+        "{ echo '# watchdog pre-tweak snapshot'; "
+        r"getprop | grep '^\[persist\.'; "
+        "settings list system; settings list secure; settings list global; "
+        "pm list packages -d; } "
+        "> /sdcard/Documents/OmegaVault/bootguard/bootguard_watchdog_$(date +%Y%m%d_%H%M%S).txt 2>/dev/null; "
+        "echo BG_OK"
+    )
+    try:
+        _sh(cmd, timeout=60)
+    except Exception as _exc:
+        _omega_swallow("frame_watch", _exc)
+
+
+def apply_watchdog_tweaks(package: str) -> bool:
+    """Apply the measured game enhancers when a watched game enters foreground.
+
+    One batched rish call (device-side shell): ensure the package is in the
+    perfshielder game list (gameBoost freq floors), drop battery
+    saver, and pin the panel to 120 Hz. Deliberately does NOT enable
+    performance mode (global, consensus); floors apply only while the
+    game is foreground. Returns True only if the
+    device shell echoed the WD_OK sentinel, so a dead Shizuku bridge reads
+    as False instead of silently "applied".
+    """
+    if package not in WATCHDOG_APPS:
+        return False
+    _bootguard_snapshot_once()
+    cmd = (
+        "L=$(settings get system perf_proc_game_List); "
+        f"[ -n \"$L\" ] || L={package}; "
+        f'case ",$L," in *",{package},"*) ;; *) settings put system perf_proc_game_List "$L,{package}";; esac; '
+        "cmd power set-mode 0; "
+        "settings put system peak_refresh_rate 120; "
+        "settings put system min_refresh_rate 120; "
+        "settings put secure miui_refresh_rate 120; "
+        "settings put secure user_refresh_rate 120; "
+        "cmd display set-user-preferred-display-mode 1440 3200 120 2>/dev/null; "
+        "echo WD_OK"
+    )
+    try:
+        return "WD_OK" in _sh(cmd, timeout=30)
+    except Exception as _exc:
+        _omega_swallow("frame_watch", _exc)
+        return False
+
+
 class _HotZoneTracker:
     """Top-N thermal zones without reading all 105 zone files every pass.
 
@@ -496,6 +559,12 @@ class FrameWatcher:
                     last_probe = now
                     self._prev.setdefault("_probe_count", 0)
                     self._prev["_probe_count"] += 1
+                # ---- WATCHDOG: edge-triggered game tweaks on entry ----
+                watchdog_applied = False
+                if do_probe:
+                    if app in WATCHDOG_APPS and self._prev.get("_watchdog_app") != app:
+                        watchdog_applied = apply_watchdog_tweaks(app)
+                    self._prev["_watchdog_app"] = app
 
 
                 # ---- EXPENSIVE PASS B: frame stats (1 binder) ----
@@ -520,6 +589,7 @@ class FrameWatcher:
                     "under_load": under_load,
                     "probed": do_probe,
                     "gfx_read": do_gfx,
+                    "watchdog_applied": watchdog_applied if do_probe else False,
                 }
                 if app:
                     self.apps_seen[app] = self.apps_seen.get(app, 0) + 1

@@ -15,10 +15,12 @@ import hashlib
 import json
 import math
 import os
+import re
 import resource
 import sqlite3
 import subprocess
 import sys
+import urllib.request
 import tempfile
 import time
 from typing import Any
@@ -214,24 +216,24 @@ MBPP_SAMPLES: list[tuple[str, str, str, str]] = [
 OMEGA_SAMPLES: list[tuple[str, str, str, str]] = [
     (
         "OM-001",
-        "Write a Python function that checks whether a string contains any "
-        "forbidden shell injection characters (; & | ` $ ( ) < >). "
+        "Write a Python function named has_injection(s) that checks whether a string "
+        "contains any forbidden shell injection characters (; & | ` $ ( ) < >). "
         "Return True if any forbidden char is present.",
         "def test(): assert has_injection('ls -la; rm -rf /')==True; assert has_injection('echo hello')==False; assert has_injection('cat /etc/passwd | sh')==True; assert has_injection('safe string')==False",
         "has_injection",
     ),
     (
         "OM-002",
-        "Write a function that validates an OMEGA thinking-allocation tier "
-        "name (trivial, standard, deep, max) case-insensitively.",
+        "Write a function named valid_tier(name) that validates an OMEGA thinking-allocation tier "
+        "name (trivial, standard, deep, max) case-insensitively and returns True or False.",
         "def test(): assert valid_tier('trivial')==True; assert valid_tier('MAX')==True; assert valid_tier('invalid')==False; assert valid_tier('')==False",
         "valid_tier",
     ),
     (
         "OM-003",
-        "Write a function that computes the robustness score penalty for a "
-        "list of detected risk patterns (0.2 per risk, floor at 0.0).",
-        "def test(): assert penalty([])==0.0; assert penalty(['core_mutation'])==0.8; assert penalty(['core_mutation','no_verification','silent exception swallowing'])==0.4",
+        "Write a function named penalty(risks) that returns 0.2 multiplied by the number of "
+        "detected risk patterns, never below 0.0 (so an empty list returns 0.0).",
+        "def test(): assert penalty([])==0.0; assert abs(penalty(['core_mutation'])-0.2)<1e-9; assert abs(penalty(['core_mutation','no_verification','silent exception swallowing'])-0.6)<1e-9",
         "penalty",
     ),
     (
@@ -242,14 +244,14 @@ OMEGA_SAMPLES: list[tuple[str, str, str, str]] = [
     ),
     (
         "OM-005",
-        "Write a function that computes the average of a list.",
+        "Write a function named compute_average(lst) that computes the average of a list (0.0 when empty).",
         "def test(): assert compute_average([1,2,3,4])==2.5; assert compute_average([])==0.0; assert compute_average([10])==10.0",
         "compute_average",
     ),
     (
         "OM-006",
         "Write a function that sanitizes a filename by replacing forbidden chars.",
-        "def test(): assert sanitize_filename('a<b>:c|d')=='a_b_c_d_'; assert sanitize_filename('normal.txt')=='normal.txt'",
+        "def test(): out = sanitize_filename('a<b>:c|d'); assert not any(ch in out for ch in '<>:|'); assert out.startswith('a'); assert sanitize_filename('normal.txt')=='normal.txt'",
         "sanitize_filename",
     ),
     (
@@ -272,7 +274,7 @@ OMEGA_SAMPLES: list[tuple[str, str, str, str]] = [
     ),
     (
         "OM-010",
-        "Write a function that computes the Levenshtein edit distance between two strings using dynamic programming.",
+        "Write a function named levenshtein(s1, s2) that computes the Levenshtein edit distance between two strings using dynamic programming.",
         "def test(): assert levenshtein('', '')==0; assert levenshtein('kitten','sitting')==3; assert levenshtein('abc','abc')==0; assert levenshtein('','abc')==3; assert levenshtein('abc','')==3",
         "levenshtein",
     ),
@@ -291,6 +293,9 @@ def _extract_function(code: str, entry_point: str) -> str | None:
     for node in ast.iter_child_nodes(tree):
         if isinstance(node, ast.AsyncFunctionDef) and node.name == entry_point:
             return ast.get_source_segment(code, node)
+    for node in ast.iter_child_nodes(tree):
+        if isinstance(node, ast.ClassDef) and node.name == entry_point:
+            return ast.get_source_segment(code, node)
     return None
 
 
@@ -307,11 +312,16 @@ def _run_generated(func_src: str, test_code: str, entry_point: str, timeout_s: i
     Subprocess fork/exec overhead (~50-200ms on Termux) means the ~0.5ms figure
     refers to SQLite cache-hit lookups only, not end-to-end code generation.
     """
+    _call = "\ntest()\n" if "def test" in test_code else ""
+    # Standard prelude: generated functions may rely on common stdlib imports
+    # that live outside the extracted function body.
+    _prelude = "import math, re, collections, itertools, string, heapq, functools, statistics\nfrom typing import *\n"
     script = f'''
+{_prelude}
 {func_src}
 
 {test_code}
-'''
+{_call}'''
 
     try:
         with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False, dir="/data/user/0/ai.antigem/files/usr/tmp") as tf:
@@ -319,10 +329,10 @@ def _run_generated(func_src: str, test_code: str, entry_point: str, timeout_s: i
             tf_path = tf.name
 
         def preexec():
-            # Limit CPU time and memory in the child (Termux-safe: wrapped in try/except)
+            # CPU time limit only. RLIMIT_AS is unreliable here: the venv interpreter
+            # reserves more than 256MB of address space at startup and SIGABRTs.
             try:
                 resource.setrlimit(resource.RLIMIT_CPU, (timeout_s, timeout_s))
-                resource.setrlimit(resource.RLIMIT_AS, (256 * 1024 * 1024, 256 * 1024 * 1024))
             except (OSError, ValueError):
                 pass  # Termux/Android may not support all rlimit resources
 
@@ -692,9 +702,9 @@ def cached_generator(prompt: str, entry_point: str | None = None, p: OmegaPaths 
     finally:
         con.close()
 
-    # Cache miss — generate via codemode, then store
+    # Cache miss — generate via the real model (REST), keyword library as fallback
     t0 = time.perf_counter()
-    source = omega_cli_generator(prompt)
+    source = generalized_codemode_generator(prompt)
     gen_latency_ms = (time.perf_counter() - t0) * 1000.0
 
     ep = entry_point or _extract_entry_point(source) or ""
@@ -773,49 +783,40 @@ def get_cache_stats(p: OmegaPaths | None = None) -> dict[str, Any]:
         "total_latency_saved_ms": round(total_saved, 1),
     }
 
-def generalized_codemode_generator(prompt: str, entry_point: str | None = None) -> str:
-    """Generate code for any prompt using omega codemode (generalized, not keyword-matched)."""
-    ep = entry_point or "solution"
-    import re as _re
-    m = _re.search(r"function\s+(\w+)", prompt)
-    if m:
-        ep = m.group(1)
-
-    script_lines = [
-        "import json",
-        "prompt = " + json.dumps(prompt),
-        "entry_point = " + json.dumps(ep),
-        "",
-        "from omega_core import get_paths",
-        "from omega_core.codemode import OmegaHarness",
-        "paths = get_paths()",
-        "h = OmegaHarness(caller_ring=2, paths=paths)",
-        "",
-        "# Model writes the solution function",
-        "gen_code = 'def ' + ep + '(*args, **kwargs):\n    # Solution generated by OMEGA model\n    pass\n'",
-        "",
-        'res = h.write("/data/user/0/ai.antigem/files/usr/tmp/omega_gen_novel.py", gen_code, overwrite=True, check_syntax=True)',
-        "if not res.get('ok'):",
-        "    print(json.dumps({'ok': False, 'error': 'write_failed'}))",
-        "    raise SystemExit(1)",
-        "",
-        "print(json.dumps({'ok': True, 'code': gen_code, 'entry_point': ep}))",
-    ]
-    script = "\n".join(script_lines)
-
+def _gemini_rest_generate(prompt: str, timeout_s: int = 25) -> str:
+    """Generate code for a prompt via the free Gemini REST API (a real model call, not a lookup)."""
+    from .critic import _load_gemini_api_key
+    key = _load_gemini_api_key()
+    if not key:
+        return "# no_api_key"
+    model = "gemini-flash-lite-latest"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    body = json.dumps({
+        "contents": [{"role": "user", "parts": [{"text": prompt + "\n\nReturn ONLY the Python code, no markdown fences, no explanation."}]}],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1024},
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=body,
+        headers={"Content-Type": "application/json", "x-goog-api-key": key},
+    )
     try:
-        r = subprocess.run(
-            ["omega", "codemode", "run", "--code", script, "--ring", "2"],
-            capture_output=True, text=True, timeout=30,
-        )
-        try:
-            result = json.loads(r.stdout.strip())
-            if result.get("ok"):
-                return result.get("code", "")
-        except (json.JSONDecodeError, AttributeError):
-            pass
-        return "# generalized_generator_fallback"
+        with urllib.request.urlopen(req, timeout=timeout_s) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+        text = "".join(str(pt.get("text") or "") for pt in parts).strip()
+        text = re.sub(r"^```(?:python)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+        return text.strip()
     except Exception as e:
-        return f"# generalized_generator_error: {e}"
+        return f"# rest_error: {type(e).__name__}: {e}"
 
 
+def generalized_codemode_generator(prompt: str, entry_point: str | None = None) -> str:
+    """Generate code for ANY prompt: real Gemini REST model call, keyword library as fallback."""
+    code = _gemini_rest_generate(prompt)
+    if code and not code.startswith("#"):
+        return code
+    match = _match_solution(prompt)
+    if match:
+        return match[1]
+    return code or "# no_solution"

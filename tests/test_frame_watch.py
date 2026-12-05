@@ -366,6 +366,102 @@ class TestRunLoopGfxBranch(unittest.TestCase):
         self.assertIn("d_frames /", src)
 
 
+class TestWatchdog(unittest.TestCase):
+    """Watchdog: opening a watched game applies the measured tweaks once per
+    foreground entry (edge-triggered), via one batched rish call."""
+
+    def test_apply_batched_cmd_and_sentinel(self):
+        captured = {}
+        old = fwm._sh
+        fwm._sh = lambda cmd, timeout=20: captured.update(cmd=cmd) or "WD_OK"
+        try:
+            self.assertTrue(fwm.apply_watchdog_tweaks("com.roblox.client"))
+            c = captured["cmd"]
+            for frag in ("perf_proc_game_List",
+                         "peak_refresh_rate 120", "WD_OK"):
+                self.assertIn(frag, c)
+            # never enable (consensus) performance mode
+            for banned in ("speed_mode", "POWER_PERFORMANCE_MODE_OPEN",
+                           "custom_mode_switch"):
+                self.assertNotIn(banned, c)
+            fwm._sh = lambda cmd, timeout=20: ""  # dead bridge
+            self.assertFalse(fwm.apply_watchdog_tweaks("com.roblox.client"))
+            self.assertFalse(fwm.apply_watchdog_tweaks("com.other.app"))
+        finally:
+            fwm._sh = old
+
+    def test_edge_trigger_only_on_entry(self):
+        import tempfile
+        old_dirs = (fwm._SESSIONS_DIR, fwm._CTL_DIR)
+        tmp = tempfile.mkdtemp()
+        fwm._SESSIONS_DIR = os.path.join(tmp, "s")
+        fwm._CTL_DIR = os.path.join(tmp, "c")
+        os.makedirs(fwm._SESSIONS_DIR, exist_ok=True)
+        os.makedirs(fwm._CTL_DIR, exist_ok=True)
+        seq = ["ai.antigem", "com.roblox.client", "com.roblox.client",
+               "ai.antigem", "com.roblox.client", "com.roblox.client"]
+        state = {"i": 0, "t": 1_000_000, "applies": 0}
+        saved = (fwm.foreground_app, fwm.gfxinfo, fwm._sh, fwm.hot_zones,
+                 fwm.core_freqs, fwm.load_avg, fwm.time.time, fwm.time.sleep)
+
+        def fake_time():
+            return state["t"]
+
+        def fake_fg():
+            state["t"] += 61  # every iteration probes again
+            app = seq[min(state["i"], len(seq) - 1)]
+            state["i"] += 1
+            return (app, ".Main")
+
+        def fake_sh(cmd, timeout=20):
+            if "WD_OK" in cmd:
+                state["applies"] += 1
+            return "WD_OK"
+
+        fwm.foreground_app = fake_fg
+        fwm.gfxinfo = lambda pkg: {"frames": 1000 + state["i"] * 5000,
+                                   "janky": 10, "pcts": {}, "raw": []}
+        fwm._sh = fake_sh
+        fwm.hot_zones = lambda n=6: [47]
+        fwm.core_freqs = lambda: [1000000]
+        fwm.load_avg = lambda: 1.0
+        fwm.time.time = fake_time
+        fwm.time.sleep = lambda s: None
+        try:
+            w = FrameWatcher(label="t", interval_s=1, idle_stop_s=600)
+            w.run(max_s=0, max_samples=len(seq))
+            # two entries into Roblox = two applies; never on consecutive
+            # Roblox probes, never for other apps
+            self.assertEqual(state["applies"], 2)
+            applied = [r for r in w.samples if r.get("watchdog_applied")]
+            self.assertEqual(len(applied), 2)
+            self.assertTrue(all(r["app"] == "com.roblox.client" for r in applied))
+        finally:
+            (fwm.foreground_app, fwm.gfxinfo, fwm._sh, fwm.hot_zones,
+             fwm.core_freqs, fwm.load_avg, fwm.time.time, fwm.time.sleep) = saved
+            fwm._SESSIONS_DIR, fwm._CTL_DIR = old_dirs
+
+
+    def test_snapshot_before_first_apply_only(self):
+        cmds = []
+        old_sh = fwm._sh
+        old_done = fwm._BOOTGUARD_DONE
+        fwm._BOOTGUARD_DONE = False
+        fwm._sh = lambda cmd, timeout=20: (cmds.append(cmd), "WD_OK BG_OK")[1]
+        try:
+            self.assertTrue(fwm.apply_watchdog_tweaks("com.roblox.client"))
+            self.assertTrue(fwm.apply_watchdog_tweaks("com.roblox.client"))
+            snaps = [c for c in cmds if "bootguard_watchdog" in c]
+            tweaks = [c for c in cmds if "perf_proc_game_List" in c]
+            self.assertEqual(len(snaps), 1)
+            self.assertEqual(len(tweaks), 2)
+            self.assertLess(cmds.index(snaps[0]), cmds.index(tweaks[0]))
+            self.assertIn("pm list packages -d", snaps[0])
+        finally:
+            fwm._sh = old_sh
+            fwm._BOOTGUARD_DONE = old_done
+
+
 class TestCostBounds(unittest.TestCase):
     """The always-on watcher must stay cheap. These lock the design constraints
     that were measured and fought for on this device."""

@@ -1629,7 +1629,7 @@ def deep_harvest(
         indexes_hit = sorted(idx_set)
     topic_toks = {t.lower() for t in tokenize_multilingual(topic + " " + expand_chinese_query(topic) + " " + expand_russian_query(topic), min_latin=2, min_cjk=2, max_tokens=24)}
 
-    queue: deque[tuple[str, str, int]] = deque()
+    queue: deque[tuple[str, str, int, str]] = deque()
     seen: set[str] = set()
     for d in discovered:
         u = (d.get("url") or "").strip()
@@ -1641,7 +1641,7 @@ def deep_harvest(
         cu = u.rstrip("/")
         if cu not in seen:
             seen.add(cu)
-            queue.append((u, str(d.get("lane") or "primary"), 0))
+            queue.append((u, str(d.get("lane") or "primary"), 0, str(d.get("source") or "")))
 
     corpus_db = os.path.join(os.path.dirname(p.vault_db), "omega_corpus.db")
     os.makedirs(os.path.dirname(corpus_db), exist_ok=True)
@@ -1657,15 +1657,15 @@ def deep_harvest(
     domains_hit: set[str] = set()
 
     while queue and (fetched_ok + failed) < cap:
-        batch: list[tuple[str, str, int]] = []
+        batch: list[tuple[str, str, int, str]] = []
         while queue and len(batch) < batch_sz and (fetched_ok + failed + len(batch)) < cap:
             batch.append(queue.popleft())
         if not batch:
             break
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(batch)) as ex:
-            futs = {ex.submit(stealth_fetch, u, 8, p, 1): (u, lane, depth) for u, lane, depth in batch}
+            futs = {ex.submit(stealth_fetch, u, 8, p, 1): (u, lane, depth, src) for u, lane, depth, src in batch}
             for fut in concurrent.futures.as_completed(futs):
-                u, lane, depth = futs[fut]
+                u, lane, depth, src = futs[fut]
                 try:
                     res = fut.result(timeout=1).to_dict()
                 except Exception:
@@ -1679,13 +1679,15 @@ def deep_harvest(
                     try:
                         cur = con.execute(
                             "INSERT OR IGNORE INTO docs(url, title, source, published, text, fetched_at, lane) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                            (res.get("final_url") or res.get("url") or u, str(res.get("title") or u)[:200], f"harvest:{res.get('engine','stealth')}", "", str(res["text"])[:20000], int(time.time()), lane),
+                            (res.get("final_url") or res.get("url") or u, str(res.get("title") or u)[:200], src or f"harvest:{res.get('engine','stealth')}", "", str(res["text"])[:20000], int(time.time()), lane),
                         )
                         if cur.rowcount == 1:
                             docs_saved += 1
                     except Exception as _exc:
                         _omega_swallow("research", _exc)
                     if depth < max_depth and len(seen) < cap * 3:
+                        # Per-host cap: no single site may monopolize the frontier (habr was 8.5k of 15k).
+                        _host_count: dict[str, int] = {}
                         for lk in (res.get("links") or [])[:12]:
                             lku = str(lk).strip()
                             if not lku.startswith(("http://", "https://")):
@@ -1696,10 +1698,14 @@ def deep_harvest(
                             low = lku.lower()
                             if any(bad in low for bad in ("login", "signup", "privacy", "terms", "cookie", ".png", ".jpg", ".svg", ".css", ".js")):
                                 continue
+                            _h = urllib.parse.urlparse(lku).netloc.lower()
+                            if _host_count.get(_h, 0) >= 2:
+                                continue
                             # Prioritize links matching topic tokens or high-signal tech domains
                             if any(t in low for t in topic_toks) or any(h in low for h in ("github.com", "arxiv.org", "juejin.cn", "v2ex.com", "habr.com", "cyberleninka.ru", "gitee.com")):
                                 seen.add(cl)
-                                queue.append((lku, lane, depth + 1))
+                                _host_count[_h] = _host_count.get(_h, 0) + 1
+                                queue.append((lku, lane, depth + 1, src))
                 else:
                     failed += 1
         con.commit()
