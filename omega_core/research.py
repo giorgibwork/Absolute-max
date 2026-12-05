@@ -617,9 +617,17 @@ def _discover_ddg(query: str, limit: int = 2) -> list[dict[str, str]]:
 
 
 def _discover_arxiv(query: str, limit: int = 4) -> list[dict[str, str]]:
+    # Domain-aware: arXiv is CS/math/physics. Skip sports/health queries (pure noise),
+    # and constrain technical queries to CS categories so generic tokens don't
+    # pull off-topic physics papers.
+    _dom = _classify_query_domain(query)
+    if _dom == "sports_health":
+        return []
+    _cats = "(cat:cs.AI OR cat:cs.CL OR cat:cs.SE OR cat:cs.LG OR cat:cs.CR OR cat:cs.RO OR cat:cs.DC OR cat:cs.MA)"
+    _sq = f"{_cats} AND all:{query}"
     url = (
         "https://export.arxiv.org/api/query?"
-        f"search_query=all:{urllib.parse.quote(query)}&max_results={limit}&sortBy=submittedDate&sortOrder=descending"
+        f"search_query={urllib.parse.quote(_sq)}&max_results={limit}&sortBy=submittedDate&sortOrder=descending"
     )
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
