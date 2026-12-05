@@ -1091,6 +1091,39 @@ def preflight_check(target: str = "") -> dict[str, Any]:
             pass
 
     ok = (len(compile_errors) == 0) and (len(ruff_errors) == 0) and argparse_ok
+    if ok and not target:
+        # Native fast-path sigs (mtime_ns TAB size TAB path): consumed by native/omega_preflight_wall.c.
+        # Full-tree runs only; the native binary re-stats every line before trusting this ok verdict.
+        try:
+            _sigs_path = cache_path + ".sigs"
+            if _dirty or not os.path.isfile(_sigs_path):
+                _lines = []
+                for _pf in sorted(sigs):
+                    _lines.append(sigs[_pf].replace(":", "\t", 1) + "\t" + _pf)
+                for _cfg_name in ("pyproject.toml", "ruff.toml", ".ruff.toml"):
+                    _cfg_path = os.path.join(REPO_ROOT, _cfg_name)
+                    try:
+                        _cst = os.stat(_cfg_path)
+                        _lines.append(f"{_cst.st_mtime_ns}\t{_cst.st_size}\t{_cfg_path}")
+                    except OSError:
+                        pass
+                _ruff_bin = shutil.which("ruff")
+                if _ruff_bin:
+                    try:
+                        _rst = os.stat(_ruff_bin)
+                        _lines.append(f"{_rst.st_mtime_ns}\t{_rst.st_size}\t{_ruff_bin}")
+                    except OSError:
+                        pass
+                _py_exe = os.path.realpath(sys.executable)
+                try:
+                    _pst = os.stat(_py_exe)
+                    _lines.append(f"{_pst.st_mtime_ns}\t{_pst.st_size}\t{_py_exe}")
+                except OSError:
+                    _lines.append(f"0\t0\t{_py_exe}")
+                with open(_sigs_path, "w", encoding="utf-8") as _sf:
+                    _sf.write("\n".join(_lines) + "\n")
+        except OSError:
+            pass
     return {
         "ok": ok,
         "ms": round((time.perf_counter() - t0) * 1000.0, 1),

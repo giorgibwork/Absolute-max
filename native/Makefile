@@ -4,7 +4,7 @@ BIN_DIR := $(HOME)/.local/bin
 
 .PHONY: all install clean
 
-all: omega-statusline omega-fast omega-pre-tool omega-post-tool omega-pre-invoke omega-stop-verify
+all: omega-statusline omega-fast omega-pre-tool omega-post-tool omega-pre-invoke omega-stop-verify omega_preflight_wall
 
 omega-statusline: omega_statusline.c
 	$(CC) $(CFLAGS) -o $@ $<
@@ -24,6 +24,9 @@ omega-pre-invoke: omega_pre_invoke.c
 omega-stop-verify: omega_stop_verify.c
 	$(CC) $(CFLAGS) -o $@ $<
 
+omega_preflight_wall: omega_preflight_wall.c
+	$(CC) $(CFLAGS) -o $@ $<
+
 install: all
 	mkdir -p $(BIN_DIR)
 	install -m 755 omega-statusline $(BIN_DIR)/omega-statusline
@@ -37,4 +40,4 @@ install: all
 	./omega-fast --help >/dev/null 2>&1 && ln -sf omega-fast $(BIN_DIR)/omega || ln -sf omega-py $(BIN_DIR)/omega
 
 clean:
-	rm -f omega-statusline omega-fast omega-pre-tool omega-post-tool omega-pre-invoke omega-stop-verify
+	rm -f omega-statusline omega-fast omega-pre-tool omega-post-tool omega-pre-invoke omega-stop-verify omega_preflight_wall

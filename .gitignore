@@ -19,5 +19,6 @@ native/omega-pre-tool
 native/omega-post-tool
 native/omega-pre-invoke
 native/omega-stop-verify
+native/omega_preflight_wall
 browser_runtime/node_modules/
 browser_runtime/pnpm-lock.yaml
