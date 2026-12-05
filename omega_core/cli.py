@@ -138,6 +138,36 @@ def cmd_depth(args) -> None:
         print(depth_directive())
 
 
+def cmd_synthesis_show(args) -> None:
+    from omega_core.synthesis_ledger import render_running
+    out = render_running(args.conv, limit=args.limit)
+    print(out if out else "(no synthesis recorded for this conversation)")
+
+
+def cmd_synthesis_add(args) -> None:
+    from omega_core.synthesis_ledger import add_findings
+    _jprint(add_findings(args.conv, [args.finding], source="cli"))
+
+
+def cmd_synthesis_mine(args) -> None:
+    from omega_core.synthesis_ledger import mine_text
+    text = args.text
+    if args.file_path:
+        with open(args.file_path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    _jprint(mine_text(args.conv, text, source="cli_mine"))
+
+
+def cmd_synthesis_clear(args) -> None:
+    from omega_core.synthesis_ledger import clear
+    _jprint(clear(args.conv))
+
+
+def cmd_synthesis_stats(args) -> None:
+    from omega_core.synthesis_ledger import stats
+    _jprint(stats())
+
+
 def cmd_benchmark_run(args) -> None:
     from omega_core.benchmark_harness import (
         run_benchmark, HUMAN_EVAL_SAMPLES, MBPP_SAMPLES, OMEGA_SAMPLES,
@@ -1585,6 +1615,28 @@ def build_parser() -> argparse.ArgumentParser:
     pdepth.add_argument("text", nargs="?", default="", help="Text to assess (or use --file)")
     pdepth.add_argument("--file", dest="file_path", default="", help="Read text from a file instead")
     pdepth.set_defaults(func=cmd_depth)
+
+    # synthesis — Running per-conversation synthesis that compounds across turns
+    psyn = sub.add_parser("synthesis", help="Compounding running synthesis ledger (show|add|mine|clear|stats)")
+    psyn_sub = psyn.add_subparsers(dest="action", required=True)
+    psyn_show = psyn_sub.add_parser("show", help="Show the running synthesis for a conversation")
+    psyn_show.add_argument("--conv", default="default")
+    psyn_show.add_argument("--limit", type=int, default=4)
+    psyn_show.set_defaults(func=cmd_synthesis_show)
+    psyn_add = psyn_sub.add_parser("add", help="Add a finding to the running synthesis")
+    psyn_add.add_argument("finding")
+    psyn_add.add_argument("--conv", default="default")
+    psyn_add.set_defaults(func=cmd_synthesis_add)
+    psyn_mine = psyn_sub.add_parser("mine", help="Extract findings from a text file/server turn")
+    psyn_mine.add_argument("--file", dest="file_path", default="")
+    psyn_mine.add_argument("--text", default="")
+    psyn_mine.add_argument("--conv", default="default")
+    psyn_mine.set_defaults(func=cmd_synthesis_mine)
+    psyn_clear = psyn_sub.add_parser("clear", help="Clear a conversation's synthesis")
+    psyn_clear.add_argument("--conv", default="default")
+    psyn_clear.set_defaults(func=cmd_synthesis_clear)
+    psyn_stats = psyn_sub.add_parser("stats", help="Synthesis ledger statistics")
+    psyn_stats.set_defaults(func=cmd_synthesis_stats)
 
     # thinking-allocate — Score task complexity and allocate thinking budget
     pthink = sub.add_parser("thinking-allocate", help="Allocate thinking budget by task complexity")

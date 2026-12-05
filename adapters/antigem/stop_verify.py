@@ -211,6 +211,25 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                         ),
                     }
 
+        # 3. Compounding synthesis: mine this finished turn into the running ledger (0 tokens, <5ms).
+        if tpath and os.path.isfile(os.path.expanduser(tpath)):
+            try:
+                from omega_core.critic import extract_last_turn_from_transcript as _ex_turn
+                from omega_core.synthesis_ledger import mine_text
+                _uh = hashlib.sha256((last_user or conv_id).encode("utf-8")).hexdigest()[:16]
+                if state.get("last_mined_user_hash") != _uh:
+                    _turn = _ex_turn(tpath)
+                    if _turn.get("assistant_response"):
+                        mine_text(conv_id, _turn["assistant_response"], source="stop_hook", p=p)
+                        state["last_mined_user_hash"] = _uh
+                        try:
+                            atomic_json_write(st_path, state)
+                        except Exception:
+                            pass
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+                _sw("stop_verify_synthesis", _exc, hot=True)
+
         return {"decision": "stop"}
 
     return locked_file_op(st_path + ".lock", _eval_locked)

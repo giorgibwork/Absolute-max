@@ -27,6 +27,7 @@ from . import (
     self_model,
     thinking_allocator,
     depth_gate,
+    synthesis_ledger,
     OmegaPaths,
     atomic_json_write,
     ensure_dirs,
@@ -484,6 +485,11 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 parts.append(user_profile.inject_directive()["directive"])
                 st["profile_injected"] = True
 
+            # Running synthesis: start each turn from what's already established (analysis compounds).
+            _syn = synthesis_ledger.render_running(conv_id, limit=3, p=p)
+            if _syn:
+                parts.append(_syn)
+
             # Surface any unread background $0 Gemini 3 critic REVISE alert from previous turn (one-shot)
             _ca_path = os.path.join(p.state_dir, f"critic_alert_{conv_id}.json")
             if os.path.isfile(_ca_path):
@@ -519,7 +525,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         import hashlib as _hl
         seen_hashes = list(st.get("injected_hashes") or [])
         filtered: list[str] = []
-        budget = 2200
+        budget = 2800
         for part in parts:
             is_anchor = "[Omega Lossless Anchor" in part or "[Omega Goal State" in part
             hsh = _hl.sha1(part.encode("utf-8", errors="ignore")).hexdigest()[:12]
