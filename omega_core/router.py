@@ -113,6 +113,42 @@ ANDROID_UID2000_RX = re.compile(
 )
 
 
+KV_WATCHED_CONFIGS = (
+    "~/.gemini/config/GEMINI.md",
+    "~/.gemini/config/hooks.json",
+    "~/.gemini/config/rules/deep-research.md",
+    "~/.gemini/config/rules/skeptical-critic.md",
+    "~/.gemini/config/rules/gemini-orchestration.md",
+    "~/.config/opencode/AGENTS.md",
+    "~/.config/opencode/opencode.json",
+)
+
+
+def _config_drift_warning(st: dict[str, Any]) -> str:
+    """Warn once when config files mutate mid-conversation (each reset wipes the KV prefix)."""
+    snap: dict[str, float] = st.get("cfg_mtimes") or {}
+    changed: list[str] = []
+    cur: dict[str, float] = {}
+    for raw in KV_WATCHED_CONFIGS:
+        path = os.path.expanduser(raw)
+        try:
+            mtime = os.stat(path).st_mtime
+        except OSError:
+            continue
+        cur[path] = mtime
+        prev = snap.get(path)
+        if prev is not None and mtime > prev:
+            changed.append(os.path.basename(path))
+    st["cfg_mtimes"] = cur
+    if changed:
+        return (
+            "[Omega->KV] WARNING: config changed mid-chat ("
+            + ", ".join(changed[:4])
+            + ") - this resets the cached prefix. Stage config/skill edits with `omega config-stage` at session end."
+        )
+    return ""
+
+
 def _kv_switch_warning(conv_id: str, st: dict[str, Any]) -> str:
     """One-time per-conversation check: warn if the transcript shows a mid-chat model switch."""
     st["kv_checked"] = True
@@ -459,6 +495,11 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 _kv = _kv_switch_warning(conv_id, st)
                 if _kv:
                     parts.append(_kv)
+
+            # Per-turn cheap KV guard: warn if config files drifted mid-conversation (~7 stats).
+            _cd = _config_drift_warning(st)
+            if _cd:
+                parts.append(_cd)
 
             # Allocate thinking budget BEFORE I think — trivial tasks get near-zero, hard tasks get deep.
             if not st.get("thinking_allocated"):

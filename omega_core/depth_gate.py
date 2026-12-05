@@ -18,6 +18,7 @@ from typing import Any
 
 # ── signal regexes ───────────────────────────────────────────────────────────
 ITEM_RX = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+", re.MULTILINE)
+CODE_BLOCK_RX = re.compile(r"```[\s\S]*?```")
 TABLE_ROW_RX = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
 MECHANISM_RX = re.compile(
     r"\b(?:because|therefore|thus|hence|implies?|mechanism|root\s+cause|"
@@ -65,6 +66,8 @@ def assess_depth(text: str, *, substantive_min_chars: int = 400) -> dict[str, An
     sentences = [s for s in re.split(r"[.!?\n]+", t) if s.strip()]
 
     coverage_items = _count(ITEM_RX, t) + _count(TABLE_ROW_RX, t)
+    code_chars = sum(len(m.group(0)) for m in CODE_BLOCK_RX.finditer(t))
+    raw_dump_ratio = round(code_chars / max(chars, 1), 3)
     mechanisms = _count(MECHANISM_RX, t)
     evidence = _count(EVIDENCE_RX, t)
     implications = _count(IMPLICATION_RX, t)
@@ -99,14 +102,20 @@ def assess_depth(text: str, *, substantive_min_chars: int = 400) -> dict[str, An
         missing.append("falsifier (what would disprove the conclusion)")
     if synthesis == 0 and coverage_items >= 5:
         missing.append("synthesis (combine the items; do not just list them)")
+    if raw_dump_ratio > 0.55 and mechanisms == 0 and chars >= substantive_min_chars:
+        missing.append("interpretation (large raw dump without reasoning)")
 
     # Coverage-without-depth is the specific failure mode to kill.
     coverage_only = coverage_items >= 5 and mechanisms == 0
+    raw_dump_only = raw_dump_ratio > 0.55 and mechanisms == 0 and chars >= substantive_min_chars
 
     if coverage_only:
         # A short item dump is still coverage-only: many items, zero explanation.
         verdict = "REVISE"
         reason = "coverage_without_mechanism"
+    elif raw_dump_only:
+        verdict = "REVISE"
+        reason = "raw_dump_without_interpretation"
     elif chars < 120:
         verdict = "PASS"  # too short to judge; don't punish a one-liner
         reason = "short_answer"
@@ -132,6 +141,7 @@ def assess_depth(text: str, *, substantive_min_chars: int = 400) -> dict[str, An
             "falsifiers": falsifiers,
             "synthesis": synthesis,
             "hedges": hedges,
+            "raw_dump_ratio": raw_dump_ratio,
         },
         "missing": missing,
         "coverage_only": coverage_only,

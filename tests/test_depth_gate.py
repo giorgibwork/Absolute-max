@@ -77,6 +77,50 @@ class TestDepthGate(unittest.TestCase):
         self.assertIn("mechanism (WHY)", out)
         self.assertIn("highest-leverage implication", out)
 
+    def test_raw_dump_without_interpretation(self):
+        dump = "```\n" + ("x = 1\n" * 200) + "```\n"
+        res = assess_depth(dump)
+        self.assertEqual(res["verdict"], "REVISE")
+        self.assertEqual(res["reason"], "raw_dump_without_interpretation")
+        self.assertIn("interpretation (large raw dump without reasoning)", res["missing"])
+        self.assertGreater(res["signals"]["raw_dump_ratio"], 0.55)
+
+    def test_raw_dump_with_interpretation_passes(self):
+        dump = (
+            "```\n" + ("x = 1\n" * 100) + "```\n"
+            "The root cause is that x is reassigned in a loop, therefore the final value "
+            "is the last write. This implies the loop is O(n). Measured 12 ms, 34/34 tests at file:///a.py. "
+            "Would disprove: if x were immutable the pattern would not appear. "
+        )
+        res = assess_depth(dump)
+        self.assertNotEqual(res["reason"], "raw_dump_without_interpretation")
+
+
+class TestConfigDriftGuard(unittest.TestCase):
+    def test_drift_warns_once(self):
+        import os
+        import tempfile
+        import time
+        from unittest.mock import patch
+        from omega_core import router
+
+        with tempfile.NamedTemporaryFile(suffix=".md", delete=False) as tf:
+            cfg = tf.name
+        try:
+            st = {}
+            with patch.object(router, "KV_WATCHED_CONFIGS", (cfg,)):
+                first = router._config_drift_warning(st)  # snapshot only
+                self.assertEqual(first, "")
+                time.sleep(0.01)
+                os.utime(cfg, None)
+                os.utime(cfg, (time.time() + 5, time.time() + 5))
+                second = router._config_drift_warning(st)
+                self.assertIn("config changed mid-chat", second)
+                third = router._config_drift_warning(st)
+                self.assertEqual(third, "")  # warns once
+        finally:
+            os.unlink(cfg)
+
 
 if __name__ == "__main__":
     unittest.main()
