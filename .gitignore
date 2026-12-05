@@ -22,3 +22,4 @@ native/omega-stop-verify
 native/omega_preflight_wall
 browser_runtime/node_modules/
 browser_runtime/pnpm-lock.yaml
+native/omega_fast
