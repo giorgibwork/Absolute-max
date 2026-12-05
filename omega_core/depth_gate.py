@@ -1,0 +1,152 @@
+"""Depth gate for the model running inside OMEGA OS.
+
+Enforces depth-first analysis over coverage-first listing. Deterministic,
+zero-token, <5ms. Detects the failure mode "wide coverage, no actual depth":
+
+  1. COVERAGE without MECHANISM  - many items listed, no causal explanation.
+  2. EVIDENCE without INTERPRETATION - raw tool output pasted, never reasoned over.
+  3. CLAIMS without FALSIFIER - no statement of what would disprove them.
+  4. FINDINGS without SYNTHESIS - facts never combined into an implication.
+  5. CONTEXT unused - large material referenced but never cross-linked.
+
+This is CODE that shapes the MODEL's output, not a prompt convention.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any
+
+# ── signal regexes ───────────────────────────────────────────────────────────
+ITEM_RX = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+", re.MULTILINE)
+TABLE_ROW_RX = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
+MECHANISM_RX = re.compile(
+    r"\b(?:because|therefore|thus|hence|implies?|mechanism|root\s+cause|"
+    r"causes?|leads?\s+to|which\s+means|due\s+to|explains?|driven\s+by|"
+    r"as\s+a\s+result|consequence|so\s+that|this\s+is\s+why)\b",
+    re.IGNORECASE,
+)
+EVIDENCE_RX = re.compile(
+    r"(?:https?://\S+|file://\S+|`[^`]+\.(?:py|md|json|sh|db|sql|txt)`|"
+    r"\b\d+(?:\.\d+)?\s*(?:ms|s|%|KB|MB|GB|docs|tests?|PASS|FAIL)\b|\b\d+/\d+\b)",
+    re.IGNORECASE,
+)
+IMPLICATION_RX = re.compile(
+    r"\b(?:implies?|this\s+means|the\s+implication|consequently|so\s+the|"
+    r"the\s+leverage|highest[- ]leverage|therefore\s+we|next\s+move|"
+    r"the\s+deepest|the\s+pattern\s+is)\b",
+    re.IGNORECASE,
+)
+FALSIFIER_RX = re.compile(
+    r"\b(?:would\s+disprove|falsif|counterexample|would\s+fail\s+if|"
+    r"unless|disproved\s+by|test\s+that\s+could|if\s+this\s+is\s+wrong|"
+    r"falsification)\b",
+    re.IGNORECASE,
+)
+SYNTHESIS_RX = re.compile(
+    r"\b(?:combining|together|across|the\s+pattern|cross[- ]angle|"
+    r"synthesi[sz]|in\s+total|taken\s+as\s+a\s+whole|reconcil\w*)\b",
+    re.IGNORECASE,
+)
+HEDGE_RX = re.compile(
+    r"\b(?:it\s+depends|generally\s+speaking|best\s+practices|"
+    r"there\s+is\s+no\s+one[- ]size[- ]fits[- ]all|pros\s+and\s+cons)\b",
+    re.IGNORECASE,
+)
+
+
+def _count(rx: re.Pattern[str], text: str) -> int:
+    return len(rx.findall(text))
+
+
+def assess_depth(text: str, *, substantive_min_chars: int = 400) -> dict[str, Any]:
+    """Score an output for depth vs coverage. Returns verdict + exact missing elements."""
+    t = text or ""
+    chars = len(t)
+    sentences = [s for s in re.split(r"[.!?\n]+", t) if s.strip()]
+
+    coverage_items = _count(ITEM_RX, t) + _count(TABLE_ROW_RX, t)
+    mechanisms = _count(MECHANISM_RX, t)
+    evidence = _count(EVIDENCE_RX, t)
+    implications = _count(IMPLICATION_RX, t)
+    falsifiers = _count(FALSIFIER_RX, t)
+    synthesis = _count(SYNTHESIS_RX, t)
+    hedges = _count(HEDGE_RX, t)
+
+    # Normalize by length so long answers aren't automatically "deep".
+    per_1k = (1000.0 / max(chars, 1))
+    m_density = mechanisms * per_1k
+    e_density = evidence * per_1k
+    i_density = implications * per_1k
+
+    # Depth score: mechanism 30%, implication 25%, evidence 25%, falsifier 10%, synthesis 10%.
+    score = (
+        min(m_density / 6.0, 1.0) * 0.30
+        + min(i_density / 4.0, 1.0) * 0.25
+        + min(e_density / 8.0, 1.0) * 0.25
+        + min(falsifiers / 2.0, 1.0) * 0.10
+        + min(synthesis / 3.0, 1.0) * 0.10
+    )
+    score = round(max(0.0, min(1.0, score - 0.10 * min(hedges, 3))), 3)
+
+    missing: list[str] = []
+    if mechanisms == 0:
+        missing.append("mechanism (explain WHY, not just WHAT)")
+    if implications == 0:
+        missing.append("implication (what the findings mean for the objective)")
+    if evidence == 0:
+        missing.append("evidence (measured ms/%/pass-total/file paths)")
+    if falsifiers == 0 and chars > substantive_min_chars:
+        missing.append("falsifier (what would disprove the conclusion)")
+    if synthesis == 0 and coverage_items >= 5:
+        missing.append("synthesis (combine the items; do not just list them)")
+
+    # Coverage-without-depth is the specific failure mode to kill.
+    coverage_only = coverage_items >= 5 and mechanisms == 0
+
+    if coverage_only:
+        # A short item dump is still coverage-only: many items, zero explanation.
+        verdict = "REVISE"
+        reason = "coverage_without_mechanism"
+    elif chars < 120:
+        verdict = "PASS"  # too short to judge; don't punish a one-liner
+        reason = "short_answer"
+    elif score < 0.35 and chars >= substantive_min_chars:
+        verdict = "REVISE"
+        reason = "low_depth_score"
+    else:
+        verdict = "PASS"
+        reason = "depth_sufficient"
+
+    return {
+        "ok": True,
+        "verdict": verdict,
+        "reason": reason,
+        "depth_score": score,
+        "chars": chars,
+        "sentences": len(sentences),
+        "signals": {
+            "coverage_items": coverage_items,
+            "mechanisms": mechanisms,
+            "evidence": evidence,
+            "implications": implications,
+            "falsifiers": falsifiers,
+            "synthesis": synthesis,
+            "hedges": hedges,
+        },
+        "missing": missing,
+        "coverage_only": coverage_only,
+    }
+
+
+def depth_directive(topic: str = "") -> str:
+    """Compact depth contract injected before substantive reasoning."""
+    focus = f" Topic: {topic[:180]}." if topic else ""
+    return (
+        "<depth_contract>" + focus +
+        " Before answering: (1) name the non-obvious question underneath the request; "
+        "(2) every material claim: claim -> mechanism (WHY) -> evidence (measured) -> implication -> falsifier; "
+        "(3) never substitute a list of items for an explanation - if you cover N things, state the causal link between them; "
+        "(4) cross-reference everything already in context (doctrine, code, corpus, measurements) instead of summarizing breadth; "
+        "(5) end with the single highest-leverage implication."
+        "</depth_contract>"
+    )

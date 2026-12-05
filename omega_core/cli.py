@@ -42,6 +42,7 @@ from omega_core.self_model import render_injection, record_error, stats as self_
 from omega_core.premortem import simulate_failure_modes, premortem_directive
 from omega_core.output_compressor import compress, enforce_token_budget
 from omega_core.thinking_allocator import allocate_thinking, thinking_directive
+from omega_core.depth_gate import assess_depth, depth_directive
 from omega_core.ticket import (
     VALID_MODEL_TIERS,
     VALID_RISK_TIERS,
@@ -124,6 +125,17 @@ def cmd_thinking_allocate(args) -> None:
     res = allocate_thinking(args.text)
     _jprint(res)
     print(thinking_directive(args.text))
+
+
+def cmd_depth(args) -> None:
+    text = args.text
+    if args.file_path:
+        with open(args.file_path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    res = assess_depth(text)
+    _jprint(res)
+    if res["verdict"] == "REVISE":
+        print(depth_directive())
 
 
 def cmd_benchmark_run(args) -> None:
@@ -1567,6 +1579,12 @@ def build_parser() -> argparse.ArgumentParser:
     pcomp.add_argument("text", help="Draft text to compress")
     pcomp.add_argument("--max-chars", type=int, default=2000, help="Max output chars")
     pcomp.set_defaults(func=cmd_output_compressor)
+
+    # depth — Judge an output for depth (mechanism/evidence/implication) vs. coverage
+    pdepth = sub.add_parser("depth", help="Score an output for depth vs coverage; emit depth contract if shallow")
+    pdepth.add_argument("text", nargs="?", default="", help="Text to assess (or use --file)")
+    pdepth.add_argument("--file", dest="file_path", default="", help="Read text from a file instead")
+    pdepth.set_defaults(func=cmd_depth)
 
     # thinking-allocate — Score task complexity and allocate thinking budget
     pthink = sub.add_parser("thinking-allocate", help="Allocate thinking budget by task complexity")

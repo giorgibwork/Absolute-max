@@ -87,6 +87,8 @@ class SessionSummary:
     jank_pct: float = 0.0
     mean_interval_fps: float = 0.0
     min_interval_fps: float = 0.0
+    sf_fps_mean: float = 0.0
+    sf_fps_min: float = 0.0
     worst_interval_jank_pct: float = 0.0
     max_zone_c: int = 0
     min_big_freq_khz: int = 0
@@ -110,6 +112,8 @@ class SessionSummary:
             "jank_pct": round(self.jank_pct, 2),
             "mean_interval_fps": round(self.mean_interval_fps, 2),
             "min_interval_fps": round(self.min_interval_fps, 2),
+            "sf_fps_mean": round(self.sf_fps_mean, 2),
+            "sf_fps_min": round(self.sf_fps_min, 2),
             "worst_interval_jank_pct": round(self.worst_interval_jank_pct, 2),
             "max_zone_c": self.max_zone_c,
             "min_big_freq_khz": self.min_big_freq_khz,
@@ -221,6 +225,38 @@ def reset_gfxinfo(package: str) -> bool:
         return False
 
 
+def sf_layer_frames(package: str) -> dict[str, Any]:
+    """Per-layer frame counters from SurfaceFlinger timestats.
+
+    Why this exists: gfxinfo is HWUI-only. Games like Roblox keep its counter
+    frozen at a constant value, so interval_fps reads 0.0 for a whole session
+    and the report silently implies "no gameplay". SurfaceFlinger counts real
+    presented frames per layer, so this is the fallback that still measures a
+    game. Layers are matched by package name (e.g. SurfaceView[com.roblox...]).
+    """
+    out = _sh("dumpsys SurfaceFlinger --timestats -dump -maxlayers 40 2>/dev/null", timeout=20)
+    layers: dict[str, int] = {}
+    global_frames = 0
+    cur = ""
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith("layerName = "):
+            cur = line[len("layerName = "):].strip()
+        elif line.startswith("totalFrames = "):
+            try:
+                n = int(line[len("totalFrames = "):].strip())
+            except ValueError:
+                continue
+            if cur:
+                layers[cur] = layers.get(cur, 0) + n
+            else:
+                global_frames = n  # first totalFrames precedes any layer
+    matched = {k: v for k, v in layers.items() if package and package in k}
+    return {"layer_frames": sum(matched.values()), "layers": matched,
+            "global_frames": global_frames, "matched": bool(matched)}
+
+
+
 class _HotZoneTracker:
     """Top-N thermal zones without reading all 105 zone files every pass.
 
@@ -310,8 +346,8 @@ def load_avg() -> float:
 
     NOTE: /proc/loadavg is NOT readable from the app sandbox (Operation not
     permitted), so this must go through rish. It is therefore only read on the
-    expensive (app-check) pass, never on the light sysfs pass. Returns 0.0 with
-    the failure surfaced rather than silently swallowing it.
+    expensive (app-check) pass, never on the light sysfs pass. Returns -1.0 as
+    the explicit "unavailable" sentinel (never a silent 0.0) when the read fails.
     """
     out = _sh("cat /proc/loadavg", timeout=10)
     if not out.strip():
@@ -509,6 +545,27 @@ class FrameWatcher:
                             "cum_pcts": g.get("pcts", {}),
                         })
                         self._prev["final_pcts"] = g.get("pcts", {})
+                        # gfxinfo is HWUI-only: a game (Roblox) keeps it frozen, so
+                        # interval_fps would read 0 for a whole real session. When
+                        # the counter did not move, ask SurfaceFlinger for actually
+                        # presented frames. Cost: one ~110ms read per stalled gfx
+                        # read (<=30/hour), never on a healthy counter.
+                        if prev is not None and d_frames == 0:
+                            sf = sf_layer_frames(app)
+                            sf_prev = self._prev.get("sf:" + app)
+                            rec["sf_source"] = "layer" if sf["matched"] else "global"
+                            rec["sf_layer_frames"] = sf["layer_frames"]
+                            rec["sf_global_frames"] = sf["global_frames"]
+                            if sf_prev is not None:
+                                elapsed = max(1.0, now - sf_prev["ts"])
+                                if sf["matched"] and sf_prev.get("matched"):
+                                    d = sf["layer_frames"] - sf_prev["layer"]
+                                else:
+                                    d = sf["global_frames"] - sf_prev["global"]
+                                rec["sf_fps"] = round(max(0, d) / elapsed, 2)
+                            self._prev["sf:" + app] = {
+                                "ts": now, "layer": sf["layer_frames"],
+                                "global": sf["global_frames"], "matched": sf["matched"]}
 
                 rec.update({
                     "max_zone_c": max_zone,
@@ -571,6 +628,9 @@ class FrameWatcher:
         summ.jank_pct = (janky_d / frames_d * 100.0) if frames_d > 0 else 0.0
         summ.mean_interval_fps = (sum(fps_vals) / len(fps_vals)) if fps_vals else 0.0
         summ.min_interval_fps = min(fps_vals) if fps_vals else 0.0
+        sf_fps_vals = [x.get("sf_fps", 0.0) for x in tgt if x.get("sf_fps", 0.0) > 0]
+        summ.sf_fps_mean = (sum(sf_fps_vals) / len(sf_fps_vals)) if sf_fps_vals else 0.0
+        summ.sf_fps_min = min(sf_fps_vals) if sf_fps_vals else 0.0
         summ.worst_interval_jank_pct = max(jank_vals) if jank_vals else 0.0
         summ.max_zone_c = max((x.get("max_zone_c", 0) for x in self.samples), default=0)
         # Target-scoped: the clock-capping metric must describe the analysed window
@@ -636,6 +696,21 @@ def list_sessions() -> list[str]:
     return out
 
 
+def _pid_is_watcher(pid: int) -> bool:
+    """True only if PID is alive AND is actually a frame_watch process.
+
+    PID reuse makes a bare /proc/PID existence check lie: a recycled PID from
+    an unrelated app would block `start` forever via a stale .pid file.
+    """
+    if not pid or not os.path.isdir(f"/proc/{pid}"):
+        return False
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return b"frame_watch" in f.read()
+    except OSError:
+        return False
+
+
 def _existing_watcher_pid() -> int:
     """PID of a live always-on watcher, or 0."""
     try:
@@ -650,7 +725,7 @@ def _existing_watcher_pid() -> int:
             except Exception:
                 continue
     for pid in cands:
-        if pid and os.path.isdir(f"/proc/{pid}"):
+        if _pid_is_watcher(pid):
             return pid
     return 0
 
@@ -668,9 +743,15 @@ def start(label: str = "", interval_s: int = 10, idle_stop_s: int = 3600) -> dic
     argv = [sys.executable, os.path.abspath(__file__),
             "--internal-run", "--label", label or "session",
             "--interval", str(interval_s), "--idle-stop", str(idle_stop_s)]
+    # The child imports omega_core, so it must see the repo root regardless of
+    # the caller's cwd: a detached watcher launched from ~ died instantly with
+    # ModuleNotFoundError before this env was passed through.
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ)
+    env["PYTHONPATH"] = repo_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     log = open(os.path.join(_CTL_DIR, "watcher.log"), "a", encoding="utf-8")
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                            start_new_session=True, cwd=os.path.expanduser("~"))
+                            start_new_session=True, cwd=repo_root, env=env)
     return {"session_started": True, "pid": proc.pid, "label": label,
             "interval_s": interval_s, "log": log.name}
 
@@ -742,6 +823,7 @@ def _live_summary(sid: str) -> dict[str, Any]:
     j_d = sum(r.get("janky_delta", 0) for r in tgt)
     fps = [r["interval_fps"] for r in tgt if r.get("frames_delta", 0) > 0]
     jank = [r["interval_jank_pct"] for r in tgt if r.get("frames_delta", 0) > 0]
+    sf_fps = [r["sf_fps"] for r in tgt if r.get("sf_fps", 0.0) > 0]
     ms = sorted(r["watcher_ms"] for r in rows if "watcher_ms" in r)
     dur = rows[-1]["ts"] - rows[0]["ts"]
     return {
@@ -757,6 +839,8 @@ def _live_summary(sid: str) -> dict[str, Any]:
         "jank_pct": round(j_d / f_d * 100.0, 2) if f_d else 0.0,
         "mean_interval_fps": round(sum(fps) / len(fps), 2) if fps else 0.0,
         "min_interval_fps": round(min(fps), 2) if fps else 0.0,
+        "sf_fps_mean": round(sum(sf_fps) / len(sf_fps), 2) if sf_fps else 0.0,
+        "sf_fps_min": round(min(sf_fps), 2) if sf_fps else 0.0,
         "worst_interval_jank_pct": round(max(jank), 2) if jank else 0.0,
         "max_zone_c": max((r.get("max_zone_c", 0) for r in rows), default=0),
         "last_cumulative_pcts": (gfx[-1].get("cum_pcts", {}) if gfx else {}),

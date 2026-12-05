@@ -203,7 +203,9 @@ class TestSysfsReaders(unittest.TestCase):
     def test_load_avg_is_a_float(self):
         v = load_avg()
         self.assertIsInstance(v, float)
-        self.assertGreaterEqual(v, 0.0)
+        # -1.0 is the explicit "unavailable" sentinel when /proc/loadavg is not
+        # readable from the sandbox (needs rish). Any real reading is >= 0.0.
+        self.assertTrue(v >= 0.0 or v == -1.0, f"unexpected load_avg: {v}")
 
     def test_hot_zones_sorted_desc(self):
         z = hot_zones(6)
@@ -250,6 +252,58 @@ class TestSessionControl(unittest.TestCase):
             self.assertEqual(tl[0]["app"], "com.roblox.client")
         finally:
             fwm._SESSIONS_DIR, fwm._CTL_DIR = old
+
+
+    def test_pid_check_rejects_dead_and_non_watcher_pids(self):
+        # dead pid
+        self.assertFalse(fwm._pid_is_watcher(999999))
+        # live but not a watcher: a plain sleep process must not count
+        import subprocess as sp
+        p = sp.Popen(["sleep", "30"])
+        try:
+            self.assertFalse(fwm._pid_is_watcher(p.pid))
+        finally:
+            p.terminate()
+            p.wait()
+        # live process whose cmdline DOES name frame_watch must count
+        w = sp.Popen([fwm.sys.executable, "-c", "import time; time.sleep(30)", "frame_watch"])
+        try:
+            # /proc/<pid>/cmdline is briefly empty between fork and exec
+            import time as _t
+            for _ in range(100):
+                if open(f"/proc/{w.pid}/cmdline", "rb").read():
+                    break
+                _t.sleep(0.01)
+            self.assertTrue(fwm._pid_is_watcher(w.pid))
+        finally:
+            w.terminate()
+            w.wait()
+
+    def test_start_launches_child_from_repo_root_with_pythonpath(self):
+        old = fwm._CTL_DIR
+        fwm._CTL_DIR = os.path.join(tempfile.mkdtemp(), "ctl")
+        captured = {}
+
+        class FakeProc:
+            pid = 4321
+
+        def fake_popen(argv, **kw):
+            captured["argv"] = argv
+            captured.update(kw)
+            return FakeProc()
+
+        old_popen = fwm.subprocess.Popen
+        fwm.subprocess.Popen = fake_popen
+        try:
+            r = fwm.start(label="t", interval_s=10)
+            self.assertTrue(r["session_started"])
+            repo_root = os.path.dirname(os.path.dirname(os.path.abspath(fwm.__file__)))
+            # Regression: launched from ~ the child died with ModuleNotFoundError
+            self.assertEqual(captured["cwd"], repo_root)
+            self.assertTrue(captured["env"]["PYTHONPATH"].split(os.pathsep)[0] == repo_root)
+        finally:
+            fwm.subprocess.Popen = old_popen
+            fwm._CTL_DIR = old
 
 
 if __name__ == "__main__":
@@ -375,3 +429,84 @@ class TestIntervalFpsMath(unittest.TestCase):
         d_frames, window = 3000.0, 120.0
         self.assertLessEqual(d_frames / window, 25.0 + 1e-9)
         self.assertAlmostEqual(d_frames / window, 25.0)
+
+
+class TestSurfaceFlingerFallback(unittest.TestCase):
+    """gfxinfo is HWUI-only: Roblox keeps it frozen (measured: 37 of 38 reads
+    with zero delta over a real session), so a stalled counter must fall back to
+    SurfaceFlinger's per-layer presented-frame counters instead of reporting 0 FPS."""
+
+    def test_parses_per_layer_and_global(self):
+        dump = (
+            "SurfaceFlinger TimeStats:\n"
+            "totalFrames = 315818\n"
+            "layerName = NavigationBar0#104\n"
+            "totalFrames = 14322\n"
+            "layerName = SurfaceView[com.roblox.client/.MainActivity]#10\n"
+            "totalFrames = 700\n"
+            "layerName = SurfaceView[com.roblox.client/.MainActivity](BLAST)#11\n"
+            "totalFrames = 300\n"
+            "layerName = com.discord/com.discord.main.MainDefault#9\n"
+            "totalFrames = 42\n"
+        )
+        old = fwm._sh
+        fwm._sh = lambda cmd, timeout=20: dump
+        try:
+            r = fwm.sf_layer_frames("com.roblox.client")
+            self.assertTrue(r["matched"])
+            self.assertEqual(r["layer_frames"], 1000)  # 700 + 300, discord excluded
+            self.assertEqual(len(r["layers"]), 2)
+            self.assertEqual(r["global_frames"], 315818)
+            r2 = fwm.sf_layer_frames("com.unknown.app")
+            self.assertFalse(r2["matched"])
+            self.assertEqual(r2["layer_frames"], 0)
+        finally:
+            fwm._sh = old
+
+    def test_stalled_gfx_counter_falls_back_to_sf_fps(self):
+        import tempfile
+        old = (fwm._SESSIONS_DIR, fwm._CTL_DIR)
+        tmp = tempfile.mkdtemp()
+        fwm._SESSIONS_DIR = os.path.join(tmp, "s")
+        fwm._CTL_DIR = os.path.join(tmp, "c")
+        os.makedirs(fwm._SESSIONS_DIR, exist_ok=True)
+        os.makedirs(fwm._CTL_DIR, exist_ok=True)
+        clock = {"t": 1_000_000}
+        sf_calls = {"n": 0}
+        saved = (fwm.foreground_app, fwm.gfxinfo, fwm.sf_layer_frames, fwm.hot_zones,
+                 fwm.core_freqs, fwm.load_avg, fwm.time.time, fwm.time.sleep)
+
+        def fake_time():
+            return clock["t"]
+
+        def frozen_gfx(pkg):
+            clock["t"] += 121  # advance past gfx_every on every gfx read
+            return {"frames": 1000, "janky": 10, "pcts": {}, "raw": []}  # never moves
+
+        def moving_sf(pkg):
+            sf_calls["n"] += 1
+            return {"layer_frames": 5000 + sf_calls["n"] * 300,
+                    "layers": {pkg: 1}, "global_frames": 9000, "matched": True}
+
+        fwm.foreground_app = lambda: ("com.roblox.client", ".Main")
+        fwm.gfxinfo = frozen_gfx
+        fwm.sf_layer_frames = moving_sf
+        fwm.hot_zones = lambda n=6: [47]
+        fwm.core_freqs = lambda: [1000000]
+        fwm.load_avg = lambda: 1.0
+        fwm.time.time = fake_time
+        fwm.time.sleep = lambda s: None
+        try:
+            w = FrameWatcher(label="t", interval_s=1, idle_stop_s=600)
+            w.run(max_s=0, max_samples=5)
+            gfx_recs = [r for r in w.samples if r.get("gfx_read")]
+            self.assertGreaterEqual(len(gfx_recs), 3)
+            # first stalled read only primes the baseline; later ones must report
+            sf_recs = [r for r in gfx_recs if "sf_fps" in r]
+            self.assertTrue(sf_recs, "stalled gfx counter never consulted SurfaceFlinger")
+            self.assertGreater(max(r["sf_fps"] for r in sf_recs), 0.0)
+            self.assertEqual(sf_recs[-1]["sf_source"], "layer")
+        finally:
+            (fwm.foreground_app, fwm.gfxinfo, fwm.sf_layer_frames, fwm.hot_zones,
+             fwm.core_freqs, fwm.load_avg, fwm.time.time, fwm.time.sleep) = saved
+            fwm._SESSIONS_DIR, fwm._CTL_DIR = old

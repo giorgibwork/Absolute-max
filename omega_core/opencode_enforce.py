@@ -149,6 +149,20 @@ def enforce(user_request: str, assistant_response: str) -> dict[str, Any]:
     if vic_m and not EVIDENCE_LOCATOR_RX.search(resp):
         unverified.append(f"Victory claim '{vic_m.group(0)}' lacks live verification evidence (ms/%/pass/total/file:// path).")
 
+    # 7. Depth gate: wide coverage without mechanism = shallow synthesis (the failure mode to kill)
+    try:
+        from .depth_gate import assess_depth
+    except ImportError:
+        assess_depth = None
+    if assess_depth is not None:
+        dg = assess_depth(resp)
+        if dg["verdict"] == "REVISE":
+            defects.append({
+                "severity": "P1",
+                "code": "shallow_synthesis",
+                "detail": "Coverage without depth (" + dg["reason"] + "): missing " + ", ".join(dg["missing"][:3]),
+            })
+
     p0 = sum(1 for d in defects if d["severity"] == "P0")
     p1 = sum(1 for d in defects if d["severity"] == "P1")
     verdict = "REVISE" if (p0 > 0 or p1 >= 2) else "PASS"

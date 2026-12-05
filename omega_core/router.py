@@ -26,6 +26,7 @@ from . import (
     user_profile,
     self_model,
     thinking_allocator,
+    depth_gate,
     OmegaPaths,
     atomic_json_write,
     ensure_dirs,
@@ -425,6 +426,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             st["profile_injected"] = False
             st["self_model_injected"] = False
             st["thinking_allocated"] = False
+            st["depth_injected"] = False
             st["kv_checked"] = False
 
         parts: list[str] = []
@@ -459,10 +461,15 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
 
             # Allocate thinking budget BEFORE I think — trivial tasks get near-zero, hard tasks get deep.
             if not st.get("thinking_allocated"):
+                _alloc = thinking_allocator.allocate_thinking(user_input)
                 _ta = thinking_allocator.thinking_directive(user_input)
                 if _ta:
                     parts.append(_ta)
                     st["thinking_allocated"] = True
+                # Deep/max tasks get the depth contract: force analysis over coverage.
+                if _alloc.get("tier") in ("deep", "max") and not st.get("depth_injected"):
+                    parts.append(depth_gate.depth_directive(user_input[:180]))
+                    st["depth_injected"] = True
 
             # Inject my own known failure patterns FIRST so I avoid them before generating (self-model).
             # This is higher priority than the generic profile — it keeps me from repeating my own mistakes.
