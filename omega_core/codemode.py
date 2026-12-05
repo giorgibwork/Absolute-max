@@ -506,6 +506,13 @@ class OmegaHarness:
         e = total if end is None else min(total, max(s, int(end)))
         body = "".join(lines[s - 1 : e])
         body, truncated = compress_text(body, max_chars=max_chars)
+        if truncated:
+            # Leading marker: a mid-text marker is easy to miss (near-miss on critic.py edits).
+            body = (
+                f"[OMEGA: TRUNCATED at {max_chars} chars - showing head+tail only. "
+                "Read exact ranges via h.read(path, start, end) or use open() for the full file.]\n"
+                + body
+            )
         self._record_op("read", fp, True, (time.perf_counter() - t0) * 1000)
         return {
             "ok": True,
