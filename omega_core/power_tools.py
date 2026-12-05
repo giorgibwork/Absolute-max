@@ -646,15 +646,20 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
         oe_txt = open(os.path.join(HOME, ".omega_env"), encoding="utf-8", errors="ignore").read()
         g_rest_key = ("GEMINI_API_KEY=" in oe_txt) or ("GOOGLE_API_KEY=" in oe_txt)
     g_cli_auth = os.path.isfile(_cli_creds)
+    # Google deprecated Gemini CLI OAuth for individuals; a marker records the live rejection.
+    _cli_blocked = os.path.isfile(os.path.join(HOME, ".gemini-cli", ".gemini", "unsupported.json"))
+    if _cli_blocked:
+        g_cli_auth = False
     checks["gemini_cli_critic"] = {
         "installed": g_installed,
         "rest_ready": g_rest_key,
         "cli_ready": g_cli_auth,
+        "cli_note": "Gemini CLI OAuth deprecated for individuals - use agy (Antigravity) or REST" if _cli_blocked else "",
         # Critic works via REST even when the CLI tier is blocked.
         "authenticated": bool(g_rest_key),
         "setup": (
             "ready" if (g_installed and g_rest_key and g_cli_auth)
-            else "CLI tier blocked: complete Google OAuth (see ~/tools/gemini_oauth.js). REST critic is ready." if (g_installed and g_rest_key)
+            else "CLI tier blocked by Google (client unsupported for individuals) - use agy or REST. REST critic is ready." if (g_installed and g_rest_key)
             else "No API key: export GEMINI_API_KEY in ~/.omega_env"
         ),
     }
