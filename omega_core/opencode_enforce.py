@@ -158,7 +158,8 @@ def enforce(user_request: str, assistant_response: str) -> dict[str, Any]:
         dg = assess_depth(resp)
         if dg["verdict"] == "REVISE":
             defects.append({
-                "severity": "P1",
+                # Pure list-dumping (coverage with zero mechanism) is a hard failure.
+                "severity": "P0" if dg.get("coverage_only") else "P1",
                 "code": "shallow_synthesis",
                 "detail": "Coverage without depth (" + dg["reason"] + "): missing " + ", ".join(dg["missing"][:3]),
             })

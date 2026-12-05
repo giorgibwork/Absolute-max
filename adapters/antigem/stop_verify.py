@@ -234,6 +234,14 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                                 context="stop_hook",
                                 p=p,
                             )
+                        # Record what WORKS too, not only failures (best-trace bank).
+                        if _dg["verdict"] == "PASS" and _dg["depth_score"] >= 0.6:
+                            try:
+                                from omega_core.self_model import record_best_trace
+                                _th = hashlib.sha256(_resp[:500].encode("utf-8")).hexdigest()[:16]
+                                record_best_trace("depth", _th, 0, 0, f"depth={_dg['depth_score']}", p=p)
+                            except Exception:
+                                pass
                         # Depth history: make depth a measured trend, not a feeling.
                         try:
                             _hist = os.path.join(p.state_dir, "depth_history.jsonl")

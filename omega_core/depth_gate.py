@@ -48,6 +48,21 @@ SYNTHESIS_RX = re.compile(
     r"synthesi[sz]|in\s+total|taken\s+as\s+a\s+whole|reconcil\w*)\b",
     re.IGNORECASE,
 )
+HYPOTHESIS_RX = re.compile(
+    r"\b(?:hypothes[ie]s?|alternative(?:ly)?|competing|candidate\s+explanation|"
+    r"rather\s+than|instead\s+of|on\s+the\s+other\s+hand|could\s+also\s+be|"
+    r"two\s+explanations|rules?\s+out)\b",
+    re.IGNORECASE,
+)
+VANITY_RX = re.compile(
+    r"\b\d+\s*(?:docs?|tests?|lines?|files?|modules?|indexes?|sources?)\b",
+    re.IGNORECASE,
+)
+QUALITY_RX = re.compile(
+    r"\b(?:pass|precision|recall|accuracy|verified|inspected|titles?|on-topic|"
+    r"off-topic|fail(?:ed|ure)?|latency|ms|score|qualit\w+|reviewed)\b",
+    re.IGNORECASE,
+)
 HEDGE_RX = re.compile(
     r"\b(?:it\s+depends|generally\s+speaking|best\s+practices|"
     r"there\s+is\s+no\s+one[- ]size[- ]fits[- ]all|pros\s+and\s+cons)\b",
@@ -74,6 +89,10 @@ def assess_depth(text: str, *, substantive_min_chars: int = 400) -> dict[str, An
     falsifiers = _count(FALSIFIER_RX, t)
     synthesis = _count(SYNTHESIS_RX, t)
     hedges = _count(HEDGE_RX, t)
+    hypotheses = _count(HYPOTHESIS_RX, t)
+    vanity_counts = _count(VANITY_RX, t)
+    quality_measures = _count(QUALITY_RX, t)
+    vanity_unpaired = max(0, vanity_counts - quality_measures)
 
     # Normalize by length so long answers aren't automatically "deep".
     per_1k = (1000.0 / max(chars, 1))
@@ -88,8 +107,9 @@ def assess_depth(text: str, *, substantive_min_chars: int = 400) -> dict[str, An
         + min(e_density / 8.0, 1.0) * 0.25
         + min(falsifiers / 2.0, 1.0) * 0.10
         + min(synthesis / 3.0, 1.0) * 0.10
+        + min(hypotheses / 2.0, 1.0) * 0.05
     )
-    score = round(max(0.0, min(1.0, score - 0.10 * min(hedges, 3))), 3)
+    score = round(max(0.0, min(1.0, score - 0.10 * min(hedges, 3) - 0.05 * min(vanity_unpaired, 3))), 3)
 
     missing: list[str] = []
     if mechanisms == 0:
@@ -104,6 +124,10 @@ def assess_depth(text: str, *, substantive_min_chars: int = 400) -> dict[str, An
         missing.append("synthesis (combine the items; do not just list them)")
     if raw_dump_ratio > 0.55 and mechanisms == 0 and chars >= substantive_min_chars:
         missing.append("interpretation (large raw dump without reasoning)")
+    if hypotheses == 0 and chars >= substantive_min_chars and mechanisms > 0:
+        missing.append("competing hypothesis (anchor: consider at least one alternative explanation)")
+    if vanity_unpaired >= 2:
+        missing.append("quality measure (raw counts need a paired precision/accuracy/verdict)")
 
     # Coverage-without-depth is the specific failure mode to kill.
     coverage_only = coverage_items >= 5 and mechanisms == 0
@@ -142,6 +166,9 @@ def assess_depth(text: str, *, substantive_min_chars: int = 400) -> dict[str, An
             "synthesis": synthesis,
             "hedges": hedges,
             "raw_dump_ratio": raw_dump_ratio,
+            "hypotheses": hypotheses,
+            "vanity_counts": vanity_counts,
+            "quality_measures": quality_measures,
         },
         "missing": missing,
         "coverage_only": coverage_only,

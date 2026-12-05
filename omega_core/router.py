@@ -503,15 +503,10 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
 
             # Allocate thinking budget BEFORE I think — trivial tasks get near-zero, hard tasks get deep.
             if not st.get("thinking_allocated"):
-                _alloc = thinking_allocator.allocate_thinking(user_input)
                 _ta = thinking_allocator.thinking_directive(user_input)
                 if _ta:
                     parts.append(_ta)
                     st["thinking_allocated"] = True
-                # Deep/max tasks get the depth contract: force analysis over coverage.
-                if _alloc.get("tier") in ("deep", "max") and not st.get("depth_injected"):
-                    parts.append(depth_gate.depth_directive(user_input[:180]))
-                    st["depth_injected"] = True
 
             # Inject my own known failure patterns FIRST so I avoid them before generating (self-model).
             # This is higher priority than the generic profile — it keeps me from repeating my own mistakes.
@@ -530,6 +525,13 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             _syn = synthesis_ledger.render_running(conv_id, limit=3, p=p)
             if _syn:
                 parts.append(_syn)
+
+            # Depth contract LAST (recency): the final instruction before generation dominates.
+            # Fires on every substantive turn, not only deep/max.
+            _alloc = thinking_allocator.allocate_thinking(user_input)
+            if _alloc.get("tier") != "trivial" and not st.get("depth_injected"):
+                parts.append(depth_gate.depth_directive(user_input[:180]))
+                st["depth_injected"] = True
 
             # Surface any unread background $0 Gemini 3 critic REVISE alert from previous turn (one-shot)
             _ca_path = os.path.join(p.state_dir, f"critic_alert_{conv_id}.json")

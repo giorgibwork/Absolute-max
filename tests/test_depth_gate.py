@@ -77,6 +77,30 @@ class TestDepthGate(unittest.TestCase):
         self.assertIn("mechanism (WHY)", out)
         self.assertIn("highest-leverage implication", out)
 
+    def test_competing_hypothesis_required(self):
+        res = assess_depth(DEEP)
+        self.assertIn(
+            "competing hypothesis (anchor: consider at least one alternative explanation)",
+            res["missing"],
+        )
+        with_alt = DEEP + (
+            " An alternative explanation is that the weights were already cached; "
+            "this is ruled out by the measured 0% hit rate."
+        )
+        res2 = assess_depth(with_alt)
+        self.assertNotIn(
+            "competing hypothesis (anchor: consider at least one alternative explanation)",
+            res2["missing"],
+        )
+
+    def test_vanity_counts_require_quality_measure(self):
+        text = (
+            "We have 33 docs, 40 indexes, 12 modules and 5 sources because everything grows. "
+            "This implies scale matters."
+        )
+        res = assess_depth(text)
+        self.assertIn("quality measure (raw counts need a paired precision/accuracy/verdict)", res["missing"])
+
     def test_raw_dump_without_interpretation(self):
         dump = "```\n" + ("x = 1\n" * 200) + "```\n"
         res = assess_depth(dump)
