@@ -480,6 +480,21 @@ int main(int argc, char **argv) {
         trigger_daemon_autostart();
     }
 
+    /* Native hot path: bare `omega preflight` -> native/omega_preflight_wall.
+     * The binary re-stats every Python-written .sigs line (mtime_ns+size, incl.
+     * sys.executable) and execs this same cli.py itself on any mismatch. A
+     * missing / non-executable binary falls through to the Python exec below.
+     * Args (e.g. `preflight <file>`, `--help`) intentionally stay on Python. */
+    if (cli_argc == 1 && strcmp(cli_argv[0], "preflight") == 0) {
+        char wall[4096];
+        int wn = snprintf(wall, sizeof(wall), "%s/native/omega_preflight_wall", REPO_ROOT);
+        if (wn > 0 && (size_t)wn < sizeof(wall) && access(wall, X_OK) == 0) {
+            char *wargv[2] = {wall, NULL};
+            execv(wall, wargv);
+            /* execv failed: fall through to Python, never hard-fail here */
+        }
+    }
+
     /* Heavy/network/write CLI commands or offline daemon -> direct cli.py exec */
     exec_python_fallback(REPO_ROOT "/omega_core/cli.py", false, cli_argc, cli_argv, NULL);
     return 1;
