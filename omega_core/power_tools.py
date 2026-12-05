@@ -976,12 +976,40 @@ def preflight_check(target: str = "") -> dict[str, Any]:
                 if fn.endswith(".py"):
                     py_files.append(os.path.join(r, fn))
 
+    # Hash-cache: only recompile files whose (mtime, size) changed since last run.
+    import hashlib
+    import json as _json
+    cache_path = os.path.join(os.path.expanduser("~"), ".antigem", "state", "preflight_cache.json")
+    cache: dict[str, str] = {}
+    try:
+        if os.path.isfile(cache_path):
+            with open(cache_path, encoding="utf-8") as f:
+                cache = _json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    new_cache: dict[str, str] = {}
     compile_errors: list[str] = []
     for pf in py_files:
         try:
+            st = os.stat(pf)
+            sig = f"{int(st.st_mtime)}:{st.st_size}"
+        except OSError:
+            sig = ""
+        prev = cache.get(pf)
+        if prev == sig and sig:
+            new_cache[pf] = sig
+            continue
+        try:
             py_compile.compile(pf, doraise=True)
+            new_cache[pf] = sig
         except py_compile.PyCompileError as e:
             compile_errors.append(str(e)[:200])
+    try:
+        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+        with open(cache_path, "w", encoding="utf-8") as f:
+            _json.dump(new_cache, f)
+    except OSError:
+        pass
 
     ruff_errors: list[str] = []
     if shutil.which("ruff") and py_files:

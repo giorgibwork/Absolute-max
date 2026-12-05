@@ -42,10 +42,6 @@ from omega_core.self_model import render_injection, record_error, stats as self_
 from omega_core.premortem import simulate_failure_modes, premortem_directive
 from omega_core.output_compressor import compress, enforce_token_budget
 from omega_core.thinking_allocator import allocate_thinking, thinking_directive
-from omega_core.benchmark_harness import (
-    run_benchmark, get_summary, HUMAN_EVAL_SAMPLES, MBPP_SAMPLES, OMEGA_SAMPLES,
-    omega_cli_generator, init_benchmark_db, populate_cache, get_cache_stats,
-)
 from omega_core.ticket import (
     VALID_MODEL_TIERS,
     VALID_RISK_TIERS,
@@ -131,6 +127,10 @@ def cmd_thinking_allocate(args) -> None:
 
 
 def cmd_benchmark_run(args) -> None:
+    from omega_core.benchmark_harness import (
+        run_benchmark, HUMAN_EVAL_SAMPLES, MBPP_SAMPLES, OMEGA_SAMPLES,
+        omega_cli_generator, init_benchmark_db,
+    )
     init_benchmark_db()
     suites = {
         "humaneval": HUMAN_EVAL_SAMPLES,
@@ -154,6 +154,7 @@ def cmd_benchmark_run(args) -> None:
 
 
 def cmd_benchmark_summary(args) -> None:
+    from omega_core.benchmark_harness import get_summary, init_benchmark_db
     init_benchmark_db()
     _jprint({"ok": True, "summaries": get_summary()})
 
@@ -179,10 +180,12 @@ def cmd_benchmark_real(args) -> None:
 
 
 def cmd_benchmark_cache_populate(args) -> None:
+    from omega_core.benchmark_harness import populate_cache
     _jprint(populate_cache())
 
 
 def cmd_benchmark_cache_stats(args) -> None:
+    from omega_core.benchmark_harness import get_cache_stats
     _jprint(get_cache_stats())
 
 

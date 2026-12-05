@@ -1019,6 +1019,15 @@ def _discover_cyberleninka_ru(query: str, limit: int = 4) -> list[dict[str, str]
             name = re.sub(r"<[^>]+>", "", str(art.get("name") or "")).strip()
             ann = re.sub(r"<[^>]+>", "", str(art.get("annotation") or "")).strip()
             if link.startswith("https://"):
+                # Relevance gate: require >=1 anchor token from the query in title/annotation,
+                # so generic medical-acronym matches (e.g. CLI -> Critical Limb Ischemia) never enter.
+                anchors = {
+                    t.lower()
+                    for t in tokenize_multilingual(query, min_latin=3, min_cjk=2, max_tokens=10)
+                }
+                hay = (name + " " + ann).lower()
+                if anchors and not any(a in hay for a in anchors):
+                    continue
                 out.append({
                     "lane": "academic",
                     "source": "cyberleninka_ru",
