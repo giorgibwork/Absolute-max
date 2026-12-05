@@ -23,6 +23,9 @@ from typing import Any
 
 from . import (
     R2_WORKSPACE,
+    user_profile,
+    self_model,
+    thinking_allocator,
     OmegaPaths,
     atomic_json_write,
     ensure_dirs,
@@ -107,6 +110,31 @@ ANDROID_UID2000_RX = re.compile(
     re.IGNORECASE,
 )
 
+
+def _kv_switch_warning(conv_id: str, st: dict[str, Any]) -> str:
+    """One-time per-conversation check: warn if the transcript shows a mid-chat model switch."""
+    st["kv_checked"] = True
+    tfile = os.path.expanduser(
+        f"~/.gemini/antigravity-cli/brain/{conv_id}/.system_generated/logs/transcript.jsonl"
+    )
+    if not os.path.isfile(tfile):
+        return ""
+    try:
+        with open(tfile, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - 200_000))
+            tail = f.read().decode("utf-8", "ignore")
+        models = set(re.findall(r'"model"\s*:\s*"([^"]+)"', tail))
+        if len(models) > 1:
+            return (
+                "[Omega->KV] WARNING: mid-chat model switch detected ("
+                + ", ".join(sorted(models)[:4])
+                + ") - each switch wipes KV cache to 0%. Pin ONE model/effort for the session."
+            )
+    except OSError:
+        return ""
+    return ""
 
 def classify_user_intent(user_input: str) -> list[dict[str, str]]:
     """Map natural everyday phrasing to crisp, zero-bloat internal OMEGA directives."""
@@ -394,6 +422,10 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             st["injected_keys"] = []
             st["injected_skills"] = []
             st["injected_intents"] = []
+            st["profile_injected"] = False
+            st["self_model_injected"] = False
+            st["thinking_allocated"] = False
+            st["kv_checked"] = False
 
         parts: list[str] = []
         if anchor_msg:
@@ -418,6 +450,32 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 parts.append(jit_txt)
                 st["injected_keys"] = list(dict.fromkeys(list(st.get("injected_keys") or []) + new_keys))[-40:]
                 st["injected_skills"] = list(dict.fromkeys(list(st.get("injected_skills") or []) + new_skills))[-20:]
+
+            # One-time KV guard: catch mid-chat model switches (real code check, not a prompt).
+            if not st.get("kv_checked"):
+                _kv = _kv_switch_warning(conv_id, st)
+                if _kv:
+                    parts.append(_kv)
+
+            # Allocate thinking budget BEFORE I think — trivial tasks get near-zero, hard tasks get deep.
+            if not st.get("thinking_allocated"):
+                _ta = thinking_allocator.thinking_directive(user_input)
+                if _ta:
+                    parts.append(_ta)
+                    st["thinking_allocated"] = True
+
+            # Inject my own known failure patterns FIRST so I avoid them before generating (self-model).
+            # This is higher priority than the generic profile — it keeps me from repeating my own mistakes.
+            if not st.get("self_model_injected"):
+                _sm = self_model.render_injection(limit=3, p=p)
+                if _sm:
+                    parts.append(_sm)
+                    st["self_model_injected"] = True
+
+            # ALWAYS hydrate the user profile so every chat knows who it's serving (no re-explaining, no babysitting).
+            if not st.get("profile_injected"):
+                parts.append(user_profile.inject_directive()["directive"])
+                st["profile_injected"] = True
 
             # Surface any unread background $0 Gemini 3 critic REVISE alert from previous turn (one-shot)
             _ca_path = os.path.join(p.state_dir, f"critic_alert_{conv_id}.json")
@@ -454,7 +512,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         import hashlib as _hl
         seen_hashes = list(st.get("injected_hashes") or [])
         filtered: list[str] = []
-        budget = 1200
+        budget = 2200
         for part in parts:
             is_anchor = "[Omega Lossless Anchor" in part or "[Omega Goal State" in part
             hsh = _hl.sha1(part.encode("utf-8", errors="ignore")).hexdigest()[:12]

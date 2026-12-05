@@ -1647,7 +1647,7 @@ def deep_harvest(
             break
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(batch)) as ex:
             futs = {ex.submit(stealth_fetch, u, 8, p, 1): (u, lane, depth) for u, lane, depth in batch}
-            for fut in concurrent.futures.as_completed(futs, timeout=20):
+            for fut in concurrent.futures.as_completed(futs):
                 u, lane, depth = futs[fut]
                 try:
                     res = fut.result(timeout=1).to_dict()

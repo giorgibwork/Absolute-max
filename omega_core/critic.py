@@ -577,6 +577,15 @@ def critique_response(
         code_edited=code_edited,
         tests_passed=tests_passed,
     )
+    # Close the self-model loop: every REVISE teaches the next turn what to avoid.
+    if det.get("verdict") == "REVISE":
+        try:
+            from .self_model import record_error as _record_self_error
+            for _d in (det.get("defects") or [])[:3]:
+                _record_self_error(str(_d.get("code", "unknown")), str(_d.get("detail", ""))[:200], context="critic_revise")
+        except Exception as _exc:
+            from .errors import swallow as _sw
+            _sw("self_model_record", _exc, hot=True)
     if not use_llm:
         det["llm_critic_status"] = "skipped_fast_mode"
         return det

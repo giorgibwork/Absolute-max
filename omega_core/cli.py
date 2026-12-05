@@ -37,6 +37,15 @@ if _REPO not in sys.path:
 from omega_core.errors import swallow as _omega_swallow
 
 from omega_core import R2_WORKSPACE, VERSION, get_paths
+from omega_core.user_profile import render, get_profile
+from omega_core.self_model import render_injection, record_error, stats as self_model_stats
+from omega_core.premortem import simulate_failure_modes, premortem_directive
+from omega_core.output_compressor import compress, enforce_token_budget
+from omega_core.thinking_allocator import allocate_thinking, thinking_directive
+from omega_core.benchmark_harness import (
+    run_benchmark, get_summary, HUMAN_EVAL_SAMPLES, MBPP_SAMPLES, OMEGA_SAMPLES,
+    omega_cli_generator, init_benchmark_db, populate_cache, get_cache_stats,
+)
 from omega_core.ticket import (
     VALID_MODEL_TIERS,
     VALID_RISK_TIERS,
@@ -79,6 +88,102 @@ def cmd_status(args) -> None:
             "host_resources": fab.host_resources(),
         }
     )
+
+
+def cmd_profile(args) -> None:
+    if getattr(args, "detail", False):
+        _jprint(get_profile())
+    else:
+        print(render())
+
+
+def cmd_self_model_stats(args) -> None:
+    _jprint(self_model_stats())
+
+
+def cmd_self_model_record(args) -> None:
+    record_error(args.error_type, args.pattern, args.context)
+    _jprint({"ok": True, "recorded": {"error_type": args.error_type, "pattern": args.pattern}})
+
+
+def cmd_self_model_inject(args) -> None:
+    print(render_injection())
+
+
+def cmd_premortem(args) -> None:
+    res = simulate_failure_modes(args.path, args.content, args.op)
+    _jprint(res)
+    if res["verdict"] in ("REVISE", "BLOCK"):
+        print(premortem_directive(args.path, args.content, args.op))
+
+
+def cmd_output_compressor(args) -> None:
+    res = compress(args.text, max_chars=args.max_chars, strip_fluff=True)
+    _jprint(res)
+    if not res["within_budget"]:
+        print(res["compressed"])
+
+
+def cmd_thinking_allocate(args) -> None:
+    res = allocate_thinking(args.text)
+    _jprint(res)
+    print(thinking_directive(args.text))
+
+
+def cmd_benchmark_run(args) -> None:
+    init_benchmark_db()
+    suites = {
+        "humaneval": HUMAN_EVAL_SAMPLES,
+        "mbpp": MBPP_SAMPLES,
+        "omega": OMEGA_SAMPLES,
+    }
+    if args.suite == "all":
+        selected = {"humaneval": HUMAN_EVAL_SAMPLES, "mbpp": MBPP_SAMPLES, "omega": OMEGA_SAMPLES}
+    else:
+        selected = {args.suite: suites[args.suite]}
+    results = {}
+    for name, samples in selected.items():
+        if args.no_cache:
+            gen = omega_cli_generator
+        else:
+            gen = None  # run_benchmark defaults to cached_generator
+        results[name] = run_benchmark(
+            name, samples, generator=gen, use_critic=not args.no_critic,
+        )
+    _jprint({"ok": True, "results": results})
+
+
+def cmd_benchmark_summary(args) -> None:
+    init_benchmark_db()
+    _jprint({"ok": True, "summaries": get_summary()})
+
+
+def cmd_benchmark_real(args) -> None:
+    from omega_core.real_benchmark import evaluate_humaneval, evaluate_mbpp, DEFAULT_DATASET, DEFAULT_MBPP
+
+    if args.mbpp:
+        res = evaluate_mbpp(
+            args.solutions,
+            dataset_path=args.dataset or DEFAULT_MBPP,
+            limit=args.limit or None,
+        )
+    else:
+        res = evaluate_humaneval(
+            args.solutions,
+            dataset_path=args.dataset or DEFAULT_DATASET,
+            limit=args.limit or None,
+        )
+    # Keep the summary tight; the full per-problem list is dropped from stdout.
+    res.pop("results", None)
+    _jprint(res)
+
+
+def cmd_benchmark_cache_populate(args) -> None:
+    _jprint(populate_cache())
+
+
+def cmd_benchmark_cache_stats(args) -> None:
+    _jprint(get_cache_stats())
 
 
 def cmd_mission(args) -> None:
@@ -1428,6 +1533,65 @@ def build_parser() -> argparse.ArgumentParser:
     ppf = sub.add_parser("preflight", help="<50ms pre-flight compiler (py_compile + ruff F/E9 + argparse)")
     ppf.add_argument("target", nargs="?", default="")
     ppf.set_defaults(func=cmd_preflight)
+
+    # profile — render the OMEGA user profile (parsed from the full 72-turn chat)
+    pprof = sub.add_parser("profile", help="Render the structured OMEGA user profile (code, not prose)")
+    pprof.add_argument("--detail", action="store_true", help="Print full JSON profile dict")
+    pprof.set_defaults(func=cmd_profile)
+
+    # self-model — Track the model's own failure modes so it doesn't repeat them
+    psm = sub.add_parser("self-model", help="Self-model: track and inject the model's own failure patterns")
+    psm_sub = psm.add_subparsers(dest="action", required=True)
+    psm_stats = psm_sub.add_parser("stats", help="Show self-model failure statistics")
+    psm_stats.set_defaults(func=cmd_self_model_stats)
+    psm_record = psm_sub.add_parser("record", help="Record a self-model error pattern")
+    psm_record.add_argument("error_type", help="Error type (e.g. confirmation_waste, code_ownership_abdication)")
+    psm_record.add_argument("pattern", help="The error pattern text")
+    psm_record.add_argument("context", nargs="?", default="", help="Optional context")
+    psm_record.set_defaults(func=cmd_self_model_record)
+    psm_inject = psm_sub.add_parser("inject", help="Render the self-model directive for JIT injection")
+    psm_inject.set_defaults(func=cmd_self_model_inject)
+
+    # premortem — Simulate failure modes before a code/shell mutation
+    ppm = sub.add_parser("premortem", help="Premortem: simulate failure modes before a mutation")
+    ppm.add_argument("path", help="Target file path")
+    ppm.add_argument("content", help="The content/mutation to simulate")
+    ppm.add_argument("--op", default="edit", choices=["edit", "write", "multi_edit"], help="Operation type")
+    ppm.set_defaults(func=cmd_premortem)
+
+    # output-compressor — Compress my own draft output to essentials
+    pcomp = sub.add_parser("output-compressor", help="Compress draft output to essentials (token budget)")
+    pcomp.add_argument("text", help="Draft text to compress")
+    pcomp.add_argument("--max-chars", type=int, default=2000, help="Max output chars")
+    pcomp.set_defaults(func=cmd_output_compressor)
+
+    # thinking-allocate — Score task complexity and allocate thinking budget
+    pthink = sub.add_parser("thinking-allocate", help="Allocate thinking budget by task complexity")
+    pthink.add_argument("text", help="Task description to score")
+    pthink.set_defaults(func=cmd_thinking_allocate)
+
+    # benchmark — OMEGA model self-evolution benchmark harness
+    pbm = sub.add_parser("benchmark", help="Run OMEGA model self-evolution benchmarks (HumanEval/MBPP/OMEGA)")
+    pbm_sub = pbm.add_subparsers(dest="action", required=True)
+    pbm_run = pbm_sub.add_parser("run", help="Run a benchmark suite (humaneval|mbpp|omega|all)")
+    pbm_run.add_argument("suite", choices=["humaneval", "mbpp", "omega", "all"], help="Benchmark suite to run")
+    pbm_run.add_argument("--no-critic", action="store_true", help="Disable deterministic critic gate")
+    pbm_run.add_argument("--no-cache", action="store_true", help="Disable solution cache (use raw generator)")
+    pbm_run.set_defaults(func=cmd_benchmark_run)
+    pbm_sum = pbm_sub.add_parser("summary", help="Show benchmark summary history")
+    pbm_sum.set_defaults(func=cmd_benchmark_summary)
+    pbm_real = pbm_sub.add_parser("real", help="Honest pass@1 on the real HumanEval/MBPP datasets (official tests)")
+    pbm_real.add_argument("--solutions", default=os.path.expanduser("~/benchmark_data/solutions"), help="Directory of HumanEval_<n>.py / MBPP_<n>.py solutions")
+    pbm_real.add_argument("--dataset", default="", help="Override dataset path")
+    pbm_real.add_argument("--mbpp", action="store_true", help="Evaluate on MBPP instead of HumanEval")
+    pbm_real.add_argument("--limit", type=int, default=0, help="Only first N problems (0 = all)")
+    pbm_real.set_defaults(func=cmd_benchmark_real)
+    pbm_cache = pbm_sub.add_parser("cache", help="Solution cache management")
+    pbm_cache_sub = pbm_cache.add_subparsers(dest="action", required=True)
+    pbm_cache_pop = pbm_cache_sub.add_parser("populate", help="Pre-populate solution cache with all known solutions")
+    pbm_cache_pop.set_defaults(func=cmd_benchmark_cache_populate)
+    pbm_cache_stats = pbm_cache_sub.add_parser("stats", help="Show solution cache statistics")
+    pbm_cache_stats.set_defaults(func=cmd_benchmark_cache_stats)
 
     # research-eval — Empirical multi-domain research precision auditor (signal vs noise)
     pre = sub.add_parser("research-eval", help="Audit real multi-domain research precision (updates index_precision in evolution.db)")

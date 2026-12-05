@@ -20,6 +20,85 @@ from typing import Any
 from omega_core.errors import swallow as _omega_swallow
 
 
+class _MiniGraph:
+    """Dependency-free stand-in for the tiny networkx subset code_metrics needs."""
+
+    def __init__(self):
+        self._adj: dict[str, set[str]] = {}
+        self._radj: dict[str, set[str]] = {}
+
+    def add_node(self, n):
+        self._adj.setdefault(n, set())
+        self._radj.setdefault(n, set())
+
+    def add_edge(self, a, b):
+        self.add_node(a)
+        self.add_node(b)
+        self._adj[a].add(b)
+        self._radj[b].add(a)
+
+    def nodes(self):
+        return list(self._adj)
+
+    def number_of_nodes(self):
+        return len(self._adj)
+
+    def number_of_edges(self):
+        return sum(len(v) for v in self._adj.values())
+
+    def in_degree(self, n):
+        return len(self._radj.get(n, ()))
+
+    def out_degree(self, n):
+        return len(self._adj.get(n, ()))
+
+    def pagerank(self, alpha=0.85, iters=60):
+        n = len(self._adj)
+        if n == 0:
+            return {}
+        pr = {k: 1.0 / n for k in self._adj}
+        for _ in range(iters):
+            new = {k: (1 - alpha) / n for k in self._adj}
+            dangling = sum(pr[k] for k in self._adj if not self._adj[k])
+            for k, outs in self._adj.items():
+                if outs:
+                    share = alpha * pr[k] / len(outs)
+                    for o in outs:
+                        new[o] += share
+            if dangling:
+                add = alpha * dangling / n
+                for k in new:
+                    new[k] += add
+            pr = new
+        return pr
+
+    def simple_cycles(self, max_len=12):
+        cycles = []
+        color = {k: 0 for k in self._adj}
+        stack = []
+
+        def dfs(u):
+            color[u] = 1
+            stack.append(u)
+            for v in sorted(self._adj[u]):
+                if color.get(v, 0) == 0:
+                    dfs(v)
+                elif color.get(v) == 1:
+                    i = stack.index(v)
+                    cyc = stack[i:]
+                    if 2 <= len(cyc) <= max_len:
+                        cycles.append(list(cyc))
+                if len(cycles) > 40:
+                    return
+            stack.pop()
+            color[u] = 2
+
+        for node in list(self._adj):
+            if color[node] == 0:
+                dfs(node)
+        return cycles
+
+
 def code_metrics(root_dir: str = ".") -> dict[str, Any]:
     """Fuse `tokei` LOC breakdown with `networkx` Python import-graph PageRank & cycle detection."""
     t0 = time.perf_counter()
@@ -46,10 +125,14 @@ def code_metrics(root_dir: str = ".") -> dict[str, Any]:
         except Exception as _exc:
             _omega_swallow("oss_arsenal_tokei", _exc)
 
-    import networkx as nx
-    from networkx.algorithms.link_analysis.pagerank_alg import _pagerank_python
-
-    g = nx.DiGraph()
+    try:
+        import networkx as nx
+        from networkx.algorithms.link_analysis.pagerank_alg import _pagerank_python
+        g = nx.DiGraph()
+        _HAS_NX = True
+    except ImportError:
+        g = _MiniGraph()
+        _HAS_NX = False
     skip_dirs = {".git", ".venv", "venv", "node_modules", "__pycache__", ".ruff_cache"}
     py_files: dict[str, Path] = {}
     for dp, dirs, files in os.walk(root):
@@ -91,12 +174,12 @@ def code_metrics(root_dir: str = ".") -> dict[str, Any]:
     top_central: list[dict[str, Any]] = []
     cycles: list[list[str]] = []
     if g.number_of_nodes() > 0:
-        pr = _pagerank_python(g) if g.number_of_edges() > 0 else {n: 1.0 / g.number_of_nodes() for n in g.nodes()}
+        pr = (_pagerank_python(g) if _HAS_NX else g.pagerank()) if g.number_of_edges() > 0 else {n: 1.0 / g.number_of_nodes() for n in g.nodes()}
         top_central = [
             {"module": m, "pagerank": round(sc, 4), "in_deg": g.in_degree(m), "out_deg": g.out_degree(m)}
             for m, sc in sorted(pr.items(), key=lambda kv: kv[1], reverse=True)[:10]
         ]
-        for idx, cyc in enumerate(nx.simple_cycles(g)):
+        for idx, cyc in enumerate(nx.simple_cycles(g) if _HAS_NX else g.simple_cycles()):
             cycles.append(cyc)
             if idx >= 9:
                 break

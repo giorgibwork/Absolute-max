@@ -639,19 +639,24 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
 
     g_bin = shutil.which("gemini") or os.path.join(HOME, ".local", "bin", "gemini")
     g_installed = os.access(g_bin, os.X_OK)
-    g_auth = bool(
-        os.environ.get("GEMINI_API_KEY")
-        or os.environ.get("GOOGLE_API_KEY")
-        or os.path.isfile(os.path.join(HOME, ".gemini", "settings.json"))
-        or os.path.isfile(os.path.join(HOME, ".gemini", "oauth_creds.json"))
-    )
-    if not g_auth and os.path.isfile(os.path.join(HOME, ".omega_env")):
+    # Honest split: REST critic works from an API key; the CLI tier needs its own OAuth creds.
+    _cli_creds = os.path.join(HOME, ".gemini-cli", ".gemini", "oauth_creds.json")
+    g_rest_key = bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
+    if not g_rest_key and os.path.isfile(os.path.join(HOME, ".omega_env")):
         oe_txt = open(os.path.join(HOME, ".omega_env"), encoding="utf-8", errors="ignore").read()
-        g_auth = ("GEMINI_API_KEY=" in oe_txt) or ("GOOGLE_API_KEY=" in oe_txt)
+        g_rest_key = ("GEMINI_API_KEY=" in oe_txt) or ("GOOGLE_API_KEY=" in oe_txt)
+    g_cli_auth = os.path.isfile(_cli_creds)
     checks["gemini_cli_critic"] = {
         "installed": g_installed,
-        "authenticated": g_auth,
-        "setup": "ready" if (g_installed and g_auth) else "Run `gemini` once in Termux (OAuth) or export GEMINI_API_KEY in ~/.omega_env",
+        "rest_ready": g_rest_key,
+        "cli_ready": g_cli_auth,
+        # Critic works via REST even when the CLI tier is blocked.
+        "authenticated": bool(g_rest_key),
+        "setup": (
+            "ready" if (g_installed and g_rest_key and g_cli_auth)
+            else "CLI tier blocked: complete Google OAuth (see ~/tools/gemini_oauth.js). REST critic is ready." if (g_installed and g_rest_key)
+            else "No API key: export GEMINI_API_KEY in ~/.omega_env"
+        ),
     }
 
     checks["context_override"] = {
