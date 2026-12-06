@@ -229,7 +229,7 @@ def append_grepmem_fast(
     data: dict,
     task_family: str = "general",
     mission_id: str = "",
-    max_lines: int = 5000,
+    max_lines: int = 500,
 ) -> None:
     """Zero-SQLite, flock-safe append to grepmem.jsonl (<1ms, safe for parallel PostToolUse hooks)."""
     import json
@@ -250,7 +250,7 @@ def append_grepmem_fast(
         with open(paths.grepmem_log, "a", encoding="utf-8") as f:
             f.write(line)
         try:
-            if os.path.getsize(paths.grepmem_log) > 2_000_000:
+            if os.path.getsize(paths.grepmem_log) > 160_000:
                 with open(paths.grepmem_log, "r", encoding="utf-8", errors="replace") as f:
                     lines = f.readlines()
                 if len(lines) > max_lines:
@@ -262,3 +262,19 @@ def append_grepmem_fast(
             pass
 
     locked_file_op(lock_path, _op)
+
+
+_EXPANSION_BLOCK_RX = re.compile(
+    r"<antigem-expansion\b[^>]*>[\s\S]*?</antigem-expansion>",
+    re.IGNORECASE,
+)
+
+
+def strip_expansion_blocks(text: str) -> str:
+    """Strip AntiGem injected <antigem-expansion> memory/app blocks so hooks see only the real user prompt."""
+    if not text:
+        return ""
+    if "<antigem-expansion" not in text.lower():
+        return text.strip()
+    cleaned = _EXPANSION_BLOCK_RX.sub("", text).strip()
+    return cleaned

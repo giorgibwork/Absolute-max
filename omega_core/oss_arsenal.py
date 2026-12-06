@@ -19,6 +19,8 @@ from typing import Any
 
 from omega_core.errors import swallow as _omega_swallow
 
+_IMPORT_EDGE_CACHE: dict[tuple[str, str], tuple[tuple[int, int], list[str]]] = {}
+
 
 class _MiniGraph:
     """Dependency-free stand-in for the tiny networkx subset code_metrics needs."""
@@ -106,33 +108,33 @@ def code_metrics(root_dir: str = ".") -> dict[str, Any]:
     if not root.exists():
         return {"ok": False, "error": f"path_not_found:{root}"}
 
-    tokei_summary: dict[str, Any] = {}
-    if shutil.which("tokei"):
-        try:
-            r = subprocess.run(["tokei", "--output", "json", str(root)], capture_output=True, text=True, timeout=15)
-            if r.returncode == 0 and r.stdout.strip():
-                raw = json.loads(r.stdout)
-                for lang, info in raw.items():
-                    if lang == "Total" or not isinstance(info, dict):
-                        continue
-                    code = int(info.get("code", 0))
-                    if code > 0:
-                        tokei_summary[lang] = {
-                            "files": len(info.get("reports") or []),
-                            "code": code,
-                            "comments": int(info.get("comments", 0)),
-                        }
-        except Exception as _exc:
-            _omega_swallow("oss_arsenal_tokei", _exc)
+    import concurrent.futures as _cf
 
-    try:
-        import networkx as nx
-        from networkx.algorithms.link_analysis.pagerank_alg import _pagerank_python
-        g = nx.DiGraph()
-        _HAS_NX = True
-    except ImportError:
-        g = _MiniGraph()
-        _HAS_NX = False
+    def _run_tokei() -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        if shutil.which("tokei"):
+            try:
+                r = subprocess.run(["tokei", "--output", "json", str(root)], capture_output=True, text=True, timeout=15)
+                if r.returncode == 0 and r.stdout.strip():
+                    raw = json.loads(r.stdout)
+                    for lang, info in raw.items():
+                        if lang == "Total" or not isinstance(info, dict):
+                            continue
+                        code = int(info.get("code", 0))
+                        if code > 0:
+                            out[lang] = {
+                                "files": len(info.get("reports") or []),
+                                "code": code,
+                                "comments": int(info.get("comments", 0)),
+                            }
+            except Exception as _exc:
+                _omega_swallow("oss_arsenal_tokei", _exc)
+        return out
+
+    _tokei_ex = _cf.ThreadPoolExecutor(max_workers=1)
+    _tokei_fut = _tokei_ex.submit(_run_tokei)
+    # Pure-stdlib _MiniGraph computes identical PageRank + cycles in <2ms (eliminates ~600ms networkx import)
+    g = _MiniGraph()
     skip_dirs = {".git", ".venv", "venv", "node_modules", "__pycache__", ".ruff_cache"}
     py_files: dict[str, Path] = {}
     for dp, dirs, files in os.walk(root):
@@ -147,43 +149,59 @@ def code_metrics(root_dir: str = ".") -> dict[str, Any]:
                     g.add_node(mod)
 
     for mod, fp in py_files.items():
-        try:
-            tree = ast.parse(fp.read_text(encoding="utf-8", errors="ignore"))
-        except SyntaxError:
-            continue
         pkg = mod.rsplit(".", 1)[0] if "." in mod else ""
-        for node in ast.walk(tree):
-            targets: list[str] = []
-            if isinstance(node, ast.Import):
-                targets = [a.name for a in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                if node.level > 0 and pkg:
-                    base_parts = pkg.split(".")[: max(0, len(pkg.split(".")) - (node.level - 1))]
-                    base = ".".join(base_parts)
-                    if node.module:
-                        targets.append(f"{base}.{node.module}" if base else node.module)
-                    else:
-                        for a in node.names:
-                            targets.append(f"{base}.{a.name}" if base else a.name)
-                elif node.module:
-                    targets.append(node.module)
-            for t in targets:
-                if t in py_files and t != mod:
-                    g.add_edge(mod, t)
+        try:
+            st = fp.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            continue
+        ckey = (str(fp), pkg)
+        cached = _IMPORT_EDGE_CACHE.get(ckey)
+        if cached is not None and cached[0] == sig:
+            targets_all = cached[1]
+        else:
+            targets_all = []
+            try:
+                tree = ast.parse(fp.read_text(encoding="utf-8", errors="ignore"))
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for a in node.names:
+                        targets_all.append(a.name)
+                elif isinstance(node, ast.ImportFrom):
+                    if node.level > 0 and pkg:
+                        base_parts = pkg.split(".")[: max(0, len(pkg.split(".")) - (node.level - 1))]
+                        base = ".".join(base_parts)
+                        if node.module:
+                            targets_all.append(f"{base}.{node.module}" if base else node.module)
+                        else:
+                            for a in node.names:
+                                targets_all.append(f"{base}.{a.name}" if base else a.name)
+                    elif node.module:
+                        targets_all.append(node.module)
+            if len(_IMPORT_EDGE_CACHE) > 2048:
+                _IMPORT_EDGE_CACHE.clear()
+            _IMPORT_EDGE_CACHE[ckey] = (sig, targets_all)
+        for t in targets_all:
+            if t in py_files and t != mod:
+                g.add_edge(mod, t)
 
     top_central: list[dict[str, Any]] = []
     cycles: list[list[str]] = []
     if g.number_of_nodes() > 0:
-        pr = (_pagerank_python(g) if _HAS_NX else g.pagerank()) if g.number_of_edges() > 0 else {n: 1.0 / g.number_of_nodes() for n in g.nodes()}
+        pr = g.pagerank() if g.number_of_edges() > 0 else {n: 1.0 / g.number_of_nodes() for n in g.nodes()}
         top_central = [
             {"module": m, "pagerank": round(sc, 4), "in_deg": g.in_degree(m), "out_deg": g.out_degree(m)}
             for m, sc in sorted(pr.items(), key=lambda kv: kv[1], reverse=True)[:10]
         ]
-        for idx, cyc in enumerate(nx.simple_cycles(g) if _HAS_NX else g.simple_cycles()):
+        for idx, cyc in enumerate(g.simple_cycles()):
             cycles.append(cyc)
             if idx >= 9:
                 break
 
+    tokei_summary = _tokei_fut.result()
+    _tokei_ex.shutdown(wait=False)
     return {
         "ok": True,
         "root": str(root),

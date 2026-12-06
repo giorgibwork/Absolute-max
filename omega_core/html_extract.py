@@ -1,0 +1,198 @@
+"""Leaf HTML/PDF extraction & anti-bot gate detector (DAG leaf — zero imports from omni/research/stealth)."""
+from __future__ import annotations
+
+import html.parser
+import re
+import urllib.parse
+
+from omega_core.errors import swallow as _omega_swallow
+
+MD_MIRROR_HOSTS = ("antigravity.google/docs/", "aistudio.google.com/docs/")
+MAX_PAGE_BYTES = 196608
+BLOCKED_SIGNATURES = (
+    "cf-browser-verification",
+    "just a moment...",
+    "attention required! | cloudflare",
+    "verify you are human",
+    "g-recaptcha",
+    "hcaptcha",
+)
+
+
+class _SimpleHTML(html.parser.HTMLParser):
+    SKIP = frozenset({"script", "style", "noscript", "svg", "nav", "footer", "aside"})
+
+    def __init__(self, base_url: str):
+        super().__init__()
+        self.base_url = base_url
+        self._skip = 0
+        self._in_title = False
+        self.title = ""
+        self.chunks: list[str] = []
+        self.links: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in self.SKIP:
+            self._skip += 1
+        elif t == "title":
+            self._in_title = True
+        elif t == "a":
+            for k, v in attrs:
+                if k == "href" and v and not v.startswith(("#", "javascript:", "mailto:")):
+                    u = urllib.parse.urljoin(self.base_url, v).split("#")[0]
+                    if u.startswith(("http://", "https://")):
+                        self.links.append(u)
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in self.SKIP and self._skip > 0:
+            self._skip -= 1
+        elif t == "title":
+            self._in_title = False
+
+    def handle_data(self, data: str) -> None:
+        if self._skip > 0:
+            return
+        s = data.strip()
+        if not s:
+            return
+        if self._in_title and not self.title:
+            self.title = s[:200]
+        else:
+            self.chunks.append(s)
+
+
+def _is_gated(html_txt: str) -> bool:
+    low = (html_txt or "")[:3500].lower()
+    return any(sig in low for sig in BLOCKED_SIGNATURES)
+
+
+def extract_clean_text(html_txt: str, url: str = "") -> tuple[str, str, list[str]]:
+    """Extract (title, clean_markdown_or_text, links) using best installed parser."""
+    if not html_txt:
+        return "", "", []
+    # Always extract links + title cleanly via lightweight stdlib parser
+    p = _SimpleHTML(url)
+    try:
+        p.feed(html_txt)
+    except Exception as _exc:
+        _omega_swallow("omni", _exc)
+    title = p.title
+    links = list(dict.fromkeys(p.links))[:40]
+
+    # 1. Trafilatura (highest quality article -> Markdown) + Scrapling code-block rescue
+    try:
+        import trafilatura  # type: ignore
+
+        md = trafilatura.extract(html_txt, url=url or None, output_format="markdown", include_links=False)
+        if md and len(md.strip()) > 80:
+            md_clean = md.strip()
+            if "```" not in md_clean and "<pre" in html_txt.lower():
+                try:
+                    from scrapling.parser import Selector  # type: ignore
+
+                    sel = Selector(html_txt)
+                    codes = [c.strip() for c in sel.css("pre code::text, pre::text").getall() if len(c.strip()) >= 20]
+                    if codes:
+                        md_clean += "\n\n## Code Snippets\n```\n" + "\n---\n".join(codes[:4])[:2500] + "\n```"
+                except Exception as _exc:
+                    _omega_swallow("omni", _exc)
+            return title, md_clean, links
+    except Exception as _exc:
+        _omega_swallow("omni", _exc)
+
+    # 2. Scrapling 0.5.2 Selector (adaptive CSS/DOM extraction for articles, tables, code & CN sites)
+    try:
+        from scrapling.parser import Selector  # type: ignore
+
+        sel = Selector(html_txt)
+        if not title:
+            stitle = (sel.css("title::text, h1::text").get() or "").strip()
+            if stitle:
+                title = stitle[:200]
+        parts = [
+            t.strip()
+            for t in sel.css("article h1::text, article h2::text, article h3::text, article p::text, article pre::text, main p::text, main pre::text, main table td::text, p::text").getall()
+            if t and t.strip()
+        ]
+        body_txt = re.sub(r"\s+", " ", " ".join(parts)).strip()
+        if len(body_txt) > 100:
+            return title, body_txt, links
+    except Exception as _exc:
+        _omega_swallow("omni", _exc)
+
+    # 3. BeautifulSoup4 + html2text (clean Crawl4AI-style Markdown, zero C/Rust deps)
+    try:
+        from bs4 import BeautifulSoup  # type: ignore
+
+        soup = BeautifulSoup(html_txt, "html.parser")
+        for tag in soup(["script", "style", "noscript", "svg", "nav", "footer", "aside"]):
+            tag.decompose()
+        if not title and soup.title and soup.title.string:
+            title = soup.title.string.strip()[:200]
+        main_el = soup.find("article") or soup.find("main") or soup.body or soup
+        try:
+            import html2text  # type: ignore
+
+            h2t = html2text.HTML2Text()
+            h2t.ignore_links = True
+            h2t.ignore_images = True
+            h2t.body_width = 0
+            md = re.sub(r"\n{3,}", "\n\n", h2t.handle(str(main_el))).strip()
+            if len(md) > 80:
+                return title, md, links
+        except Exception as _exc:
+            _omega_swallow("omni", _exc)
+        txt = "\n".join(ln.strip() for ln in main_el.get_text("\n").splitlines() if ln.strip())
+        if len(txt) > 60:
+            return title, txt, links
+    except Exception as _exc:
+        _omega_swallow("omni", _exc)
+
+    return title, re.sub(r"\s+", " ", " ".join(p.chunks)).strip(), links
+
+
+def _extract_response_content(raw: bytes, final_url: str, content_type: str = "") -> tuple[str, str, list[str], str]:
+    """Decode HTML or PDF bytes cleanly; reject binary noise and anti-bot gates."""
+    ct = (content_type or "").lower()
+    if raw.startswith(b"%PDF-") or "application/pdf" in ct:
+        try:
+            import io
+
+            from pypdf import PdfReader  # type: ignore
+
+            reader = PdfReader(io.BytesIO(raw))
+            chunks = []
+            for page in reader.pages[:12]:
+                txt = (page.extract_text() or "").strip()
+                if txt:
+                    chunks.append(txt)
+                if sum(len(c) for c in chunks) >= 12000:
+                    break
+            text = "\n\n".join(chunks).strip()
+            meta_title = ""
+            try:
+                meta_title = str((reader.metadata or {}).get("/Title") or "").strip()
+            except Exception as _exc:
+                _omega_swallow("omni", _exc)
+            return (meta_title or final_url, text, [], "")
+        except Exception:
+            return ("", "", [], "pdf_parse_failed")
+    if b"\x00" in raw[:1024]:
+        return ("", "", [], "binary_skipped")
+    html_txt = raw.decode("utf-8", errors="replace")
+    if _is_gated(html_txt):
+        return ("", "", [], "gated_antibot_skipped")
+    title, text, links = extract_clean_text(html_txt, url=final_url)
+    return (title or final_url, text, links, "")
+
+
+def maybe_markdown_mirror_url(url: str) -> str | None:
+    """Return raw .md mirror URL for llms.txt-enabled Google docs (5-10x smaller than HTML)."""
+    u = (url or "").strip().split("#")[0].split("?")[0].rstrip("/")
+    low = u.lower()
+    if any(h in low for h in MD_MIRROR_HOSTS) and not low.endswith(".md"):
+        return u + ".md"
+    return None
+

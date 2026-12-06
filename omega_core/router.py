@@ -34,6 +34,7 @@ from . import (
     get_paths,
     locked_file_op,
     safe_fts_query,
+    strip_expansion_blocks,
     tokenize_multilingual,
 )
 from .compact_anchor import maybe_post_compact_message
@@ -361,7 +362,8 @@ def jit_hydrate_memories(
     if os.path.isfile(paths.evolution_db):
         try:
             import sqlite3
-            ec = sqlite3.connect(paths.evolution_db, timeout=1.0)
+            ec = sqlite3.connect(f"file:{paths.evolution_db}?mode=ro", uri=True, timeout=10.0)
+            ec.execute("PRAGMA busy_timeout=10000")
             ec.row_factory = sqlite3.Row
             has_ep = ec.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='episodic_fts'").fetchone()
             if has_ep:
@@ -424,7 +426,7 @@ def jit_hydrate_memories(
 def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -> dict[str, Any]:
     """Stateful KV-cache-safe hook router + Lossless Post-Compact Anchor + Scoped JIT Hydrator."""
     p = paths or get_paths()
-    user_input = str(payload.get("lastUserInput") or "").strip()
+    user_input = strip_expansion_blocks(str(payload.get("lastUserInput") or ""))
     conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"
     ensure_dirs(p)
 

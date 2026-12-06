@@ -274,7 +274,7 @@ class StealthFetcher:
 
     def __init__(self, paths: Any | None = None, max_attempts: int = 4, timeout: int = 15):
         from . import get_paths
-        from .omni import MAX_PAGE_BYTES, maybe_markdown_mirror_url
+        from .html_extract import MAX_PAGE_BYTES, maybe_markdown_mirror_url
         self.paths = paths or get_paths()
         self.max_attempts = max(1, int(max_attempts))
         self.timeout = timeout
@@ -367,7 +367,7 @@ class StealthFetcher:
 
     # -- shared finish path (content extraction is delegated to omni) --
     def _finish(self, r: Any, url: str, profile: str, attempts: list[dict[str, Any]], t0: float) -> StealthResult:
-        from .omni import MAX_PAGE_BYTES, _extract_response_content
+        from .html_extract import MAX_PAGE_BYTES, _extract_response_content
         ct = ""
         try:
             ct = r.headers.get("content-type", "") or ""
@@ -412,7 +412,7 @@ class StealthFetcher:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read(self._max_bytes)
                 attempts.append({"tier": "urllib", "status": getattr(resp, "status", 200), "ok": True})
-                from .omni import _extract_response_content
+                from .html_extract import _extract_response_content
                 title, text, links, err = _extract_response_content(raw, url, resp.headers.get("Content-Type", "") if getattr(resp, "headers", None) else "")
                 if err or not text:
                     return StealthResult(ok=False, url=url, final_url=url, status=0, engine="urllib",

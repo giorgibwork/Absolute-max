@@ -559,6 +559,31 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
             lim = int(_flag_val("--limit", _flag_val("-n", "5")) or 5)
             return 0, _j(episode_recall(q, limit=lim))
 
+        if cmd == "doctor":
+            from omega_core.power_tools import omega_doctor
+            return 0, _j(omega_doctor(auto_heal=not _flag_present("--no-heal")))
+
+        if cmd == "code-metrics":
+            from omega_core.oss_arsenal import code_metrics
+            pos = _pos_args(set())
+            target = _resolve(pos[0]) if pos else cwd
+            return 0, _j(code_metrics(target))
+
+        if cmd == "ast-search":
+            from omega_core.oss_arsenal import ast_search
+            pos = _pos_args({"--name", "--limit", "-n"})
+            if not pos:
+                return 1, "Usage: omega ast-search <kind> [dir] [--name RX] [--limit N]\n"
+            kind = pos[0]
+            target = _resolve(pos[1]) if len(pos) > 1 else cwd
+            lim = int(_flag_val("--limit", _flag_val("-n", "40")) or 40)
+            return 0, _j(ast_search(kind, target, name_rx=_flag_val("--name", ""), limit=lim))
+
+        if cmd == "thinking-allocate":
+            from omega_core.thinking_allocator import allocate_thinking
+            pos = _pos_args(set())
+            return 0, _j(allocate_thinking(" ".join(pos)))
+
         if cmd == "repomap":
             from omega_core.power_tools import repo_map
             pos = _pos_args({"--max-files"})

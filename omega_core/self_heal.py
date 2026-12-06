@@ -53,7 +53,7 @@ from .kernel import SECRET_VALUE_PATTERNS, evaluate_tool_call
 
 HOME = os.path.expanduser("~")
 REPO_ROOT = os.path.join(HOME, "projects", "Absolute-max")
-MAX_FRICTION_BYTES = 80_000
+MAX_FRICTION_BYTES = 64_000
 KEEP_FRICTION_LINES = 200
 
 # ── Pillar 2: Permanent Benign Replay Corpus (0 false positives allowed!) ────
@@ -783,7 +783,7 @@ def run_self_audit(
     # Auto-record novel systemic traps into MemoHarness episodic scar-tissue (deduped)
     scars_added = 0
     if record_scars and actionable_findings:
-        from .power_tools import episode_add, episode_recall
+        from .episodes import episode_add, episode_recall
 
         for finding in actionable_findings[:2]:
             existing = episode_recall(finding[:60], limit=2, paths=p)

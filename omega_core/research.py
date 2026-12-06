@@ -18,6 +18,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 from typing import Any
 
@@ -1114,24 +1115,48 @@ def _filter_relevant_hits(query: str, items: list[dict[str, str]], domain: str) 
 
 
 _INDEX_PREC_CACHE: dict[str, float] | None = None
+_INDEX_PREC_LOCK = threading.Lock()
+_CORPUS_WRITE_LOCK = threading.Lock()
+
+
+def _sqlite_exec_retry(con: Any, sql: str, params: tuple = (), attempts: int = 3) -> Any:
+    """Execute SQLite write with bounded backoff on lock contention."""
+    import sqlite3
+    delays = (0.05, 0.15, 0.40)
+    for i in range(attempts):
+        try:
+            return con.execute(sql, params)
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() or i == attempts - 1:
+                raise
+            time.sleep(delays[min(i, len(delays) - 1)])
 
 
 def _get_index_precision(src_name: str) -> float:
     global _INDEX_PREC_CACHE
-    if _INDEX_PREC_CACHE is None:
-        _INDEX_PREC_CACHE = {}
-        try:
-            import sqlite3
-            edb = get_paths().evolution_db
-            if os.path.isfile(edb):
-                con = sqlite3.connect(edb, timeout=1.0)
-                for row in con.execute("SELECT source, precision FROM index_precision").fetchall():
-                    _INDEX_PREC_CACHE[str(row[0])] = float(row[1])
-                con.close()
-        except Exception as _exc:
-            _omega_swallow("research", _exc)
+    cache = _INDEX_PREC_CACHE
+    if cache is None:
+        with _INDEX_PREC_LOCK:
+            cache = _INDEX_PREC_CACHE
+            if cache is None:
+                loaded: dict[str, float] = {}
+                try:
+                    import sqlite3
+                    edb = get_paths().evolution_db
+                    if os.path.isfile(edb):
+                        con = sqlite3.connect(f"file:{edb}?mode=ro", uri=True, timeout=10.0)
+                        try:
+                            con.execute("PRAGMA busy_timeout=10000")
+                            for row in con.execute("SELECT source, precision FROM index_precision").fetchall():
+                                loaded[str(row[0])] = float(row[1])
+                        finally:
+                            con.close()
+                except Exception as _exc:
+                    _omega_swallow("research", _exc)
+                _INDEX_PREC_CACHE = loaded
+                cache = loaded
     base = str(src_name).split("(")[0]
-    return _INDEX_PREC_CACHE.get(base, 0.85)
+    return cache.get(base, 0.85)
 
 
 def _score_leverage(item: dict[str, Any]) -> float:
@@ -1322,7 +1347,7 @@ class ResearchEngine:
         cq = (corpus_query or question).strip()
         if cq:
             try:
-                from .omni import query_local_corpus
+                from .corpus_store import query_local_corpus
 
                 loc = query_local_corpus(cq, top_k=6)
                 hits = loc.get("top_hits") or []
@@ -1646,8 +1671,12 @@ def deep_harvest(
     corpus_db = os.path.join(os.path.dirname(p.vault_db), "omega_corpus.db")
     os.makedirs(os.path.dirname(corpus_db), exist_ok=True)
     con = sqlite3.connect(corpus_db, timeout=10.0)
-    con.execute("CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, published TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, fetched_at INTEGER NOT NULL, lane TEXT NOT NULL DEFAULT 'general')")
-    con.commit()
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA synchronous=NORMAL")
+    con.execute("PRAGMA busy_timeout=10000")
+    with _CORPUS_WRITE_LOCK:
+        _sqlite_exec_retry(con, "CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, published TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, fetched_at INTEGER NOT NULL, lane TEXT NOT NULL DEFAULT 'general')")
+        con.commit()
 
     fetched_ok = 0
     docs_saved = 0
@@ -1677,12 +1706,14 @@ def deep_harvest(
                     if host:
                         domains_hit.add(host)
                     try:
-                        cur = con.execute(
-                            "INSERT OR IGNORE INTO docs(url, title, source, published, text, fetched_at, lane) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                            (res.get("final_url") or res.get("url") or u, str(res.get("title") or u)[:200], src or f"harvest:{res.get('engine','stealth')}", "", str(res["text"])[:20000], int(time.time()), lane),
-                        )
-                        if cur.rowcount == 1:
-                            docs_saved += 1
+                        with _CORPUS_WRITE_LOCK:
+                            cur = _sqlite_exec_retry(
+                                con,
+                                "INSERT OR IGNORE INTO docs(url, title, source, published, text, fetched_at, lane) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                                (res.get("final_url") or res.get("url") or u, str(res.get("title") or u)[:200], src or f"harvest:{res.get('engine','stealth')}", "", str(res["text"])[:20000], int(time.time()), lane),
+                            )
+                            if cur.rowcount == 1:
+                                docs_saved += 1
                     except Exception as _exc:
                         _omega_swallow("research", _exc)
                     if depth < max_depth and len(seen) < cap * 3:

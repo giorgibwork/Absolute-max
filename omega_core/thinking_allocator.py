@@ -30,6 +30,15 @@ COMPLEX_RX = re.compile(
     re.IGNORECASE,
 )
 
+# Tier-1 Override: explicit slash commands & high-scope system/planning directives NEVER get trivialized
+DEEP_OVERRIDE_RX = re.compile(
+    r"(?:^|\s)/(?:plan|be-delusional|boost|goal|grill-me|teamwork)\b|"
+    r"\b(?:plan\s+out|everything\s+that\s+needs\s+fixing|fix\s+everything|"
+    r"full\s+audit|architect|redesign|100x|1000x|maximize|make\s+our\s+os|"
+    r"audit|benchmark|optimize|deep\s+research|hyperresearch)\b",
+    re.IGNORECASE,
+)
+
 # Signals code/shell mutation — moderate-high thinking (verification needed)
 MUTATION_RX = re.compile(
     r"\b(?:edit|write|delete|install|compile|build|deploy|patch|fix|"
@@ -46,19 +55,30 @@ TIER_MAX = {"thinking_ms": 5000,    "tier": "max",      "desc": "maximum reasoni
 
 def allocate_thinking(user_input: str) -> dict[str, Any]:
     """Score task complexity and return a thinking budget."""
-    txt = user_input or ""
+    from . import strip_expansion_blocks
+
+    txt = strip_expansion_blocks(user_input or "")
     score = 0
     signals: list[str] = []
 
-    if TRIVIAL_RX.search(txt):
-        score -= 2
-        signals.append("trivial_signal")
-    if COMPLEX_RX.search(txt):
+    has_override = bool(DEEP_OVERRIDE_RX.search(txt))
+    has_complex = bool(COMPLEX_RX.search(txt))
+    has_mutation = bool(MUTATION_RX.search(txt))
+
+    if has_override:
+        score += 4
+        signals.append("deep_override")
+    if has_complex:
         score += 3
         signals.append("complex_signal")
-    if MUTATION_RX.search(txt):
+    if has_mutation:
         score += 2
         signals.append("mutation_signal")
+
+    # Greetings ("hey", "ok") only push toward trivial when no substantive signal is present
+    if not (has_override or has_complex or has_mutation) and TRIVIAL_RX.search(txt):
+        score -= 2
+        signals.append("trivial_signal")
 
     # Length heuristic — longer, more detailed requests tend to be complex
     if len(txt) > 500:
@@ -72,6 +92,10 @@ def allocate_thinking(user_input: str) -> dict[str, Any]:
     if re.search(r"^\s*[\d\-\*]\s", txt, re.MULTILINE):
         score += 1
         signals.append("multi_part")
+
+    # Guarantee Tier-1 overrides never drop below deep (score >= 4)
+    if has_override and score < 4:
+        score = 4
 
     # Map score to tier
     if score <= 0:

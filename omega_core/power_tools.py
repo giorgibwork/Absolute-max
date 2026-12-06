@@ -528,6 +528,9 @@ def _sqlite_fallback(sql: str, target: str, dt: float, duckdb_err: str) -> dict[
 # ---------------------------------------------------------------------------
 # #22: <1s Self-Healing Sentinel (`omega doctor`)
 # ---------------------------------------------------------------------------
+_OBSIDIAN_LINK_CACHE: dict[str, tuple[tuple[int, int], bool]] = {}
+
+
 def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
     t0 = time.perf_counter()
     checks: dict[str, Any] = {}
@@ -552,43 +555,82 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
     tools = {t: bool(shutil.which(t)) for t in ("ffmpeg", "duckdb", "ruff", "hyperfine", "gh", "rg")}
     checks["cli_tools"] = tools
 
-    # 4. Venv critical modules
-    venv_py = os.path.join(REPO_ROOT, ".venv", "bin", "python3")
-    mods_ok: dict[str, bool] = {}
-    if os.path.isfile(venv_py):
-        probe = "import json; mods=['scrapling','curl_cffi','httpx','h2','socks','pypdf','html2text','yt_dlp','youtube_transcript_api','trafilatura']; out={}; \nfor m in mods:\n try: __import__(m); out[m]=True\n except Exception: out[m]=False\nprint(json.dumps(out))"
-        rp = subprocess.run([venv_py, "-c", probe], capture_output=True, text=True, timeout=8)
-        try:
-            mods_ok = json.loads(rp.stdout or "{}")
-        except Exception as _exc:
-            _omega_swallow("power_tools", _exc)
-    checks["venv_stack"] = mods_ok
+    # 4-7. Run venv spec probe (find_spec = 40x faster than __import__), Obsidian scan, KV audit & parity in parallel
+    import concurrent.futures as _cf
+    import importlib.util as _ilu
 
-    # 5. Obsidian zero-orphan check
-    obs_dir = "/sdcard/Documents/OmegaVault"
-    obs_notes = 0
-    obs_orphans = 0
-    if os.path.isdir(obs_dir):
-        for root, _, fns in os.walk(obs_dir):
-            if ".obsidian" in root:
-                continue
-            for fn in fns:
-                if fn.endswith(".md"):
-                    obs_notes += 1
-                    with open(os.path.join(root, fn), "r", encoding="utf-8", errors="replace") as f:
-                        if "[[" not in f.read():
+    _VENV_MODS = ("scrapling", "curl_cffi", "httpx", "h2", "socks", "pypdf", "html2text", "yt_dlp", "youtube_transcript_api", "trafilatura")
+
+    def _chk_venv() -> dict[str, bool]:
+        import glob as _glob
+        import importlib.machinery as _ilm
+        site_dirs = _glob.glob(os.path.join(REPO_ROOT, ".venv", "lib", "python*", "site-packages"))
+        if site_dirs:
+            search_paths = list(site_dirs)
+            for sd in site_dirs:
+                for pth in _glob.glob(os.path.join(sd, "*.pth")):
+                    try:
+                        with open(pth, "r", encoding="utf-8", errors="ignore") as _pf:
+                            for ln in _pf:
+                                s = ln.strip()
+                                if s and not s.startswith(("#", "import ")) and os.path.isdir(s):
+                                    search_paths.append(s)
+                    except OSError:
+                        pass
+            return {m: (_ilm.PathFinder.find_spec(m, search_paths) is not None) for m in _VENV_MODS}
+        venv_py = os.path.join(REPO_ROOT, ".venv", "bin", "python3")
+        if not os.path.isfile(venv_py):
+            return {}
+        return {m: (_ilu.find_spec(m) is not None) for m in _VENV_MODS}
+
+    def _chk_obsidian() -> dict[str, Any]:
+        obs_dir = "/sdcard/Documents/OmegaVault"
+        obs_notes = 0
+        obs_orphans = 0
+        if os.path.isdir(obs_dir):
+            for root, _, fns in os.walk(obs_dir):
+                if ".obsidian" in root:
+                    continue
+                for fn in fns:
+                    if fn.endswith(".md"):
+                        obs_notes += 1
+                        fp = os.path.join(root, fn)
+                        try:
+                            st = os.stat(fp)
+                            sig = (st.st_mtime_ns, st.st_size)
+                        except OSError:
+                            continue
+                        hit = _OBSIDIAN_LINK_CACHE.get(fp)
+                        if hit is not None and hit[0] == sig:
+                            has_link = hit[1]
+                        else:
+                            with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                                has_link = "[[" in f.read()
+                            _OBSIDIAN_LINK_CACHE[fp] = (sig, has_link)
+                        if not has_link:
                             obs_orphans += 1
-    checks["obsidian_galaxy"] = {"ok": obs_notes > 0 and obs_orphans == 0, "notes": obs_notes, "orphans": obs_orphans}
+        return {"ok": obs_notes > 0 and obs_orphans == 0, "notes": obs_notes, "orphans": obs_orphans}
 
-    # 6. KV-cache peak/stable check
-    from .cache_audit import audit_transcript, find_latest_transcript
-    tp = find_latest_transcript()
-    ca = audit_transcript(tp) if tp else {}
-    checks["kv_cache"] = {"peak_pct": ca.get("peak_cache_hit_pct"), "stable_prefix_pct": ca.get("stable_prefix_cache_hit_pct")}
+    def _chk_kv() -> dict[str, Any]:
+        from .cache_audit import audit_transcript, find_latest_transcript
+        tp = find_latest_transcript()
+        ca = audit_transcript(tp) if tp else {}
+        return {"peak_pct": ca.get("peak_cache_hit_pct"), "stable_prefix_pct": ca.get("stable_prefix_cache_hit_pct")}
 
-    # 7. Cold-Start Parity & Drift Sentinel (new-chat tool docs, symlinks, C binary SHA-256 sync, backup coverage)
-    from .self_heal import check_cold_start_parity
-    parity = check_cold_start_parity(auto_heal=auto_heal)
+    def _chk_parity() -> dict[str, Any]:
+        from .self_heal import check_cold_start_parity
+        return check_cold_start_parity(auto_heal=auto_heal)
+
+    with _cf.ThreadPoolExecutor(max_workers=4) as _ex:
+        _f_venv = _ex.submit(_chk_venv)
+        _f_obs = _ex.submit(_chk_obsidian)
+        _f_kv = _ex.submit(_chk_kv)
+        _f_par = _ex.submit(_chk_parity)
+        mods_ok = _f_venv.result()
+        checks["venv_stack"] = mods_ok
+        checks["obsidian_galaxy"] = _f_obs.result()
+        checks["kv_cache"] = _f_kv.result()
+        parity = _f_par.result()
     healed.extend(parity.get("healed", []))
     checks["cold_start_parity"] = {
         "ok": parity["ok"],
@@ -820,84 +862,7 @@ def unified_recall(query: str, *, limit: int = 10, paths: Any = None) -> dict[st
 # ---------------------------------------------------------------------------
 # MemoHarness (2026 arXiv): Dual-Layer Episodic Experience Bank (<3ms FTS5)
 # ---------------------------------------------------------------------------
-def _connect_episodes(paths: OmegaPaths | None = None) -> sqlite3.Connection:
-    p = paths or get_paths()
-    con = sqlite3.connect(p.evolution_db, timeout=5.0)
-    con.row_factory = sqlite3.Row
-    con.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS episodic_bank (
-            ep_id TEXT PRIMARY KEY,
-            ts INTEGER NOT NULL,
-            domain TEXT NOT NULL,
-            goal TEXT NOT NULL,
-            strategy TEXT NOT NULL,
-            tools_used TEXT NOT NULL DEFAULT '',
-            outcome TEXT NOT NULL,
-            leverage_metric TEXT NOT NULL DEFAULT '',
-            lesson TEXT NOT NULL DEFAULT ''
-        );
-        CREATE VIRTUAL TABLE IF NOT EXISTS episodic_fts USING fts5(
-            ep_id, domain, goal, strategy, lesson, tokenize='unicode61'
-        );
-        """
-    )
-    return con
-
-
-def episode_add(
-    domain: str,
-    goal: str,
-    strategy: str,
-    *,
-    outcome: str = "win",
-    tools_used: str = "",
-    leverage_metric: str = "",
-    lesson: str = "",
-    paths: OmegaPaths | None = None,
-) -> dict[str, Any]:
-    import uuid
-    eid = f"EP-{uuid.uuid4().hex[:8]}"
-    con = _connect_episodes(paths)
-    try:
-        con.execute(
-            "INSERT INTO episodic_bank(ep_id, ts, domain, goal, strategy, tools_used, outcome, leverage_metric, lesson) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (eid, int(time.time()), domain[:60], goal[:240], strategy[:500], tools_used[:240], outcome[:40], leverage_metric[:160], lesson[:500]),
-        )
-        con.execute(
-            "INSERT INTO episodic_fts(ep_id, domain, goal, strategy, lesson) VALUES (?, ?, ?, ?, ?)",
-            (eid, domain[:60], goal[:240], strategy[:500], lesson[:500]),
-        )
-        con.commit()
-    finally:
-        con.close()
-    return {"ok": True, "ep_id": eid, "domain": domain, "outcome": outcome}
-
-
-def episode_recall(query: str, *, limit: int = 5, paths: OmegaPaths | None = None) -> dict[str, Any]:
-    t0 = time.perf_counter()
-    toks = [t for t in re.findall(r"[\w\u4e00-\u9fff\u0400-\u04ff]+", query) if len(t) >= 2]
-    con = _connect_episodes(paths)
-    try:
-        if toks:
-            fts_q = " OR ".join(f'"{t}"' for t in toks[:12])
-            rows = con.execute(
-                "SELECT b.* FROM episodic_bank b JOIN episodic_fts f ON b.ep_id = f.ep_id "
-                "WHERE episodic_fts MATCH ? ORDER BY bm25(episodic_fts) LIMIT ?",
-                (fts_q, max(1, int(limit))),
-            ).fetchall()
-        else:
-            rows = con.execute("SELECT * FROM episodic_bank ORDER BY ts DESC LIMIT ?", (max(1, int(limit)),)).fetchall()
-        hits = [dict(r) for r in rows]
-        if not hits and query.strip():
-            all_rows = [dict(r) for r in con.execute("SELECT * FROM episodic_bank ORDER BY ts DESC LIMIT 80").fetchall()]
-            hits = semantic_rerank(query, all_rows, text_key="strategy", top_k=max(1, int(limit)))
-        elif hits and query.strip():
-            hits = semantic_rerank(query, hits, text_key="strategy", top_k=max(1, int(limit)))
-    finally:
-        con.close()
-    return {"ok": True, "ms": round((time.perf_counter() - t0) * 1000.0, 2), "count": len(hits), "episodes": hits}
+from .episodes import _connect_episodes, episode_add, episode_recall  # noqa: E402, F401
 
 
 # ---------------------------------------------------------------------------
@@ -1205,34 +1170,7 @@ def research_eval(paths: OmegaPaths | None = None) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 1000x Self-Fix #3: Zero-Cost Char-Trigram Cosine Semantic Reranker (<5ms, 0 external models)
 # ---------------------------------------------------------------------------
-def semantic_rerank(query: str, docs: list[dict[str, Any]], text_key: str = "body", top_k: int = 6) -> list[dict[str, Any]]:
-    """Hybrid char-trigram cosine similarity reranker (catches synonyms/typos/cross-script matches BM25 misses)."""
-    if not docs or not query.strip():
-        return docs[:top_k]
-
-    def _trigrams(txt: str) -> dict[str, int]:
-        s = re.sub(r"\s+", " ", txt.lower()).strip()
-        if len(s) < 3:
-            return {s: 1} if s else {}
-        g: dict[str, int] = {}
-        for i in range(len(s) - 2):
-            tri = s[i : i + 3]
-            g[tri] = g.get(tri, 0) + 1
-        return g
-
-    qv = _trigrams(query)
-    qnorm = sum(v * v for v in qv.values()) ** 0.5 or 1.0
-    scored: list[tuple[float, dict[str, Any]]] = []
-    for d in docs:
-        dv = _trigrams(str(d.get(text_key) or "")[:1500] + " " + str(d.get("title") or "") + " " + str(d.get("goal") or "") + " " + str(d.get("lesson") or ""))
-        dnorm = sum(v * v for v in dv.values()) ** 0.5 or 1.0
-        dot = sum(qv[k] * dv[k] for k in qv if k in dv)
-        sim = dot / (qnorm * dnorm)
-        d_copy = dict(d)
-        d_copy["semantic_sim"] = round(sim, 3)
-        scored.append((sim, d_copy))
-    scored.sort(key=lambda x: x[0], reverse=True)
-    return [d for _, d in scored[:top_k]]
+from .episodes import semantic_rerank  # noqa: E402, F401
 
 
 # ---------------------------------------------------------------------------

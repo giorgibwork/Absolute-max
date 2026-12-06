@@ -58,6 +58,8 @@ def init_self_model(p: OmegaPaths | None = None) -> None:
     ensure_dirs(pp)
     con = sqlite3.connect(_db_path(pp), timeout=10.0)
     try:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA busy_timeout=10000")
         con.executescript(SELF_MODEL_SCHEMA)
         con.commit()
     finally:

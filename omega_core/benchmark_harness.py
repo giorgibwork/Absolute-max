@@ -281,21 +281,54 @@ OMEGA_SAMPLES: list[tuple[str, str, str, str]] = [
 ]
 
 
-def _extract_function(code: str, entry_point: str) -> str | None:
-    """Extract just the target function definition from generated code."""
+_FENCE_RX = re.compile(r"```(?:python|py)?\s*\n([\s\S]*?)```", re.IGNORECASE)
+
+
+def _extract_from_source(src: str, entry_point: str) -> str | None:
     try:
-        tree = ast.parse(code)
+        tree = ast.parse(src)
     except SyntaxError:
         return None
+    target_node = None
     for node in ast.iter_child_nodes(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == entry_point:
-            return ast.get_source_segment(code, node)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == entry_point:
+            target_node = node
+            break
+    if target_node is None:
+        return None
+    seg = ast.get_source_segment(src, target_node)
+    if not seg:
+        return None
+    # Preserve top-level imports in the same block (e.g., OrderedDict for LRUCache)
+    imp_lines: list[str] = []
     for node in ast.iter_child_nodes(tree):
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == entry_point:
-            return ast.get_source_segment(code, node)
-    for node in ast.iter_child_nodes(tree):
-        if isinstance(node, ast.ClassDef) and node.name == entry_point:
-            return ast.get_source_segment(code, node)
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            iseg = ast.get_source_segment(src, node)
+            if iseg:
+                imp_lines.append(iseg)
+    return ("\n".join(imp_lines) + "\n\n" + seg) if imp_lines else seg
+
+
+def _extract_function(code: str, entry_point: str) -> str | None:
+    """Extract the target function or class from raw or markdown-fenced generated code."""
+    if not code:
+        return None
+    candidates: list[str] = []
+    # 1. Try fenced markdown code blocks first (largest/matching blocks)
+    fenced = _FENCE_RX.findall(code)
+    if fenced:
+        fenced.sort(key=lambda b: (entry_point in b, len(b)), reverse=True)
+        candidates.extend(fenced)
+    # 2. Try raw code directly
+    candidates.append(code)
+    # 3. Fallback: strip stray ``` lines if fence was unclosed
+    if "```" in code:
+        stripped = "\n".join(ln for ln in code.splitlines() if not ln.strip().startswith("```"))
+        candidates.append(stripped)
+    for cand in candidates:
+        extracted = _extract_from_source(cand, entry_point)
+        if extracted:
+            return extracted
     return None
 
 
@@ -336,9 +369,17 @@ def _run_generated(func_src: str, test_code: str, entry_point: str, timeout_s: i
             except (OSError, ValueError):
                 pass  # Termux/Android may not support all rlimit resources
 
+        safe_tmp = os.environ.get("TMPDIR", "/data/user/0/ai.antigem/files/usr/tmp")
+        safe_env = {
+            "PATH": os.environ.get("PATH", ""),
+            "TMPDIR": safe_tmp,
+            "HOME": safe_tmp,
+            "PYTHONNOUSERSITE": "1",
+        }
         r = subprocess.run(
             [sys.executable, tf_path],
             capture_output=True, text=True, timeout=timeout_s + 2,
+            env=safe_env,
             preexec_fn=preexec,
         )
         os.unlink(tf_path)

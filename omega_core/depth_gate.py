@@ -176,6 +176,8 @@ def assess_depth(text: str, *, substantive_min_chars: int = 400) -> dict[str, An
 
 
 def depth_directive(topic: str = "") -> str:
+    from . import strip_expansion_blocks
+    topic = strip_expansion_blocks(topic) if topic else ""
     """Compact depth contract injected before substantive reasoning."""
     focus = f" Topic: {topic[:180]}." if topic else ""
     return (

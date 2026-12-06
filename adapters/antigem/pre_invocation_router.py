@@ -17,9 +17,13 @@ import sys
 _REPO = os.path.expanduser("~/projects/Absolute-max")
 
 
+_EXP_RX = re.compile(r"<antigem-expansion\b[^>]*>[\s\S]*?</antigem-expansion>", re.IGNORECASE)
+
+
 def _fast_skip_possible(payload: dict) -> bool:
     """Return True ONLY if user input is unchanged AND transcript.jsonl has not changed since last anchor check."""
-    user_input = str(payload.get("lastUserInput") or "").strip()
+    raw_u = str(payload.get("lastUserInput") or "")
+    user_input = _EXP_RX.sub("", raw_u).strip() if "<antigem-expansion" in raw_u.lower() else raw_u.strip()
     raw_cid = str(payload.get("conversationId") or "default")
     conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", raw_cid)[:48] or "default"
     if conv_id != raw_cid:
