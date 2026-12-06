@@ -826,11 +826,29 @@ def start(label: str = "", interval_s: int = 10, idle_stop_s: int = 3600) -> dic
             "interval_s": interval_s, "log": log.name}
 
 
-def stop_global() -> dict[str, Any]:
-    """Stop the always-on watcher entirely (takes effect within one sample)."""
+def stop_global(wait_s: float = 3.0) -> dict[str, Any]:
+    """Stop the always-on watcher and wait cleanly until it exits (prevents restart races)."""
+    import signal as _sig
+
     os.makedirs(_CTL_DIR, exist_ok=True)
     open(_global_stop_path(), "w").close()
-    return {"ok": True, "global_stop_requested": True}
+    pid = _existing_watcher_pid()
+    clean_exit = True
+    if pid:
+        deadline = time.time() + max(0.5, float(wait_s))
+        sig_sent = False
+        while time.time() < deadline:
+            if not _pid_is_watcher(pid):
+                break
+            if not sig_sent and (deadline - time.time()) <= max(0.4, wait_s * 0.5):
+                try:
+                    os.kill(pid, _sig.SIGTERM)
+                except OSError:
+                    pass
+                sig_sent = True
+            time.sleep(0.1)
+        clean_exit = not _pid_is_watcher(pid)
+    return {"ok": True, "global_stop_requested": True, "stopped_pid": pid, "clean_exit": clean_exit}
 
 
 def stop(session_id: str = "") -> dict[str, Any]:

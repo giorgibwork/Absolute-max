@@ -584,6 +584,13 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
             pos = _pos_args(set())
             return 0, _j(allocate_thinking(" ".join(pos)))
 
+        if cmd == "vault" and rest and rest[0] == "recall":
+            from omega_core.memory import search_past_fixes
+            pos = _pos_args({"--limit", "-n"})
+            q = " ".join(pos[1:]).strip()
+            lim = int(_flag_val("--limit", _flag_val("-n", "6")) or 6)
+            return 0, _j({"ok": True, "hits": search_past_fixes(q, limit=lim, paths=paths)})
+
         if cmd == "repomap":
             from omega_core.power_tools import repo_map
             pos = _pos_args({"--max-files"})

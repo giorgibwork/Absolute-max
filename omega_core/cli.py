@@ -1522,6 +1522,16 @@ def build_parser() -> argparse.ArgumentParser:
     pfx_s.add_argument("--limit", "-n", type=int, default=6)
     pfx_s.set_defaults(func=cmd_fix)
 
+    # vault — Verified vault recall & git-log seed ($0, local omega_vault.db)
+    pvl = sub.add_parser("vault", help="Vault recall and maintenance on omega_vault.db")
+    pvl_sub = pvl.add_subparsers(dest="vault_cmd", required=True)
+    pvl_r = pvl_sub.add_parser("recall", help="Search verified past_fixes before debugging (FTS5)")
+    pvl_r.add_argument("query", nargs="+")
+    pvl_r.add_argument("--limit", "-n", type=int, default=6)
+    pvl_r.set_defaults(func=cmd_vault_recall)
+    pvl_s = pvl_sub.add_parser("seed-fixes", help="Seed past_fixes from recent git log (0 LLM tokens)")
+    pvl_s.set_defaults(func=cmd_vault_seed_fixes)
+
     # egm — Google Elephant-Goldfish Model zero-context design teardown gate ($0 Gemini 3 REST)
     pegm = sub.add_parser("egm", help="EGM Goldfish zero-context architecture review BEFORE coding")
     pegm.add_argument("spec", nargs="+", help="Path to design spec file or inline spec text")
@@ -2732,6 +2742,24 @@ def cmd_fix(args) -> None:
         _jprint(add_past_fix(args.symptom, args.root_cause, args.verified_fix, verification_cmd=args.verify_cmd, provenance_uri=args.provenance))
     else:
         _jprint({"ok": True, "hits": search_past_fixes(" ".join(args.query), limit=args.limit)})
+
+
+def cmd_vault_recall(args) -> None:
+    from omega_core.memory import search_past_fixes
+    _jprint({"ok": True, "hits": search_past_fixes(" ".join(args.query), limit=args.limit)})
+
+
+def cmd_vault_seed_fixes(args) -> None:
+    from omega_core.memory import _ensure_past_fixes, _seed_past_fixes_from_git, connect_vault, get_paths
+    p = get_paths()
+    conn = connect_vault(p)
+    try:
+        _ensure_past_fixes(conn, p.repo_root)
+        seeded = _seed_past_fixes_from_git(conn, p.repo_root)
+        total = conn.execute("SELECT count(*) FROM past_fixes").fetchone()[0]
+    finally:
+        conn.close()
+    _jprint({"ok": True, "seeded": seeded, "total": total})
 
 
 def cmd_egm(args) -> None:

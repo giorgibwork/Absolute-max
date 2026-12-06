@@ -357,7 +357,7 @@ static bool is_daemon_fast_cli(int argc, char **argv) {
         strcmp(c, "thinking-allocate") == 0) {
         return true;
     }
-    if (strcmp(c, "episode") == 0 && argc >= 2 && strcmp(argv[1], "recall") == 0) {
+    if ((strcmp(c, "episode") == 0 || strcmp(c, "vault") == 0) && argc >= 2 && strcmp(argv[1], "recall") == 0) {
         return true;
     }
     return false;

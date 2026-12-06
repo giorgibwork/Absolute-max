@@ -713,6 +713,19 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
         "note": "Inherited in Termux/CLI shells; AntiGem GUI spawns agy with app env." if not env_ctx else "Active in current process.",
     }
 
+    # 11. Frame-watch always-on daemon health (auto-heal stale-PID death unless GLOBAL.stop was explicitly set)
+    try:
+        from . import frame_watch as _fw
+        fw_st = _fw.status()
+        fw_gstop = os.path.exists(os.path.join(_fw._CTL_DIR, _fw._GLOBAL_STOP_NAME))
+        if auto_heal and (not fw_st.get("running")) and fw_st.get("pid") and not fw_gstop:
+            _fw.start(label="always-on", interval_s=10)
+            fw_st = _fw.status()
+            healed.append("restarted_dead_frame_watch")
+        checks["frame_watch"] = fw_st
+    except Exception as _exc:
+        _omega_swallow("power_tools_fw", _exc)
+
     overall_ok = (
         checks["native_c_binaries"]["ok"]
         and checks["omegactld_warm"]["ok"]

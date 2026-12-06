@@ -41,11 +41,18 @@ VALID_VERIFICATION_STATUS = ("verified", "partial", "unverified", "failed")
 MAX_GREPMEM_LINES = 5000
 
 
+_PROVENANCE_MIGRATED: set[str] = set()
+
+
 def connect_vault(paths: OmegaPaths, *, read_only: bool = False) -> sqlite3.Connection:
     ensure_dirs(paths)
-    conn = sqlite3.connect(paths.vault_db, timeout=5.0)
+    conn = sqlite3.connect(paths.vault_db, timeout=10.0)
     conn.row_factory = sqlite3.Row
     if schema_has_bit(conn, SCHEMA_BIT_MEMORY):
+        if not read_only and paths.vault_db not in _PROVENANCE_MIGRATED:
+            _migrate_vault_provenance(conn)
+            conn.commit()
+            _PROVENANCE_MIGRATED.add(paths.vault_db)
         tune_sqlite(conn, read_only=read_only)
         return conn
     tune_sqlite(conn, read_only=False)
@@ -161,8 +168,40 @@ def connect_vault(paths: OmegaPaths, *, read_only: bool = False) -> sqlite3.Conn
         );
         """
     )
+    if not read_only:
+        _migrate_vault_provenance(conn)
+        _PROVENANCE_MIGRATED.add(paths.vault_db)
+    mark_schema_bit(conn, SCHEMA_BIT_MEMORY)
     conn.commit()
     return conn
+
+
+def _migrate_vault_provenance(conn: sqlite3.Connection) -> None:
+    """Idempotent provenance migration adding source_uri/content_sha256/verified_by/created_at to memories."""
+    existing = {r[1] for r in conn.execute("PRAGMA table_info(memories)").fetchall()}
+    for col, ddl in (
+        ("source_uri", "TEXT NOT NULL DEFAULT 'local://vault'"),
+        ("content_sha256", "TEXT NOT NULL DEFAULT ''"),
+        ("verified_by", "TEXT NOT NULL DEFAULT ''"),
+        ("created_at", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if col not in existing:
+            conn.execute(f"ALTER TABLE memories ADD COLUMN {col} {ddl};")
+    try:
+        rows = conn.execute(
+            "SELECT id, text, updated_at FROM memories WHERE content_sha256 = '' OR created_at = 0"
+        ).fetchall()
+        now = int(time.time())
+        for r in rows:
+            sha = hashlib.sha256((r["text"] or "").encode("utf-8")).hexdigest()
+            created = r["updated_at"] or now
+            conn.execute(
+                "UPDATE memories SET content_sha256 = ?, created_at = ? WHERE id = ?",
+                (sha, created, r["id"]),
+            )
+    except sqlite3.OperationalError:
+        pass
+    conn.commit()
 
 
 class KnowledgeFabric:
@@ -303,7 +342,7 @@ class KnowledgeFabric:
         If task_family is specified, returns ONLY memories matching task_family
         (plus global if include_global=True) whose capability_ring <= caller_ring.
         """
-        q = query.strip()
+        q = (query or "").strip()
         if not q:
             return []
 
@@ -342,19 +381,22 @@ class KnowledgeFabric:
             except sqlite3.OperationalError:
                 rows = []
             if not rows:
-                like = f"%{q}%"
-                rows = conn.execute(
-                    f"""
-                    SELECT m.key, m.tags, m.text, m.authority, m.status, m.superseded_by,
-                           m.task_family, m.capability_ring, m.origin_uri, m.updated_at,
-                           m.utility_score, m.positive_hits, m.negative_hits
-                    FROM memories m
-                    WHERE (m.key LIKE ? OR m.tags LIKE ? OR m.text LIKE ?) AND {where_extra}
-                    ORDER BY m.utility_score DESC, m.key ASC
-                    LIMIT ?
-                    """,
-                    [like, like, like, *params, max(1, min(100, int(limit)))],
-                ).fetchall()
+                like = f"%{q[:2000]}%"
+                try:
+                    rows = conn.execute(
+                        f"""
+                        SELECT m.key, m.tags, m.text, m.authority, m.status, m.superseded_by,
+                               m.task_family, m.capability_ring, m.origin_uri, m.updated_at,
+                               m.utility_score, m.positive_hits, m.negative_hits
+                        FROM memories m
+                        WHERE (m.key LIKE ? OR m.tags LIKE ? OR m.text LIKE ?) AND {where_extra}
+                        ORDER BY m.utility_score DESC, m.key ASC
+                        LIMIT ?
+                        """,
+                        [like, like, like, *params, max(1, min(100, int(limit)))],
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    rows = []
             return [dict(r) for r in rows]
         finally:
             conn.close()
@@ -805,7 +847,7 @@ class KnowledgeFabric:
         return {"context": compiled_text, "manifest": manifest}
 
 
-def _ensure_past_fixes(conn: sqlite3.Connection) -> None:
+def _ensure_past_fixes(conn: sqlite3.Connection, repo_root: str | None = None) -> None:
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS past_fixes (
@@ -815,18 +857,101 @@ def _ensure_past_fixes(conn: sqlite3.Connection) -> None:
             verified_fix TEXT NOT NULL,
             verification_cmd TEXT NOT NULL DEFAULT '',
             provenance_uri TEXT NOT NULL DEFAULT 'local://chat',
+            source_commit TEXT NOT NULL DEFAULT '',
+            content_sha256 TEXT NOT NULL DEFAULT '',
+            verified_by TEXT NOT NULL DEFAULT '',
             created_at INTEGER NOT NULL
         );
         """
     )
-    conn.execute(
-        """
-        CREATE VIRTUAL TABLE IF NOT EXISTS past_fixes_fts USING fts5(
-            symptom, root_cause, verified_fix, provenance_uri,
-            content='past_fixes', content_rowid='id'
-        );
-        """
-    )
+    pf_cols = {r[1] for r in conn.execute("PRAGMA table_info(past_fixes)").fetchall()}
+    for col, ddl in (
+        ("source_commit", "TEXT NOT NULL DEFAULT ''"),
+        ("content_sha256", "TEXT NOT NULL DEFAULT ''"),
+        ("verified_by", "TEXT NOT NULL DEFAULT ''"),
+    ):
+        if col not in pf_cols:
+            conn.execute(f"ALTER TABLE past_fixes ADD COLUMN {col} {ddl};")
+    fts_cols = {r[1] for r in conn.execute("PRAGMA table_info(past_fixes_fts)").fetchall()}
+    if "source_commit" not in fts_cols:
+        conn.execute("DROP TABLE IF EXISTS past_fixes_fts;")
+        conn.execute(
+            """
+            CREATE VIRTUAL TABLE past_fixes_fts USING fts5(
+                symptom, root_cause, verified_fix, provenance_uri,
+                source_commit, content_sha256, verified_by,
+                content='past_fixes', content_rowid='id'
+            );
+            """
+        )
+        conn.execute(
+            "INSERT INTO past_fixes_fts (rowid, symptom, root_cause, verified_fix, provenance_uri, source_commit, content_sha256, verified_by) "
+            "SELECT id, symptom, root_cause, verified_fix, provenance_uri, source_commit, content_sha256, verified_by FROM past_fixes"
+        )
+    try:
+        rows = conn.execute(
+            "SELECT id, symptom, root_cause, verified_fix FROM past_fixes WHERE content_sha256 = ''"
+        ).fetchall()
+        for r in rows:
+            blob = f"{r['symptom']}\n{r['root_cause']}\n{r['verified_fix']}".encode("utf-8")
+            sha = hashlib.sha256(blob).hexdigest()
+            conn.execute("UPDATE past_fixes SET content_sha256 = ? WHERE id = ?", (sha, r["id"]))
+    except sqlite3.OperationalError:
+        pass
+    try:
+        empty = conn.execute("SELECT count(*) FROM past_fixes").fetchone()[0] == 0
+    except sqlite3.OperationalError:
+        empty = False
+    if empty and repo_root:
+        _seed_past_fixes_from_git(conn, repo_root)
+    conn.commit()
+
+
+def _seed_past_fixes_from_git(conn: sqlite3.Connection, repo_root: str, limit: int = 20) -> int:
+    """Auto-seed past_fixes from recent real git log commits (dynamic, deduped by source_commit, 0 LLM tokens)."""
+    import subprocess
+
+    try:
+        commits = subprocess.run(
+            ["git", "-C", repo_root, "log", f"-n{max(1, int(limit))}", "--format=%H%x1f%s%x1f%ct", "--reverse"],
+            capture_output=True, text=True, timeout=15,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    if not commits.strip():
+        return 0
+    existing = {
+        r[0] for r in conn.execute("SELECT source_commit FROM past_fixes WHERE source_commit != ''").fetchall()
+    }
+    now = int(time.time())
+    inserted = 0
+    for block in commits.strip().split("\n"):
+        parts = block.split("\x1f")
+        if len(parts) < 3:
+            continue
+        h, subject, ct = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        if not h or h in existing:
+            continue
+        symptom = subject[:200]
+        root_cause = symptom
+        verified_fix = f"Applied in commit {h[:12]}: {subject}"
+        sha = hashlib.sha256((symptom + root_cause + verified_fix).encode("utf-8")).hexdigest()
+        cur = conn.execute(
+            "INSERT INTO past_fixes (symptom, root_cause, verified_fix, verification_cmd, provenance_uri, source_commit, content_sha256, verified_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (symptom, root_cause, verified_fix, "", "git-log://omega-repo", h, sha, "git-log", int(ct) if ct.isdigit() else now),
+        )
+        rid = int(cur.lastrowid or 0)
+        try:
+            conn.execute(
+                "INSERT INTO past_fixes_fts (rowid, symptom, root_cause, verified_fix, provenance_uri, source_commit, content_sha256, verified_by) VALUES (?,?,?,?,?,?,?,?)",
+                (rid, symptom, root_cause, verified_fix, "git-log://omega-repo", h, sha, "git-log"),
+            )
+        except sqlite3.OperationalError:
+            pass
+        existing.add(h)
+        inserted += 1
+    conn.commit()
+    return inserted
 
 
 def add_past_fix(
@@ -843,19 +968,20 @@ def add_past_fix(
     p = paths or get_paths()
     conn = connect_vault(p)
     try:
-        _ensure_past_fixes(conn)
+        _ensure_past_fixes(conn, p.repo_root)
         now = int(time.time())
+        sha = hashlib.sha256((symptom.strip() + root_cause.strip() + verified_fix.strip()).encode("utf-8")).hexdigest()
         cur = conn.execute(
-            "INSERT INTO past_fixes (symptom, root_cause, verified_fix, verification_cmd, provenance_uri, created_at) VALUES (?,?,?,?,?,?)",
-            (symptom.strip(), root_cause.strip(), verified_fix.strip(), verification_cmd.strip(), prov, now),
+            "INSERT INTO past_fixes (symptom, root_cause, verified_fix, verification_cmd, provenance_uri, source_commit, content_sha256, verified_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            (symptom.strip(), root_cause.strip(), verified_fix.strip(), verification_cmd.strip(), prov, "", sha, "user", now),
         )
         rid = int(cur.lastrowid or 0)
         conn.execute(
-            "INSERT INTO past_fixes_fts (rowid, symptom, root_cause, verified_fix, provenance_uri) VALUES (?,?,?,?,?)",
-            (rid, symptom.strip(), root_cause.strip(), verified_fix.strip(), prov),
+            "INSERT INTO past_fixes_fts (rowid, symptom, root_cause, verified_fix, provenance_uri, source_commit, content_sha256, verified_by) VALUES (?,?,?,?,?,?,?,?)",
+            (rid, symptom.strip(), root_cause.strip(), verified_fix.strip(), prov, "", sha, "user"),
         )
         conn.commit()
-        return {"ok": True, "id": rid, "provenance_uri": prov}
+        return {"ok": True, "id": rid, "provenance_uri": prov, "content_sha256": sha}
     finally:
         conn.close()
 
@@ -865,12 +991,18 @@ def search_past_fixes(query: str, *, limit: int = 6, paths: OmegaPaths | None = 
     p = paths or get_paths()
     if not os.path.isfile(p.vault_db):
         return []
-    toks = [t for t in re.findall(r"[\w\u4e00-\u9fff\u0400-\u04ff]+", query or "") if len(t) >= 2]
-    fts_q = " OR ".join(f'"{t}"' for t in toks[:8]) if toks else f'"{(query or "").strip()}"'
+    q = (query or "").strip()
+    if not q:
+        return []
+    toks = [t for t in re.findall(r"[\w\u4e00-\u9fff\u0400-\u04ff]+", q) if len(t) >= 2]
+    if not toks:
+        return []
+    fts_q = " OR ".join(f'"{t}"' for t in toks[:8])
     conn = connect_vault(p)
     try:
+        _ensure_past_fixes(conn, p.repo_root)
         rows = conn.execute(
-            """SELECT pf.id, pf.symptom, pf.root_cause, pf.verified_fix, pf.verification_cmd, pf.provenance_uri, pf.created_at
+            """SELECT pf.id, pf.symptom, pf.root_cause, pf.verified_fix, pf.verification_cmd, pf.provenance_uri, pf.source_commit, pf.content_sha256, pf.verified_by, pf.created_at
                FROM past_fixes_fts f JOIN past_fixes pf ON pf.id = f.rowid
                WHERE past_fixes_fts MATCH ? ORDER BY bm25(past_fixes_fts) LIMIT ?""",
             (fts_q, limit),
