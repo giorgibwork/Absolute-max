@@ -1706,6 +1706,12 @@ def build_parser() -> argparse.ArgumentParser:
     ppw.add_argument("--no-network", action="store_true")
     ppw.set_defaults(func=cmd_prewarm)
 
+    # tools — Live zero-amnesia tool & capability manifest (<15ms warm)
+    ptls = sub.add_parser("tools", help="Show live OMEGA CLI subcommands, helpers, skills, subagents & DBs")
+    ptls.add_argument("--json", action="store_true", help="Output structured JSON inventory")
+    ptls.add_argument("--refresh", action="store_true", help="Force refresh cached manifest")
+    ptls.set_defaults(func=cmd_tools)
+
     # doctor — <1s self-healing OMEGA sentinel
     pdoc = sub.add_parser("doctor", help="<1s self-healing OMEGA OS sentinel & auto-repair")
     pdoc.add_argument("--no-heal", action="store_true")
@@ -2841,6 +2847,14 @@ def cmd_research_eval(args) -> None:
 def cmd_prewarm(args) -> None:
     from omega_core.power_tools import omega_prewarm
     _jprint(omega_prewarm(network=not args.no_network))
+
+
+def cmd_tools(args) -> None:
+    from omega_core.tool_manifest import get_live_tool_manifest, get_live_tool_summary
+    if getattr(args, "json", False):
+        _jprint(get_live_tool_summary(force=bool(getattr(args, "refresh", False))))
+    else:
+        print(get_live_tool_manifest(force=bool(getattr(args, "refresh", False))))
 
 
 def cmd_doctor(args) -> None:

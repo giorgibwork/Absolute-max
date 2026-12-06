@@ -20,6 +20,7 @@ if _REPO not in sys.path:
 
 from omega_core import R2_WORKSPACE
 from omega_core.memory import KnowledgeFabric
+from omega_core.tool_manifest import get_live_tool_manifest
 
 
 def main() -> None:
@@ -78,11 +79,20 @@ def main() -> None:
     except Exception:
         print("{}")
         return
+    blocks = []
     ctx = compiled["context"].strip()
-    if not ctx:
+    if ctx:
+        blocks.append(ctx)
+    try:
+        tm = get_live_tool_manifest()
+        if tm:
+            blocks.append(tm)
+    except Exception:
+        pass
+    if not blocks:
         print("{}")
         return
-    print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": ctx}}]}, ensure_ascii=False))
+    print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": "\n\n".join(blocks)}}]}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

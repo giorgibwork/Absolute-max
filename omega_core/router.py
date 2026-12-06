@@ -40,6 +40,7 @@ from . import (
 from .compact_anchor import maybe_post_compact_message
 from .forge import SkillForge
 from .memory import KnowledgeFabric
+from .tool_manifest import get_live_tool_manifest
 
 # Synonym bridge + task_family inference so everyday speech hits exact vault keys & respects Scoped-ORC
 JIT_SYNONYMS: list[tuple[re.Pattern[str], str, str]] = [
@@ -457,11 +458,13 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             except Exception as _exc:
                 _omega_swallow("router", _exc, hot=True)
 
-        # On a fresh compaction checkpoint, reset session-injected sets so post-compact turns can re-hydrate if needed
+        # On a fresh compaction checkpoint, reset ALL session-injected sets & hashes so post-compact turns NEVER suffer amnesia!
         if compacted_now:
             st["injected_keys"] = []
             st["injected_skills"] = []
             st["injected_intents"] = []
+            st["injected_hashes"] = []
+            st["tools_injected"] = False
             st["profile_injected"] = False
             st["self_model_injected"] = False
             st["thinking_allocated"] = False
@@ -471,6 +474,18 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         parts: list[str] = []
         if anchor_msg:
             parts.append(anchor_msg)
+
+        # Always guarantee live tool visibility on Turn 1 and immediately after every /compact (KV-cache static!)
+        tools_just_injected = False
+        if not st.get("tools_injected") and (bool(user_input) or compacted_now):
+            try:
+                _tm = get_live_tool_manifest(p)
+                if _tm:
+                    parts.append(_tm)
+                    st["tools_injected"] = True
+                    tools_just_injected = True
+            except Exception as _exc:
+                _omega_swallow("router_tools", _exc, hot=True)
 
         is_new_user_msg = bool(user_input) and (st.get("last_msg_hash") != msg_hash)
         if is_new_user_msg:
@@ -561,7 +576,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             except Exception as _exc:
                 _omega_swallow("router", _exc, hot=True)
 
-        if is_new_user_msg or compacted_now:
+        if is_new_user_msg or compacted_now or tools_just_injected:
             try:
                 atomic_json_write(st_path, st)
             except Exception as _exc:
@@ -572,7 +587,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         filtered: list[str] = []
         budget = 2800
         for part in parts:
-            is_anchor = "[Omega Lossless Anchor" in part or "[Omega Goal State" in part
+            is_anchor = "[Omega Lossless Anchor" in part or "[Omega Goal State" in part or "<omega_tools" in part
             hsh = _hl.sha1(part.encode("utf-8", errors="ignore")).hexdigest()[:12]
             if not is_anchor and hsh in seen_hashes:
                 continue

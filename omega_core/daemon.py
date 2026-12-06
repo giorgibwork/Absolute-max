@@ -559,6 +559,13 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
             lim = int(_flag_val("--limit", _flag_val("-n", "5")) or 5)
             return 0, _j(episode_recall(q, limit=lim))
 
+        if cmd == "tools":
+            from omega_core.tool_manifest import get_live_tool_manifest, get_live_tool_summary
+            force = _flag_present("--refresh")
+            if _flag_present("--json"):
+                return 0, _j(get_live_tool_summary(paths, force=force))
+            return 0, get_live_tool_manifest(paths, force=force) + "\n"
+
         if cmd == "doctor":
             from omega_core.power_tools import omega_doctor
             return 0, _j(omega_doctor(auto_heal=not _flag_present("--no-heal")))

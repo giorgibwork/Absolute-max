@@ -213,5 +213,57 @@ class TestOmegaV11Invariants(unittest.TestCase):
             self.assertIn("conv_rot", fr_lines[-1])
 
 
+    def test_07_zero_amnesia_tools_on_turn1_kv_silent_turn2_and_post_compact_restore(self) -> None:
+        from omega_core.tool_manifest import get_live_tool_manifest
+
+        with tempfile.TemporaryDirectory(dir="/data/user/0/ai.antigem/files/usr/tmp") as td:
+            p = get_paths(td)
+            ensure_dirs(p)
+            manifest = get_live_tool_manifest(p, force=True)
+            self.assertIn("<omega_tools", manifest)
+            self.assertIn("vault", manifest)
+            self.assertIn("frame-watch", manifest)
+            self.assertIn("tools", manifest)
+            self.assertTrue(os.path.isfile(os.path.join(p.state_dir, "live_tools_manifest.txt")))
+
+            # Turn 1: injects <omega_tools>
+            out1 = route_invocation({"conversationId": "conv_zero_amnesia", "lastUserInput": "check status"}, paths=p)
+            s1 = json.dumps(out1)
+            self.assertIn("<omega_tools", s1)
+
+            # Turn 2 (normal turn, no compaction): <omega_tools> NOT re-injected (KV-cache preserved)
+            out2 = route_invocation({"conversationId": "conv_zero_amnesia", "lastUserInput": "what next"}, paths=p)
+            s2 = json.dumps(out2)
+            self.assertNotIn("<omega_tools", s2)
+
+            # Simulate compaction by resetting state as if compacted_now triggered
+            st_path = os.path.join(p.state_dir, "conv_zero_amnesia_router.json")
+            st = json.loads(Path(st_path).read_text(encoding="utf-8"))
+            self.assertTrue(st.get("tools_injected"))
+            self.assertGreater(len(st.get("injected_hashes") or []), 0)
+
+            # Create a fake transcript with a CHECKPOINT step and verify maybe_post_compact + router re-injects tools & clears hashes!
+            brain = Path(td) / "brain"
+            tfile = brain / "conv_zero_amnesia" / ".system_generated" / "logs" / "transcript.jsonl"
+            tfile.parent.mkdir(parents=True, exist_ok=True)
+            tfile.write_text(
+                json.dumps({"step_index": 1, "type": "USER_INPUT", "content": "hi"}) + "\n"
+                + json.dumps({"step_index": 12, "type": "CHECKPOINT", "content": "compacted"}) + "\n",
+                encoding="utf-8",
+            )
+            from omega_core import router as rmod
+            orig_pcm = rmod.maybe_post_compact_message
+            try:
+                from omega_core.compact_anchor import maybe_post_compact_message as real_pcm
+                rmod.maybe_post_compact_message = lambda cid, paths=None: real_pcm(cid, paths=paths, brain_root=str(brain))
+                out3 = route_invocation({"conversationId": "conv_zero_amnesia", "lastUserInput": "continue after compact"}, paths=p)
+                s3 = json.dumps(out3)
+                self.assertIn("[Omega Lossless Anchor", s3)
+                self.assertIn("<omega_tools", s3, "Post-compact turn MUST re-inject <omega_tools>!")
+                self.assertIn("[Omega->USER_PROFILE]", s3, "Post-compact turn MUST re-inject USER_PROFILE (injected_hashes cleared)!")
+            finally:
+                rmod.maybe_post_compact_message = orig_pcm
+
+
 if __name__ == "__main__":
     unittest.main()

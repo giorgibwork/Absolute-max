@@ -35,7 +35,7 @@ WRITE_TOOL_NAMES = {"write_file", "edit_file", "write_to_file", "replace_file_co
 SHELL_WRITE_RX = re.compile(r"(?:>>?\s*|tee\s+)(?:~/|/sdcard/|/data/(?:data|user/0)/ai\.antigem/files/home/)\S+")
 
 MAX_ITEMS = 12
-MAX_INJECT_CHARS = 1400
+MAX_INJECT_CHARS = 2400
 
 
 def _safe_conv_id(raw_id: str | None) -> str:
@@ -259,9 +259,9 @@ def _post_compact_locked(cid: str, *, anc_path: str, tfile: str, paths) -> str |
     prev_ckpt = int(anc.get("last_seen_checkpoint_step") or 0)
     has_session_activity = bool(anc.get("files_written") or anc.get("verified_pass") or anc.get("urls") or anc.get("next_action"))
 
-    # First observation on an already-compacted legacy session with NO recorded activity: record baseline silently.
-    # If this session already accumulated tool activity (first compaction mid-session!), DO restore immediately!
-    if prev_ckpt == 0 and latest_ckpt > 0 and not has_session_activity:
+    # Only skip on an already-compacted legacy session (>1h old, zero recorded activity).
+    # Any active session compacting now ALWAYS triggers full restore (goal + tools + profile + self_model)!
+    if prev_ckpt == 0 and latest_ckpt > 0 and not has_session_activity and (time.time() - mtime) > 3600:
         anc["last_seen_checkpoint_step"] = latest_ckpt
         anc["transcript_mtime"] = mtime
         save_anchor(cid, anc, paths)

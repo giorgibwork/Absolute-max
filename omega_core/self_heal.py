@@ -513,6 +513,24 @@ def check_cold_start_parity(*, auto_heal: bool = True) -> dict[str, Any]:
     issues: list[str] = []
     healed: list[str] = []
 
+    # 0. Keep live_tools_manifest.txt and OpenCode capabilities.md fresh whenever cli.py changes
+    try:
+        from .tool_manifest import get_live_tool_manifest
+        _p_par = get_paths()
+        _cli_py = os.path.join(REPO_ROOT, "omega_core", "cli.py")
+        _manifest_f = os.path.join(_p_par.state_dir, "live_tools_manifest.txt")
+        if auto_heal and os.path.isfile(_cli_py):
+            if (not os.path.isfile(_manifest_f)) or os.path.getmtime(_cli_py) > os.path.getmtime(_manifest_f):
+                get_live_tool_manifest(_p_par, force=True)
+                healed.append("refreshed_live_tools_manifest")
+            _cap_md = os.path.join(HOME, ".config", "opencode", "rules", "capabilities.md")
+            _cap_py = os.path.join(HOME, "tools", "capabilities.py")
+            if os.path.isfile(_cap_py) and ((not os.path.isfile(_cap_md)) or os.path.getmtime(_cli_py) > os.path.getmtime(_cap_md)):
+                subprocess.run([sys.executable, _cap_py, "--write"], capture_output=True, timeout=15)
+                healed.append("refreshed_capabilities_md")
+    except Exception as _exc:
+        _omega_swallow("self_heal_manifest", _exc)
+
     # 1. Global new-chat doc parity (AntiGem GEMINI.md + OpenCode/Universal AGENTS.md)
     doc_checks: dict[str, list[str]] = {}
     for label, fp in [
