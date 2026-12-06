@@ -416,9 +416,19 @@ class OmegaHarness:
     def _atomic_write_bytes(self, path: str, data: bytes) -> None:
         parent = os.path.dirname(path) or "."
         os.makedirs(parent, exist_ok=True)
+        orig_mode = None
+        try:
+            orig_mode = os.stat(path).st_mode & 0o777
+        except OSError:
+            pass
         tmp = f"{path}.omega_cm.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp, "wb") as f:
             f.write(data)
+        if orig_mode is not None:
+            try:
+                os.chmod(tmp, orig_mode)
+            except OSError:
+                pass
         os.replace(tmp, path)
 
     def begin(self) -> None:
