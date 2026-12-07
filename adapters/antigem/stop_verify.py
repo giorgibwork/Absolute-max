@@ -150,8 +150,8 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
             draft = turn["assistant_response"]
             # 0. Goal drive: fail-closed stop until the operator's acceptance command passes.
             try:
-                from omega_core.goal_drive import check as _drive_check
-                _g = _drive_check(paths=p)
+                from omega_core.goal_drive import check as _drive_check, load as _drive_load
+                _g = _drive_check(paths=p) if _drive_load(p).get("conv_id") == conv_id else {}
                 if _g.get("active") and not _g.get("met"):
                     _msg = "Goal drive active: " + str(_g.get("reason", ""))[:120]
                     if _g.get("output"):

@@ -42,9 +42,10 @@ def state(paths: OmegaPaths | None = None) -> dict[str, Any]:
         return {"latched": False, "stages": {}}
 
 
-def latch(goal: str, paths: OmegaPaths | None = None) -> dict[str, Any]:
+def latch(goal: str, paths: OmegaPaths | None = None, conv_id: str = "") -> dict[str, Any]:
     st = {
         "latched": True,
+        "conv_id": str(conv_id or ""),
         "goal": goal[:1200],
         "goal_hash": hashlib.sha256(goal.encode("utf-8")).hexdigest()[:16],
         "ts": time.time(),
@@ -67,9 +68,10 @@ def clear(paths: OmegaPaths | None = None) -> None:
     atomic_json_write(state_path(paths), {"latched": False, "stages": {}}, indent=1)
 
 
-def anchor_block(paths: OmegaPaths | None = None, *, budget: int = 700) -> str:
+def anchor_block(paths: OmegaPaths | None = None, *, budget: int = 700, conv_id: str = "") -> str:
+    """Chat-scoped: only the conversation that latched the mode sees it (no bleed into new chats)."""
     st = state(paths)
-    if not st.get("latched"):
+    if not st.get("latched") or not conv_id or st.get("conv_id") != conv_id:
         return ""
     done = [s for s in STAGES if s in (st.get("stages") or {})]
     todo = [s for s in STAGES if s not in (st.get("stages") or {})]

@@ -30,9 +30,11 @@ class ReasoningKernelTests(unittest.TestCase):
     def test_extreme_latch_and_anchor(self):
         self.assertFalse(state(self.paths)["latched"])
         self.assertTrue(detect("/be-delusional make it 100x"))
-        latch("make the whole thing maxed", self.paths)
+        latch("make the whole thing maxed", self.paths, conv_id="chatA")
         mark("objective", "baseline measured", self.paths)
-        a = anchor_block(self.paths)
+        self.assertEqual(anchor_block(self.paths, conv_id="chatB"), "")  # no bleed into other chats
+        self.assertEqual(anchor_block(self.paths), "")
+        a = anchor_block(self.paths, conv_id="chatA")
         self.assertIn("extreme_mode latched", a)
         self.assertIn("objective", a)
         self.assertIn("move37", a)

@@ -34,9 +34,10 @@ def load(paths: OmegaPaths | None = None) -> dict[str, Any]:
 
 
 def set_drive(objective: str, until_cmd: str, *, max_attempts: int = 100,
-              paths: OmegaPaths | None = None) -> dict[str, Any]:
+              paths: OmegaPaths | None = None, conv_id: str = "") -> dict[str, Any]:
     d = {
         "active": True,
+        "conv_id": str(conv_id or os.environ.get("OMEGA_CONV_ID", "")),
         "objective": str(objective)[:1200],
         "until": str(until_cmd)[:1200],
         "max_attempts": max(1, int(max_attempts)),
@@ -101,9 +102,10 @@ def check(paths: OmegaPaths | None = None, *, force: bool = False) -> dict[str, 
     }
 
 
-def block(paths: OmegaPaths | None = None) -> str:
+def block(paths: OmegaPaths | None = None, conv_id: str = "") -> str:
+    """Chat-scoped: inject only into the owning conversation, never into unrelated new chats."""
     d = load(paths)
-    if not d.get("active"):
+    if not d.get("active") or not conv_id or d.get("conv_id") != conv_id:
         return ""
     txt = (
         "<goal_drive ACTIVE>\n"

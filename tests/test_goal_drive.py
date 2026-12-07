@@ -19,9 +19,11 @@ class GoalDriveTests(unittest.TestCase):
         self.td.cleanup()
 
     def test_drive_blocks_until_acceptance_passes(self):
-        d = set_drive("make it perfect", f'test -f "{self.flag}"', paths=self.paths)
+        d = set_drive("make it perfect", f'test -f "{self.flag}"', paths=self.paths, conv_id="chatA")
         self.assertTrue(d["active"])
-        self.assertIn("goal_drive ACTIVE", block(self.paths))
+        self.assertIn("goal_drive ACTIVE", block(self.paths, conv_id="chatA"))
+        self.assertEqual(block(self.paths, conv_id="chatB"), "")  # no bleed into other chats
+        self.assertEqual(block(self.paths), "")
         r1 = check(self.paths, force=True)
         self.assertTrue(r1["active"])
         self.assertFalse(r1["met"])

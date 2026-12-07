@@ -91,16 +91,8 @@ def main() -> None:
         _pin = _pin_block(_p)
         if _pin and "<pinned_constraints>" not in ctx:
             blocks.append(_pin)
-        _ext = _ext_anchor(_p)
-        if _ext:
-            blocks.append(_ext)
-        try:
-            from omega_core.goal_drive import block as _drive_block
-            _d = _drive_block(_p)
-            if _d:
-                blocks.append(_d)
-        except Exception:
-            pass
+        # extreme_mode / goal_drive are chat-scoped now; a fresh chat starts clean.
+        _ = _ext_anchor
     except Exception:
         pass
     try:

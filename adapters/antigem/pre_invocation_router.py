@@ -95,14 +95,15 @@ def main() -> None:
         from omega_core.extreme_mode import anchor_block as _ext_anchor, detect as _ext_detect, latch as _ext_latch
         _p = _get_paths()
         _user = str(payload.get("lastUserInput") or "")
-        if _ext_detect(_user):
-            _ext_latch(_user[:1200], _p)
+        _cid = str(payload.get("conversationId") or "")
+        if _ext_detect(_user) and _cid:
+            _ext_latch(_user[:1200], _p, conv_id=_cid)
         try:
             from omega_core.goal_drive import block as _drive_block
-            _d = _drive_block(_p)
+            _d = _drive_block(_p, conv_id=_cid)
         except Exception:
             _d = ""
-        _extra = [b for b in (_pin_block(_p), _ext_anchor(_p), _d) if b]
+        _extra = [b for b in (_pin_block(_p), _ext_anchor(_p, conv_id=_cid), _d) if b]
         if _extra:
             out["context"] = (str(out.get("context") or "") + "\n" + "\n".join(_extra))[:8000]
     except Exception:
