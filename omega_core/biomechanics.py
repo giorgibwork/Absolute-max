@@ -271,8 +271,11 @@ def analyze_biomechanics(
     # Velocity loss % across comparable concentric impulses (or full reps >= 40% max ROM)
     full_reps = [r for r in reps if r["phase"] == "concentric_up" and r["vertical_rom_pct"] >= 20.0] or reps
     vel_loss_pct = 0.0
-    if len(full_reps) >= 2 and full_reps[0]["peak_vel"] > 0:
-        vel_loss_pct = round((1.0 - full_reps[-1]["peak_vel"] / full_reps[0]["peak_vel"]) * 100.0, 1)
+    if len(full_reps) >= 2 and full_reps[0].get("peak_vel", 0.0) > 0.0:
+        v_first = float(full_reps[0]["peak_vel"])
+        v_last = float(full_reps[-1]["peak_vel"])
+        if v_first > 0.0:
+            vel_loss_pct = round((1.0 - v_last / v_first) * 100.0, 1)
 
     # Path efficiency (100 - average horizontal wobble penalty)
     avg_drift = round(sum(r["horizontal_drift_pct"] for r in reps) / max(len(reps), 1), 2) if reps else 0.0
