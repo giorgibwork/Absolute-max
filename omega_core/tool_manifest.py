@@ -109,7 +109,7 @@ def _collect_live_inventory(paths: OmegaPaths) -> tuple[tuple[int, ...], dict[st
 CORE_WEAPONS: tuple[str, ...] = (
     "nc", "heads", "cashflow", "bounty", "research", "expert",
     "ship", "preview", "codemode", "recall", "vault", "palantir", "cloud",
-    "quant-lab", "voice", "biomech-v2", "doctor", "preflight", "egm", "critic",
+    "quant-lab", "voice", "biomech-v2", "frame-watch", "doctor", "preflight", "egm", "critic",
 )
 
 
