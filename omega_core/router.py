@@ -433,8 +433,8 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
     conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"
     ensure_dirs(p)
 
-    # Resolve cached spoken voice transcript (<1ms) when AntiGem passes literal "Voice note"
-    if conv_id != "default" and re.fullmatch(r"voice\s+note(?:\s*\([^)]+\))?", user_input.strip(), re.IGNORECASE):
+    # Resolve cached spoken voice transcript (<1ms) even when slash commands are glued ("/goal/boostVoice Note (1:06)")
+    if conv_id != "default" and re.search(r"voice\s*note(?:\s*\([^)]+\))?", user_input, re.IGNORECASE) and len(user_input.strip()) < 90:
         try:
             _up = os.path.expanduser(f"~/.gemini/antigravity-cli/brain/{conv_id}/.user_uploaded")
             if os.path.isdir(_up):
@@ -605,6 +605,17 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                         parts.append(str(_ah["directive"]))
                 except Exception as _exc:
                     _omega_swallow("router_attention_heads", _exc, hot=True)
+            # Auto-capture user pushbacks as permanent negative constraints & inject matching <hard_vetoes>
+            try:
+                from .non_consensus_v2 import auto_capture_pushback, match_negative_constraints
+                if is_new_user_msg:
+                    auto_capture_pushback(user_input, paths=p)
+                _vetoes = match_negative_constraints(user_input, limit=2, paths=p)
+                if _vetoes:
+                    _vt = " | ".join(f"[{v.get('domain')}] NEVER: {v.get('banned','')[:90]}" for v in _vetoes)
+                    parts.append(f"<hard_vetoes>{_vt}</hard_vetoes>")
+            except Exception as _exc:
+                _omega_swallow("router_hard_vetoes", _exc, hot=True)
 
             # Surface any unread background $0 Gemini 3 critic REVISE alert from previous turn (one-shot)
             _ca_path = os.path.join(p.state_dir, f"critic_alert_{conv_id}.json")

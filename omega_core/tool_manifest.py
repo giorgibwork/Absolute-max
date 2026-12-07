@@ -106,21 +106,25 @@ def _collect_live_inventory(paths: OmegaPaths) -> tuple[tuple[int, ...], dict[st
     return sig, inv
 
 
+CORE_WEAPONS: tuple[str, ...] = (
+    "nc", "heads", "cashflow", "bounty", "research", "expert",
+    "ship", "preview", "codemode", "recall", "vault", "palantir", "cloud",
+    "quant-lab", "voice", "biomech-v2", "doctor", "preflight", "egm", "critic",
+)
+
+
 def _format_manifest(inv: dict[str, Any]) -> str:
-    """Render deterministic, zero-timestamp compact <omega_tools> block (KV-cache safe)."""
-    cmds = " ".join(inv.get("omega_subcommands") or [])
-    tools = ", ".join(f"~/tools/{t}" for t in (inv.get("helper_tools") or []))
+    """Render radical-subtraction compact <omega_tools> block (~65% smaller, KV-cache safe)."""
+    all_cmds = set(inv.get("omega_subcommands") or [])
+    core = [c for c in CORE_WEAPONS if c in all_cmds]
+    legacy_n = max(0, len(all_cmds) - len(core))
     skills = ", ".join(inv.get("skills") or [])
-    agents = ", ".join(inv.get("subagents") or [])
-    dbs = ", ".join(inv.get("databases") or [])
-    mcps = ", ".join(inv.get("mcp_servers") or [])
     hooks_n = len(inv.get("native_hooks") or [])
     lines = [
-        f"<omega_tools count={inv.get('omega_subcommands_count', 0)} hooks={hooks_n}/6>",
-        f"OMEGA CLI (`omega <cmd>`, warm via omegactld): {cmds}",
-        f"HELPERS: {tools}",
-        f"SKILLS: {skills} | SUBAGENTS: {agents} | MCP: {mcps} | DBS: {dbs}",
-        "FAST-PATHS: `omega recall <q>` · `omega vault recall <err>` · `omega research <q>` · `omega expert <q> --acquire` · `omega codemode run -` · `omega doctor` · `omega preflight` · `omega code-metrics` · `omega ast-search` · `omega frame-watch status` · `omega tools`",
+        f"<omega_tools count={inv.get('omega_subcommands_count', 0)} core={len(core)} legacy={legacy_n} hooks={hooks_n}/6>",
+        f"CORE WEAPONS (`omega <cmd>`, warm omegactld): {' '.join(core)} (+{legacy_n} internal via `omega tools --json`)",
+        f"AUTO-SKILLS: {skills}",
+        "FAST-PATHS: `omega nc <goal>` (Move-37) · `omega heads` · `omega cashflow` · `omega codemode run -` · `omega ship check` · `omega preview` · `omega recall <q>` · `omega cloud sync` · `omega doctor`",
         "</omega_tools>",
     ]
     return "\n".join(lines)

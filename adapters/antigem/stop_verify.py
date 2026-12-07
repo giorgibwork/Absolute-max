@@ -40,7 +40,7 @@ MAX_STOP_CONTINUES = 2
 MAX_CRITIC_CONTINUES = 1
 VALID_STOP_REASONS = {"", "NO_TOOL_CALL", "EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL", "model_stop"}
 _BG_TEST_PASS_RX = re.compile(
-    r'(?:Ran\s+\d+\s+tests?\s+in\s+[0-9.]+s[\s\S]{0,40}\bOK\b|"passed"\s*:\s*3\d\s*,\s*"total"\s*:\s*3\d|SUITE:\s*3\d/3\d)',
+    r'(?:Ran\s+\d+\s+tests?\s+in\s+[0-9.]+s[\s\S]{0,40}\bOK\b|PARALLEL TESTS OK:\s*\d+/\d+|"passed"\s*:\s*3\d\s*,\s*"total"\s*:\s*3\d|SUITE:\s*3\d/3\d)',
     re.MULTILINE,
 )
 
@@ -163,6 +163,32 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                 except Exception as _exc:
                     from omega_core.errors import swallow as _sw
                     _sw("stop_verify_cog", _exc, hot=True)
+            # 1c. Synchronous $0 Move-37 "Average-ChatGPT Killer" Prosecutor on high-stakes/Move-37 turns (max 1/turn, <=6s)
+            if (
+                len(draft) >= 420
+                and not os.environ.get("OMEGA_HOME")
+                and os.environ.get("OMEGA_LIVE_CRITIC", "auto") != "off"
+                and state.get("last_prosecuted_user_hash") != user_hash
+            ):
+                try:
+                    from omega_core.attention_heads import route_attention_heads
+                    _rt = route_attention_heads(req, tier="standard")
+                    if _rt.get("route") in ("full_stack", "move-37"):
+                        from omega_core.non_consensus_v2 import prosecute_consensus_slop
+                        _pr = prosecute_consensus_slop(req, draft, timeout_s=6)
+                        state["last_prosecuted_user_hash"] = user_hash
+                        try:
+                            atomic_json_write(st_path, state)
+                        except Exception:
+                            pass
+                        if _pr.get("verdict") == "VETO":
+                            return {
+                                "decision": "continue",
+                                "reason": f"[OMEGA Move-37 Prosecutor v15.0 -> VETO ({_pr.get('code')})] {_pr.get('reason')}",
+                            }
+                except Exception as _exc:
+                    from omega_core.errors import swallow as _sw
+                    _sw("stop_verify_move37_prosecutor", _exc, hot=True)
             if len(draft) >= 240:
                 # Synchronous check stays fast (<2ms deterministic) unless OMEGA_LIVE_CRITIC=1 forces sync blocking.
                 live_llm = os.environ.get("OMEGA_LIVE_CRITIC", "0") == "1" and (len(draft) >= 600 or tests_passed)

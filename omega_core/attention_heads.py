@@ -61,8 +61,8 @@ _AMBITIOUS_RX = re.compile(
     re.IGNORECASE,
 )
 _FULL_STACK_RX = re.compile(
-    r"\b(?:attention\s+heads|all\s+attention\s+skills|delusional\s+max\s+stack|/goal|/boost|"
-    r"my\s+future\s+depends|cannot\s+have\s+a\s+single\s+failure|voice\s+note)\b",
+    r"(?:attention\s+heads|all\s+attention\s+skills|delusional\s+max\s+stack|/goal|/boost|"
+    r"my\s+future\s+depends|cannot\s+have\s+a\s+single\s+failure|voice\s*note|absolute\s+extreme|never\s+again)",
     re.IGNORECASE,
 )
 
@@ -100,7 +100,7 @@ def route_attention_heads(user_input: str, *, tier: str = "standard") -> dict[st
         directive = (
             "<attention_heads_max route=\"full_stack\" auto=\"true\">"
             "Auto-active stack: (1) be-superintelligent: break dual conservatism, ÷30 triage [Real|Inherited|Verification], 4-layer anti-slop harness before scale; "
-            "(2) move-37: BAN the first obvious answer, name 2-3 hidden defaults, search orthogonal axes (binding time, substrate, control inversion, contract dissolution, cross-domain) + adversarial kill log; "
+            "(2) move-37: BAN the first 3 obvious ChatGPT answers, name 2-3 hidden defaults, run `omega nc` across 4 orthogonal primary axes (binding time, substrate, control inversion, contract dissolution) + adversarial kill log; "
             "(3) be-delusional: 10x-100x primary lever + hard invariant + proof bar; "
             "(4) be-ambitious: raw primary sources + named tools + external check. Ambition NEVER raises permissions (PREPARE_ONLY for live irreversible acts). Log true walls to IMPOSSIBLE.md."
             "</attention_heads_max>"

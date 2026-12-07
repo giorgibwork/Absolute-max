@@ -36,7 +36,7 @@ WEB_RX = re.compile(
 )
 LOCAL_ONLY_RX = re.compile(r"--(?:query-only|offline|fast)\b", re.IGNORECASE)
 TEST_EXEC_RX = re.compile(
-    r"(?:^|[;&|]\s*|/)(?:python3?\s+-m\s+(?:unittest|pytest)|pytest\b|omega['\"]?\s+suite\b)",
+    r"(?:^|[;&|\n]\s*|/)(?:python3?\s+(?:-m\s+(?:unittest|pytest)|[^\s]*run_tests_parallel\.py)|pytest\b|omega['\"]?\s+suite\b)",
     re.IGNORECASE,
 )
 NON_TEST_PREFIX_RX = re.compile(r"^\s*(?:echo|printf|grep|rg|cat|head|tail|sed|awk)\b", re.IGNORECASE)

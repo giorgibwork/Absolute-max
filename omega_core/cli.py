@@ -1908,6 +1908,17 @@ def build_parser() -> argparse.ArgumentParser:
     phds_lg.add_argument("--trigger", default="Next frontier model or API/policy change")
     phds_lg.set_defaults(func=cmd_heads)
 
+    # nc — Extreme Non-Consensus & Move-37 Discovery Engine v2 + Permanent Vetoes + Prosecutor
+    pnc = sub.add_parser("nc", help="Extreme Non-Consensus & Move-37 Engine (goal | --vetoes | --add-veto | --prosecute)")
+    pnc.add_argument("goal", nargs="?", default="", help="Goal/problem to attack via 4 orthogonal Move-37 axes")
+    pnc.add_argument("--offline", action="store_true", help="Run zero-LLM deterministic decomposition")
+    pnc.add_argument("--vetoes", action="store_true", help="List permanent auto-captured negative constraints")
+    pnc.add_argument("--add-veto", default="", help="Record a permanent banned pattern")
+    pnc.add_argument("--domain", default="general")
+    pnc.add_argument("--reason", default="Explicit operator veto")
+    pnc.add_argument("--prosecute", default="", help="Draft text to test against $0 Average-ChatGPT Killer prosecutor")
+    pnc.set_defaults(func=cmd_nc)
+
     # tools — Live zero-amnesia tool & capability manifest (<15ms warm)
     ptls = sub.add_parser("tools", help="Show live OMEGA CLI subcommands, helpers, skills, subagents & DBs")
     ptls.add_argument("--json", action="store_true", help="Output structured JSON inventory")
@@ -3244,6 +3255,25 @@ def cmd_heads(args) -> None:
         _jprint(list_ceilings())
     else:
         _jprint(log_impossible_ceiling(args.domain, args.wall, args.why, recheck_trigger=args.trigger))
+
+
+def cmd_nc(args) -> None:
+    from omega_core.non_consensus_v2 import (
+        list_negative_constraints,
+        prosecute_consensus_slop,
+        record_negative_constraint,
+        run_non_consensus_v2,
+    )
+    if args.vetoes:
+        _jprint({"ok": True, "vetoes": list_negative_constraints()})
+    elif args.add_veto:
+        _jprint(record_negative_constraint(args.domain, args.add_veto, args.reason))
+    elif args.prosecute:
+        _jprint(prosecute_consensus_slop(args.goal or "Move-37 strategy", args.prosecute))
+    elif args.goal:
+        _jprint(run_non_consensus_v2(args.goal, use_llm=not bool(args.offline)))
+    else:
+        _jprint({"ok": False, "error": "Provide a goal string, --vetoes, --add-veto, or --prosecute"})
 
 
 def cmd_tools(args) -> None:
