@@ -7,7 +7,6 @@ Implements:
 - Real Android host telemetry (/proc/meminfo, /proc/loadavg, disk statvfs)
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import json
 import os
@@ -17,6 +16,8 @@ import subprocess
 import time
 from collections.abc import Callable
 from typing import Any
+
+from omega_core.errors import swallow as _omega_swallow
 
 from . import (
     SCHEMA_BIT_FABRIC,
