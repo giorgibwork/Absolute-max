@@ -47,7 +47,7 @@ def main() -> None:
             # Fail-closed to R0_READONLY on malformed caller ring env var
             ring = R0_READONLY
     dec = evaluate_tool_call(payload, caller_ring=ring, raw_parse_error=parse_err)
-    if dec.decision in ("allow", "auto_approve") and isinstance(payload, dict):
+    if os.environ.get("OMEGA_VERBOSE_ROUTER", "0") == "1" and dec.decision in ("allow", "auto_approve") and isinstance(payload, dict):
         try:
             from omega_core.cognitive_kernel import check_pre_tool_cognition
             _tc = payload.get("toolCall") or {}

@@ -66,6 +66,12 @@ def main() -> None:
             except Exception:
                 pass
 
+    # Clean uncaged mode (default): keep Step 0 prompt load at 0 bytes so new chats start sharp
+    # without meta-prompt bureaucracy. Set OMEGA_VERBOSE_SESSION=1 to restore legacy L1 prefix dump.
+    if os.environ.get("OMEGA_VERBOSE_SESSION", "0") != "1":
+        print("{}")
+        return
+
     # Strictly deterministic static global L1 prefix -> maximizes cross-turn & cross-session KV-cache hits!
     try:
         kf = KnowledgeFabric()

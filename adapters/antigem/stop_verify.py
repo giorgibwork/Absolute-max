@@ -113,7 +113,27 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                 pass
 
         if code_edited and not tests_passed:
+            _syntax_msg = ""
+            try:
+                from omega_core.tx_gate import py_compile_dirty, quarantine_dirty_edits
+                _chk = py_compile_dirty(p.repo_root)
+                if not _chk["ok"]:
+                    _errs = "; ".join(f"{e['file']}: {e['error']}" for e in _chk["errors"][:3])
+                    _syntax_msg = f" Syntax errors detected: {_errs}."
+            except Exception:
+                quarantine_dirty_edits = None  # type: ignore[assignment]
+
             if continues >= MAX_STOP_CONTINUES:
+                if quarantine_dirty_edits is not None:
+                    try:
+                        quarantine_dirty_edits(
+                            p.repo_root,
+                            p.state_dir,
+                            conv_id,
+                            f"unverified code_edited after {MAX_STOP_CONTINUES} retries.{_syntax_msg}",
+                        )
+                    except Exception:
+                        pass
                 return {"decision": "stop"}
             state["stop_continues"] = continues + 1
             try:
@@ -129,7 +149,8 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                 "decision": "continue",
                 "reason": (
                     "[Omega Stop Verification Guard] Code files were modified without a verified passing test run "
-                    "(`python3 -m unittest` / `pytest` / `omega suite`). Run verification tests before stopping."
+                    "(`python3 -m unittest` / `pytest` / `omega suite`)."
+                    f"{_syntax_msg} Run verification tests before stopping."
                 ),
             }
 
