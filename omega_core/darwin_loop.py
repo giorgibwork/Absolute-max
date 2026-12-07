@@ -440,6 +440,68 @@ def _sim102fix(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 2) -> li
     return proposals
 
 
+
+def _s112fix(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 3) -> list[dict[str, Any]]:
+    """Deterministic S112 fixer: bare except: continue -> logged swallow + continue."""
+    import re as _re
+    proposals = []
+    lines = orig_txt.split("\\n")
+    i = 0
+    while i < len(lines) and len(proposals) < limit:
+        m = _re.match(r"(\s*)except\s*:", lines[i])
+        if not m:
+            i += 1; continue
+        indent = m.group(1)
+        j = i + 1
+        body = []
+        while j < len(lines):
+            lj = lines[j]
+            if lj.strip() == "" or lj.lstrip().startswith("#"):
+                body.append(lj); j += 1; continue
+            if len(lj) - len(lj.lstrip()) <= len(indent):
+                break
+            body.append(lj); j += 1
+        first = body[0].strip() if body else ""
+        if first.startswith("continue") and "_omega_swallow" not in "\\n".join(body):
+            old_block = "\\n".join(lines[i:j])
+            new_lines = list(lines[i:j])
+            new_lines[0] = f"{indent}except Exception as _exc:"
+            for k in range(len(new_lines)):
+                if new_lines[k].strip().startswith("continue"):
+                    new_lines[k] = f'{indent}    _omega_swallow("darwin", _exc)\\n{new_lines[k]}'
+                    break
+            new_block = "\\n".join(new_lines)
+            if old_block != new_block and orig_txt.count(old_block) == 1:
+                proposals.append({"rationale": "s112 bare-except-continue -> logged swallow",
+                                  "old": old_block, "new": new_block,
+                                  "predicted_delta": 0.15, "ambition_score": 7})
+        i = j
+    return proposals
+
+
+def _isc004fix(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 3) -> list[dict[str, Any]]:
+    """Deterministic ISC004: implicit string concatenation -> explicit +."""
+    import re as _re
+    proposals = []
+    lines = orig_txt.split("\\n")
+    i = 0
+    while i < len(lines) and len(proposals) < limit:
+        line = lines[i]
+        stripped = line.strip()
+        # Look for two adjacent string literals on same line separated by whitespace
+        m = _re.search(r"(['\"])([^'\"]*)\1\s+(['\"])([^'\"]*)\3", stripped)
+        if m:
+            old = m.group(0)
+            new = m.group(1) + m.group(2) + m.group(4) + " + " + m.group(3) + m.group(4)
+            # only if this exact old appears once
+            if orig_txt.count(old) == 1:
+                proposals.append({"rationale": "isc004 implicit string concat -> +",
+                                  "old": old, "new": new,
+                                  "predicted_delta": 0.05, "ambition_score": 5})
+        i += 1
+    return proposals
+
+
 def _ruff_proposals(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 3) -> list[dict[str, Any]]:
     """Deterministic safe-fix proposals from Ruff (real patches, never NOOP).
 
@@ -694,6 +756,8 @@ def run_darwin_cycle(
         candidates.extend(_f541fix(rel, orig_txt, p, limit=2))
         candidates.extend(_ruf100fix(rel, orig_txt, p, limit=2))
         candidates.extend(_sim102fix(rel, orig_txt, p, limit=2))
+        candidates.extend(_s112fix(rel, orig_txt, p, limit=2))
+        candidates.extend(_isc004fix(rel, orig_txt, p, limit=2))
         if not candidates:
             trials.append({"axis": axis, "verdict": "NO_PROPOSAL" if not prop else prop.get("rationale", "NOOP")})
             continue
