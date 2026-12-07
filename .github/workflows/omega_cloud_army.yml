@@ -1,0 +1,124 @@
+name: OMEGA Cloud Compute Army ($0 Free Matrix)
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "Job to run (all | quant-lab | bounty-radar | research-harvest | ci)"
+        required: false
+        default: "all"
+      research_topic:
+        description: "Topic for deep multilingual research harvest"
+        required: false
+        default: "AI agent self-improvement benchmarks 2026"
+
+permissions:
+  contents: read
+
+jobs:
+  os-adversarial-ci:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'ci' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Zero-Circular-Imports & Code Metrics Gate
+        run: |
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0, ".")
+          from omega_core.oss_arsenal import code_metrics
+          cm = code_metrics("omega_core")
+          cycles = cm["python_graph"]["circular_imports"]
+          print("Modules:", cm["python_graph"]["modules"], "Cycles:", cycles)
+          assert cycles == [], f"Circular imports detected: {cycles}"
+          PY
+      - name: Compile All Python Modules
+        run: python3 -m compileall -q omega_core adapters tests
+
+  quant-lab:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'quant-lab' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Polymarket Structural Edge Scanner
+        run: |
+          mkdir -p cloud_out
+          python3 - <<'PY'
+          import json, sys
+          sys.path.insert(0, ".")
+          from omega_core.quant_lab import scan_polymarket_structural_edges
+          res = scan_polymarket_structural_edges(limit=25)
+          with open("cloud_out/polymarket_edges.json", "w") as f:
+              json.dump(res, f, indent=2)
+          print("Events scanned:", res.get("events_scanned"), "Arbs:", len(res.get("arb_candidates", [])), "Dislocations:", len(res.get("dislocations", [])))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omega-quant-lab
+          path: cloud_out/polymarket_edges.json
+          retention-days: 7
+
+  bounty-radar:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'bounty-radar' }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Sweep Paid GitHub & Algora Bounties
+        run: |
+          mkdir -p cloud_out
+          python3 - <<'PY'
+          import json, sys
+          sys.path.insert(0, ".")
+          from omega_core.bounty_sniper import scan_bounties
+          res = scan_bounties(limit=25, min_usd=50)
+          with open("cloud_out/bounty_radar.json", "w") as f:
+              json.dump(res, f, indent=2)
+          print("Paid bounties found:", res.get("total_paid_found"))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omega-bounty-radar
+          path: cloud_out/bounty_radar.json
+          retention-days: 7
+
+  research-harvest:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.job == 'all' || inputs.job == 'research-harvest') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Cloud Multilingual Research Sweep
+        run: |
+          mkdir -p cloud_out
+          python3 - <<'PY'
+          import json, os, sys
+          sys.path.insert(0, ".")
+          from omega_core.research import live_discover_multi_index
+          topic = os.environ.get("RESEARCH_TOPIC", "AI agent self-improvement 2026")
+          items, idxs = live_discover_multi_index(topic, date_sensitive=True, deep_indexes=True)
+          with open("cloud_out/research_harvest.json", "w") as f:
+              json.dump({"topic": topic, "indexes": idxs, "count": len(items), "items": items[:60]}, f, indent=2)
+          print("Indexes hit:", len(idxs), "Items:", len(items))
+          PY
+        env:
+          RESEARCH_TOPIC: ${{ inputs.research_topic }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omega-research-harvest
+          path: cloud_out/research_harvest.json
+          retention-days: 7

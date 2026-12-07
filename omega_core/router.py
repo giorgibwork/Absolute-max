@@ -543,6 +543,18 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             if _syn:
                 parts.append(_syn)
 
+            # Personal Palantir Active Veto/Contradiction Radar (fires ONLY on high-stakes device/money proposals!)
+            if re.search(r"\b(?:speed_mode|POWER_PERFORMANCE_MODE|perf_lock|device_config|pm\s+uninstall|pm\s+disable|real\s+money|live\s+trade|fund\s+wallet)\b", user_input, re.IGNORECASE):
+                try:
+                    from .palantir import palantir_check
+                    _pc = palantir_check(user_input[:240], limit=2, paths=p)
+                    _traps = _pc.get("contradictions_and_traps") or []
+                    if _traps:
+                        _t_txt = " | ".join(f"[{x['kind']}] {x['title']}" for x in _traps[:2])
+                        parts.append(f"<palantir_alert risk=\"{_pc.get('risk_level','WARN')}\">{_t_txt}</palantir_alert>")
+                except Exception as _exc:
+                    _omega_swallow("router_palantir", _exc, hot=True)
+
             # Depth contract LAST (recency): the final instruction before generation dominates.
             # Fires on every substantive turn, not only deep/max.
             _alloc = thinking_allocator.allocate_thinking(user_input)

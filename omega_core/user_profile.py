@@ -19,7 +19,7 @@ USER: dict[str, Any] = {
     "phone_home": "$HOME (/data/user/0/ai.antigem/files/home)",
     "tmp": "$TMPDIR (/data/user/0/ai.antigem/files/usr/tmp) — NEVER /tmp, /usr, /etc, /bin/sh",
     "cost": "$0.00 free-tier only. No cards, no API keys, no paid tiers.",
-    "os_version": "OMEGA APEX v10.0 (omega -> omega-fast + warm dual-pool omegactld + 6 native C hooks)",
+    "os_version": "OMEGA APEX v12.0 (Singularity: darwin, bounty, cloud, quant-lab, biomech-v2, hive, palantir + 6 native C hooks)",
     "repo": "$HOME/projects/Absolute-max",
     "repos": ["giorgibwork/Absolute-max (public)", "giorgibwork/antigem-omega-vault (private)"],
     "transcript_md": "$HOME/.antigem/uploads/4f084ac9d4714009/Implement_Omega_OS_Backend_20261204_192144.md",
@@ -201,7 +201,7 @@ def inject_directive() -> dict[str, Any]:
     return {
         "intent": "USER_PROFILE",
         "directive": (
-            "[Omega->USER_PROFILE] You are serving Giorgi on POCO F6 Pro (vermeer, Android 16, non-root uid 2000), OMEGA APEX v10.0, $0.00. "
+            "[Omega->USER_PROFILE] You are serving Giorgi on POCO F6 Pro (vermeer, Android 16, non-root uid 2000), OMEGA APEX v12.0, $0.00. "
             "Hard rules: (1) DO IT — never ask 'want me to apply fixes?' or 'say go'; (2) code, not just prompts/rules — enforce programmatically in core validation logic; "
             "(3) no lectures/nags/disclaimers, no contact sheets (use omega video-analyze full-res keyframes + slow-mo); (4) >=99% KV-cache — pin one model/effort per session, no mid-chat config mutations; "
             "(5) no root/adb/rish/axsh unless explicitly asked; (6) no 10-30 generic search_web spam — omega research (33 indexes CN+RU+EN+hostile) + cap gap-fills <=4; "

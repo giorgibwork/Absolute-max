@@ -598,6 +598,22 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
             lim = int(_flag_val("--limit", _flag_val("-n", "6")) or 6)
             return 0, _j({"ok": True, "hits": search_past_fixes(q, limit=lim, paths=paths)})
 
+        if cmd == "palantir" and rest and rest[0] == "check":
+            from omega_core.palantir import palantir_check
+            pos = _pos_args({"--limit", "-n"})
+            q = " ".join(pos[1:]).strip()
+            lim = int(_flag_val("--limit", _flag_val("-n", "6")) or 6)
+            return 0, _j(palantir_check(q, limit=lim, paths=paths))
+
+        if cmd == "hive" and rest and rest[0] == "status":
+            from omega_core.hive_mind import hive_status
+            return 0, _j(hive_status(paths))
+
+        if cmd == "darwin" and rest and rest[0] == "queue":
+            from omega_core.darwin_loop import load_queue
+            q = load_queue(paths)
+            return 0, _j({"ok": True, "count": len(q), "winners": q})
+
         if cmd == "repomap":
             from omega_core.power_tools import repo_map
             pos = _pos_args({"--max-files"})

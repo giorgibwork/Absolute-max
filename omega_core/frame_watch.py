@@ -826,8 +826,8 @@ def start(label: str = "", interval_s: int = 10, idle_stop_s: int = 3600) -> dic
             "interval_s": interval_s, "log": log.name}
 
 
-def stop_global(wait_s: float = 3.0) -> dict[str, Any]:
-    """Stop the always-on watcher and wait cleanly until it exits (prevents restart races)."""
+def stop_global(wait_s: float = 5.0) -> dict[str, Any]:
+    """Stop the always-on watcher cleanly (graceful -> SIGTERM -> SIGKILL fallback) so restarts never race."""
     import signal as _sig
 
     os.makedirs(_CTL_DIR, exist_ok=True)
@@ -835,17 +835,26 @@ def stop_global(wait_s: float = 3.0) -> dict[str, Any]:
     pid = _existing_watcher_pid()
     clean_exit = True
     if pid:
-        deadline = time.time() + max(0.5, float(wait_s))
-        sig_sent = False
+        start_t = time.time()
+        deadline = start_t + max(1.0, float(wait_s))
+        term_sent = False
+        kill_sent = False
         while time.time() < deadline:
             if not _pid_is_watcher(pid):
                 break
-            if not sig_sent and (deadline - time.time()) <= max(0.4, wait_s * 0.5):
+            elapsed = time.time() - start_t
+            if not term_sent and elapsed >= 1.2:
                 try:
                     os.kill(pid, _sig.SIGTERM)
                 except OSError:
                     pass
-                sig_sent = True
+                term_sent = True
+            elif not kill_sent and elapsed >= 3.5:
+                try:
+                    os.kill(pid, _sig.SIGKILL)
+                except OSError:
+                    pass
+                kill_sent = True
             time.sleep(0.1)
         clean_exit = not _pid_is_watcher(pid)
     return {"ok": True, "global_stop_requested": True, "stopped_pid": pid, "clean_exit": clean_exit}

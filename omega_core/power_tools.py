@@ -720,6 +720,7 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
         fw_gstop = os.path.exists(os.path.join(_fw._CTL_DIR, _fw._GLOBAL_STOP_NAME))
         if auto_heal and (not fw_st.get("running")) and fw_st.get("pid") and not fw_gstop:
             _fw.start(label="always-on", interval_s=10)
+            time.sleep(0.45)
             fw_st = _fw.status()
             healed.append("restarted_dead_frame_watch")
         checks["frame_watch"] = fw_st
