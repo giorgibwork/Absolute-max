@@ -147,6 +147,15 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
             turn = extract_last_turn_from_transcript(tpath)
             req = last_user or turn["user_request"]
             draft = turn["assistant_response"]
+            # 1a. Unified reasoning gate: one model-agnostic policy across all harnesses.
+            try:
+                from omega_core.reasoning_gate import audit as _unified_audit
+                _u = _unified_audit(conv_id, req, draft, code_edited=code_edited, paths=p)
+                if _u.get("block"):
+                    return {"decision": "continue", "reason": "Unified reasoning gate: " + str(_u.get("reason", ""))[:200]}
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+                _sw("stop_unified_gate", _exc, hot=True)
             # 1b. Hard Code-Level Cognitive Kernel Stop Veto (PREMATURE_SURRENDER / CONFIRMATION_WASTE / OWNERSHIP_ABDICATION / MEDIOCRE_CEILING)
             if len(draft) >= 120:
                 try:

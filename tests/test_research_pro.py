@@ -75,6 +75,7 @@ class TestResearchPro(unittest.TestCase):
         os.makedirs(os.path.dirname(corpus_db), exist_ok=True)
         con = sqlite3.connect(corpus_db)
         con.execute("CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY, url TEXT UNIQUE, source TEXT, title TEXT, published TEXT, text TEXT, fetched_at INTEGER, lane TEXT)")
+        con.execute("DELETE FROM docs WHERE url = ?", ("https://arxiv.org/abs/2606.12345",))
         con.execute(
             "INSERT INTO docs(url, source, title, published, text, fetched_at, lane) VALUES (?, ?, ?, ?, ?, ?, ?)",
             ("https://arxiv.org/abs/2606.12345", "arxiv", "Stage-Aware Query Decomposition", "2026", "Stage-aware decomposition improves reranking by 18.4% on multi-condition retrieval.", int(time.time()), "academic"),

@@ -89,6 +89,19 @@ def main() -> None:
     from omega_core.router import route_invocation
 
     out = route_invocation(payload)
+    try:
+        from omega_core import get_paths as _get_paths
+        from omega_core.constitution import block as _pin_block
+        from omega_core.extreme_mode import anchor_block as _ext_anchor, detect as _ext_detect, latch as _ext_latch
+        _p = _get_paths()
+        _user = str(payload.get("lastUserInput") or "")
+        if _ext_detect(_user):
+            _ext_latch(_user[:1200], _p)
+        _extra = [b for b in (_pin_block(_p), _ext_anchor(_p)) if b]
+        if _extra:
+            out["context"] = (str(out.get("context") or "") + "\n" + "\n".join(_extra))[:8000]
+    except Exception:
+        pass
     print(json.dumps(out, ensure_ascii=False))
 
 

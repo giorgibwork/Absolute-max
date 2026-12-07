@@ -84,6 +84,19 @@ def main() -> None:
     if ctx:
         blocks.append(ctx)
     try:
+        from omega_core import get_paths as _get_paths
+        from omega_core.constitution import block as _pin_block
+        from omega_core.extreme_mode import anchor_block as _ext_anchor
+        _p = _get_paths()
+        _pin = _pin_block(_p)
+        if _pin and "<pinned_constraints>" not in ctx:
+            blocks.append(_pin)
+        _ext = _ext_anchor(_p)
+        if _ext:
+            blocks.append(_ext)
+    except Exception:
+        pass
+    try:
         tm = get_live_tool_manifest()
         if tm:
             blocks.append(tm)

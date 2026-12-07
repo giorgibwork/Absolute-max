@@ -1,0 +1,78 @@
+"""Canonical reasoning constitution.
+
+One hard-constraint store, loaded by every harness. Code, not prose.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from typing import Any
+
+from . import OmegaPaths, atomic_json_write, ensure_dirs, get_paths
+from .errors import swallow as _omega_swallow
+
+DEFAULT_CONSTRAINTS = [
+    "Talk dumbed down, straight to the point, casual bro. Bottom line first. Short sentences. No essays.",
+    "Never ask permission to apply an in-scope fix. Decide and act.",
+    "Never lecture. Never give gameplay coaching. The operator owns gameplay; the system owns the device.",
+    "Non-consensus is the floor: primary code, CN/RU/hostile failure lanes, measured effect size, never blog cliches.",
+    "Target 10x-100x, radical subtraction, and perfection. Never settle for 10% or 'good enough'.",
+    "Own every line shipped. Verify live. No victory claim without ms/%/pass-total/file path.",
+    "Never enable MIUI speed_mode / POWER_PERFORMANCE_MODE_OPEN / custom_mode_switch.",
+    "Never run su/adb/other privileged shells unless explicitly asked.",
+    "Never turn off battery saver the operator switched on.",
+    "Never change brightness on Roblox entry. Never remove wanted apps (Discord, AntiGem).",
+    "Snapshot persist props, settings and disabled packages before any device tweak.",
+    "Never use /tmp, /usr, /etc or /bin/sh. Use $TMPDIR, $HOME, /sdcard.",
+    "Never risk the ring-fenced 2,000 GEL principal. No live meme trading without 200+ OOS positive-edge paper trades.",
+    "Never spawn agent swarms. Lean direct execution, batch calls, tiny outputs.",
+    "Fail closed on missing evidence. Put unverified claims in ## UNVERIFIED, never in ## Evidence.",
+]
+
+
+def path(paths: OmegaPaths | None = None) -> str:
+    return (paths or get_paths()).pinned_constraints
+
+
+def load(paths: OmegaPaths | None = None) -> list[str]:
+    fp = path(paths)
+    try:
+        with open(fp, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            return sorted({str(x) for x in data if str(x).strip()})
+    except Exception as _exc:
+        _omega_swallow("constitution", _exc)
+    return sorted(set(DEFAULT_CONSTRAINTS))
+
+
+def seed(paths: OmegaPaths | None = None) -> int:
+    p = paths or get_paths()
+    fp = path(p)
+    if not os.path.isfile(fp):
+        ensure_dirs(p)
+        atomic_json_write(fp, sorted(set(DEFAULT_CONSTRAINTS)), indent=1)
+    return len(load(p))
+
+
+def digest(paths: OmegaPaths | None = None) -> str:
+    return hashlib.sha256("\n".join(load(paths)).encode("utf-8")).hexdigest()[:16]
+
+
+def block(paths: OmegaPaths | None = None, *, budget: int = 900) -> str:
+    lines = ["<pinned_constraints>", "Rules below are hard. They survive compaction, model swaps and new chats:"]
+    used = sum(len(x) + 3 for x in lines)
+    for c in load(paths):
+        item = "- " + c[:140]
+        if used + len(item) + 1 > budget:
+            break
+        lines.append(item)
+        used += len(item) + 1
+    lines.append("</pinned_constraints>")
+    return "\n".join(lines)
+
+
+def info(paths: OmegaPaths | None = None) -> dict[str, Any]:
+    p = paths or get_paths()
+    return {"ok": True, "count": len(load(p)), "digest": digest(p), "path": path(p)}
