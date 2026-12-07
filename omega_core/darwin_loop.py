@@ -221,6 +221,76 @@ def _goldfish_approved(review: dict[str, Any]) -> bool:
     return bool(review.get("approved", False)) or str(review.get("decision", "")).upper() == "APPROVE"
 
 
+def _ble001_fixer(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 4) -> list[dict[str, Any]]:
+    """Deterministic BLE001 fixer: bare blind except blocks that silently continue
+    are logged via _omega_swallow so failures are never invisible."""
+    import re as _re
+    proposals=[]
+    lines=orig_txt.split("\n")
+    i=0
+    while i < len(lines) and len(proposals) < limit:
+        m=_re.match(r"(\s*)except Exception\s*:", lines[i])
+        if not m:
+            i+=1; continue
+        indent=m.group(1)
+        # gather body until dedent
+        j=i+1
+        body=[]
+        while j < len(lines):
+            lj=lines[j]
+            if lj.strip()=="" or lj.lstrip().startswith("#"):
+                body.append(lj); j+=1; continue
+            if len(lj) - len(lj.lstrip()) <= len(indent):
+                break
+            body.append(lj); j+=1
+        first=body[0].strip() if body else ""
+        # Only touch bare excepts that silently continue (no swallow, no return, no assign)
+        if first.startswith("continue") and "_omega_swallow" not in "\n".join(body):
+            old_block="\n".join(lines[i:j])
+            new_lines=list(lines[i:j])
+            # change 'except Exception:' to 'except Exception as _exc:' and add swallow before continue
+            new_lines[0]=f"{indent}except Exception as _exc:"
+            for k in range(len(new_lines)):
+                if new_lines[k].strip().startswith("continue"):
+                    new_lines[k]=f'{indent}    _omega_swallow("darwin", _exc)\n{new_lines[k]}'
+                    break
+            new_block="\n".join(new_lines)
+            if old_block!=new_block and orig_txt.count(old_block)==1:
+                proposals.append({
+                    "rationale":"ble001 blind-except-continue -> logged swallow",
+                    "old":old_block,"new":new_block,
+                    "predicted_delta":0.15,"ambition_score":7,
+                })
+        i=j
+    return proposals
+
+
+def _plw1510_fixer(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 4) -> list[dict[str, Any]]:
+    """Deterministic PLW1510 fixer: subprocess.run without check where returncode
+    is not subsequently inspected -> add check=True so failures surface."""
+    import re as _re
+    proposals=[]
+    for m in _re.finditer(r"(subprocess\.run\([^)]*?)\)", orig_txt):
+        call=m.group(0)
+        if "check=" in call or "capture_output=" not in call:
+            continue
+        # only if returncode not checked in following ~200 chars
+        end=m.end()
+        window=orig_txt[end:end+200]
+        if "returncode" in window or ".returncode" in window:
+            continue
+        new_call=call[:-1]+", check=True)"
+        if orig_txt.count(call)==1:
+            proposals.append({
+                "rationale":"plw1510 subprocess.run add check=True",
+                "old":call,"new":new_call,
+                "predicted_delta":0.1,"ambition_score":6,
+            })
+        if len(proposals)>=limit:
+            break
+    return proposals
+
+
 def _ruff_proposals(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 3) -> list[dict[str, Any]]:
     """Deterministic safe-fix proposals from Ruff (real patches, never NOOP).
 
@@ -466,6 +536,8 @@ def run_darwin_cycle(
         if prop and prop.get("rationale") != "NOOP" and prop.get("old"):
             candidates.append(prop)
         candidates.extend(_ruff_proposals(rel, orig_txt, p, limit=2))
+        candidates.extend(_ble001_fixer(rel, orig_txt, p, limit=2))
+        candidates.extend(_plw1510_fixer(rel, orig_txt, p, limit=2))
         if not candidates:
             trials.append({"axis": axis, "verdict": "NO_PROPOSAL" if not prop else prop.get("rationale", "NOOP")})
             continue
