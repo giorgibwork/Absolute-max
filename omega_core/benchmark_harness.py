@@ -357,7 +357,7 @@ def _run_generated(func_src: str, test_code: str, entry_point: str, timeout_s: i
 {_call}'''
 
     try:
-        with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False, dir="/data/user/0/ai.antigem/files/usr/tmp") as tf:
+        with tempfile.NamedTemporaryFile(suffix=".py", mode="w", delete=False, dir=(os.environ.get("TMPDIR") or tempfile.gettempdir())) as tf:
             tf.write(script)
             tf_path = tf.name
 

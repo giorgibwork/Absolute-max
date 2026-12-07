@@ -54,7 +54,7 @@ class TestOmegaV11Invariants(unittest.TestCase):
         self.assertIn("hey thanks", dd)
 
         # Router must not falsely trigger QUANT/EXPERT from boilerplate inside <antigem-expansion>
-        with tempfile.TemporaryDirectory(dir="/data/user/0/ai.antigem/files/usr/tmp") as td:
+        with tempfile.TemporaryDirectory(dir=(os.environ.get("TMPDIR") or tempfile.gettempdir())) as td:
             p = get_paths(td)
             ensure_dirs(p)
             out = route_invocation({"conversationId": "conv_exp_test", "lastUserInput": poisoned}, paths=p)
@@ -87,7 +87,7 @@ class TestOmegaV11Invariants(unittest.TestCase):
     def test_03_research_sqlite_33_thread_concurrent_no_locks(self) -> None:
         from omega_core import research as rmod
 
-        with tempfile.TemporaryDirectory(dir="/data/user/0/ai.antigem/files/usr/tmp") as td:
+        with tempfile.TemporaryDirectory(dir=(os.environ.get("TMPDIR") or tempfile.gettempdir())) as td:
             p = get_paths(td)
             ensure_dirs(p)
             # Create evolution.db with index_precision table
@@ -190,7 +190,7 @@ class TestOmegaV11Invariants(unittest.TestCase):
         self.assertTrue(callable(semantic_rerank))
 
     def test_06_ring_buffer_log_rotation_grepmem_and_friction(self) -> None:
-        with tempfile.TemporaryDirectory(dir="/data/user/0/ai.antigem/files/usr/tmp") as td:
+        with tempfile.TemporaryDirectory(dir=(os.environ.get("TMPDIR") or tempfile.gettempdir())) as td:
             p = get_paths(td)
             ensure_dirs(p)
 
@@ -216,7 +216,7 @@ class TestOmegaV11Invariants(unittest.TestCase):
     def test_07_zero_amnesia_tools_on_turn1_kv_silent_turn2_and_post_compact_restore(self) -> None:
         from omega_core.tool_manifest import get_live_tool_manifest
 
-        with tempfile.TemporaryDirectory(dir="/data/user/0/ai.antigem/files/usr/tmp") as td:
+        with tempfile.TemporaryDirectory(dir=(os.environ.get("TMPDIR") or tempfile.gettempdir())) as td:
             p = get_paths(td)
             ensure_dirs(p)
             manifest = get_live_tool_manifest(p, force=True)
