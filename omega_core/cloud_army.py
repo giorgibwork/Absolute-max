@@ -182,6 +182,17 @@ def _ingest_synced_artifacts(run_dir: str, paths: OmegaPaths) -> dict[str, Any]:
         except Exception as _exc:
             _omega_swallow("cloud_ingest_visual_qa", _exc)
 
+    # 3d. Cloud cashflow-radar -> local cashflow.db + Obsidian UK_10K_MISSION.md
+    for cf in rpath.rglob("cashflow_radar.json"):
+        try:
+            cdata = json.loads(cf.read_text(encoding="utf-8"))
+            from .cashflow_os import ingest_cloud_cashflow
+            ci = ingest_cloud_cashflow(cdata, paths=paths)
+            ingested["cashflow_synced"] = bool(ci.get("ok"))
+            ingested["cashflow_opps"] = int(ci.get("ingested") or 0)
+        except Exception as _exc:
+            _omega_swallow("cloud_ingest_cashflow", _exc)
+
     # 4. Trigger Palantir incremental sync so cloud reports become queryable in <10ms
     try:
         from .palantir import sync_palantir

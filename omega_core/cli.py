@@ -1771,7 +1771,7 @@ def build_parser() -> argparse.ArgumentParser:
     pcld_st = pcld_sub.add_parser("status", help="Live status of cloud army runs across repos")
     pcld_st.set_defaults(func=cmd_cloud)
     pcld_dp = pcld_sub.add_parser("dispatch", help="Dispatch a free cloud compute job")
-    pcld_dp.add_argument("job", nargs="?", default="all", choices=["all", "quant-lab", "bounty-radar", "research-harvest", "ci"])
+    pcld_dp.add_argument("job", nargs="?", default="all", choices=["all", "quant-lab", "bounty-radar", "cashflow-radar", "research-harvest", "ci"])
     pcld_dp.add_argument("--topic", default="AI agent self-improvement benchmarks 2026")
     pcld_dp.set_defaults(func=cmd_cloud)
     pcld_sy = pcld_sub.add_parser("sync", help="Download & auto-ingest latest cloud artifacts into local OMEGA DBs")
@@ -1781,6 +1781,7 @@ def build_parser() -> argparse.ArgumentParser:
     # quant-lab — Walk-forward OOS Quant Hypothesis Factory + Polymarket CLOB-verified arb
     pqlab = sub.add_parser("quant-lab", help="Walk-forward OOS Quant Hypothesis Factory + Polymarket CLOB-verified arb")
     pqlab.add_argument("mode", nargs="?", default="run", choices=["run", "polymarket", "meme"])
+    pqlab.add_argument("--max-days", type=int, default=0, help="Filter Polymarket events resolving within N days (e.g. 14)")
     pqlab.set_defaults(func=cmd_quant_lab)
 
     # biomech-v2 — Articulated 3-zone optical-flow kinematics + VBT RPE/RIR + PR tracker
@@ -1859,6 +1860,31 @@ def build_parser() -> argparse.ArgumentParser:
     pprv.add_argument("--cloud-visual", action="store_true", help="Dispatch $0 Ubuntu Playwright Chromium desktop+mobile screenshot & console audit")
     pprv.add_argument("--screenshot", default="", help="Comma-separated PNG/JPEG path(s) for instant $0 Gemini Vision UI critique")
     pprv.set_defaults(func=cmd_preview)
+
+    # cashflow — 24/7 Self-Evolving UK-10K Cashflow OS (status|scan|pitch|log|evolve)
+    pcf_os = sub.add_parser("cashflow", help="24/7 Zero-LLM Self-Evolving UK-10K Cashflow OS (status|scan|pitch|log|evolve)")
+    pcf_os_sub = pcf_os.add_subparsers(dest="cf_cmd", required=True)
+    pcf_st = pcf_os_sub.add_parser("status", help="60-day UK-10K GEL runway, FX, bandit weights & top live opportunities")
+    pcf_st.add_argument("--limit", "-n", type=int, default=12)
+    pcf_st.set_defaults(func=cmd_cashflow)
+    pcf_sc = pcf_os_sub.add_parser("scan", help="Zero-LLM 5-lane sweep (Superteam USDC + Verified Algora + HN Buyers + Contracts + <14d Poly)")
+    pcf_sc.add_argument("--limit", "-n", type=int, default=15)
+    pcf_sc.add_argument("--lanes", default="", help="Comma-separated lane subset")
+    pcf_sc.set_defaults(func=cmd_cashflow)
+    pcf_pi = pcf_os_sub.add_parser("pitch", help="Generate proof-first pitch & action command for a queued opp_id")
+    pcf_pi.add_argument("opp_id")
+    pcf_pi.add_argument("--offline", action="store_true", help="Use deterministic zero-LLM template")
+    pcf_pi.set_defaults(func=cmd_cashflow)
+    pcf_lg = pcf_os_sub.add_parser("log", help="Log outcome (pitched|pr_opened|in_review|won|rejected|ghosted) & evolve bandit")
+    pcf_lg.add_argument("--opp", required=True)
+    pcf_lg.add_argument("--status", required=True)
+    pcf_lg.add_argument("--usd", type=float, default=0.0)
+    pcf_lg.add_argument("--hours", type=float, default=0.0)
+    pcf_lg.add_argument("--rail", default="")
+    pcf_lg.add_argument("--note", default="")
+    pcf_lg.set_defaults(func=cmd_cashflow)
+    pcf_ev = pcf_os_sub.add_parser("evolve", help="Zero-LLM UCB1 bandit evolution & expired-lead pruning")
+    pcf_ev.set_defaults(func=cmd_cashflow)
 
     # tools — Live zero-amnesia tool & capability manifest (<15ms warm)
     ptls = sub.add_parser("tools", help="Show live OMEGA CLI subcommands, helpers, skills, subagents & DBs")
@@ -3059,7 +3085,7 @@ def cmd_cloud(args) -> None:
 def cmd_quant_lab(args) -> None:
     from omega_core.quant_lab import run_meme_hypothesis_factory, run_quant_lab, scan_polymarket_structural_edges
     if args.mode == "polymarket":
-        _jprint(scan_polymarket_structural_edges())
+        _jprint(scan_polymarket_structural_edges(max_days=int(getattr(args, "max_days", 0) or 0)))
     elif args.mode == "meme":
         _jprint(run_meme_hypothesis_factory())
     else:
@@ -3146,6 +3172,35 @@ def cmd_preview(args) -> None:
     _jprint(res)
     if not res.get("ok"):
         sys.exit(1)
+
+
+def cmd_cashflow(args) -> None:
+    from omega_core.cashflow_os import (
+        cashflow_status,
+        evolve_cashflow,
+        log_cashflow_outcome,
+        pitch_opportunity,
+        scan_cashflow_lanes,
+    )
+    sub = args.cf_cmd
+    if sub == "status":
+        _jprint(cashflow_status(limit=args.limit))
+    elif sub == "scan":
+        lanes = [x.strip() for x in (args.lanes or "").split(",") if x.strip()] or None
+        _jprint(scan_cashflow_lanes(lanes=lanes, limit=args.limit))
+    elif sub == "pitch":
+        _jprint(pitch_opportunity(args.opp_id, use_llm=not bool(args.offline)))
+    elif sub == "log":
+        _jprint(log_cashflow_outcome(
+            opp_id=args.opp,
+            status=args.status,
+            amount_usd=args.usd,
+            hours_spent=args.hours,
+            payout_rail=args.rail,
+            note=args.note,
+        ))
+    else:
+        _jprint(evolve_cashflow())
 
 
 def cmd_tools(args) -> None:

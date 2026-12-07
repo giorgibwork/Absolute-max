@@ -397,14 +397,26 @@ def _verify_clob_arb(legs: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def scan_polymarket_structural_edges(*, limit: int = 15, min_liq: float = 5000.0, verify_clob: bool = True) -> dict[str, Any]:
-    """Scan live Polymarket Gamma events + verify top negRisk arbs against live CLOB orderbook depth."""
+def scan_polymarket_structural_edges(
+    *,
+    limit: int = 15,
+    min_liq: float = 5000.0,
+    verify_clob: bool = True,
+    max_days: int = 0,
+) -> dict[str, Any]:
+    """Scan live Polymarket Gamma events + short-horizon (<14d) resolution alerts + CLOB depth check."""
+    import datetime
     t0 = time.perf_counter()
+    url = GAMMA_EVENTS_URL
+    if max_days and int(max_days) > 0:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        end_max = (now + datetime.timedelta(days=int(max_days))).strftime("%Y-%m-%dT%H:%M:%SZ")
+        url = f"{GAMMA_EVENTS_URL}&end_date_min={now.strftime('%Y-%m-%dT%H:%M:%SZ')}&end_date_max={end_max}"
     try:
-        events = _http_get_json(GAMMA_EVENTS_URL, timeout_s=12)
+        events = _http_get_json(url, timeout_s=12)
     except Exception as _exc:
         _omega_swallow("quant_lab_poly", _exc)
-        return {"ok": False, "error": f"gamma_fetch_failed:{type(_exc).__name__}", "arb_candidates": [], "dislocations": []}
+        return {"ok": False, "error": f"gamma_fetch_failed:{type(_exc).__name__}", "arb_candidates": [], "dislocations": [], "short_horizon_alerts": []}
 
     if not isinstance(events, list):
         return {"ok": False, "error": "unexpected_gamma_payload", "arb_candidates": [], "dislocations": []}
@@ -421,6 +433,7 @@ def scan_polymarket_structural_edges(*, limit: int = 15, min_liq: float = 5000.0
 
     arb_candidates: list[dict[str, Any]] = []
     dislocations: list[dict[str, Any]] = []
+    short_horizon_alerts: list[dict[str, Any]] = []
     events_checked = 0
 
     for ev in events:
@@ -472,6 +485,21 @@ def scan_polymarket_structural_edges(*, limit: int = 15, min_liq: float = 5000.0
                 heat = round((vol24 / max(liq, 1.0)) * (1.0 + spread * 10.0 + abs(delta_p) * 8.0), 3)
                 dislocations.append({k: v for k, v in leg.items() if k != "yes_token_id"} | {"event": str(ev.get("title") or "")[:90], "heat_score": heat})
 
+            # Short-horizon (<14d) near-resolution legalism alert (STRICTLY ALERT/PAPER ONLY!)
+            if max_days and liq >= min_liq and (0.78 <= yes_p <= 0.96 or 0.04 <= yes_p <= 0.22):
+                fav_p = yes_p if yes_p >= 0.5 else (1.0 - yes_p)
+                short_horizon_alerts.append({
+                    "slug": slug,
+                    "event_slug": str(ev.get("slug") or ""),
+                    "event": str(ev.get("title") or "")[:90],
+                    "question": str(m.get("question") or "")[:110],
+                    "yes_price": round(yes_p, 4),
+                    "implied_yield_pct": round((1.0 - fav_p) * 100.0, 2),
+                    "liq_usd": round(liq, 0),
+                    "end_date": str(ev.get("endDate") or m.get("endDate") or ""),
+                    "mode": "PAPER_ALERT_ONLY_PROTECT_2000_GEL",
+                })
+
         if neg_risk and len(active_legs) >= 3:
             total_yes = sum(x["yes_price"] for x in active_legs)
             min_leg_liq = min(x["liq_usd"] for x in active_legs)
@@ -501,13 +529,16 @@ def scan_polymarket_structural_edges(*, limit: int = 15, min_liq: float = 5000.0
         cand.pop("_legs", None)
 
     dislocations.sort(key=lambda x: x["heat_score"], reverse=True)
+    short_horizon_alerts.sort(key=lambda x: (x["implied_yield_pct"], x["liq_usd"]), reverse=True)
     return {
         "ok": True,
         "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        "max_days": int(max_days or 0),
         "events_scanned": events_checked,
         "executable_arbs_found": exec_arbs,
         "arb_candidates": arb_candidates[:limit],
         "dislocations": dislocations[:limit],
+        "short_horizon_alerts": short_horizon_alerts[:limit],
     }
 
 

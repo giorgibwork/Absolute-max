@@ -47,7 +47,7 @@ JIT_SYNONYMS: list[tuple[re.Pattern[str], str, str]] = [
     (re.compile(r"\b(?:phone|poco|f6|roblox|touch|fps|hyperos|adb|ladb|shizuku|axmanager)\b", re.IGNORECASE), "vermeer", "vermeer"),
     (re.compile(r"\b(?:tsb|saitama|claw|dash|combo)\b", re.IGNORECASE), "saitama", "vermeer"),
     (re.compile(r"\b(?:money|bet|odds|kelly|polygon|usdc|cashout|binance|bank|gel|polymarket)\b", re.IGNORECASE), "polymarket", "finance"),
-    (re.compile(r"\b(?:bounty|bounties|pr|issue|github\s+earn)\b", re.IGNORECASE), "bounty", "finance"),
+    (re.compile(r"\b(?:bounty|bounties|pr|issue|github\s+earn|superteam|cashflow|lari|10000\s*gel|freelance)\b", re.IGNORECASE), "cashflow", "finance"),
     (re.compile(r"\b(?:gym|workout|armwrestl\w*|pronation|hook|cable|protein|diet|steps|weight)\b", re.IGNORECASE), "armwrestling", "life"),
     (re.compile(r"\b(?:uk|ielts|lydia|travel|marriage|visa)\b", re.IGNORECASE), "active_goals", "life"),
     (re.compile(r"\b(?:mcp|bridge|tunnl|termux)\b", re.IGNORECASE), "tunnl", "os"),
