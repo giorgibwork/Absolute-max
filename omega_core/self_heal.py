@@ -48,7 +48,7 @@ from . import (
     get_paths,
     locked_file_op,
 )
-from .cache_audit import audit_transcript, find_latest_transcript
+from .cache_audit import audit_transcript
 from .kernel import SECRET_VALUE_PATTERNS, evaluate_tool_call
 
 HOME = os.path.expanduser("~")

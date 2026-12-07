@@ -60,7 +60,7 @@ from .research import (
 )
 
 UA = "Mozilla/5.0 (Linux; Android 16) OmegaApexOmni/8.0 (PublicResearch)"
-from .html_extract import (  # noqa: E402, F401
+from .html_extract import (  # noqa: F401
     BLOCKED_SIGNATURES,
     MAX_PAGE_BYTES,
     MD_MIRROR_HOSTS,
