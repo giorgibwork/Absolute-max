@@ -26,6 +26,7 @@ EGM_JSON_SCHEMA: dict[str, Any] = {
     "properties": {
         "decision": {"type": "string", "enum": ["APPROVE", "REVISE", "REDESIGN"]},
         "risk_score": {"type": "number"},
+        "ambition_score": {"type": "number"},
         "fatal_flaws": {"type": "array", "items": {"type": "string"}},
         "hidden_assumptions": {"type": "array", "items": {"type": "string"}},
         "android_traps": {"type": "array", "items": {"type": "string"}},
@@ -48,7 +49,8 @@ HUNT RUTHLESSLY FOR:
 2. Unstated/hidden assumptions the Elephant took for granted.
 3. Android/Termux Bionic traps (musl DNS, glibc binaries, pipe 64KB stalls, SQLite locking).
 4. Radical subtraction opportunities: where a 10x simpler design beats over-engineering.
-5. Return ONLY valid JSON matching the schema. APPROVE only if genuinely airtight.
+5. AMBITION & FIND-A-WAY GATE (1-10 `ambition_score`): REDESIGN any timid 10% incremental patch or premature surrender to platform walls when a 10x-100x $0 paradigm shift exists (native clang/NEON, $0 GitHub Actions Ubuntu offload, $0 Gemini multimodal, pure-stdlib engine).
+6. Return ONLY valid JSON matching the schema. APPROVE only if genuinely airtight AND high-leverage.
 
 <GOAL>
 {(goal or 'Design review')[:800]}

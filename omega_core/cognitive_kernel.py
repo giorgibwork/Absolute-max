@@ -1,0 +1,456 @@
+"""OMEGA APEX v13.0 — Hard Code-Level Cognitive Kernel (`omega cognitive`).
+
+Enforces Giorgi's maximized, find-a-way, non-consensus, code-owned thinking as
+DETERMINISTIC EXECUTABLE CODE across PreToolUse, PostToolUse, PreInvocation, Stop,
+Critic, and OpenCode — NOT just advisory prompts:
+
+1. Per-Turn Cognitive State Machine (`state/<conv_id>.cognitive.json`, <1ms flock-safe):
+   - Detects real tool WALL_EVENTs (`No matching distribution`, `ModuleNotFoundError`,
+     `rate limit`, `blocked`, `Permission denied`, `not installed`, non-zero exit).
+   - Tracks which orthogonal $0 Bypass Rungs were actually executed after a wall:
+       [1] root_cause_probe    (inspect schema/error/binary/config directly)
+       [2] native_clang        (compile C/C++/NEON binary locally with clang/make)
+       [3] cloud_offload       (dispatch $0 Ubuntu GitHub Actions compute/test sandbox)
+       [4] multimodal_gemini   ($0 Gemini 3 Flash Vision/Audio inlineData pipeline)
+       [5] stdlib_rewrite      (pure-stdlib/FFmpeg/SQLite zero-wheel implementation)
+       [6] primary_research    (33-index CN/RU/EN/GitHub-issue primary sweep)
+   - Tracks per-turn `search_web_count`, `omega_research_ran`, and `raw_edit_count`.
+
+2. PreToolUse Hard Cognitive Gate (`check_pre_tool_cognition`):
+   - DENY hard user vetoes (`speed_mode`, `POWER_PERFORMANCE_MODE_OPEN`, `pm uninstall/disable`).
+   - DENY lazy `search_web` spam (5th+ raw search in one turn without `omega research`).
+   - DENY serial raw `edit_file`/`write_file` waste (3rd+ raw code edit in one turn -> forces `omega codemode`).
+   - DENY mid-chat `~/.gemini/config/` direct edits (wipes 99% KV cache -> forces `omega config-stage add`).
+
+3. Stop-Hook Hard Veto Gate (`audit_stop_cognition` + `audit_draft_cognition`):
+   - Physically vetoes (`decision: continue`) on:
+       - `P0:PREMATURE_SURRENDER` (claims limit/wall without exhausting >=2 orthogonal $0 bypasses)
+       - `P0:CONFIRMATION_WASTE`  (asks "want me to apply" / "say go" on actionable tasks)
+       - `P0:OWNERSHIP_ABDICATION` ("should work" / "you can try" / "hopefully" after code edits)
+       - `P1:MEDIOCRE_CEILING`    (consensus cliches or zero-mechanism list on 100x/maximize/optimize tasks)
+
+Pure DAG leaf: imports ONLY stdlib + __init__ + errors (ZERO circular imports!).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from typing import Any
+
+from . import OmegaPaths, atomic_json_write, ensure_dirs, get_paths, locked_file_op
+from .errors import swallow as _omega_swallow
+
+BYPASS_RUNGS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
+    ("root_cause_probe", "Inspect exact schema/log/binary/env in 1 command", re.compile(r"\b(?:sqlite3|pragma|gh\s+run\s+view|ast_outline|readelf|nm\b|ldd|pip\s+index|inspect)\b", re.I)),
+    ("native_clang", "Compile native ARM64 C/C++ binary with clang/make", re.compile(r"\b(?:clang\+?\+?|make\s+-|gcc\b|-march=armv8)\b", re.I)),
+    ("cloud_offload", "Offload heavy build/test/sweep to $0 GitHub Actions Ubuntu runner", re.compile(r"\b(?:omega\s+cloud|gh\s+workflow\s+run|bounty-verify|omega_cloud_army)\b", re.I)),
+    ("multimodal_gemini", "Use $0 Gemini 3 Flash REST Vision/Audio inlineData", re.compile(r"\b(?:inlineData|voice_transcribe|extract_neural_pose|omega\s+voice|gemini-3-flash)\b", re.I)),
+    ("stdlib_rewrite", "Pure-stdlib + native FFmpeg/SQLite zero-wheel engine", re.compile(r"\b(?:ffmpeg|omega\s+codemode|omega\s+biomech|sqlite3\.connect)\b", re.I)),
+    ("primary_research", "Run 33-index CN/RU/EN/hostile primary-source research", re.compile(r"\b(?:omega\s+research|omega\s+deep-harvest|omega\s+expert|omega\s+browse)\b", re.I)),
+)
+
+WALL_SIGNAL_RX = re.compile(
+    r"(?:No matching distribution|ModuleNotFoundError|ImportError|Permission denied|"
+    r"rate limit|429|403|Illegal instruction|SIGILL|not installed|command not found|"
+    r"blocked|cannot install|wheel.*not found|FileNotFoundError|OperationalError)",
+    re.IGNORECASE,
+)
+
+# Hard user-vetoed device mutations (NEVER run — ignore read-only grep/echo/test reads)
+_READONLY_PREFIX_RX = re.compile(r"^\s*(?:grep|rg|echo|printf|cat|head|tail|git\s+diff|git\s+log|python3?\s+-m\s+unittest|pytest)\b", re.I)
+USER_VETO_CMD_RX = re.compile(
+    r"(?:settings\s+put\s+\w+\s+(?:speed_mode|POWER_PERFORMANCE_MODE_OPEN)\b|"
+    r"\bpm\s+(?:uninstall|disable-user|disable)\b)",
+    re.IGNORECASE,
+)
+
+KV_PROTECTED_CONFIG_RX = re.compile(
+    r"/\.gemini/config/(?:GEMINI\.md|skills/|rules/)",
+    re.IGNORECASE,
+)
+
+PREMATURE_SURRENDER_RX = re.compile(
+    r"\b(?:remaining\s+limit(?:s|ation)?|cannot\s+be\s+done|can'?t\s+be\s+done|"
+    r"not\s+available\s+on\s+(?:android|termux)|aren'?t\s+installed\s+in|"
+    r"no\s+prebuilt\s+wheels?|still\s+limited\s+to|unfortunately.{0,40}(?:can'?t|cannot|unable|blocked)|"
+    r"impossible\s+(?:on|without)\s+(?:android|termux|root))\b",
+    re.IGNORECASE,
+)
+
+CONFIRMATION_WASTE_RX = re.compile(
+    r"\b(?:want\s+me\s+to\s+apply|do\s+you\s+want\s+me\s+to|say\s+go\b|"
+    r"give\s+(?:me\s+)?(?:the\s+)?go-?ahead|shall\s+i\s+(?:proceed|apply|run)|"
+    r"let\s+me\s+know\s+if\s+you\s+want\s+me\s+to\s+(?:apply|fix|do))\b",
+    re.IGNORECASE,
+)
+
+OWNERSHIP_ABDICATION_RX = re.compile(
+    r"\b(?:this\s+should\s+work|that\s+should\s+work|it\s+should\s+work|"
+    r"you\s+can\s+try\s+(?:running|testing)|it\s+might\s+work|hopefully\s+(?:this|it)|"
+    r"probably\s+(?:fixes|works))\b",
+    re.IGNORECASE,
+)
+
+AMBITIOUS_REQ_RX = re.compile(
+    r"(?:/be-delusional|/boost|/goal|\b100x\b|\b1000x\b|\bmaximize\b|"
+    r"\bfind\s+a\s+way\b|\bgrandest\b|\barchitect\b|\boptimize\b|\bmake\s+it\s+perfect\b)",
+    re.IGNORECASE,
+)
+
+CONSENSUS_CLICHE_RX = re.compile(
+    r"\b(?:it\s+depends|as\s+an\s+ai|generally\s+speaking|best\s+practices|"
+    r"there\s+is\s+no\s+one[- ]size[- ]fits[- ]all|pros\s+and\s+cons\s+to\s+both)\b",
+    re.IGNORECASE,
+)
+
+MECHANISM_RX = re.compile(
+    r"\b(?:because|therefore|via|mechanism|root\s+cause|instead\s+of|"
+    r"routes?\s+through|offloads?\s+to|compiled\s+with|enforced\s+by|hook)\b",
+    re.IGNORECASE,
+)
+
+WORKAROUND_PROPOSED_RX = re.compile(
+    r"\b(?:workaround|bypass|fallback|offload|compiled\s+with|gemini\s+vision|"
+    r"cloud\s+sandbox|ubuntu\s+runner|bounty-verify|whisper-cli|fixed\s+by)\b",
+    re.IGNORECASE,
+)
+
+CODE_EDIT_TOOLS = frozenset({"edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content"})
+CODE_EXTS = (".py", ".c", ".h", ".js", ".ts", ".sh", ".yml", ".yaml")
+MAX_COGNITIVE_STOP_VETOES = 2
+
+
+def _safe_cid(conv_id: str | None) -> str:
+    return re.sub(r"[^a-zA-Z0-9_-]", "", str(conv_id or "default"))[:48] or "default"
+
+
+def cog_state_path(conv_id: str, paths: OmegaPaths | None = None) -> str:
+    p = paths or get_paths()
+    ensure_dirs(p)
+    return os.path.join(p.state_dir, f"{_safe_cid(conv_id)}.cognitive.json")
+
+
+def _default_state(cid: str) -> dict[str, Any]:
+    return {
+        "conv_id": cid,
+        "turn_hash": "",
+        "search_web_count": 0,
+        "omega_research_ran": False,
+        "raw_edit_count": 0,
+        "wall_events": [],
+        "bypass_rungs": [],
+        "stop_vetoes": 0,
+        "blocks_enforced": 0,
+        "updated_at": 0,
+    }
+
+
+def load_cognitive_state(conv_id: str, paths: OmegaPaths | None = None) -> dict[str, Any]:
+    cid = _safe_cid(conv_id)
+    sp = cog_state_path(cid, paths)
+    base = _default_state(cid)
+    if os.path.isfile(sp):
+        try:
+            with open(sp, "r", encoding="utf-8") as _f:
+                d = json.load(_f)
+            if isinstance(d, dict):
+                base.update(d)
+        except Exception as _exc:
+            _omega_swallow("cog_load", _exc, hot=True)
+    return base
+
+
+def _save_cognitive_state(conv_id: str, data: dict[str, Any], paths: OmegaPaths | None = None) -> None:
+    data["updated_at"] = int(time.time())
+    atomic_json_write(cog_state_path(conv_id, paths), data)
+
+
+def reset_turn_cognition(conv_id: str, turn_hash: str, paths: OmegaPaths | None = None) -> dict[str, Any]:
+    """Reset per-turn counters cleanly whenever a new user message arrives."""
+    cid = _safe_cid(conv_id)
+    sp = cog_state_path(cid, paths)
+
+    def _op() -> dict[str, Any]:
+        st = load_cognitive_state(cid, paths)
+        if st.get("turn_hash") != turn_hash:
+            st["turn_hash"] = turn_hash
+            st["search_web_count"] = 0
+            st["omega_research_ran"] = False
+            st["raw_edit_count"] = 0
+            st["wall_events"] = []
+            st["bypass_rungs"] = []
+            st["stop_vetoes"] = 0
+            _save_cognitive_state(cid, st, paths)
+        return st
+
+    try:
+        return locked_file_op(sp + ".lock", _op)
+    except Exception as _exc:
+        _omega_swallow("cog_reset", _exc, hot=True)
+        return _default_state(cid)
+
+
+def check_pre_tool_cognition(
+    conv_id: str,
+    tool: str,
+    args: dict[str, Any],
+    paths: OmegaPaths | None = None,
+) -> tuple[bool, str, str]:
+    """Hard PreToolUse cognitive enforcement (<1.5ms).
+
+    Returns `(allowed, code, reason)`. If `allowed` is False, PreToolUse MUST deny the call!
+    """
+    cid = _safe_cid(conv_id)
+    cmd = str(args.get("CommandLine") or args.get("command") or args.get("cmd") or "").strip()
+    fpath = str(args.get("Path") or args.get("TargetFile") or args.get("AbsolutePath") or args.get("file_path") or "").strip()
+
+    # Rule A: Hard user-vetoed device mutations (always blocked even on default conv!)
+    if tool in ("run_command", "bash") and cmd and not _READONLY_PREFIX_RX.match(cmd):
+        m = USER_VETO_CMD_RX.search(cmd)
+        if m:
+            return (
+                False,
+                "USER_VETO_BLOCK",
+                f"[COGNITIVE KERNEL DENY: USER_VETO] Blocked vetoed device command '{m.group(0)}' "
+                "(MIUI speed_mode / pm uninstall/disable are hard-vetoed in Palantir).",
+            )
+
+    # Rule B: KV-Cache Mid-Chat Shield (block raw direct edits to ~/.gemini/config/ mid-session)
+    if tool in CODE_EDIT_TOOLS and fpath and KV_PROTECTED_CONFIG_RX.search(os.path.expanduser(fpath)):
+        if os.environ.get("OMEGA_ALLOW_LIVE_CONFIG_EDIT") != "1":
+            return (
+                False,
+                "KV_CACHE_SHIELD",
+                f"[COGNITIVE KERNEL DENY: KV_CACHE_SHIELD] Direct edit to '{os.path.basename(fpath)}' mid-chat wipes 99% KV-cache. "
+                "Stage it via `omega config-stage add <target> <source>` instead.",
+            )
+
+    # Stateful per-turn enforcement (only on real tracked conversations so stateless replay tests stay 0 FP!)
+    if cid == "default":
+        return True, "OK", ""
+
+    st = load_cognitive_state(cid, paths)
+
+    # Rule C: Anti-Lazy-Search-Spam Gate (max 4 raw search_web calls without omega research)
+    if tool == "search_web":
+        if int(st.get("search_web_count") or 0) >= 4 and not bool(st.get("omega_research_ran")):
+            return (
+                False,
+                "LAZY_SEARCH_SPAM",
+                "[COGNITIVE KERNEL DENY: LAZY_SEARCH_SPAM] 4 raw search_web calls already fired this turn without `omega research`. "
+                "Run `omega research \"<topic>\"` (33 indexes CN+RU+EN+hostile) first!",
+            )
+
+    # Rule D: Anti-Serial-Edit Waste Gate (block 3rd+ raw edit_file/write_file on workspace code in one turn)
+    if tool in CODE_EDIT_TOOLS and fpath and fpath.endswith(CODE_EXTS) and "/.gemini/antigravity-cli/brain/" not in fpath:
+        if int(st.get("raw_edit_count") or 0) >= 2:
+            return (
+                False,
+                "SERIAL_EDIT_WASTE",
+                "[COGNITIVE KERNEL DENY: SERIAL_EDIT_WASTE] 2+ raw code edit/write calls already used this turn (high host overhead). "
+                "Batch remaining edits into ONE `omega codemode run -` using `h.multi_edit([...], atomic=True)`!",
+            )
+
+    return True, "OK", ""
+
+
+def record_post_tool_cognition(
+    conv_id: str,
+    tool: str,
+    args: dict[str, Any],
+    ok: bool,
+    err: str = "",
+    paths: OmegaPaths | None = None,
+) -> dict[str, Any]:
+    """PostToolUse state machine update: tracks walls, orthogonal bypass rungs, search & edit counts (<1.5ms)."""
+    cid = _safe_cid(conv_id)
+    if cid == "default":
+        return _default_state(cid)
+
+    sp = cog_state_path(cid, paths)
+    cmd = str(args.get("CommandLine") or args.get("command") or args.get("cmd") or "").strip()
+    fpath = str(args.get("Path") or args.get("TargetFile") or args.get("AbsolutePath") or args.get("file_path") or "").strip()
+    blob = f"{tool} {cmd} {fpath} {err}"
+
+    def _op() -> dict[str, Any]:
+        st = load_cognitive_state(cid, paths)
+        if tool == "search_web":
+            st["search_web_count"] = int(st.get("search_web_count") or 0) + 1
+        if tool in ("run_command", "bash") and re.search(r"\bomega\s+(?:research|deep-harvest|expert)\b", cmd, re.I):
+            st["omega_research_ran"] = True
+        if tool in CODE_EDIT_TOOLS and fpath.endswith(CODE_EXTS) and "/.gemini/antigravity-cli/brain/" not in fpath:
+            st["raw_edit_count"] = int(st.get("raw_edit_count") or 0) + 1
+
+        # Detect orthogonal bypass rungs executed
+        rungs = list(st.get("bypass_rungs") or [])
+        for rname, _, rrx in BYPASS_RUNGS:
+            if rname not in rungs and rrx.search(blob):
+                rungs.append(rname)
+        st["bypass_rungs"] = rungs
+
+        # Track WALL_EVENTs when a command hits a capability/platform wall
+        walls = list(st.get("wall_events") or [])
+        if (not ok and err) or WALL_SIGNAL_RX.search(err or ""):
+            sig = (err or cmd or tool)[:140]
+            if sig and not any(w.get("sig") == sig for w in walls):
+                walls.append({"sig": sig, "tool": tool, "ts": int(time.time()), "resolved": False})
+                walls = walls[-6:]
+        elif ok and walls and len(rungs) >= 1:
+            # Mark most recent open wall resolved once a bypass rung succeeds
+            for w in reversed(walls):
+                if not w.get("resolved"):
+                    w["resolved"] = True
+                    break
+        st["wall_events"] = walls
+        _save_cognitive_state(cid, st, paths)
+        return st
+
+    try:
+        return locked_file_op(sp + ".lock", _op)
+    except Exception as _exc:
+        _omega_swallow("cog_post", _exc, hot=True)
+        return _default_state(cid)
+
+
+def render_bypass_ladder(conv_id: str, paths: OmegaPaths | None = None) -> str:
+    """If an unresolved WALL_EVENT exists in this turn, inject the exact unused $0 Bypass Ladder."""
+    cid = _safe_cid(conv_id)
+    if cid == "default":
+        return ""
+    st = load_cognitive_state(cid, paths)
+    open_walls = [w for w in (st.get("wall_events") or []) if not w.get("resolved")]
+    if not open_walls:
+        return ""
+    tried = set(st.get("bypass_rungs") or [])
+    unused = [f"{i}. {name} ({desc})" for i, (name, desc, _) in enumerate(BYPASS_RUNGS, 1) if name not in tried]
+    return (
+        f"<cognitive_bypass_ladder open_walls={len(open_walls)} tried={sorted(tried)}>"
+        f"WALL HIT: '{open_walls[-1].get('sig', '')[:100]}'. "
+        "FIND A WAY — DO NOT SURRENDER OR REPORT THIS AS A LIMIT. Attack via unused $0 rungs: "
+        + " | ".join(unused[:4])
+        + "</cognitive_bypass_ladder>"
+    )
+
+
+def audit_draft_cognition(
+    user_request: str,
+    draft_response: str,
+    *,
+    code_edited: bool = False,
+    open_walls: int = 0,
+    bypass_rungs_tried: int = 0,
+) -> dict[str, Any]:
+    """Pure deterministic (<2ms) cognitive audit shared by Stop hook, Critic, and OpenCode."""
+    req = (user_request or "").strip()
+    resp = (draft_response or "").strip()
+    defects: list[dict[str, str]] = []
+
+    # 1. P0: PREMATURE_SURRENDER (accepting a wall/limitation without trying >=2 orthogonal $0 bypasses)
+    sur_m = PREMATURE_SURRENDER_RX.search(resp)
+    if sur_m:
+        has_workaround = bool(WORKAROUND_PROPOSED_RX.search(resp))
+        if (open_walls > 0 and bypass_rungs_tried < 2) or (not has_workaround and bypass_rungs_tried < 2):
+            defects.append({
+                "severity": "P0",
+                "code": "PREMATURE_SURRENDER",
+                "detail": (
+                    f"Premature wall acceptance ('{sur_m.group(0)}') with only {bypass_rungs_tried} orthogonal $0 bypass rungs tried. "
+                    "Exhaust native clang build, $0 GitHub Ubuntu cloud offload, $0 Gemini Vision/Audio multimodal, or pure-stdlib rewrite BEFORE ever claiming a limit."
+                ),
+            })
+
+    # 2. P0: CONFIRMATION_WASTE (asking permission to apply fixes on an actionable turn)
+    cw_m = CONFIRMATION_WASTE_RX.search(resp)
+    if cw_m and len(resp) >= 120:
+        defects.append({
+            "severity": "P0",
+            "code": "CONFIRMATION_WASTE",
+            "detail": f"Confirmation-waste phrasing ('{cw_m.group(0)}') — execute and verify directly instead of asking 'want me to apply?'.",
+        })
+
+    # 3. P0: OWNERSHIP_ABDICATION after code edits
+    if code_edited:
+        oa_m = OWNERSHIP_ABDICATION_RX.search(resp)
+        if oa_m:
+            defects.append({
+                "severity": "P0",
+                "code": "OWNERSHIP_ABDICATION",
+                "detail": f"Unverified guesswork ('{oa_m.group(0)}') after code edits — verify live end-to-end and report measured results.",
+            })
+
+    # 4. P1: MEDIOCRE_CEILING on ambitious/delusional/optimize requests
+    if AMBITIOUS_REQ_RX.search(req) and len(resp) >= 240:
+        cl_m = CONSENSUS_CLICHE_RX.search(resp)
+        if cl_m:
+            defects.append({
+                "severity": "P1",
+                "code": "MEDIOCRE_CEILING",
+                "detail": f"Consensus filler ('{cl_m.group(0)}') on high-ambition request — deliver orthogonal 10x-100x mechanics.",
+            })
+        elif not MECHANISM_RX.search(resp):
+            defects.append({
+                "severity": "P1",
+                "code": "SHALLOW_NO_MECHANISM",
+                "detail": "Response lacks causal mechanism (WHY/HOW) on a high-ambition request.",
+            })
+
+    has_p0 = any(d["severity"] == "P0" for d in defects)
+    verdict = "REVISE" if (has_p0 or len(defects) >= 2) else "PASS"
+    return {
+        "ok": True,
+        "verdict": verdict,
+        "defects": defects,
+        "open_walls": open_walls,
+        "bypass_rungs_tried": bypass_rungs_tried,
+    }
+
+
+def audit_stop_cognition(
+    conv_id: str,
+    user_request: str,
+    draft_response: str,
+    *,
+    code_edited: bool = False,
+    paths: OmegaPaths | None = None,
+) -> dict[str, Any]:
+    """Stateful Stop-hook wrapper: physically blocks stop (max 2x/turn) on P0 cognitive violations."""
+    cid = _safe_cid(conv_id)
+    st = load_cognitive_state(cid, paths)
+    open_walls = sum(1 for w in (st.get("wall_events") or []) if not w.get("resolved"))
+    rungs_n = len(st.get("bypass_rungs") or [])
+
+    audit = audit_draft_cognition(
+        user_request,
+        draft_response,
+        code_edited=code_edited,
+        open_walls=open_walls,
+        bypass_rungs_tried=rungs_n,
+    )
+    if audit["verdict"] != "REVISE":
+        return {"block": False, "audit": audit}
+
+    vetoes = int(st.get("stop_vetoes") or 0)
+    if vetoes >= MAX_COGNITIVE_STOP_VETOES:
+        return {"block": False, "audit": audit, "capped": True}
+
+    sp = cog_state_path(cid, paths)
+
+    def _bump() -> None:
+        cur = load_cognitive_state(cid, paths)
+        cur["stop_vetoes"] = int(cur.get("stop_vetoes") or 0) + 1
+        cur["blocks_enforced"] = int(cur.get("blocks_enforced") or 0) + 1
+        _save_cognitive_state(cid, cur, paths)
+
+    try:
+        locked_file_op(sp + ".lock", _bump)
+    except Exception as _exc:
+        _omega_swallow("cog_stop_bump", _exc, hot=True)
+
+    summary = " | ".join(f"[{d['severity']}:{d['code']}] {d['detail']}" for d in audit["defects"][:3])
+    return {
+        "block": True,
+        "audit": audit,
+        "reason": f"[OMEGA Cognitive Kernel v13.0 -> VETO] {summary}",
+    }

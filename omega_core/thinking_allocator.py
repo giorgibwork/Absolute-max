@@ -61,6 +61,12 @@ def allocate_thinking(user_input: str) -> dict[str, Any]:
     score = 0
     signals: list[str] = []
 
+    # Voice notes arrive as literal "Voice note" (2 words) in hook payloads -> NEVER trivialize!
+    is_voice = bool(re.fullmatch(r"voice\s+note(?:\s*\([^)]+\))?", txt.strip(), re.IGNORECASE))
+    if is_voice or not txt.strip():
+        score += 4
+        signals.append("voice_note_deep_floor")
+
     has_override = bool(DEEP_OVERRIDE_RX.search(txt))
     has_complex = bool(COMPLEX_RX.search(txt))
     has_mutation = bool(MUTATION_RX.search(txt))
@@ -76,7 +82,7 @@ def allocate_thinking(user_input: str) -> dict[str, Any]:
         signals.append("mutation_signal")
 
     # Greetings ("hey", "ok") only push toward trivial when no substantive signal is present
-    if not (has_override or has_complex or has_mutation) and TRIVIAL_RX.search(txt):
+    if not (is_voice or has_override or has_complex or has_mutation) and TRIVIAL_RX.search(txt):
         score -= 2
         signals.append("trivial_signal")
 

@@ -152,6 +152,12 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
     except Exception as e:
         print(f"[DAEMON] anchor update failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 
+    try:
+        from omega_core.cognitive_kernel import record_post_tool_cognition
+        record_post_tool_cognition(conv_id, tool, args, ok=not bool(err), err=err, paths=paths)
+    except Exception as _exc:
+        _omega_swallow("daemon_post_cog", _exc, hot=True)
+
     cmd_hash = hashlib.sha256(f"{tool}:{cmd}".encode()).hexdigest()[:16]
     rec = {
         "ts": int(time.time()),
@@ -296,6 +302,21 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
             except ValueError:
                 ring = R0_READONLY
         dec = evaluate_tool_call(payload, caller_ring=ring, raw_parse_error=parse_err, paths=paths)
+        if dec.decision in ("allow", "auto_approve") and isinstance(payload, dict):
+            try:
+                from omega_core.cognitive_kernel import check_pre_tool_cognition
+                _tc = payload.get("toolCall") or {}
+                _ok_cog, _cog_code, _cog_reason = check_pre_tool_cognition(
+                    str(payload.get("conversationId") or "default"),
+                    str(_tc.get("name") or ""),
+                    _tc.get("args") or {},
+                    paths=paths,
+                )
+                if not _ok_cog:
+                    from omega_core.kernel import GateDecision
+                    dec = GateDecision("deny", _cog_code, _cog_reason, ring)
+            except Exception as _exc:
+                _omega_swallow("daemon_pre_cog", _exc, hot=True)
         if dec.decision in ("deny", "ask", "force_ask"):
             try:
                 from omega_core.self_heal import record_friction
@@ -624,6 +645,11 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
             from omega_core.darwin_loop import load_queue
             q = load_queue(paths)
             return 0, _j({"ok": True, "count": len(q), "winners": q})
+
+        if cmd == "cognitive" and rest and rest[0] == "status":
+            from omega_core.cognitive_kernel import load_cognitive_state
+            cid = _flag_val("--conv", "default")
+            return 0, _j({"ok": True, "state": load_cognitive_state(cid, paths=paths)})
 
         if cmd == "repomap":
             from omega_core.power_tools import repo_map

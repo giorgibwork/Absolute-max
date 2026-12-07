@@ -364,6 +364,7 @@ static bool is_daemon_fast_cli(int argc, char **argv) {
     if (strcmp(c, "palantir") == 0 && argc >= 2 && (strcmp(argv[1], "check") == 0 || (strcmp(argv[1], "brief") == 0 && !has_flag(argc, argv, "--llm")))) return true;
     if (strcmp(c, "hive") == 0 && argc >= 2 && strcmp(argv[1], "status") == 0) return true;
     if (strcmp(c, "darwin") == 0 && argc >= 2 && strcmp(argv[1], "queue") == 0) return true;
+    if (strcmp(c, "cognitive") == 0 && argc >= 2 && strcmp(argv[1], "status") == 0) return true;
     return false;
 }
 

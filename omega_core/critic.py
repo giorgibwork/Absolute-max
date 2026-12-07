@@ -292,6 +292,19 @@ def deterministic_critique(
             })
             break
 
+    # 7. Shared Cognitive Kernel v13.0 hard defects (PREMATURE_SURRENDER / CONFIRMATION_WASTE / MEDIOCRE_CEILING)
+    try:
+        from .cognitive_kernel import audit_draft_cognition
+        _ck = audit_draft_cognition(req, resp, code_edited=code_edited)
+        existing_codes = {d["code"].lower() for d in defects}
+        for _cd in _ck.get("defects") or []:
+            if _cd["code"].lower() not in existing_codes:
+                defects.append(_cd)
+                existing_codes.add(_cd["code"].lower())
+    except Exception as _exc:
+        from .errors import swallow as _sw
+        _sw("critic_cog", _exc, hot=True)
+
     p0_count = sum(1 for d in defects if d["severity"] == "P0")
     p1_count = sum(1 for d in defects if d["severity"] == "P1")
     p2_count = sum(1 for d in defects if d["severity"] == "P2")
@@ -336,7 +349,7 @@ def _build_hostile_critic_prompt(
         "1. Compare DRAFT_RESPONSE line-by-line against USER_REQUEST.\n"
         "2. Check TOOL_TRACE and FAILED_TOOLS: if the draft claims something is fixed/verified without evidence "
         "in TOOL_TRACE, or glosses over a failure, verdict MUST be REVISE.\n"
-        "3. Flag any mainstream consensus fluff, mediocre 10% half-measures, basic/shallow surface-level thinking, abdicating ownership (\"should work\", \"you can try\"), missing concrete live verification, or skipped parts of USER_REQUEST.\n"
+        "3. Flag PREMATURE_SURRENDER (claiming a wall/limitation without exhausting $0 native clang, $0 Ubuntu cloud offload, $0 Gemini multimodal, or stdlib workarounds), mainstream consensus fluff, mediocre 10% half-measures, basic/shallow surface-level thinking, abdicating ownership (\"should work\", \"you can try\"), missing concrete live verification, or skipped parts of USER_REQUEST.\n"
         "4. ANTI-SATISFICING (mandatory): either list >= 3 concrete defects with exact locations, OR explicitly state "
         "which sections you examined and why each is sound. A bare PASS with no examination record is invalid.\n"
         "5. DEPTH CHECK: flag coverage-without-mechanism (lists with no WHY), unpaired raw counts (no quality measure), "

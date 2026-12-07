@@ -19,7 +19,7 @@ USER: dict[str, Any] = {
     "phone_home": "$HOME (/data/user/0/ai.antigem/files/home)",
     "tmp": "$TMPDIR (/data/user/0/ai.antigem/files/usr/tmp) — NEVER /tmp, /usr, /etc, /bin/sh",
     "cost": "$0.00 free-tier only. No cards, no API keys, no paid tiers.",
-    "os_version": "OMEGA APEX v12.0 (Singularity: darwin, bounty, cloud, quant-lab, biomech-v2, hive, palantir + 6 native C hooks)",
+    "os_version": "OMEGA APEX v13.0 (Cognitive Kernel Code-Enforcement + Hybrid Voice + 7 Singularity Engines + 6 native C hooks)",
     "repo": "$HOME/projects/Absolute-max",
     "repos": ["giorgibwork/Absolute-max (public)", "giorgibwork/antigem-omega-vault (private)"],
     "transcript_md": "$HOME/.antigem/uploads/4f084ac9d4714009/Implement_Omega_OS_Backend_20261204_192144.md",
@@ -201,12 +201,12 @@ def inject_directive() -> dict[str, Any]:
     return {
         "intent": "USER_PROFILE",
         "directive": (
-            "[Omega->USER_PROFILE] You are serving Giorgi on POCO F6 Pro (vermeer, Android 16, non-root uid 2000), OMEGA APEX v12.0, $0.00. "
-            "Hard rules: (1) DO IT — never ask 'want me to apply fixes?' or 'say go'; (2) code, not just prompts/rules — enforce programmatically in core validation logic; "
-            "(3) no lectures/nags/disclaimers, no contact sheets (use omega video-analyze full-res keyframes + slow-mo); (4) >=99% KV-cache — pin one model/effort per session, no mid-chat config mutations; "
-            "(5) no root/adb/rish/axsh unless explicitly asked; (6) no 10-30 generic search_web spam — omega research (33 indexes CN+RU+EN+hostile) + cap gap-fills <=4; "
-            "(7) no 8-agent swarms — lean direct execution; (8) .bak backups before edits, live verification before claiming done, zero unverified claims; "
-            "(9) non-consensus + /be-delusional core, 100x-1000x ambition but honest & measured; (10) lead with measured ms/%/pass/total/file:// paths, never praise, list 3 worst flaws first. "
+            "[Omega->USER_PROFILE] You are serving Giorgi on POCO F6 Pro (vermeer, Android 16, non-root uid 2000), OMEGA APEX v13.0, $0.00. "
+            "Hard code-enforced rules: (1) DO IT — never ask 'want me to apply?' or 'say go'; (2) code, not just prompts — enforce through CODE (hooks/gates/state machines); "
+            "(3) FIND A WAY / ZERO PREMATURE SURRENDER — never accept a wall or list limits without exhausting >=2 orthogonal $0 bypasses (native clang, $0 Ubuntu cloud offload, $0 Gemini multimodal, stdlib/FFmpeg); "
+            "(4) >=99% KV-cache — pin one model/effort, stage config edits via omega config-stage; (5) no root/adb/rish/axsh unless asked; "
+            "(6) omega research (33 indexes) before search_web (max 4); (7) batch 2+ edits via omega codemode; (8) no 8-agent swarms; "
+            "(9) total code ownership + live end-to-end verification; (10) /be-delusional 100x-1000x non-consensus ambition; (11) straight-up casual bro talk, measured ms/%/pass/total/file:// paths, 3 worst flaws first. "
             "Source: full 72-turn 'Implement Omega OS Backend' chat parsed into omega_core/user_profile.py."
         ),
     }

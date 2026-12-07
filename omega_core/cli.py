@@ -1815,6 +1815,21 @@ def build_parser() -> argparse.ArgumentParser:
     ppal_br.add_argument("--llm", action="store_true", help="Include $0 Gemini 3 Flash executive synthesis")
     ppal_br.set_defaults(func=cmd_palantir)
 
+    # cognitive — Hard Code-Level Cognitive Kernel v13.0 (status|audit|reset)
+    pcog = sub.add_parser("cognitive", help="Hard Code-Level Cognitive Kernel v13.0 (status|audit|reset)")
+    pcog_sub = pcog.add_subparsers(dest="cog_cmd", required=True)
+    pcog_st = pcog_sub.add_parser("status", help="Inspect live Cognitive Kernel wall/bypass/enforcement state")
+    pcog_st.add_argument("--conv", default="default")
+    pcog_st.set_defaults(func=cmd_cognitive)
+    pcog_au = pcog_sub.add_parser("audit", help="Run deterministic Cognitive Kernel audit on a request + draft")
+    pcog_au.add_argument("request")
+    pcog_au.add_argument("draft")
+    pcog_au.add_argument("--code-edited", action="store_true")
+    pcog_au.set_defaults(func=cmd_cognitive)
+    pcog_rs = pcog_sub.add_parser("reset", help="Reset Cognitive Kernel state for a conversation")
+    pcog_rs.add_argument("--conv", default="default")
+    pcog_rs.set_defaults(func=cmd_cognitive)
+
     # tools — Live zero-amnesia tool & capability manifest (<15ms warm)
     ptls = sub.add_parser("tools", help="Show live OMEGA CLI subcommands, helpers, skills, subagents & DBs")
     ptls.add_argument("--json", action="store_true", help="Output structured JSON inventory")
@@ -3053,6 +3068,18 @@ def cmd_palantir(args) -> None:
         _jprint(palantir_brief(" ".join(args.topic), use_llm=bool(getattr(args, "llm", False))))
     else:
         _jprint(palantir_check(" ".join(args.proposal), limit=args.limit))
+
+
+def cmd_cognitive(args) -> None:
+    from omega_core.cognitive_kernel import audit_draft_cognition, load_cognitive_state, reset_turn_cognition
+    sub = args.cog_cmd
+    if sub == "status":
+        _jprint({"ok": True, "state": load_cognitive_state(args.conv)})
+    elif sub == "reset":
+        import time as _time
+        _jprint({"ok": True, "state": reset_turn_cognition(args.conv, f"manual_{int(_time.time())}")})
+    else:
+        _jprint(audit_draft_cognition(args.request, args.draft, code_edited=bool(args.code_edited)))
 
 
 def cmd_tools(args) -> None:

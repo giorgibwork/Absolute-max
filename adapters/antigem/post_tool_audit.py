@@ -97,6 +97,14 @@ def main() -> None:
     except Exception as e:
         sys.stderr.write(f"[omega post_tool_audit anchor_err] {type(e).__name__}: {e}\n")
 
+    # 1b. Cognitive Kernel state machine update (tracks walls, bypass rungs, search & edit counts)
+    try:
+        from omega_core.cognitive_kernel import record_post_tool_cognition
+        record_post_tool_cognition(conv_id, tool, args, ok=not bool(err), err=err, paths=paths)
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("post_tool_cog", _exc, hot=True)
+
     # 2. Flock-safe SHA-256 hash-chained audit log (rotates ONLY when >120KB, zero whole-file read per call)
     cmd_hash = hashlib.sha256(f"{tool}:{cmd}".encode()).hexdigest()[:16]
     rec = {

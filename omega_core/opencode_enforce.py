@@ -92,6 +92,17 @@ def enforce(user_request: str, assistant_response: str) -> dict[str, Any]:
     defects: list[dict[str, str]] = []
     unverified: list[str] = []
 
+    # 0. Shared OMEGA Cognitive Kernel v13.0 checks (PREMATURE_SURRENDER + MEDIOCRE_CEILING)
+    try:
+        from omega_core.cognitive_kernel import audit_draft_cognition
+        ck = audit_draft_cognition(req, resp)
+        for d in ck.get("defects") or []:
+            if d["code"] in ("PREMATURE_SURRENDER", "MEDIOCRE_CEILING"):
+                defects.append(d)
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("opencode_enforce_cog", _exc, hot=True)
+
     # 1. Confirmation-waste prohibition
     cw_m = CONFIRMATION_WASTE_RX.search(resp)
     if cw_m:

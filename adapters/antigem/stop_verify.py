@@ -147,6 +147,22 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
             turn = extract_last_turn_from_transcript(tpath)
             req = last_user or turn["user_request"]
             draft = turn["assistant_response"]
+            # 1b. Hard Code-Level Cognitive Kernel Stop Veto (PREMATURE_SURRENDER / CONFIRMATION_WASTE / OWNERSHIP_ABDICATION / MEDIOCRE_CEILING)
+            if len(draft) >= 120:
+                try:
+                    from omega_core.cognitive_kernel import audit_stop_cognition
+                    _cog = audit_stop_cognition(conv_id, req, draft, code_edited=code_edited, paths=p)
+                    if _cog.get("block"):
+                        try:
+                            from omega_core.self_model import record_error
+                            for _d in (_cog.get("audit") or {}).get("defects", [])[:2]:
+                                record_error(_d["code"].lower(), _d["detail"][:180], context="cognitive_stop_veto", p=p)
+                        except Exception:
+                            pass
+                        return {"decision": "continue", "reason": _cog["reason"]}
+                except Exception as _exc:
+                    from omega_core.errors import swallow as _sw
+                    _sw("stop_verify_cog", _exc, hot=True)
             if len(draft) >= 240:
                 # Synchronous check stays fast (<2ms deterministic) unless OMEGA_LIVE_CRITIC=1 forces sync blocking.
                 live_llm = os.environ.get("OMEGA_LIVE_CRITIC", "0") == "1" and (len(draft) >= 600 or tests_passed)

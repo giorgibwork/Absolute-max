@@ -488,8 +488,22 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 _omega_swallow("router_tools", _exc, hot=True)
 
         is_new_user_msg = bool(user_input) and (st.get("last_msg_hash") != msg_hash)
+        if not is_new_user_msg:
+            # Mid-turn: if a tool just hit a wall, immediately inject the 6-rung $0 Bypass Ladder!
+            try:
+                from .cognitive_kernel import render_bypass_ladder
+                _bl = render_bypass_ladder(conv_id, paths=p)
+                if _bl:
+                    parts.append(_bl)
+            except Exception as _exc:
+                _omega_swallow("router_bypass_ladder", _exc, hot=True)
         if is_new_user_msg:
             st["last_msg_hash"] = msg_hash
+            try:
+                from .cognitive_kernel import reset_turn_cognition
+                reset_turn_cognition(conv_id, msg_hash, paths=p)
+            except Exception as _exc:
+                _omega_swallow("router_cog_reset", _exc, hot=True)
             seen_intents = set(st.get("injected_intents") or [])
             routes = [r for r in classify_user_intent(user_input) if r["intent"] not in seen_intents][:2]
             if routes:

@@ -47,6 +47,21 @@ def main() -> None:
             # Fail-closed to R0_READONLY on malformed caller ring env var
             ring = R0_READONLY
     dec = evaluate_tool_call(payload, caller_ring=ring, raw_parse_error=parse_err)
+    if dec.decision in ("allow", "auto_approve") and isinstance(payload, dict):
+        try:
+            from omega_core.cognitive_kernel import check_pre_tool_cognition
+            _tc = payload.get("toolCall") or {}
+            _ok_cog, _cog_code, _cog_reason = check_pre_tool_cognition(
+                str(payload.get("conversationId") or "default"),
+                str(_tc.get("name") or ""),
+                _tc.get("args") or {},
+            )
+            if not _ok_cog:
+                from omega_core.kernel import GateDecision
+                dec = GateDecision("deny", _cog_code, _cog_reason, ring)
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("pre_tool_cog", _exc, hot=True)
     if dec.decision in ("deny", "ask", "force_ask"):
         try:
             from omega_core.self_heal import record_friction
