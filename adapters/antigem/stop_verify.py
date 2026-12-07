@@ -133,8 +133,9 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                 ),
             }
 
-        # 2. Independent Skeptical Critic check on transcript (at most once per distinct user turn)
-        if tpath and os.path.isfile(os.path.expanduser(tpath)):
+        # 2. Prose/critic stop-hook scolders are OFF by default (MSRA Freehand minimal harness:
+        #    Stop hook stays a silent binary code-test safety gate; use `omega critic --llm` on demand).
+        if os.environ.get("OMEGA_PROSE_STOP_HOOK", "0") == "1" and tpath and os.path.isfile(os.path.expanduser(tpath)):
             user_hash = hashlib.sha256((last_user or conv_id).encode("utf-8")).hexdigest()[:16]
             if state.get("last_critiqued_user_hash") == user_hash and int(state.get("critic_continues") or 0) >= MAX_CRITIC_CONTINUES:
                 return {"decision": "stop"}

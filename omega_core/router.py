@@ -527,58 +527,55 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                     parts.append(_oc)
             except Exception as _exc:
                 _omega_swallow("router_cog_reset", _exc, hot=True)
-            seen_intents = set(st.get("injected_intents") or [])
-            routes = [r for r in classify_user_intent(user_input) if r["intent"] not in seen_intents][:2]
-            if routes:
-                parts.append("\n".join(r["directive"] for r in routes))
-                st["injected_intents"] = list(seen_intents | {r["intent"] for r in routes})[-20:]
+            _verbose = os.environ.get("OMEGA_VERBOSE_ROUTER", "0") == "1"
+            if _verbose:
+                seen_intents = set(st.get("injected_intents") or [])
+                routes = [r for r in classify_user_intent(user_input) if r["intent"] not in seen_intents][:2]
+                if routes:
+                    parts.append("\n".join(r["directive"] for r in routes))
+                    st["injected_intents"] = list(seen_intents | {r["intent"] for r in routes})[-20:]
 
-            jit_txt, new_keys, new_skills = jit_hydrate_memories(
-                user_input,
-                p,
-                exclude_keys=set(st.get("injected_keys") or []),
-                exclude_skills=set(st.get("injected_skills") or []),
-            )
-            if jit_txt:
-                parts.append(jit_txt)
-                st["injected_keys"] = list(dict.fromkeys(list(st.get("injected_keys") or []) + new_keys))[-40:]
-                st["injected_skills"] = list(dict.fromkeys(list(st.get("injected_skills") or []) + new_skills))[-20:]
+                jit_txt, new_keys, new_skills = jit_hydrate_memories(
+                    user_input,
+                    p,
+                    exclude_keys=set(st.get("injected_keys") or []),
+                    exclude_skills=set(st.get("injected_skills") or []),
+                )
+                if jit_txt:
+                    parts.append(jit_txt)
+                    st["injected_keys"] = list(dict.fromkeys(list(st.get("injected_keys") or []) + new_keys))[-40:]
+                    st["injected_skills"] = list(dict.fromkeys(list(st.get("injected_skills") or []) + new_skills))[-20:]
 
-            # One-time KV guard: catch mid-chat model switches (real code check, not a prompt).
-            if not st.get("kv_checked"):
-                _kv = _kv_switch_warning(conv_id, st)
-                if _kv:
-                    parts.append(_kv)
-
-            # Per-turn cheap KV guard: warn if config files drifted mid-conversation (~7 stats).
-            _cd = _config_drift_warning(st)
-            if _cd:
-                parts.append(_cd)
-
-            # Allocate thinking budget BEFORE I think — trivial tasks get near-zero, hard tasks get deep.
-            if not st.get("thinking_allocated"):
-                _ta = thinking_allocator.thinking_directive(user_input)
-                if _ta:
-                    parts.append(_ta)
-                    st["thinking_allocated"] = True
-
-            # Inject my own known failure patterns FIRST so I avoid them before generating (self-model).
-            # This is higher priority than the generic profile — it keeps me from repeating my own mistakes.
-            if not st.get("self_model_injected"):
-                _sm = self_model.render_injection(limit=3, p=p)
-                if _sm:
-                    parts.append(_sm)
-                    st["self_model_injected"] = True
-
-            # ALWAYS hydrate the user profile so every chat knows who it's serving (no re-explaining, no babysitting).
+            # One-time user profile + shared OpenCode/AGY pinned_constraints digest (never repeated turns 2+)
             if not st.get("profile_injected"):
                 parts.append(user_profile.inject_directive()["directive"])
                 st["profile_injected"] = True
+            if not st.get("pinned_injected"):
+                _pc_path = os.path.expanduser("~/.antigem/memory/pinned_constraints.json")
+                if os.path.isfile(_pc_path):
+                    try:
+                        with open(_pc_path, encoding="utf-8") as _pcf:
+                            _pc_list = json.load(_pcf)
+                        if isinstance(_pc_list, list) and _pc_list:
+                            parts.append(f"<pinned_constraints count={len(_pc_list)} path=~/.antigem/memory/pinned_constraints.json />")
+                    except Exception as _exc:
+                        _omega_swallow("router_pinned", _exc, hot=True)
+                st["pinned_injected"] = True
 
-            # Running synthesis: start each turn from what's already established (analysis compounds).
-            _syn = synthesis_ledger.render_running(conv_id, limit=3, p=p)
-            if _syn:
-                parts.append(_syn)
+            if _verbose:
+                if not st.get("thinking_allocated"):
+                    _ta = thinking_allocator.thinking_directive(user_input)
+                    if _ta:
+                        parts.append(_ta)
+                        st["thinking_allocated"] = True
+                if not st.get("self_model_injected"):
+                    _sm = self_model.render_injection(limit=3, p=p)
+                    if _sm:
+                        parts.append(_sm)
+                        st["self_model_injected"] = True
+                _syn = synthesis_ledger.render_running(conv_id, limit=3, p=p)
+                if _syn:
+                    parts.append(_syn)
 
             # Personal Palantir Active Veto/Contradiction Radar (fires ONLY on high-stakes device/money proposals!)
             if re.search(r"\b(?:speed_mode|POWER_PERFORMANCE_MODE|perf_lock|device_config|pm\s+uninstall|pm\s+disable|real\s+money|live\s+trade|fund\s+wallet)\b", user_input, re.IGNORECASE):
@@ -592,43 +589,27 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 except Exception as _exc:
                     _omega_swallow("router_palantir", _exc, hot=True)
 
-            # Depth contract + Attention Heads Max LAST (recency): fires automatically without manual invocation.
-            _alloc = thinking_allocator.allocate_thinking(user_input)
-            if _alloc.get("tier") != "trivial" and not st.get("depth_injected"):
-                parts.append(depth_gate.depth_directive(user_input[:180]))
-                st["depth_injected"] = True
-            if _alloc.get("tier") != "trivial":
-                try:
-                    from .attention_heads import route_attention_heads
-                    _ah = route_attention_heads(user_input, tier=str(_alloc.get("tier") or "standard"))
-                    if _ah.get("active") and _ah.get("directive"):
-                        parts.append(str(_ah["directive"]))
-                except Exception as _exc:
-                    _omega_swallow("router_attention_heads", _exc, hot=True)
-            # Auto-capture user pushbacks as permanent negative constraints & inject matching <hard_vetoes>
+            # Minimal uncaged harness (ETH Zurich / MSRA Freehand): keep noisy XML cages opt-in only!
+            if _verbose:
+                _alloc = thinking_allocator.allocate_thinking(user_input)
+                if _alloc.get("tier") != "trivial" and not st.get("depth_injected"):
+                    parts.append(depth_gate.depth_directive(user_input[:180]))
+                    st["depth_injected"] = True
+                if _alloc.get("tier") != "trivial":
+                    try:
+                        from .attention_heads import route_attention_heads
+                        _ah = route_attention_heads(user_input, tier=str(_alloc.get("tier") or "standard"))
+                        if _ah.get("active") and _ah.get("directive"):
+                            parts.append(str(_ah["directive"]))
+                    except Exception as _exc:
+                        _omega_swallow("router_attention_heads", _exc, hot=True)
+            # Still silently record explicit user pushbacks to negative_constraints.json (zero prompt spam)
             try:
-                from .non_consensus_v2 import auto_capture_pushback, match_negative_constraints
+                from .non_consensus_v2 import auto_capture_pushback
                 if is_new_user_msg:
                     auto_capture_pushback(user_input, paths=p)
-                _vetoes = match_negative_constraints(user_input, limit=2, paths=p)
-                if _vetoes:
-                    _vt = " | ".join(f"[{v.get('domain')}] NEVER: {v.get('banned','')[:90]}" for v in _vetoes)
-                    parts.append(f"<hard_vetoes>{_vt}</hard_vetoes>")
             except Exception as _exc:
                 _omega_swallow("router_hard_vetoes", _exc, hot=True)
-
-            # Surface any unread background $0 Gemini 3 critic REVISE alert from previous turn (one-shot)
-            _ca_path = os.path.join(p.state_dir, f"critic_alert_{conv_id}.json")
-            if os.path.isfile(_ca_path):
-                try:
-                    _ca = json.loads(open(_ca_path, encoding="utf-8").read())
-                    os.unlink(_ca_path)
-                    _msg = str(_ca.get("critique") or "")[:360]
-                    _miss = "; ".join(str(x) for x in (_ca.get("missed") or [])[:2])
-                    if _msg or _miss:
-                        parts.append(f"<critic_alert model=\"{_ca.get('model','gemini')}\">Previous turn flagged REVISE: {_msg}" + (f" | Missed: {_miss}" if _miss else "") + "</critic_alert>")
-                except Exception as _exc:
-                    _omega_swallow("router_critic_alert", _exc, hot=True)
 
             try:
                 from .self_heal import build_friction_alert
