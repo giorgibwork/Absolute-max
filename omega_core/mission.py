@@ -247,8 +247,9 @@ class MissionKernel:
 
         conn = _connect(self.paths)
         try:
-            conn.execute(
-                """
+            with conn:
+                conn.execute(
+                    """
                 INSERT INTO missions (
                     mission_id, created_at, updated_at, original_request, objective,
                     scope_json, exclusions_json, constraints_json, autonomy_mode, risk_class,
