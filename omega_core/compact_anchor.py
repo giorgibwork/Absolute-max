@@ -24,7 +24,7 @@ import re
 import time
 from typing import Any
 
-from . import OmegaPaths, atomic_json_write, ensure_dirs, get_paths, locked_file_op
+from . import OmegaPaths, atomic_json_write, ensure_dirs, get_paths, locked_file_op, strip_expansion_blocks
 from .goal_state import format_goal_block, load_goal_state
 
 URL_RX = re.compile(r"https?://[^\s\"'<>)\]]{6,180}")
@@ -35,7 +35,7 @@ WRITE_TOOL_NAMES = {"write_file", "edit_file", "write_to_file", "replace_file_co
 SHELL_WRITE_RX = re.compile(r"(?:>>?\s*|tee\s+)(?:~/|/sdcard/|/data/(?:data|user/0)/ai\.antigem/files/home/)\S+")
 
 MAX_ITEMS = 12
-MAX_INJECT_CHARS = 2400
+MAX_INJECT_CHARS = 5200
 
 
 def _safe_conv_id(raw_id: str | None) -> str:
@@ -195,23 +195,107 @@ def _latest_checkpoint_step(transcript_file: str) -> int:
     return latest
 
 
+_TAG_STRIP_RX = re.compile(r"</?USER_REQUEST>|<ADDITIONAL_METADATA>[\s\S]*?</ADDITIONAL_METADATA>", re.IGNORECASE)
+
+
+def _extract_verbatim_tail(transcript_file: str, *, max_bytes: int = 655_360) -> dict[str, list[str]]:
+    """Fast (<15ms, 0 LLM tokens) tail extractor pulling verbatim recent user turns & assistant outcomes."""
+    out: dict[str, list[str]] = {"user_turns": [], "assistant_outcomes": []}
+    if not transcript_file or not os.path.isfile(transcript_file):
+        return out
+    try:
+        sz = os.path.getsize(transcript_file)
+        with open(transcript_file, "rb") as f:
+            if sz > max_bytes:
+                f.seek(sz - max_bytes)
+                f.readline()  # align to next full JSONL line
+            raw_lines = f.read().decode("utf-8", errors="ignore").splitlines()
+    except OSError:
+        return out
+
+    u_turns: list[str] = []
+    a_turns: list[str] = []
+    for ln in raw_lines:
+        if not ln.strip():
+            continue
+        if '"USER_INPUT"' not in ln and '"PLANNER_RESPONSE"' not in ln:
+            continue
+        try:
+            rec = json.loads(ln)
+        except Exception:
+            continue
+        tp = rec.get("type")
+        if tp == "USER_INPUT":
+            raw_c = str(rec.get("content") or "")
+            cleaned = _TAG_STRIP_RX.sub("", strip_expansion_blocks(raw_c)).strip()
+            cleaned = " ".join(cleaned.split())
+            if cleaned and cleaned.lower() not in ("/compact", "compact"):
+                u_turns.append(cleaned[:200])
+        elif tp == "PLANNER_RESPONSE":
+            txt = str(rec.get("content") or rec.get("response") or "").strip()
+            if txt and len(txt) >= 30:
+                flat = " ".join(txt.split())
+                if len(flat) > 540:
+                    flat = flat[:300] + " ... " + flat[-220:]
+                a_turns.append(flat)
+
+    out["user_turns"] = u_turns[-5:]
+    out["assistant_outcomes"] = a_turns[-2:]
+    return out
+
+
+def _recent_repo_commits(repo_root: str) -> list[str]:
+    import subprocess
+    if not repo_root or not os.path.isdir(os.path.join(repo_root, ".git")):
+        return []
+    try:
+        r = subprocess.run(
+            ["git", "-C", repo_root, "log", "-n3", "--oneline"],
+            capture_output=True, text=True, timeout=2,
+        )
+        if r.returncode == 0:
+            return [ln.strip() for ln in r.stdout.splitlines() if ln.strip()][:3]
+    except Exception as _exc:
+        _omega_swallow("compact_anchor_git", _exc, hot=True)
+    return []
+
+
 def format_anchor_block(anc: dict[str, Any], transcript_file: str, goal: dict[str, Any] | None = None) -> str:
-    """Render compact verbatim restore block (<= MAX_INJECT_CHARS). Includes durable goal state."""
-    lines = ["[Omega Lossless Anchor — Post-Compact Exact Restore]"]
-    # Durable goal state is conversation-independent and survives compaction.
+    """Render high-density Lossless Post-Compact Restore (<= MAX_INJECT_CHARS).
+
+    Combines durable goal state + last 5 verbatim user turns + last 2 verbatim assistant outcomes
+    + recent git commits + exact edited files + verified/failed separation so /compact NEVER wipes momentum!
+    """
+    lines = ["[Omega Lossless Anchor — Post-Compact Exact Restore v12.1]"]
     gblock = format_goal_block(goal or load_goal_state())
     if gblock.strip():
         lines.append(gblock)
+
+    tail = _extract_verbatim_tail(transcript_file)
+    if tail["user_turns"]:
+        lines.append("RECENT_USER_TURNS (verbatim):")
+        for idx, ut in enumerate(tail["user_turns"], 1):
+            lines.append(f"  U{idx}: {ut}")
+    if tail["assistant_outcomes"]:
+        lines.append("LAST_SHIPPED_OUTCOMES (verbatim):")
+        for idx, ao in enumerate(tail["assistant_outcomes"], 1):
+            lines.append(f"  A{idx}: {ao}")
+
+    try:
+        commits = _recent_repo_commits(get_paths().repo_root)
+        if commits:
+            lines.append("RECENT_COMMITS: " + " | ".join(commits))
+    except Exception as _exc:
+        _omega_swallow("compact_anchor_commits", _exc, hot=True)
+
     if anc.get("next_action"):
         lines.append(f"NEXT: {anc['next_action']}")
-    if anc.get("urls"):
-        lines.append("URLS: " + " | ".join(anc["urls"][-6:]))
-    if anc.get("handles"):
-        lines.append("HANDLES: " + ", ".join(anc["handles"][-6:]))
     if anc.get("files_written"):
         clean_files = [f for f in anc["files_written"] if "/.gemini/antigravity-cli/mcp/" not in f and not f.endswith(".bak")]
         if clean_files:
-            lines.append("FILES: " + " | ".join(clean_files[-6:]))
+            lines.append("FILES: " + " | ".join(clean_files[-8:]))
+    if anc.get("urls"):
+        lines.append("URLS: " + " | ".join(anc["urls"][-5:]))
     if anc.get("unverified_notes"):
         lines.append("UNVERIFIED: " + " ; ".join(anc["unverified_notes"][-3:]))
     if anc.get("failed_cmds"):
