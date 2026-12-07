@@ -6,13 +6,29 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: "Job to run (all | quant-lab | bounty-radar | research-harvest | ci)"
+        description: "Job to run (all | quant-lab | bounty-radar | research-harvest | ci | bounty-verify)"
         required: false
         default: "all"
       research_topic:
         description: "Topic for deep multilingual research harvest"
         required: false
         default: "AI agent self-improvement benchmarks 2026"
+      bounty_repo:
+        description: "owner/repo for cloud bounty-verify test sandbox"
+        required: false
+        default: ""
+      bounty_safe_id:
+        description: "Queue folder safe_id for bounty-verify"
+        required: false
+        default: ""
+      bounty_patch_b64:
+        description: "gzip+base64 encoded unified diff (fix.patch)"
+        required: false
+        default: ""
+      bounty_test_cmd:
+        description: "Optional test command override"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -124,4 +140,90 @@ jobs:
         with:
           name: omega-research-harvest
           path: cloud_out/research_harvest.json
+          retention-days: 7
+
+  bounty-verify:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.job == 'bounty-verify' && inputs.bounty_repo != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Clone Target Repo, Apply Patch & Run Real Full Test Suite ($0 Ubuntu Sandbox)
+        env:
+          BOUNTY_REPO: ${{ inputs.bounty_repo }}
+          BOUNTY_SAFE_ID: ${{ inputs.bounty_safe_id }}
+          BOUNTY_PATCH_B64: ${{ inputs.bounty_patch_b64 }}
+          BOUNTY_TEST_CMD: ${{ inputs.bounty_test_cmd }}
+        run: |
+          mkdir -p cloud_out work_repo
+          git clone --depth 1 "https://github.com/${BOUNTY_REPO}.git" work_repo
+          python3 - <<'PY'
+          import base64, gzip, json, os, shutil, subprocess, time
+          from pathlib import Path
+
+          repo = os.environ["BOUNTY_REPO"]
+          safe_id = os.environ.get("BOUNTY_SAFE_ID") or repo.replace("/", "_")
+          pb64 = os.environ.get("BOUNTY_PATCH_B64", "").strip()
+          override_cmd = os.environ.get("BOUNTY_TEST_CMD", "").strip()
+          wdir = Path("work_repo").resolve()
+          report = {"ok": False, "repo": repo, "safe_id": safe_id, "patch_applied": False, "passed": False, "cmd": "", "output": "", "ts": int(time.time())}
+
+          if pb64:
+              raw = gzip.decompress(base64.b64decode(pb64)).decode("utf-8", errors="replace")
+              ap = subprocess.run(["git", "-C", str(wdir), "apply", "-"], input=raw, text=True, capture_output=True)
+              report["patch_applied"] = (ap.returncode == 0)
+              if ap.returncode != 0:
+                  report["output"] = f"git apply failed: {ap.stderr[:800]}"
+                  Path("cloud_out/cloud_test_report.json").write_text(json.dumps(report, indent=2))
+                  raise SystemExit(0)
+          else:
+              report["patch_applied"] = True
+
+          # Auto-detect & install deps in ephemeral Ubuntu runner (Python / Node / Rust / Go)
+          setup_cmds = []
+          test_cmd = None
+          if override_cmd:
+              test_cmd = ["bash", "-lc", override_cmd]
+          elif (wdir / "pyproject.toml").is_file() or (wdir / "pytest.ini").is_file() or (wdir / "requirements.txt").is_file():
+              setup_cmds.append(["python3", "-m", "pip", "install", "-q", "pytest"])
+              if (wdir / "requirements.txt").is_file():
+                  setup_cmds.append(["python3", "-m", "pip", "install", "-q", "-r", "requirements.txt"])
+              elif (wdir / "pyproject.toml").is_file():
+                  setup_cmds.append(["python3", "-m", "pip", "install", "-q", "-e", "."])
+              test_cmd = ["pytest", "-q", "--maxfail=5"]
+          elif (wdir / "package.json").is_file():
+              if (wdir / "pnpm-lock.yaml").is_file():
+                  setup_cmds.append(["bash", "-lc", "corepack enable && pnpm install --frozen-lockfile || pnpm install"])
+                  test_cmd = ["pnpm", "test"]
+              else:
+                  setup_cmds.append(["npm", "ci", "--no-audit", "--no-fund"])
+                  test_cmd = ["npm", "test"]
+          elif (wdir / "go.mod").is_file() and shutil.which("go"):
+              test_cmd = ["go", "test", "./..."]
+          elif (wdir / "Cargo.toml").is_file() and shutil.which("cargo"):
+              test_cmd = ["cargo", "test", "--quiet"]
+          else:
+              test_cmd = ["python3", "-m", "unittest", "discover"]
+
+          for sc in setup_cmds:
+              subprocess.run(sc, cwd=str(wdir), capture_output=True, text=True, timeout=180)
+
+          tr = subprocess.run(test_cmd, cwd=str(wdir), capture_output=True, text=True, timeout=240)
+          report["ok"] = True
+          report["passed"] = (tr.returncode == 0)
+          report["rc"] = tr.returncode
+          report["cmd"] = " ".join(test_cmd)
+          report["output"] = (tr.stdout + "\n" + tr.stderr)[-3500:]
+          Path("cloud_out/cloud_test_report.json").write_text(json.dumps(report, indent=2))
+          Path("cloud_out/TEST_REPORT.md").write_text(f"# Cloud Sandbox Test Report — {repo}\n\n- Command: `{report['cmd']}`\n- Passed: `{report['passed']}`\n\n```\n{report['output']}\n```\n")
+          print("CLOUD_BOUNTY_VERIFY:", report["passed"], report["cmd"])
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omega-bounty-verify
+          path: cloud_out/
           retention-days: 7

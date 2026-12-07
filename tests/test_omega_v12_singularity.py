@@ -84,7 +84,7 @@ class TestOmegaV12Singularity(unittest.TestCase):
         wf = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "omega_cloud_army.yml"
         self.assertTrue(wf.is_file())
         txt = wf.read_text(encoding="utf-8")
-        for job in ("os-adversarial-ci:", "quant-lab:", "bounty-radar:", "research-harvest:"):
+        for job in ("os-adversarial-ci:", "quant-lab:", "bounty-radar:", "research-harvest:", "bounty-verify:"):
             self.assertIn(job, txt)
 
         with tempfile.TemporaryDirectory(dir=_tmp_dir()) as td:
@@ -94,10 +94,16 @@ class TestOmegaV12Singularity(unittest.TestCase):
             rdir.mkdir()
             (rdir / "bounty_radar.json").write_text(json.dumps({"top_bounties": [{"ref": "a/b#1", "payout_usd": 200}]}), encoding="utf-8")
             (rdir / "polymarket_edges.json").write_text(json.dumps({"arb_candidates": [], "dislocations": []}), encoding="utf-8")
+            (rdir / "research_harvest.json").write_text(json.dumps({
+                "topic": "test",
+                "items": [{"url": "https://arxiv.org/abs/2605.99999", "source": "arxiv", "lane": "academic", "title": "Cloud Harvest Test Paper", "snippet": "Verified cloud ingest."}],
+            }), encoding="utf-8")
             ing = _ingest_synced_artifacts(str(rdir), p)
             self.assertTrue(ing["bounty_radar"])
             self.assertTrue(ing["quant_edges"])
             self.assertEqual(ing["bounties_count"], 1)
+            self.assertEqual(ing["corpus_docs"], 1)
+            self.assertEqual(ing["corpus_docs_new"], 1)
 
     def test_04_quant_lab_kelly_mc_dd_and_forward_scans(self) -> None:
         with tempfile.TemporaryDirectory(dir=_tmp_dir()) as td:
@@ -162,7 +168,8 @@ class TestOmegaV12Singularity(unittest.TestCase):
                 check=True,
                 timeout=20,
             )
-            r1 = analyze_biomech_v2(vid, exercise="pronation_curl", load_kg=42.5, sample_fps=15, height_cm=180.0, out_dir=os.path.join(td, "out1"), paths=p)
+            # Offline optical-flow fallback (--no-pose)
+            r1 = analyze_biomech_v2(vid, exercise="pronation_curl", load_kg=42.5, sample_fps=15, height_cm=180.0, use_neural_pose=False, out_dir=os.path.join(td, "out1"), paths=p)
             self.assertTrue(r1["ok"], r1)
             self.assertEqual(r1["engine"], "biomech_v25_optical_flow_3zone")
             self.assertIn("vbt_rpe_rir", r1)
@@ -172,9 +179,25 @@ class TestOmegaV12Singularity(unittest.TestCase):
             self.assertTrue(os.path.isfile(r1["artifacts"]["peak_frame_jpg"]))
             self.assertTrue(os.path.isfile(r1["artifacts"]["sticking_frame_jpg"]))
 
-            r2 = analyze_biomech_v2(vid, exercise="pronation_curl", load_kg=45.0, sample_fps=15, out_dir=os.path.join(td, "out2"), paths=p)
+            # Neural 10-point pose geometry + skeleton SVG overlay (deterministic unit test)
+            from omega_core.biomech_v2 import compute_pose_angles
+            lms = {
+                "head": [0.5, 0.15, 0.95], "left_shoulder": [0.42, 0.30, 0.95], "right_shoulder": [0.58, 0.30, 0.95],
+                "left_elbow": [0.42, 0.50, 0.95], "left_wrist": [0.62, 0.50, 0.95],
+                "right_elbow": [0.58, 0.50, 0.95], "right_wrist": [0.58, 0.70, 0.95],
+                "hip": [0.50, 0.65, 0.95], "knee": [0.50, 0.85, 0.95], "load_point": [0.62, 0.50, 0.95],
+            }
+            ang = compute_pose_angles(lms)
+            self.assertAlmostEqual(ang["left_elbow_deg"], 90.0, delta=0.5)
+            self.assertAlmostEqual(ang["right_elbow_deg"], 180.0, delta=0.5)
+
+            mock_pose = {"ok": True, "engine": "gemini_vision_10pt_pose", "human_detected": True, "phases": [{"phase": "sticking", "landmarks": lms, "angles_deg": ang}], "biomech_notes": {}}
+            with mock.patch("omega_core.biomech_v2.extract_neural_pose_keyframes", return_value=mock_pose):
+                r2 = analyze_biomech_v2(vid, exercise="pronation_curl", load_kg=45.0, sample_fps=15, use_neural_pose=True, out_dir=os.path.join(td, "out2"), paths=p)
             self.assertTrue(r2["ok"], r2)
+            self.assertEqual(r2["engine"], "biomech_v3_neural_pose_plus_optical_flow")
             self.assertEqual(r2["pr_comparison"]["history_sessions"], 1)
+            self.assertIn("NEURAL 10-PT SKELETON", Path(r2["artifacts"]["chart_svg"]).read_text(encoding="utf-8"))
 
             hist = biomech_history(exercise="pronation_curl", paths=p)
             self.assertEqual(hist["count"], 2)

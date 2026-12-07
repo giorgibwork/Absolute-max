@@ -1,35 +1,59 @@
-"""OMEGA APEX v12.5 — Articulated 3-Zone Optical-Flow Kinematics & VBT Engine (`omega biomech-v2`).
+"""OMEGA APEX v12.5+ (Biomech v3.0) — Hybrid Neural 10-Point Pose + 2D Optical-Flow VBT Engine (`omega biomech-v2`).
 
-Pure-stdlib streaming CV + sports-science Velocity-Based Training (VBT) engine ($0.00, zero OOM):
-- Streams grayscale frames via native `ffmpeg` (`stderr=DEVNULL`).
-- 2D Block-Matching Optical Flow + 3-Zone Articulated Tracking (upper/shoulder anchor,
-  mid/elbow pivot, active wrist/bar load zone) -> real signed vertical velocity (concentric vs
-  eccentric phase split), joint hinge angle (deg), horizontal bar-path drift %.
-- Velocity-Based Training (VBT) Metrics:
-  - Per-rep Peak & Mean Concentric Velocity (norm/s, or calibrated m/s with `--height-cm`).
-  - Concentric vs Eccentric tempo ratio per rep.
-  - Velocity Loss % (VL%) -> Estimated RPE & RIR (González-Badillo / Sánchez-Medina curve).
-  - Sticking Point timestamp + exact % of ROM where concentric velocity hits its trough.
-- Automatic Visual Artifacts:
-  - 3-panel dark-mode SVG chart (Signed Velocity + Sticking Crosshair, Joint Angle, 2D Bar Path).
-  - Full-resolution `peak_frame.jpg` & `sticking_frame.jpg` extracted directly from source video.
-  - Optional 0.35x slow-motion review MP4 around the sticking/peak rep (`--slowmo`).
-- Longitudinal PR database (`~/.antigem/omega/biomech_history.db`) comparing today vs your PR!
+Shatters the 3-zone heuristic ceiling with ZERO heavy aarch64 wheels ($0.00):
+1. Stage A (Dense Local 20fps Kinematics — Pure Stdlib + Native FFmpeg):
+   - 2D block-matching optical flow -> signed concentric/eccentric phase split, tempo ratio,
+     per-rep MCV/PCV, velocity-loss RPE/RIR, sticking-point % of ROM, horizontal bar drift.
+   - Auto-extracts 5 biomechanically critical full-resolution JPEGs:
+     `start`, `bottom`, `sticking`, `peak`, `lockout`.
+2. Stage B (Neural 10-Point Anatomical Pose — $0 Gemini 3 Flash Vision Multimodal):
+   - Sends the 5 full-res phase JPEGs in ONE single $0 REST call to extract normalized [0..1]
+     coordinates of 10 anatomical landmarks (`head`, `left_shoulder`, `right_shoulder`,
+     `left_elbow`, `right_elbow`, `left_wrist`, `right_wrist`, `hip`, `knee`, `load_point`).
+   - Python deterministically computes REAL Euclidean trigonometric joint angles (`math.acos`)
+     for every phase (elbow flexion, shoulder elevation, torso lean) + renders the ACTUAL
+     neon anatomical skeleton + degree labels directly onto `biomech_v2_chart.svg`!
+   - Seamless offline fallback: if `--no-pose` or offline/quota exhausted, gracefully keeps
+     pure local 3-zone optical-flow kinematics with zero errors.
+3. Longitudinal PR history DB (`~/.antigem/omega/biomech_history.db`).
 """
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
-from . import OmegaPaths, ensure_dirs, get_paths
+from . import OmegaPaths, atomic_json_write, ensure_dirs, get_paths
 from .errors import swallow as _omega_swallow
+
+_VISION_CHAIN: tuple[str, ...] = (
+    "gemini-3-flash-preview",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-flash-latest",
+)
+
+_SKELETON_BONES: tuple[tuple[str, str], ...] = (
+    ("head", "left_shoulder"),
+    ("head", "right_shoulder"),
+    ("left_shoulder", "right_shoulder"),
+    ("left_shoulder", "left_elbow"),
+    ("left_elbow", "left_wrist"),
+    ("right_shoulder", "right_elbow"),
+    ("right_elbow", "right_wrist"),
+    ("left_shoulder", "hip"),
+    ("right_shoulder", "hip"),
+    ("hip", "knee"),
+)
 
 
 def _hist_db(paths: OmegaPaths) -> str:
@@ -67,6 +91,28 @@ def _connect_hist(paths: OmegaPaths) -> sqlite3.Connection:
     return con
 
 
+def _load_gemini_key() -> str:
+    for var in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        v = (os.environ.get(var) or "").strip()
+        if v:
+            return v
+    env_file = os.path.expanduser("~/.omega_env")
+    if os.path.isfile(env_file):
+        try:
+            with open(env_file, "r", encoding="utf-8", errors="ignore") as f:
+                for ln in f:
+                    s = ln.strip()
+                    if s.startswith("export "):
+                        s = s[7:].strip()
+                    if s.startswith(("GEMINI_API_KEY=", "GOOGLE_API_KEY=")):
+                        val = s.split("=", 1)[1].split("#", 1)[0].strip().strip("'\"")
+                        if val:
+                            return val
+        except OSError:
+            pass
+    return ""
+
+
 def _angle_deg(a: tuple[float, float], b: tuple[float, float], c: tuple[float, float]) -> float:
     """Compute interior joint angle ABC in degrees (0-180)."""
     v1x, v1y = a[0] - b[0], a[1] - b[1]
@@ -79,8 +125,122 @@ def _angle_deg(a: tuple[float, float], b: tuple[float, float], c: tuple[float, f
     return math.degrees(math.acos(cos_t))
 
 
+def compute_pose_angles(landmarks: dict[str, list[float]]) -> dict[str, float]:
+    """Deterministically compute real anatomical joint angles (deg) from normalized [x, y, conf] landmarks."""
+    def _pt(name: str) -> tuple[float, float] | None:
+        v = landmarks.get(name)
+        if isinstance(v, (list, tuple)) and len(v) >= 2:
+            conf = float(v[2]) if len(v) >= 3 else 1.0
+            if conf >= 0.25:
+                return (float(v[0]), float(v[1]))
+        return None
+
+    out: dict[str, float] = {}
+    ls, le, lw = _pt("left_shoulder"), _pt("left_elbow"), _pt("left_wrist")
+    rs, re_, rw = _pt("right_shoulder"), _pt("right_elbow"), _pt("right_wrist")
+    hip, knee = _pt("hip"), _pt("knee")
+
+    if ls and le and lw:
+        out["left_elbow_deg"] = round(_angle_deg(ls, le, lw), 1)
+    if rs and re_ and rw:
+        out["right_elbow_deg"] = round(_angle_deg(rs, re_, rw), 1)
+    if ls and hip and le:
+        out["left_shoulder_deg"] = round(_angle_deg(hip, ls, le), 1)
+    if rs and hip and re_:
+        out["right_shoulder_deg"] = round(_angle_deg(hip, rs, re_), 1)
+    sh = ls or rs
+    if sh and hip:
+        # Torso lean from vertical (0 deg = upright, 90 deg = horizontal)
+        dx, dy = sh[0] - hip[0], hip[1] - sh[1]
+        out["torso_lean_deg"] = round(abs(math.degrees(math.atan2(dx, max(abs(dy), 1e-5)))), 1)
+    if hip and knee and sh:
+        out["hip_hinge_deg"] = round(_angle_deg(sh, hip, knee), 1)
+    return out
+
+
+def extract_neural_pose_keyframes(
+    phase_frames: list[tuple[str, float, str]],
+    exercise: str,
+    *,
+    timeout_s: int = 30,
+) -> dict[str, Any]:
+    """Stage B: $0 Gemini 3 Flash Vision 10-point anatomical landmark extractor across key lift phases."""
+    t0 = time.perf_counter()
+    api_key = _load_gemini_key()
+    if not api_key:
+        return {"ok": False, "reason": "no_gemini_api_key"}
+
+    parts: list[dict[str, Any]] = []
+    valid_phases: list[tuple[str, float]] = []
+    for label, ts_s, jpath in phase_frames:
+        if jpath and os.path.isfile(jpath):
+            raw = Path(jpath).read_bytes()
+            if 500 < len(raw) < 3_500_000:
+                parts.append({"text": f"FRAME {label} (t={ts_s:.2f}s):"})
+                parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(raw).decode("ascii")}})
+                valid_phases.append((label, ts_s))
+    if not valid_phases:
+        return {"ok": False, "reason": "no_valid_keyframes"}
+
+    prompt = (
+        f"You are a sports biomechanics computer-vision landmark detector analyzing exercise='{exercise}'.\n"
+        f"For each of the {len(valid_phases)} labeled frames above ({', '.join(x[0] for x in valid_phases)}), "
+        "return exact normalized image coordinates [x, y, confidence] in [0.0, 1.0] (origin top-left) for:\n"
+        "head, left_shoulder, right_shoulder, left_elbow, right_elbow, left_wrist, right_wrist, hip, knee, load_point.\n"
+        "Set confidence=0.0 if a landmark is not visible or no human subject is present.\n"
+        "Return STRICT JSON ONLY:\n"
+        '{"human_detected": bool, "phases": [{"phase": str, "landmarks": {"head": [x,y,c], ...}}], '
+        '"biomech_notes": {"wrist_or_grip": str, "shoulder_or_torso": str, "sticking_cause": str}}'
+    )
+    parts.append({"text": prompt})
+    payload = {
+        "contents": [{"role": "user", "parts": parts}],
+        "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
+    }
+    raw_body = json.dumps(payload).encode("utf-8")
+    errors: list[str] = []
+    for model in _VISION_CHAIN:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        req = urllib.request.Request(
+            url, data=raw_body, headers={"Content-Type": "application/json", "x-goog-api-key": api_key}, method="POST"
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            cands = body.get("candidates") or []
+            cparts = (((cands[0] if cands else {}).get("content") or {}).get("parts") or [])
+            txt = "".join(str(p.get("text") or "") for p in cparts if isinstance(p, dict) and not p.get("thought")).strip()
+            m = re.search(r"\{[\s\S]*\}", txt)
+            if not m:
+                errors.append(f"{model}:no_json")
+                continue
+            parsed = json.loads(m.group(0))
+            phases_out: list[dict[str, Any]] = []
+            for ph in (parsed.get("phases") or []):
+                if not isinstance(ph, dict):
+                    continue
+                lms = ph.get("landmarks") or {}
+                angles = compute_pose_angles(lms)
+                phases_out.append({"phase": str(ph.get("phase") or ""), "landmarks": lms, "angles_deg": angles})
+            return {
+                "ok": True,
+                "engine": "gemini_vision_10pt_pose",
+                "model": model,
+                "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "human_detected": bool(parsed.get("human_detected", False)),
+                "phases": phases_out,
+                "biomech_notes": parsed.get("biomech_notes") or {},
+            }
+        except urllib.error.HTTPError as e:
+            errors.append(f"{model}:http_{e.code}")
+            if e.code in (401, 403):
+                break
+        except Exception as e:
+            errors.append(f"{model}:{type(e).__name__}")
+    return {"ok": False, "reason": ";".join(errors) or "vision_pose_failed"}
+
+
 def _estimate_rpe_rir(vel_loss_pct: float, reps: int) -> dict[str, Any]:
-    """Map concentric velocity loss % to estimated RPE & RIR (VBT sports-science standard)."""
     if reps < 2:
         return {"est_rpe": None, "est_rir": None, "zone": "SINGLE_REP_OR_PEAK"}
     vl = max(0.0, float(vel_loss_pct))
@@ -96,7 +256,6 @@ def _estimate_rpe_rir(vel_loss_pct: float, reps: int) -> dict[str, Any]:
 
 
 def _block_match_dy_dx(prev_f: bytes, cur_f: bytes, w: int, h: int, cx_px: int, cy_px: int) -> tuple[float, float]:
-    """Fast local 2D block matching around the active centroid (+/-4px search, 12x12 patch)."""
     half = 6
     x0 = max(4, min(w - 5 - half, cx_px - half))
     y0 = max(4, min(h - 5 - half, cy_px - half))
@@ -126,6 +285,7 @@ def _render_v2_svg(
     peak_t: float,
     out_svg: Path,
     title: str,
+    skeleton_phase: dict[str, Any] | None = None,
 ) -> None:
     W, H = 980, 460
     max_v = max(max(vel) if vel else 1.0, max(con_vel) if con_vel else 1.0, 1e-6)
@@ -140,6 +300,32 @@ def _render_v2_svg(
     stick_x = 50 + (stick_t / max_t) * 560
     peak_x = 50 + (peak_t / max_t) * 560
 
+    skel_svg_parts: list[str] = []
+    if skeleton_phase and isinstance(skeleton_phase.get("landmarks"), dict):
+        lms = skeleton_phase["landmarks"]
+        def _xy(k: str) -> tuple[float, float] | None:
+            v = lms.get(k)
+            if isinstance(v, (list, tuple)) and len(v) >= 2:
+                conf = float(v[2]) if len(v) >= 3 else 1.0
+                if conf >= 0.25:
+                    return (670.0 + float(v[0]) * 260.0, 75.0 + float(v[1]) * 320.0)
+            return None
+        for a, b in _SKELETON_BONES:
+            pa, pb = _xy(a), _xy(b)
+            if pa and pb:
+                skel_svg_parts.append(f'  <line x1="{pa[0]:.1f}" y1="{pa[1]:.1f}" x2="{pb[0]:.1f}" y2="{pb[1]:.1f}" stroke="#f472b6" stroke-width="2.4" opacity="0.9"/>')
+        for k in lms:
+            pt = _xy(k)
+            if pt:
+                skel_svg_parts.append(f'  <circle cx="{pt[0]:.1f}" cy="{pt[1]:.1f}" r="3.6" fill="#fde047"/>')
+        angs = skeleton_phase.get("angles_deg") or {}
+        if angs:
+            atxt = " | ".join(f"{k.replace('_deg','')}:{v}deg" for k, v in list(angs.items())[:3])
+            skel_svg_parts.append(f'  <text x="660" y="408" fill="#fde047" font-family="monospace" font-size="10">{atxt}</text>')
+
+    skel_blob = "\n".join(skel_svg_parts)
+    panel3_hdr = "2D BAR PATH + NEURAL 10-PT SKELETON" if skel_svg_parts else "2D BAR / WRIST PATH (optical flow)"
+
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}">
   <rect width="100%" height="100%" fill="#0b1020"/>
   <text x="24" y="28" fill="#e2e8f0" font-family="monospace" font-size="14" font-weight="bold">{title}</text>
@@ -153,8 +339,9 @@ def _render_v2_svg(
   <text x="56" y="270" fill="#a78bfa" font-family="monospace" font-size="11">ESTIMATED 3-ZONE JOINT HINGE ANGLE (0-180 deg)</text>
   <polyline fill="none" stroke="#a78bfa" stroke-width="2" points="{' '.join(a_pts)}"/>
   <rect x="650" y="44" width="306" height="372" fill="#111827" stroke="#334155"/>
-  <text x="660" y="60" fill="#34d399" font-family="monospace" font-size="11">2D BAR / WRIST PATH (optical flow)</text>
+  <text x="660" y="60" fill="#34d399" font-family="monospace" font-size="11">{panel3_hdr}</text>
   <polyline fill="none" stroke="#34d399" stroke-width="2.2" points="{' '.join(p_pts)}"/>
+{skel_blob}
 </svg>"""
     out_svg.write_text(svg, encoding="utf-8")
 
@@ -165,7 +352,7 @@ def _extract_fullres_frame(ffmpeg: str, src: str, ts_s: float, out_jpg: Path) ->
             [ffmpeg, "-v", "quiet", "-y", "-ss", f"{max(0.0, ts_s):.3f}", "-i", src, "-frames:v", "1", "-q:v", "2", str(out_jpg)],
             capture_output=True, timeout=15,
         )
-        if r.returncode == 0 and out_jpg.is_file() and out_jpg.stat().st_size > 1000:
+        if r.returncode == 0 and out_jpg.is_file() and out_jpg.stat().st_size > 500:
             return str(out_jpg)
     except Exception as _exc:
         _omega_swallow("biomech_frame_jpg", _exc)
@@ -198,10 +385,11 @@ def analyze_biomech_v2(
     sample_fps: int = 20,
     height_cm: float = 0.0,
     slowmo: bool = False,
+    use_neural_pose: bool = True,
     out_dir: str = "",
     paths: OmegaPaths | None = None,
 ) -> dict[str, Any]:
-    """Run 2D optical-flow 3-zone articulated kinematics + VBT RPE/RIR + PR comparison."""
+    """Run hybrid Neural 10-Point Vision Pose + 2D Optical-Flow VBT Kinematics + PR comparison."""
     t0 = time.perf_counter()
     src = os.path.abspath(os.path.expanduser(video_path))
     if not os.path.isfile(src):
@@ -224,8 +412,8 @@ def analyze_biomech_v2(
     prev_raw: bytes | None = None
     times: list[float] = []
     vels: list[float] = []
-    con_vels: list[float] = []  # upward concentric optical flow magnitude
-    ecc_vels: list[float] = []  # downward eccentric optical flow magnitude
+    con_vels: list[float] = []
+    ecc_vels: list[float] = []
     angles: list[float] = []
     bar_xy: list[tuple[float, float]] = []
     b1, b2 = H // 3, (2 * H) // 3
@@ -277,16 +465,11 @@ def analyze_biomech_v2(
                 else:
                     gx, gy = bar_xy[-1] if bar_xy else (0.5, 0.5)
 
-                # 2D block-matching optical flow around active centroid for signed vertical velocity
-                fdx, fdy = _block_match_dy_dx(prev_raw, raw, W, H, int(gx * W), int(gy * H))
-                # Also blend centroid vertical delta when motion is strong
+                _, fdy = _block_match_dy_dx(prev_raw, raw, W, H, int(gx * W), int(gy * H))
                 c_dy = (gy - bar_xy[-1][1]) if bar_xy else 0.0
-                signed_dy = (fdy * 0.65 + c_dy * 0.35) * float(fps)  # norm/s (+downward ecc, -upward con)
-                # Upward movement (dy < 0) = concentric; Downward (dy > 0) = eccentric
-                con_v = max(0.0, -signed_dy) if mag > 0.25 else 0.0
-                ecc_v = max(0.0, signed_dy) if mag > 0.25 else 0.0
-                con_vels.append(con_v)
-                ecc_vels.append(ecc_v)
+                signed_dy = (fdy * 0.65 + c_dy * 0.35) * float(fps)
+                con_vels.append(max(0.0, -signed_dy) if mag > 0.25 else 0.0)
+                ecc_vels.append(max(0.0, signed_dy) if mag > 0.25 else 0.0)
 
                 bar_xy.append((round(gx, 4), round(gy, 4)))
                 angles.append(round(_angle_deg(z_pts[0], z_pts[1], z_pts[2]), 1))
@@ -371,7 +554,6 @@ def analyze_biomech_v2(
     max_ang = round(max(angles), 1)
     rom_deg = round(max_ang - min_ang, 1)
 
-    # Sticking point = lowest velocity trough inside mid-window + its vertical % of ROM!
     if len(v_sm) >= 8:
         q1, q3 = len(v_sm) // 4, (3 * len(v_sm)) // 4
         mid_seg = v_sm[q1:q3]
@@ -383,17 +565,50 @@ def analyze_biomech_v2(
     y_min, y_max = min(ys), max(ys)
     stick_rom_pct = round(((y_max - ys[stick_idx]) / max(y_max - y_min, 1e-4)) * 100.0, 1)
 
+    # Identify 5 biomechanically critical keyframes (start, bottom, sticking, peak, lockout)
+    bottom_idx = ys.index(max(ys))
+    lockout_idx = ys.index(min(ys))
     stem = Path(src).stem
-    odir = Path(os.path.expanduser(out_dir)) if out_dir else (Path.home() / "omega_biomech" / f"{stem}_v25_{int(time.time())}")
+    odir = Path(os.path.expanduser(out_dir)) if out_dir else (Path.home() / "omega_biomech" / f"{stem}_v3_{int(time.time())}")
     odir.mkdir(parents=True, exist_ok=True)
+
+    start_jpg = _extract_fullres_frame(ffmpeg, src, times[0], odir / "start_frame.jpg")
+    bottom_jpg = _extract_fullres_frame(ffmpeg, src, times[bottom_idx], odir / "bottom_frame.jpg")
+    stick_jpg = _extract_fullres_frame(ffmpeg, src, stick_t, odir / "sticking_frame.jpg")
+    peak_jpg = _extract_fullres_frame(ffmpeg, src, peak_t, odir / "peak_frame.jpg")
+    lockout_jpg = _extract_fullres_frame(ffmpeg, src, times[lockout_idx], odir / "lockout_frame.jpg")
+    slowmo_mp4 = _render_slowmo_clip(ffmpeg, src, stick_t, odir / "sticking_slowmo_035x.mp4") if slowmo else ""
+
+    # Stage B: Neural 10-Point Vision Pose across the 5 critical phases (seamless offline fallback!)
+    neural_pose: dict[str, Any] = {"ok": False, "skipped": not use_neural_pose}
+    skel_phase_for_svg: dict[str, Any] | None = None
+    skel_json_path = ""
+    if use_neural_pose:
+        neural_pose = extract_neural_pose_keyframes(
+            [
+                ("start", times[0], start_jpg),
+                ("bottom", times[bottom_idx], bottom_jpg),
+                ("sticking", stick_t, stick_jpg),
+                ("peak", peak_t, peak_jpg),
+                ("lockout", times[lockout_idx], lockout_jpg),
+            ],
+            exercise=exercise,
+        )
+        if neural_pose.get("ok") and neural_pose.get("phases"):
+            skel_json_path = str(odir / "skeleton_keypoints.json")
+            atomic_json_write(skel_json_path, neural_pose)
+            # Overlay sticking or peak skeleton onto SVG
+            skel_phase_for_svg = next(
+                (ph for ph in neural_pose["phases"] if ph.get("phase") in ("sticking", "peak") and ph.get("landmarks")),
+                neural_pose["phases"][0],
+            )
+
     svg_path = odir / "biomech_v2_chart.svg"
     _render_v2_svg(
         times, v_sm, cv_sm, angles, bar_xy, stick_t, peak_t, svg_path,
-        f"OMEGA Biomech v2.5 — {exercise} ({load_kg}kg) | {len(reps)} reps | VL {vel_loss}% | RPE {rpe_info.get('est_rpe') or '-'}",
+        f"OMEGA Biomech v3.0 — {exercise} ({load_kg}kg) | {len(reps)} reps | VL {vel_loss}% | RPE {rpe_info.get('est_rpe') or '-'}",
+        skeleton_phase=skel_phase_for_svg,
     )
-    peak_jpg = _extract_fullres_frame(ffmpeg, src, peak_t, odir / "peak_frame.jpg")
-    stick_jpg = _extract_fullres_frame(ffmpeg, src, stick_t, odir / "sticking_frame.jpg")
-    slowmo_mp4 = _render_slowmo_clip(ffmpeg, src, stick_t, odir / "sticking_slowmo_035x.mp4") if slowmo else ""
 
     p = paths or get_paths()
     pr_comp: dict[str, Any] = {"history_sessions": 0}
@@ -423,7 +638,7 @@ def analyze_biomech_v2(
             (
                 int(time.time()), exercise.strip().lower(), float(load_kg), os.path.basename(src),
                 len(reps), peak_vel, mcv, vel_loss, min_ang, max_ang, rom_deg, drift_pct, stick_t,
-                json.dumps({"reps": reps[:20], "rpe": rpe_info, "stick_rom_pct": stick_rom_pct}),
+                json.dumps({"reps": reps[:20], "rpe": rpe_info, "stick_rom_pct": stick_rom_pct, "neural_pose_ok": bool(neural_pose.get("ok"))}),
             ),
         )
         con.commit()
@@ -431,9 +646,10 @@ def analyze_biomech_v2(
     except Exception as _exc:
         _omega_swallow("biomech_v2_hist", _exc)
 
+    engine_tag = "biomech_v3_neural_pose_plus_optical_flow" if neural_pose.get("ok") else "biomech_v25_optical_flow_3zone"
     res: dict[str, Any] = {
         "ok": True,
-        "engine": "biomech_v25_optical_flow_3zone",
+        "engine": engine_tag,
         "ms": round((time.perf_counter() - t0) * 1000.0, 1),
         "video": src,
         "exercise": exercise,
@@ -445,14 +661,19 @@ def analyze_biomech_v2(
         "velocity_loss_pct": vel_loss,
         "vbt_rpe_rir": rpe_info,
         "joint_hinge_deg": {"min": min_ang, "max": max_ang, "rom": rom_deg},
+        "neural_pose": neural_pose,
         "bar_path_drift_pct": drift_pct,
         "sticking_point_s": stick_t,
         "sticking_point_rom_pct": stick_rom_pct,
         "pr_comparison": pr_comp,
         "artifacts": {
             "chart_svg": str(svg_path),
-            "peak_frame_jpg": peak_jpg,
+            "start_frame_jpg": start_jpg,
+            "bottom_frame_jpg": bottom_jpg,
             "sticking_frame_jpg": stick_jpg,
+            "peak_frame_jpg": peak_jpg,
+            "lockout_frame_jpg": lockout_jpg,
+            "skeleton_keypoints_json": skel_json_path,
             "slowmo_mp4": slowmo_mp4,
         },
         "chart_svg": str(svg_path),
@@ -475,7 +696,7 @@ def biomech_history(*, exercise: str = "", limit: int = 10, paths: OmegaPaths | 
         else:
             rows = con.execute(
                 "SELECT id, ts, exercise, load_kg, video_name, reps, peak_vel, mcv, vel_loss_pct, rom_deg, drift_pct FROM lift_sessions ORDER BY ts DESC LIMIT ?",
-                (max(1, int(limit)),),
+                (max(1, int(limit))),
             ).fetchall()
         return {"ok": True, "count": len(rows), "sessions": [dict(r) for r in rows]}
     finally:

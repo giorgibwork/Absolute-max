@@ -223,7 +223,7 @@ def _scrubbed_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if not any(d in k.upper() for d in drop)}
 
 
-def solve_bounty(issue_ref: str, *, paths: OmegaPaths | None = None) -> dict[str, Any]:
+def solve_bounty(issue_ref: str, *, cloud_test: bool = False, paths: OmegaPaths | None = None) -> dict[str, Any]:
     """Clone bounty repo into isolated $TMPDIR sandbox, synthesize real patch, run tests, & Goldfish audit."""
     t0 = time.perf_counter()
     p = paths or get_paths()
@@ -385,6 +385,59 @@ def solve_bounty(issue_ref: str, *, paths: OmegaPaths | None = None) -> dict[str
                 f"# Sandbox Test Report — {spec['ref']}\n\nCommand: `{test_report['cmd']}`\nPassed: `{test_report['passed']}`\n\n```\n{test_report['output']}\n```\n",
                 encoding="utf-8",
             )
+        if cloud_test and patch_diff.strip() and not test_report.get("passed"):
+            bundle_meta["cloud_verify"] = verify_bounty_in_cloud(spec["ref"], test_cmd=str(plan_data.get("test_cmd") or ""), paths=p)
+            atomic_json_write(os.path.join(qdir, "meta.json"), bundle_meta)
         return bundle_meta
     finally:
         shutil.rmtree(sandbox, ignore_errors=True)
+
+
+def verify_bounty_in_cloud(
+    issue_ref: str,
+    *,
+    test_cmd: str = "",
+    paths: OmegaPaths | None = None,
+) -> dict[str, Any]:
+    """Dispatch a queued fix.patch to $0 GitHub Actions Ubuntu runner (Python/Node/Rust/Go/Docker full test suite)."""
+    import base64
+    import gzip
+
+    t0 = time.perf_counter()
+    p = paths or get_paths()
+    m = re.fullmatch(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)", (issue_ref or "").strip())
+    if not m:
+        return {"ok": False, "error": "invalid_ref: expected owner/repo#123"}
+    repo, num = m.group(1), m.group(2)
+    safe_id = f"{repo.replace('/', '_')}_{num}"
+    qdir = os.path.join(os.path.dirname(p.evolution_db), "bounty_queue", safe_id)
+    patch_file = os.path.join(qdir, "fix.patch")
+    if not os.path.isfile(patch_file):
+        return {"ok": False, "error": f"patch_not_found:{patch_file} (run `omega bounty solve {issue_ref}` first)"}
+
+    raw_patch = Path(patch_file).read_bytes()
+    pb64 = base64.b64encode(gzip.compress(raw_patch, compresslevel=9)).decode("ascii")
+    if len(pb64) > 55000:
+        return {"ok": False, "error": f"patch_too_large_for_dispatch_input:{len(pb64)}"}
+
+    cmd = [
+        "gh", "workflow", "run", "omega_cloud_army.yml", "-R", "giorgibwork/Absolute-max",
+        "-f", "job=bounty-verify",
+        "-f", f"bounty_repo={repo}",
+        "-f", f"bounty_safe_id={safe_id}",
+        "-f", f"bounty_patch_b64={pb64}",
+    ]
+    if test_cmd:
+        cmd.extend(["-f", f"bounty_test_cmd={test_cmd}"])
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+    return {
+        "ok": r.returncode == 0,
+        "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        "ref": issue_ref,
+        "safe_id": safe_id,
+        "patch_bytes": len(raw_patch),
+        "patch_b64_len": len(pb64),
+        "run_url": r.stdout.strip(),
+        "stderr": r.stderr.strip()[:200],
+        "next_step": "Run `omega cloud sync` in ~30s to pull CLOUD_TEST_REPORT into bounty_queue/",
+    }

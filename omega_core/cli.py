@@ -1756,9 +1756,14 @@ def build_parser() -> argparse.ArgumentParser:
     pbnt_in = pbnt_sub.add_parser("inspect", help="Inspect issue spec for owner/repo#num")
     pbnt_in.add_argument("ref")
     pbnt_in.set_defaults(func=cmd_bounty)
-    pbnt_so = pbnt_sub.add_parser("solve", help="Clone into sandbox, synthesize fix.patch, run tests & Goldfish review")
+    pbnt_so = pbnt_sub.add_parser("solve", help="Clone into sandbox, synthesize fix.patch, run local/cloud tests & Goldfish review")
     pbnt_so.add_argument("ref")
+    pbnt_so.add_argument("--cloud-test", action="store_true", help="Dispatch fix.patch to $0 Ubuntu cloud runner if local deps are missing")
     pbnt_so.set_defaults(func=cmd_bounty)
+    pbnt_ct = pbnt_sub.add_parser("cloud-test", help="Run a queued fix.patch in $0 Ubuntu cloud sandbox (Python/Node/Rust/Go)")
+    pbnt_ct.add_argument("ref")
+    pbnt_ct.add_argument("--cmd", default="", help="Optional test command override")
+    pbnt_ct.set_defaults(func=cmd_bounty)
 
     # cloud — $0 GitHub Actions Cloud Compute Army remote control
     pcld = sub.add_parser("cloud", help="$0 GitHub Actions cloud compute army remote control (status|dispatch|sync)")
@@ -1786,6 +1791,7 @@ def build_parser() -> argparse.ArgumentParser:
     pbm2.add_argument("--fps", type=int, default=20)
     pbm2.add_argument("--height-cm", type=float, default=0.0, help="Optional vertical frame reference height in cm for m/s calibration")
     pbm2.add_argument("--slowmo", action="store_true", help="Also render 0.35x slow-motion sticking-point MP4 clip")
+    pbm2.add_argument("--no-pose", action="store_true", help="Skip Gemini 3 Flash neural 10-point pose (pure offline optical flow)")
     pbm2.add_argument("--history", action="store_true")
     pbm2.set_defaults(func=cmd_biomech_v2)
 
@@ -2982,14 +2988,16 @@ def cmd_darwin(args) -> None:
 
 
 def cmd_bounty(args) -> None:
-    from omega_core.bounty_sniper import inspect_bounty, scan_bounties, solve_bounty
+    from omega_core.bounty_sniper import inspect_bounty, scan_bounties, solve_bounty, verify_bounty_in_cloud
     sub = args.bounty_cmd
     if sub == "scan":
         _jprint(scan_bounties(limit=args.limit, min_usd=args.min_usd))
     elif sub == "inspect":
         _jprint(inspect_bounty(args.ref))
+    elif sub == "cloud-test":
+        _jprint(verify_bounty_in_cloud(args.ref, test_cmd=args.cmd))
     else:
-        _jprint(solve_bounty(args.ref))
+        _jprint(solve_bounty(args.ref, cloud_test=bool(getattr(args, "cloud_test", False))))
 
 
 def cmd_cloud(args) -> None:
@@ -3025,6 +3033,7 @@ def cmd_biomech_v2(args) -> None:
             sample_fps=args.fps,
             height_cm=float(getattr(args, "height_cm", 0.0)),
             slowmo=bool(getattr(args, "slowmo", False)),
+            use_neural_pose=not bool(getattr(args, "no_pose", False)),
         ))
 
 

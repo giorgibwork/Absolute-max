@@ -114,35 +114,54 @@ def _ingest_synced_artifacts(run_dir: str, paths: OmegaPaths) -> dict[str, Any]:
         except Exception as _exc:
             _omega_swallow("cloud_ingest_quant", _exc)
 
-    # 3. Research harvest -> omega_corpus.db
+    # 3. Research harvest -> omega_corpus.db (exact _corpus_conn leaf!)
     for rf in rpath.rglob("research_harvest.json"):
         try:
             rdata = json.loads(rf.read_text(encoding="utf-8"))
             items = rdata.get("items") or []
             if items:
-                from .corpus_store import corpus_connect
-                con = corpus_connect(paths)
+                from .corpus_store import _corpus_conn
+                cdb = os.path.join(os.path.dirname(paths.vault_db), "omega_corpus.db")
+                con = _corpus_conn(cdb)
                 now = int(time.time())
-                added = 0
-                for it in items[:80]:
+                seen_n = 0
+                inserted_n = 0
+                for it in items[:100]:
                     url = str(it.get("url") or "").strip()
                     title = str(it.get("title") or "").strip()
                     snip = str(it.get("snippet") or it.get("summary") or "").strip()
+                    lane = str(it.get("lane") or "cloud_army")[:40]
                     if not url or not title:
                         continue
-                    con.execute(
+                    seen_n += 1
+                    cur = con.execute(
                         """
                         INSERT OR IGNORE INTO docs(url, source, title, published, text, fetched_at, lane)
-                        VALUES (?, ?, ?, '', ?, ?, 'cloud_army')
+                        VALUES (?, ?, ?, '', ?, ?, ?)
                         """,
-                        (url[:400], str(it.get("source") or "cloud_harvest")[:80], title[:240], snip[:4000] or title[:240], now),
+                        (url[:400], str(it.get("source") or "cloud_harvest")[:80], title[:240], snip[:4000] or title[:240], now, lane),
                     )
-                    added += 1
+                    if cur.rowcount > 0:
+                        inserted_n += 1
                 con.commit()
                 con.close()
-                ingested["corpus_docs"] += added
+                ingested["corpus_docs"] += seen_n
+                ingested["corpus_docs_new"] = ingested.get("corpus_docs_new", 0) + inserted_n
         except Exception as _exc:
             _omega_swallow("cloud_ingest_corpus", _exc)
+
+    # 3b. Cloud bounty-verify test reports -> bounty_queue/<id>/cloud_test_report.json
+    for tf in rpath.rglob("cloud_test_report.json"):
+        try:
+            tdata = json.loads(tf.read_text(encoding="utf-8"))
+            safe_id = str(tdata.get("safe_id") or "").strip()
+            if safe_id:
+                qdir = os.path.join(omega_dir, "bounty_queue", safe_id)
+                os.makedirs(qdir, exist_ok=True)
+                atomic_json_write(os.path.join(qdir, "cloud_test_report.json"), tdata)
+                ingested["bounty_verify_synced"] = safe_id
+        except Exception as _exc:
+            _omega_swallow("cloud_ingest_bounty_verify", _exc)
 
     # 4. Trigger Palantir incremental sync so cloud reports become queryable in <10ms
     try:
