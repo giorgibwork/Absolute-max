@@ -581,7 +581,10 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
             return 0, _j(episode_recall(q, limit=lim))
 
         if cmd == "tools":
-            from omega_core.tool_manifest import get_live_tool_manifest, get_live_tool_summary
+            from omega_core.tool_manifest import (
+                get_live_tool_manifest,
+                get_live_tool_summary,
+            )
             force = _flag_present("--refresh")
             if _flag_present("--json"):
                 return 0, _j(get_live_tool_summary(paths, force=force))
