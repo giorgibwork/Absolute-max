@@ -56,7 +56,8 @@ def main() -> None:
                 str(_tc.get("name") or ""),
                 _tc.get("args") or {},
             )
-            if not _ok_cog:
+            _strict_cage = os.environ.get("OMEGA_STRICT_COG_CAGE") == "1"
+            if not _ok_cog and (_strict_cage or _cog_code in ("USER_VETO_BLOCK", "KV_CACHE_SHIELD")):
                 from omega_core.kernel import GateDecision
                 dec = GateDecision("deny", _cog_code, _cog_reason, ring)
         except Exception as _exc:

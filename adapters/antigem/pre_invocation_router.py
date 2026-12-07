@@ -94,7 +94,8 @@ def main() -> None:
         from omega_core.constitution import block as _pin_block
         from omega_core.extreme_mode import anchor_block as _ext_anchor, detect as _ext_detect, latch as _ext_latch
         _p = _get_paths()
-        _user = str(payload.get("lastUserInput") or "")
+        _raw_user = str(payload.get("lastUserInput") or "")
+        _user = _EXP_RX.sub("", _raw_user).strip() if "<antigem-expansion" in _raw_user.lower() else _raw_user.strip()
         _cid = str(payload.get("conversationId") or "")
         if _ext_detect(_user) and _cid:
             _ext_latch(_user[:1200], _p, conv_id=_cid)
