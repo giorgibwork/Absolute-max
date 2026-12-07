@@ -8,7 +8,6 @@ adding:
 - Deterministic, token-budgeted Context Compiler with Context Manifest
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import hashlib
 import json
@@ -18,6 +17,8 @@ import sqlite3
 import time
 import uuid
 from typing import Any
+
+from omega_core.errors import swallow as _omega_swallow
 
 from . import (
     R0_READONLY,
