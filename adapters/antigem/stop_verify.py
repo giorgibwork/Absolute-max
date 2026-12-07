@@ -133,6 +133,31 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                 ),
             }
 
+        # 1c. Build contract (always on, chat-scoped): a "100x"/goal chat cannot stop until its own
+        #     acceptance check passes; if it never declared one, it is pushed to declare it first.
+        try:
+            from omega_core.goal_drive import check as _drive_check, load as _drive_load
+            from omega_core.extreme_mode import state as _ext_state
+            _dl = _drive_load(p)
+            if _dl.get("conv_id") == conv_id and _dl.get("active"):
+                _g = _drive_check(paths=p, force=True)
+                if _g.get("active") and not _g.get("met"):
+                    _msg = (f"[Build contract] Check not passing yet (attempt {_g.get('attempts')}/{_dl.get('max_attempts')}): "
+                            f"{_g.get('until','')[:160]} -> {str(_g.get('output',''))[-200:]}. Keep building until it exits 0, "
+                            "or name the exact external blocker and run `omega goal --drive-stop`.")
+                    return {"decision": "continue", "reason": _msg}
+            elif _ext_state(p).get("latched") and _ext_state(p).get("conv_id") == conv_id \
+                    and _dl.get("conv_id") != conv_id and int(state.get("contract_nags") or 0) < 1:
+                state["contract_nags"] = int(state.get("contract_nags") or 0) + 1
+                atomic_json_write(st_path, state)
+                return {"decision": "continue", "reason": (
+                    "[Build contract] This is a max-effort chat but no pass/fail check was declared. Run "
+                    f"`omega goal --drive \"<deliverable>\" --until \"<shell check that proves it>\" --conv {conv_id} --max-attempts 8`, "
+                    "build it, and finish only when the check exits 0. No 'maxed/perfect/100x' claims without a number, file or link.")}
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("stop_build_contract", _exc, hot=True)
+
         # 2. Prose/critic stop-hook scolders are OFF by default (MSRA Freehand minimal harness:
         #    Stop hook stays a silent binary code-test safety gate; use `omega critic --llm` on demand).
         if os.environ.get("OMEGA_PROSE_STOP_HOOK", "0") == "1" and tpath and os.path.isfile(os.path.expanduser(tpath)):
@@ -148,18 +173,6 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
             turn = extract_last_turn_from_transcript(tpath)
             req = last_user or turn["user_request"]
             draft = turn["assistant_response"]
-            # 0. Goal drive: fail-closed stop until the operator's acceptance command passes.
-            try:
-                from omega_core.goal_drive import check as _drive_check, load as _drive_load
-                _g = _drive_check(paths=p) if _drive_load(p).get("conv_id") == conv_id else {}
-                if _g.get("active") and not _g.get("met"):
-                    _msg = "Goal drive active: " + str(_g.get("reason", ""))[:120]
-                    if _g.get("output"):
-                        _msg += " | " + str(_g["output"])[:180]
-                    return {"decision": "continue", "reason": _msg}
-            except Exception as _exc:
-                from omega_core.errors import swallow as _sw
-                _sw("stop_goal_drive", _exc, hot=True)
             # 1a. Unified reasoning gate: one model-agnostic policy across all harnesses.
             try:
                 from omega_core.reasoning_gate import audit as _unified_audit

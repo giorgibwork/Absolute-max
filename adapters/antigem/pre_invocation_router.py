@@ -103,7 +103,13 @@ def main() -> None:
             _d = _drive_block(_p, conv_id=_cid)
         except Exception:
             _d = ""
-        _extra = [b for b in (_pin_block(_p), _ext_anchor(_p, conv_id=_cid), _d) if b]
+        _contract = ""
+        if _cid and (_ext_detect(_user) or "/goal" in _user) and not _d:
+            _contract = ("<build_contract>\nBefore building, declare a pass/fail check for the real deliverable: "
+                         f"omega goal --drive \"<deliverable>\" --until \"<shell check that proves it>\" --conv {_cid} --max-attempts 8\n"
+                         "Stop is blocked until it exits 0. Ambition = scope of the check, not adjectives. "
+                         "No 'maxed/perfect/100x' claims without a number, file or link.\n</build_contract>")
+        _extra = [b for b in (_pin_block(_p), _ext_anchor(_p, conv_id=_cid), _d, _contract) if b]
         if _extra:
             out["context"] = (str(out.get("context") or "") + "\n" + "\n".join(_extra))[:8000]
     except Exception:

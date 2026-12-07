@@ -620,7 +620,7 @@ def cmd_goal(args) -> None:
         if not getattr(args, "until", None):
             _jprint({"ok": False, "error": "--drive requires --until <acceptance command>"})
             sys.exit(2)
-        d = set_drive(args.drive, args.until, max_attempts=getattr(args, "max_attempts", 100))
+        d = set_drive(args.drive, args.until, max_attempts=getattr(args, "max_attempts", 100), conv_id=getattr(args, "conv", "") or "")
         _jprint({"ok": True, "drive": d})
         return
     if getattr(args, "drive_stop", False):
@@ -1179,6 +1179,7 @@ def build_parser() -> argparse.ArgumentParser:
     pg.add_argument("--until", help="Acceptance shell command; exit 0 means goal met")
     pg.add_argument("--drive-stop", action="store_true", help="Cancel active goal drive")
     pg.add_argument("--max-attempts", type=int, default=100)
+    pg.add_argument("--conv", default="", help="Owning conversation id (drive is chat-scoped)")
     pg.set_defaults(func=cmd_goal)
 
     # rtk
