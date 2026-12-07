@@ -884,7 +884,7 @@ def unified_recall(query: str, *, limit: int = 10, paths: Any = None) -> dict[st
 # ---------------------------------------------------------------------------
 # MemoHarness (2026 arXiv): Dual-Layer Episodic Experience Bank (<3ms FTS5)
 # ---------------------------------------------------------------------------
-from .episodes import _connect_episodes, episode_add, episode_recall  # noqa: E402, F401
+from .episodes import _connect_episodes, episode_add, episode_recall  # noqa: F401
 
 
 # ---------------------------------------------------------------------------
