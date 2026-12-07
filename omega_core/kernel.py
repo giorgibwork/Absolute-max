@@ -657,7 +657,7 @@ def evaluate_tool_call(
     }
     _ORCHESTRATION_TOOLS = {
         "manage_task", "invoke_subagent", "define_subagent", "manage_subagents",
-        "schedule", "run_workflow",
+        "schedule", "run_workflow", "exit_plan_mode",
     }
     if tool in _ORCHESTRATION_TOOLS:
         if caller_ring < R1_SANDBOX:

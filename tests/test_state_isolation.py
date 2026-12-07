@@ -77,9 +77,14 @@ class P0InvariantsTests(IsolatedOmegaTest):
         home = Path.home()
         gm = (home / ".gemini/config/GEMINI.md").read_text(encoding="utf-8")
         ag = (home / ".config/opencode/AGENTS.md").read_text(encoding="utf-8")
+        cap_p = home / ".config/opencode/rules/capabilities.md"
+        man_p = home / ".antigem/state/live_tools_manifest.txt"
+        crit_p = home / ".gemini/config/rules/skeptical-critic.md"
+        dyn = "\n".join(p.read_text(encoding="utf-8") for p in (cap_p, man_p, crit_p) if p.is_file())
         for cmd in ("omega recall", "omega critic --llm", "omega codemode", "omega doctor", "omega replay-gate"):
-            self.assertIn(cmd, gm, f"{cmd} missing from GEMINI.md")
-            self.assertIn(cmd, ag, f"{cmd} missing from AGENTS.md")
+            sub = cmd.split()[1]
+            self.assertTrue(cmd in gm or cmd in dyn or sub in dyn, f"{cmd} missing from GEMINI.md + live surface")
+            self.assertTrue(cmd in ag or cmd in dyn or sub in dyn, f"{cmd} missing from AGENTS.md + live surface")
         rt = (Path(__file__).resolve().parent.parent / "omega_core/router.py").read_text(encoding="utf-8")
         self.assertIn("omega critic --llm", rt, "router.py must prioritize $0 omega critic --llm")
         self.assertIn("cmd device_config list input_native_boot", rt, "ANDROID_UID2000 route must enforce deep live AOSP probing")

@@ -53,6 +53,7 @@ static const char *SAFE_R1_ORCH_TOOLS[] = {
     "define_subagent",
     "manage_subagents",
     "schedule",
+    "exit_plan_mode",
     NULL
 };
 

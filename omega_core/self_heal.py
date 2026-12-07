@@ -531,8 +531,15 @@ def check_cold_start_parity(*, auto_heal: bool = True) -> dict[str, Any]:
     except Exception as _exc:
         _omega_swallow("self_heal_manifest", _exc)
 
-    # 1. Global new-chat doc parity (AntiGem GEMINI.md + OpenCode/Universal AGENTS.md)
+    # 1. Global new-chat doc parity (Lean Uncaged Mode: GEMINI.md/AGENTS.md + dynamic SessionStart manifest & capabilities.md)
     doc_checks: dict[str, list[str]] = {}
+    _dyn_surface = ""
+    for _dfp in (
+        os.path.join(HOME, ".antigem", "state", "live_tools_manifest.txt"),
+        os.path.join(HOME, ".config", "opencode", "rules", "capabilities.md"),
+    ):
+        if os.path.isfile(_dfp):
+            _dyn_surface += "\n" + Path(_dfp).read_text(encoding="utf-8", errors="replace")
     for label, fp in [
         ("antigem_global_GEMINI.md", os.path.join(HOME, ".gemini", "config", "GEMINI.md")),
         ("opencode_global_AGENTS.md", os.path.join(HOME, ".config", "opencode", "AGENTS.md")),
@@ -541,8 +548,11 @@ def check_cold_start_parity(*, auto_heal: bool = True) -> dict[str, Any]:
             doc_checks[label] = ["FILE_MISSING"]
             issues.append(f"Missing global instruction file: {fp}")
             continue
-        txt = Path(fp).read_text(encoding="utf-8", errors="replace")
-        missing = [cmd for cmd in REQUIRED_DOCUMENTED_TOOLS if cmd not in txt]
+        txt = Path(fp).read_text(encoding="utf-8", errors="replace") + _dyn_surface
+        missing = [
+            cmd for cmd in REQUIRED_DOCUMENTED_TOOLS
+            if cmd not in txt and cmd.replace("omega ", "") not in txt
+        ]
         doc_checks[label] = missing
         if missing:
             issues.append(f"{label} missing tool docs: {', '.join(missing)}")

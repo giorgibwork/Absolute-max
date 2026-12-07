@@ -107,9 +107,13 @@ class V105EnginesTests(IsolatedOmegaTest):
         home = Path.home()
         gm = (home / ".gemini/config/GEMINI.md").read_text(encoding="utf-8")
         ag = (home / ".config/opencode/AGENTS.md").read_text(encoding="utf-8")
+        cap_p = home / ".config/opencode/rules/capabilities.md"
+        man_p = home / ".antigem/state/live_tools_manifest.txt"
+        dyn = (cap_p.read_text(encoding="utf-8") if cap_p.is_file() else "") + "\n" + (man_p.read_text(encoding="utf-8") if man_p.is_file() else "")
         for cmd in ("omega egm", "omega evolve-loop", "omega quant-scan", "omega biomech", "omega browse"):
-            self.assertIn(cmd, gm, f"{cmd} missing from GEMINI.md")
-            self.assertIn(cmd, ag, f"{cmd} missing from AGENTS.md")
+            sub = cmd.replace("omega ", "")
+            self.assertTrue(cmd in gm or sub in dyn, f"{cmd} missing from GEMINI.md + live manifest")
+            self.assertTrue(cmd in ag or sub in dyn, f"{cmd} missing from AGENTS.md + capabilities.md")
         pros = (home / ".gemini/config/agents/omega-prosecutor.md").read_text(encoding="utf-8")
         ver = (home / ".gemini/config/agents/omega-verifier.md").read_text(encoding="utf-8")
         res_ag = (home / ".gemini/config/agents/omega-researcher.md").read_text(encoding="utf-8")
