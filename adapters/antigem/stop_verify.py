@@ -147,6 +147,18 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
             turn = extract_last_turn_from_transcript(tpath)
             req = last_user or turn["user_request"]
             draft = turn["assistant_response"]
+            # 0. Goal drive: fail-closed stop until the operator's acceptance command passes.
+            try:
+                from omega_core.goal_drive import check as _drive_check
+                _g = _drive_check(paths=p)
+                if _g.get("active") and not _g.get("met"):
+                    _msg = "Goal drive active: " + str(_g.get("reason", ""))[:120]
+                    if _g.get("output"):
+                        _msg += " | " + str(_g["output"])[:180]
+                    return {"decision": "continue", "reason": _msg}
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+                _sw("stop_goal_drive", _exc, hot=True)
             # 1a. Unified reasoning gate: one model-agnostic policy across all harnesses.
             try:
                 from omega_core.reasoning_gate import audit as _unified_audit

@@ -97,7 +97,12 @@ def main() -> None:
         _user = str(payload.get("lastUserInput") or "")
         if _ext_detect(_user):
             _ext_latch(_user[:1200], _p)
-        _extra = [b for b in (_pin_block(_p), _ext_anchor(_p)) if b]
+        try:
+            from omega_core.goal_drive import block as _drive_block
+            _d = _drive_block(_p)
+        except Exception:
+            _d = ""
+        _extra = [b for b in (_pin_block(_p), _ext_anchor(_p), _d) if b]
         if _extra:
             out["context"] = (str(out.get("context") or "") + "\n" + "\n".join(_extra))[:8000]
     except Exception:

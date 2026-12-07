@@ -606,11 +606,35 @@ def cmd_goal(args) -> None:
         update_goal_state,
     )
 
+    from omega_core.goal_drive import clear_drive, load as load_drive, set_drive
+    if getattr(args, "drive", None):
+        if not getattr(args, "until", None):
+            _jprint({"ok": False, "error": "--drive requires --until <acceptance command>"})
+            sys.exit(2)
+        d = set_drive(args.drive, args.until, max_attempts=getattr(args, "max_attempts", 100))
+        _jprint({"ok": True, "drive": d})
+        return
+    if getattr(args, "drive_stop", False):
+        _jprint({"ok": True, "drive": clear_drive()})
+        return
+    if getattr(args, "until", None) and not getattr(args, "drive", None):
+        d = load_drive()
+        if d.get("active") and getattr(args, "until"):
+            d["until"] = args.until
+            from omega_core import atomic_json_write
+            from omega_core.goal_drive import drive_path
+            atomic_json_write(drive_path(), d, indent=1)
+        _jprint({"ok": True, "drive": d})
+        return
     update_flags = [getattr(args, "objective", None), getattr(args, "done", None), getattr(args, "next", None),
                    getattr(args, "decision", None), getattr(args, "bench", None), getattr(args, "head", None),
                    getattr(args, "clear", False)]
     if not any(update_flags):
-        print(format_goal_block(load_goal_state()))
+        out = format_goal_block(load_goal_state())
+        d = load_drive()
+        if d.get("active"):
+            out += "\nDRIVE: " + str(d.get("objective", ""))[:200] + " | until: " + str(d.get("until", ""))[:180]
+        print(out)
         return
     if getattr(args, "clear", False):
         print(format_goal_block(clear_goal_state()))
@@ -1142,6 +1166,10 @@ def build_parser() -> argparse.ArgumentParser:
     pg.add_argument("--head")
     pg.add_argument("--clear", action="store_true")
     pg.add_argument("--show", action="store_true")
+    pg.add_argument("--drive", help="Activate goal drive with this objective")
+    pg.add_argument("--until", help="Acceptance shell command; exit 0 means goal met")
+    pg.add_argument("--drive-stop", action="store_true", help="Cancel active goal drive")
+    pg.add_argument("--max-attempts", type=int, default=100)
     pg.set_defaults(func=cmd_goal)
 
     # rtk
@@ -1725,6 +1753,8 @@ def build_parser() -> argparse.ArgumentParser:
     pvc_se.set_defaults(func=cmd_voice)
     pvc_st = pvc_sub.add_parser("status", help="Show voice transcript cache & offline Whisper readiness")
     pvc_st.set_defaults(func=cmd_voice)
+    pvc_ix = pvc_sub.add_parser("index", help="Index cached voice transcripts into omega_vault FTS")
+    pvc_ix.set_defaults(func=cmd_voice)
 
     # darwin — Closed-loop Darwin-Godel self-evolution engine (sandboxed worktree tournament + Goldfish)
     pdar = sub.add_parser("darwin", help="Autonomous Darwin-Godel OS self-evolution loop (diagnose|run|nightly|queue|apply)")
@@ -3071,6 +3101,24 @@ def cmd_voice(args) -> None:
         _jprint(sync_brain_voice_notes(conv_id=args.conv, max_files=args.max, engine=args.engine))
     elif sub == "search":
         _jprint({"ok": True, "hits": search_voice_transcripts(" ".join(args.query), limit=args.limit)})
+    elif sub == "index":
+        import json
+        from omega_core import get_paths
+        from omega_core.voice_transcribe import _index_voice_into_vault
+        paths = get_paths()
+        cache = os.path.join(paths.state_dir, "voice_transcripts.json")
+        n = 0
+        try:
+            with open(cache, encoding="utf-8") as f:
+                data = json.load(f)
+            for rec in (data.get("by_sha") or {}).values():
+                if rec.get("text"):
+                    _index_voice_into_vault(rec, paths)
+                    n += 1
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("voice_index", _exc)
+        _jprint({"ok": True, "indexed": n})
     else:
         _jprint(voice_status())
 

@@ -94,6 +94,13 @@ def main() -> None:
         _ext = _ext_anchor(_p)
         if _ext:
             blocks.append(_ext)
+        try:
+            from omega_core.goal_drive import block as _drive_block
+            _d = _drive_block(_p)
+            if _d:
+                blocks.append(_d)
+        except Exception:
+            pass
     except Exception:
         pass
     try:
