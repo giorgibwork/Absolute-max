@@ -225,7 +225,12 @@ def cmd_benchmark_summary(args) -> None:
 
 
 def cmd_benchmark_real(args) -> None:
-    from omega_core.real_benchmark import evaluate_humaneval, evaluate_mbpp, DEFAULT_DATASET, DEFAULT_MBPP
+    from omega_core.real_benchmark import (
+        DEFAULT_DATASET,
+        DEFAULT_MBPP,
+        evaluate_humaneval,
+        evaluate_mbpp,
+    )
 
     if args.mbpp:
         res = evaluate_mbpp(

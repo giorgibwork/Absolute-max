@@ -623,7 +623,10 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
             return 0, _j({"ok": True, "hits": search_past_fixes(q, limit=lim, paths=paths)})
 
         if cmd == "voice" and rest and rest[0] in ("status", "search"):
-            from omega_core.voice_transcribe import search_voice_transcripts, voice_status
+            from omega_core.voice_transcribe import (
+                search_voice_transcripts,
+                voice_status,
+            )
             if rest[0] == "status":
                 return 0, _j(voice_status(paths))
             pos = _pos_args({"--limit", "-n"})

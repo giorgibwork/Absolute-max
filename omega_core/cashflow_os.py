@@ -226,7 +226,7 @@ def _compute_ev_score(
     if deadline_iso:
         try:
             dt = datetime.datetime.fromisoformat(deadline_iso.replace("Z", "+00:00"))
-            days_left = (dt - datetime.datetime.now(datetime.timezone.utc)).total_seconds() / 86400.0
+            days_left = (dt - datetime.datetime.now(datetime.UTC)).total_seconds() / 86400.0
             if days_left < 0:
                 return 0.0
             if 3.0 <= days_left <= 35.0:

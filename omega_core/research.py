@@ -1389,7 +1389,10 @@ class ResearchEngine:
             # SAGE 2026 2-Hop Citation Graph Expansion on Hop-1 arXiv/DOI seeds
             if discovered_meta and m != "FAST":
                 try:
-                    from .research_pro import hop2_citation_expand, rrf_stage_aware_rerank
+                    from .research_pro import (
+                        hop2_citation_expand,
+                        rrf_stage_aware_rerank,
+                    )
                     h2 = hop2_citation_expand(discovered_meta[:10], max_seeds=3, per_seed_limit=3, timeout_s=4)
                     if h2:
                         hop2_added = len(h2)

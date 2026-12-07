@@ -205,7 +205,7 @@ def classify_user_intent(user_input: str) -> list[dict[str, str]]:
             "intent": "QUANT",
             "directive": "[Omega->QUANT] Run `omega quant-scan --db all` (live Meme PnL/EV + Polymarket Gamma whale-heat) and `omega quant-backtest` (70/30 OOS optimizer) before advising.",
         })
-    if re.search(r"\b(?:biomech|bar.?path|rep.?velocity|sticking.?point|form.?check|armwrestling.?video|lift.?video)\b", txt, re.I):
+    if re.search(r"\b(?:biomech|bar.?path|rep.?velocity|sticking.?point|form.?check|armwrestling.?video|lift.?video)\b", txt, re.IGNORECASE):
         routes.append({
             "intent": "BIOMECH",
             "directive": "[Omega->BIOMECH] Run `omega biomech <video>` for streaming FFmpeg rep velocity, sticking points, bar-path SVG, peak frames & 0.35x slow-mo.",
