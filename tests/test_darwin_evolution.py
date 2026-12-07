@@ -1,4 +1,3 @@
-import os
 import unittest
 
 from omega_core import get_paths
@@ -15,9 +14,14 @@ class DarwinEvolutionTests(unittest.TestCase):
     def test_ruff_fallback_produces_real_anchored_patches(self):
         p = get_paths()
         rel = "omega_core/memory.py"
-        fp = os.path.join(p.repo_root, rel)
-        with open(fp, encoding="utf-8") as f:
-            orig = f.read()
+        orig = (
+            "from __future__ import annotations\n"
+            "from omega_core.errors import swallow as _omega_swallow\n"
+            "\n"
+            "import hashlib\n"
+            "\n"
+            "print(hashlib, _omega_swallow)\n"
+        )
         props = _ruff_proposals(rel, orig, p, limit=3)
         self.assertTrue(props, "Ruff fallback must produce at least one real patch")
         for pr in props:
