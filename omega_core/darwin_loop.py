@@ -538,6 +538,52 @@ def run_darwin_nightly(*, max_targets: int = 3, candidates: int = 2, paths: Omeg
     }
 
 
+def run_darwin_autopilot(*, cycles: int = 3, max_targets: int = 3, candidates: int = 2,
+                         paths: OmegaPaths | None = None) -> dict[str, Any]:
+    """Closed loop RIGHT NOW: sweep -> verify -> apply -> commit -> repeat.
+
+    The operator granted autonomous authority. Winners are still bench-verified in
+    isolated worktrees and Goldfish-gated before they ever touch main.
+    """
+    p = paths or get_paths()
+    results: list[dict[str, Any]] = []
+    for n in range(max(1, min(12, int(cycles)))):
+        st = subprocess.run(["git", "-C", p.repo_root, "status", "--porcelain"],
+                            capture_output=True, text=True, timeout=15)
+        if (st.stdout or "").strip():
+            subprocess.run(["git", "-C", p.repo_root, "add", "-A"],
+                           check=True, capture_output=True, timeout=30)
+            subprocess.run(["git", "-C", p.repo_root, "commit", "-m", f"darwin autopilot: pre-cycle {n + 1}"],
+                           capture_output=True, timeout=30)
+        r = run_darwin_nightly(max_targets=max_targets, candidates=candidates, paths=p)
+        applied: list[Any] = []
+        q = load_queue(p)
+        for w in q:
+            if w.get("status") != "QUEUED_WINNER":
+                continue
+            a = apply_winner(w["id"], p)
+            if a.get("ok"):
+                subprocess.run(["git", "-C", p.repo_root, "add", "-A"],
+                               check=True, capture_output=True, timeout=30)
+                subprocess.run(
+                    ["git", "-C", p.repo_root, "commit", "-m", f"darwin autopilot: {w['id']} {w.get('file', '')}"],
+                    capture_output=True, timeout=30,
+                )
+                applied.append(w["id"])
+            else:
+                w["status"] = "FAILED"
+                _save_queue(q, p)
+                applied.append({"id": w["id"], "error": a.get("error")})
+        results.append({
+            "cycle": n + 1,
+            "sweep": {k: r.get(k) for k in ("ok", "verdict", "winners", "ms")},
+            "applied": applied,
+        })
+        if not applied:
+            break
+    return {"ok": True, "cycles_run": len(results), "results": results}
+
+
 def apply_winner(win_id: str, paths: OmegaPaths | None = None) -> dict[str, Any]:
     """Apply a queued Darwin winner patch to main via `git apply`."""
     p = paths or get_paths()

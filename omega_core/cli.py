@@ -1775,6 +1775,11 @@ def build_parser() -> argparse.ArgumentParser:
     pdar_a = pdar_sub.add_parser("apply", help="Apply a queued Darwin winner patch to main")
     pdar_a.add_argument("win_id")
     pdar_a.set_defaults(func=cmd_darwin)
+    pdar_l = pdar_sub.add_parser("loop", help="Run closed evolution loop now: sweep, verify, apply, commit, repeat")
+    pdar_l.add_argument("--cycles", type=int, default=3)
+    pdar_l.add_argument("--targets", type=int, default=3)
+    pdar_l.add_argument("--candidates", type=int, default=2)
+    pdar_l.set_defaults(func=cmd_darwin)
 
     # bounty — Autonomous paid GitHub/Algora/Opire bounty sniper
     pbnt = sub.add_parser("bounty", help="Hunt & solve paid GitHub/Algora/Opire bounties ranked by EV (scan|inspect|solve)")
@@ -3124,7 +3129,10 @@ def cmd_voice(args) -> None:
 
 
 def cmd_darwin(args) -> None:
-    from omega_core.darwin_loop import apply_winner, diagnose_targets, load_queue, run_darwin_cycle, run_darwin_nightly
+    from omega_core.darwin_loop import (
+        apply_winner, diagnose_targets, load_queue, run_darwin_autopilot,
+        run_darwin_cycle, run_darwin_nightly,
+    )
     sub = args.darwin_cmd
     if sub == "diagnose":
         _jprint(diagnose_targets())
@@ -3135,6 +3143,8 @@ def cmd_darwin(args) -> None:
         _jprint({"ok": True, "count": len(q), "winners": q})
     elif sub == "apply":
         _jprint(apply_winner(args.win_id))
+    elif sub == "loop":
+        _jprint(run_darwin_autopilot(cycles=args.cycles, max_targets=args.targets, candidates=args.candidates))
     else:
         _jprint(run_darwin_cycle(target_file=args.file, dry_run=bool(args.dry_run), candidates=args.candidates))
 
