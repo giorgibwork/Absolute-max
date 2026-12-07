@@ -361,8 +361,11 @@ def audit_draft_cognition(
                 ),
             })
 
+    # Strip short inline quoted/backticked meta-examples when checking prose phrasing (prevents self-referential FP)
+    unquoted = re.sub(r'`[^`]{1,80}`|"[^"]{1,60}"|\x27[^\x27]{1,60}\x27', " ", resp)
+
     # 2. P0: CONFIRMATION_WASTE (asking permission to apply fixes on an actionable turn)
-    cw_m = CONFIRMATION_WASTE_RX.search(resp)
+    cw_m = CONFIRMATION_WASTE_RX.search(unquoted)
     if cw_m and len(resp) >= 120:
         defects.append({
             "severity": "P0",
@@ -372,7 +375,7 @@ def audit_draft_cognition(
 
     # 3. P0: OWNERSHIP_ABDICATION after code edits
     if code_edited:
-        oa_m = OWNERSHIP_ABDICATION_RX.search(resp)
+        oa_m = OWNERSHIP_ABDICATION_RX.search(unquoted)
         if oa_m:
             defects.append({
                 "severity": "P0",

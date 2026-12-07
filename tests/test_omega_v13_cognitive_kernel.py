@@ -129,6 +129,10 @@ class TestOmegaV13CognitiveKernel(unittest.TestCase):
         self.assertEqual(a1["verdict"], "REVISE")
         self.assertTrue(any(d["code"] == "CONFIRMATION_WASTE" for d in a1["defects"]))
 
+        # Meta-quoting the banned phrase in docs must NOT false-positive!
+        a1_meta = audit_draft_cognition("explain kernel", "The stop hook blocks `" + "want me to apply?" + "` automatically across all sessions. " + "Verified live. " * 15)
+        self.assertEqual(a1_meta["verdict"], "PASS")
+
         a2 = audit_draft_cognition("fix daemon", "Edited daemon.py and this should work now.", code_edited=True)
         self.assertEqual(a2["verdict"], "REVISE")
         self.assertTrue(any(d["code"] == "OWNERSHIP_ABDICATION" for d in a2["defects"]))
