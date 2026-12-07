@@ -592,12 +592,19 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 except Exception as _exc:
                     _omega_swallow("router_palantir", _exc, hot=True)
 
-            # Depth contract LAST (recency): the final instruction before generation dominates.
-            # Fires on every substantive turn, not only deep/max.
+            # Depth contract + Attention Heads Max LAST (recency): fires automatically without manual invocation.
             _alloc = thinking_allocator.allocate_thinking(user_input)
             if _alloc.get("tier") != "trivial" and not st.get("depth_injected"):
                 parts.append(depth_gate.depth_directive(user_input[:180]))
                 st["depth_injected"] = True
+            if _alloc.get("tier") != "trivial":
+                try:
+                    from .attention_heads import route_attention_heads
+                    _ah = route_attention_heads(user_input, tier=str(_alloc.get("tier") or "standard"))
+                    if _ah.get("active") and _ah.get("directive"):
+                        parts.append(str(_ah["directive"]))
+                except Exception as _exc:
+                    _omega_swallow("router_attention_heads", _exc, hot=True)
 
             # Surface any unread background $0 Gemini 3 critic REVISE alert from previous turn (one-shot)
             _ca_path = os.path.join(p.state_dir, f"critic_alert_{conv_id}.json")

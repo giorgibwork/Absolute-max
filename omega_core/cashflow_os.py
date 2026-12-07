@@ -45,10 +45,12 @@ DEFAULT_GBP_TO_GEL = 3.36
 OBSIDIAN_MISSION_PATH = "/sdcard/Documents/OmegaVault/UK_10K_MISSION.md"
 
 LANE_DEFAULTS: dict[str, dict[str, Any]] = {
+    "move37_grants": {"prior_ev": 1.75, "rail": "SOLANA_USDG_INSTAGRANT_GEORGIA"},
+    "devpost_low_comp": {"prior_ev": 1.50, "rail": "DEVPOST_WIRE_WISE_BOG"},
     "superteam_usdc": {"prior_ev": 1.35, "rail": "SOLANA_USDC_DIRECT_GEORGIA"},
     "algora_github": {"prior_ev": 1.20, "rail": "ALGORA_CRYPTO_OR_STRIPE"},
-    "hn_freelance": {"prior_ev": 1.25, "rail": "WISE_PAYONEER_BOG_SWIFT"},
-    "remote_contract": {"prior_ev": 1.05, "rail": "PAYONEER_UPWORK_BOG"},
+    "hn_freelance": {"prior_ev": 1.05, "rail": "WISE_PAYONEER_BOG_SWIFT"},
+    "remote_contract": {"prior_ev": 0.85, "rail": "PAYONEER_UPWORK_BOG"},
     "polymarket_resolution": {"prior_ev": 0.45, "rail": "PAPER_ALERT_ONLY_PROTECT_2000_GEL"},
 }
 
@@ -234,6 +236,90 @@ def _compute_ev_score(
         except Exception as _exc:
             _omega_swallow("cashflow_deadline_parse", _exc)
     return round(usd_per_hr * crowd_pen * rail_mult * lane_weight * urgency, 2)
+
+
+def _fetch_move37_grants(limit: int = 12) -> list[dict[str, Any]]:
+    """Move-37 Contract Dissolution: live non-dilutive Solana Foundation Georgia/UK/Global Instagrants."""
+    out: list[dict[str, Any]] = []
+    try:
+        items = _http_get_json("https://earn.superteam.fun/api/grants/?take=60", timeout_s=12)
+        if not isinstance(items, list):
+            return out
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            slug = str(it.get("slug") or "").strip()
+            title = str(it.get("title") or "").strip()
+            sp = (it.get("sponsor") or {}).get("name", "") if isinstance(it.get("sponsor"), dict) else ""
+            mx = float(it.get("maxReward") or 0.0)
+            tok = str(it.get("token") or "USDG").upper()
+            blob = f"{title} {sp} {slug}".lower()
+            # Prioritize Georgia-exclusive, UK, Global, and Agentic non-dilutive grants!
+            if not slug or mx < 200.0:
+                continue
+            is_georgia = "georgia" in blob
+            is_global_or_uk = any(k in blob for k in ("uk", "agentic", "global")) and "credit" not in blob and "webacy" not in blob
+            if not (is_georgia or is_global_or_uk):
+                continue
+            comp = 2 if is_georgia else 6
+            out.append({
+                "opp_id": _make_opp_id("move37_grants", slug),
+                "lane": "move37_grants",
+                "title": f"[GRANT up to ${int(mx):,} {tok}] {title} ({sp})"[:140],
+                "url": f"https://earn.superteam.fun/grants/{slug}",
+                "payout_usd": min(mx, 5000.0) if mx >= 5000.0 else mx,
+                "est_hours": 18.0 if mx >= 2000 else 6.0,
+                "georgia_rail": "SOLANA_USDG_INSTAGRANT_GEORGIA",
+                "competition": comp,
+                "deadline_iso": "",
+                "summary": f"Non-dilutive grant by {sp} (max ${int(mx):,} {tok}, no job interview, 72h review target). Georgia-eligible={is_georgia}.",
+                "raw": {"slug": slug, "sponsor": sp, "max_reward": mx, "token": tok, "georgia_exclusive": is_georgia},
+            })
+            if len(out) >= limit:
+                break
+    except Exception as _exc:
+        _omega_swallow("cashflow_move37_grants", _exc)
+    return out
+
+
+def _fetch_devpost_low_comp(limit: int = 8) -> list[dict[str, Any]]:
+    """Move-37 Asymmetric Track Farming: live online Devpost hackathons ranked by Prize/Registrants ratio."""
+    out: list[dict[str, Any]] = []
+    try:
+        d = _http_get_json(
+            "https://devpost.com/api/hackathons?status[]=open&challenge_type[]=online&order_by=submission-deadline&per_page=25",
+            timeout_s=12,
+        )
+        for h in (d.get("hackathons") or []):
+            if not isinstance(h, dict):
+                continue
+            regs = int(h.get("registrations_count") or 0)
+            nums = [int(x.replace(",", "")) for x in re.findall(r"\d[\d,]*", str(h.get("prize_amount") or "0"))]
+            prize = max(nums) if nums else 0
+            title = str(h.get("title") or "").strip()
+            url = str(h.get("url") or "").strip()
+            if prize < 5000 or regs > 2500 or not url:
+                continue
+            est_real_subs = max(12, int(regs * 0.10))
+            ev_pool_share = round(min(4000.0, (prize / est_real_subs) * 2.5), 1)
+            out.append({
+                "opp_id": _make_opp_id("devpost_low_comp", str(h.get("id") or url)),
+                "lane": "devpost_low_comp",
+                "title": f"[HACK ${prize:,} / {regs} regs] {title}"[:140],
+                "url": url,
+                "payout_usd": ev_pool_share,
+                "est_hours": 16.0,
+                "georgia_rail": "DEVPOST_WIRE_WISE_BOG",
+                "competition": max(2, est_real_subs // 10),
+                "deadline_iso": "",
+                "summary": f"Prize=${prize:,} | {regs} regs (~{est_real_subs} real subs) | Window: {h.get('submission_period_dates','')}. Target niche sponsor sub-tracks.",
+                "raw": {"prize": prize, "regs": regs, "window": h.get("submission_period_dates", "")},
+            })
+            if len(out) >= limit:
+                break
+    except Exception as _exc:
+        _omega_swallow("cashflow_devpost", _exc)
+    return out
 
 
 def _fetch_superteam_usdc(limit: int = 25) -> list[dict[str, Any]]:
@@ -588,6 +674,8 @@ def scan_cashflow_lanes(
     lane_counts: dict[str, int] = {}
 
     fetchers = {
+        "move37_grants": lambda: _fetch_move37_grants(12),
+        "devpost_low_comp": lambda: _fetch_devpost_low_comp(8),
         "superteam_usdc": lambda: _fetch_superteam_usdc(25),
         "algora_github": lambda: _fetch_verified_bounties(12),
         "hn_freelance": lambda: _fetch_hn_freelance_buyers(12),

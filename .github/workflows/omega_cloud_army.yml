@@ -61,7 +61,7 @@ jobs:
           print("Modules:", cm["python_graph"]["modules"], "Cycles:", cycles)
           assert cycles == [], f"Circular imports detected: {cycles}"
           PY
-          OMEGA_HOME=/tmp/omega_ci_home python3 -m unittest tests/test_omega_v11_invariants.py tests/test_omega_v12_singularity.py tests/test_omega_v14_cashflow_os.py
+          OMEGA_HOME=/tmp/omega_ci_home python3 -m unittest tests/test_omega_v11_invariants.py tests/test_omega_v12_singularity.py tests/test_omega_v14_cashflow_os.py tests/test_omega_v14_attention_heads.py
 
   quant-lab:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'quant-lab' }}

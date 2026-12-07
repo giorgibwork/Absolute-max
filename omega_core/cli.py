@@ -1886,6 +1886,28 @@ def build_parser() -> argparse.ArgumentParser:
     pcf_ev = pcf_os_sub.add_parser("evolve", help="Zero-LLM UCB1 bandit evolution & expired-lead pruning")
     pcf_ev.set_defaults(func=cmd_cashflow)
 
+    # heads — Attention Heads Max automatic orchestrator & IMPOSSIBLE.md ceilings ledger
+    phds = sub.add_parser("heads", help="Attention Heads Max automatic OS orchestrator (status|route|audit|ceilings|log-ceiling)")
+    phds_sub = phds.add_subparsers(dest="heads_cmd", required=True)
+    phds_st = phds_sub.add_parser("status", help="Verify Attention Heads skills + automatic hook wiring")
+    phds_st.set_defaults(func=cmd_heads)
+    phds_rt = phds_sub.add_parser("route", help="Preview deterministic Attention Heads routing for a prompt")
+    phds_rt.add_argument("prompt")
+    phds_rt.add_argument("--tier", default="standard")
+    phds_rt.set_defaults(func=cmd_heads)
+    phds_au = phds_sub.add_parser("audit", help="Run Stop-hook Move-37 anti-cliché audit on a request + draft")
+    phds_au.add_argument("--req", required=True)
+    phds_au.add_argument("--draft", required=True)
+    phds_au.set_defaults(func=cmd_heads)
+    phds_cl = phds_sub.add_parser("ceilings", help="List verified ceilings from IMPOSSIBLE.md ledger")
+    phds_cl.set_defaults(func=cmd_heads)
+    phds_lg = phds_sub.add_parser("log-ceiling", help="Log a verified physical/math/policy ceiling to IMPOSSIBLE.md")
+    phds_lg.add_argument("--domain", required=True)
+    phds_lg.add_argument("--wall", required=True)
+    phds_lg.add_argument("--why", required=True)
+    phds_lg.add_argument("--trigger", default="Next frontier model or API/policy change")
+    phds_lg.set_defaults(func=cmd_heads)
+
     # tools — Live zero-amnesia tool & capability manifest (<15ms warm)
     ptls = sub.add_parser("tools", help="Show live OMEGA CLI subcommands, helpers, skills, subagents & DBs")
     ptls.add_argument("--json", action="store_true", help="Output structured JSON inventory")
@@ -3201,6 +3223,27 @@ def cmd_cashflow(args) -> None:
         ))
     else:
         _jprint(evolve_cashflow())
+
+
+def cmd_heads(args) -> None:
+    from omega_core.attention_heads import (
+        audit_attention_heads_stop,
+        heads_status,
+        list_ceilings,
+        log_impossible_ceiling,
+        route_attention_heads,
+    )
+    sub = args.heads_cmd
+    if sub == "status":
+        _jprint(heads_status())
+    elif sub == "route":
+        _jprint(route_attention_heads(args.prompt, tier=args.tier))
+    elif sub == "audit":
+        _jprint({"ok": True, "defects": audit_attention_heads_stop(args.req, args.draft)})
+    elif sub == "ceilings":
+        _jprint(list_ceilings())
+    else:
+        _jprint(log_impossible_ceiling(args.domain, args.wall, args.why, recheck_trigger=args.trigger))
 
 
 def cmd_tools(args) -> None:

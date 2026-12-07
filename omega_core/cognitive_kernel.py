@@ -400,6 +400,13 @@ def audit_draft_cognition(
                 "detail": "Response lacks causal mechanism (WHY/HOW) on a high-ambition request.",
             })
 
+    # 5. Attention Heads Max automatic Move-37 / anti-cliché enforcement
+    try:
+        from .attention_heads import audit_attention_heads_stop
+        defects.extend(audit_attention_heads_stop(req, resp))
+    except Exception as _exc:
+        _omega_swallow("cog_attention_heads", _exc, hot=True)
+
     has_p0 = any(d["severity"] == "P0" for d in defects)
     verdict = "REVISE" if (has_p0 or len(defects) >= 2) else "PASS"
     return {
