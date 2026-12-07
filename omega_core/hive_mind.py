@@ -221,6 +221,8 @@ def _forge_micro_script(workflow: str, count: int, paths: OmegaPaths) -> dict[st
         return None
     if any(ch in workflow for ch in ("`", "$(", "\n", ";", ">", "|")):
         return None
+    if re.search(r"(?:codemode\s+run\s+-|python3?\s+-$|python3?\s+-\s+&&|^/data/)", workflow):
+        return None
     slug_toks = [t.lower() for t in re.findall(r"[a-zA-Z0-9]+", workflow) if t.lower() not in ("cd", "projects", "absolute", "max")][:4]
     h = hashlib.sha1(workflow.encode("utf-8")).hexdigest()[:6]
     name = f"hive_{'_'.join(slug_toks) or 'flow'}_{h}.sh"

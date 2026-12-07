@@ -151,9 +151,9 @@ def _transcribe_gemini(audio_path: str, *, timeout_s: int = 25) -> dict[str, Any
         b64 = base64.b64encode(f.read()).decode("ascii")
 
     prompt = (
-        "Transcribe this voice note verbatim in plain text. "
-        "Preserve technical terms, tool names, numbers, and slash commands accurately. "
-        "Output ONLY the verbatim transcript text with no timestamps, prefixes, or commentary."
+        "Transcribe ONLY the exact words spoken by the human speaker in plain text. "
+        "Do NOT invent commands, filenames, or words over background noise; write [inaudible] if unclear. "
+        "Output ONLY the verbatim transcript with no timestamps or commentary."
     )
     payload = {
         "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": mime, "data": b64}}, {"text": prompt}]}],
@@ -214,7 +214,7 @@ def _transcribe_whisper(
     wav = os.path.join(tmp_root, f"omega_voice_{os.getpid()}_{int(time.time() * 1000)}.wav")
     try:
         ff = subprocess.run(
-            [ffmpeg, "-v", "quiet", "-y", "-i", audio_path, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wav],
+            [ffmpeg, "-v", "quiet", "-y", "-i", audio_path, "-af", "highpass=f=120,dynaudnorm=f=150:g=15", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wav],
             capture_output=True, text=True, timeout=20,
         )
         if ff.returncode != 0 or not os.path.isfile(wav):
