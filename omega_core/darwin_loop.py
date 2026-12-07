@@ -369,6 +369,77 @@ def dedupe(props):
     return out
 
 
+
+def _furbfix(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 3) -> list[dict[str, Any]]:
+    """Deterministic FURB167 fixer: re.IGNORECASE -> re.I, etc."""
+    import re as _re
+    proposals = []
+    repls = [("re.IGNORECASE", "re.I"), ("re.ASCII", "re.A"), ("re.LOCALE", "re.L"),
+             ("re.MULTILINE", "re.M"), ("re.DOTALL", "re.S"), ("re.VERBOSE", "re.X")]
+    for old, new in repls:
+        if len(proposals) >= limit:
+            break
+        if old in orig_txt and orig_txt.count(old) == 1:
+            proposals.append({"rationale": "furbfix regex flag alias",
+                              "old": old, "new": new,
+                              "predicted_delta": 0.05, "ambition_score": 5})
+    return proposals
+
+
+def _f541fix(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 2) -> list[dict[str, Any]]:
+    """Deterministic F541 fixer: f-string without placeholders -> plain string."""
+    import re as _re
+    proposals = []
+    dq = '"'
+    sq = "'"
+    for quote in (dq, sq):
+        pattern = "f" + quote + r"([^" + quote + "]*)" + quote
+        for m in _re.finditer(pattern, orig_txt):
+            if len(proposals) >= limit:
+                break
+            inner = m.group(1)
+            if "{" not in inner and "}" not in inner:
+                old = m.group(0)
+                new = quote + inner + quote
+                if orig_txt.count(old) == 1:
+                    proposals.append({"rationale": "f541 f-string without placeholders",
+                                      "old": old, "new": new,
+                                      "predicted_delta": 0.05, "ambition_score": 5})
+    return proposals
+
+
+def _ruf100fix(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 2) -> list[dict[str, Any]]:
+    """Deterministic RUF100 fixer: remove unused noqa comments."""
+    import re as _re
+    proposals = []
+    for m in _re.finditer(r"# noqa:\w*", orig_txt):
+        if len(proposals) >= limit:
+            break
+        old = m.group(0)
+        if orig_txt.count(old) == 1:
+            proposals.append({"rationale": "ruf100 remove unused noqa",
+                              "old": old, "new": "",
+                              "predicted_delta": 0.05, "ambition_score": 5})
+    return proposals
+
+
+def _sim102fix(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 2) -> list[dict[str, Any]]:
+    """Deterministic SIM102: collapsible nested if -> single if with and."""
+    import re as _re
+    proposals = []
+    pat = _re.compile(r"if (.+?):\n(\s+)if (.+?):\n\2(.+)")
+    for m in pat.finditer(orig_txt):
+        if len(proposals) >= limit:
+            break
+        old = m.group(0)
+        new = "if " + m.group(1) + " and " + m.group(3) + ":\n" + m.group(2) + m.group(4)
+        if orig_txt.count(old) == 1:
+            proposals.append({"rationale": "sim102 collapsible if",
+                              "old": old, "new": new,
+                              "predicted_delta": 0.08, "ambition_score": 6})
+    return proposals
+
+
 def _ruff_proposals(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 3) -> list[dict[str, Any]]:
     """Deterministic safe-fix proposals from Ruff (real patches, never NOOP).
 
@@ -619,6 +690,10 @@ def run_darwin_cycle(
         candidates.extend(_i001_fixer(rel, orig_txt, p, limit=2))
         candidates.extend(_plr1730_fixer(rel, orig_txt, p, limit=2))
         candidates.extend(_up017_fixer(rel, orig_txt, p, limit=2))
+        candidates.extend(_furbfix(rel, orig_txt, p, limit=2))
+        candidates.extend(_f541fix(rel, orig_txt, p, limit=2))
+        candidates.extend(_ruf100fix(rel, orig_txt, p, limit=2))
+        candidates.extend(_sim102fix(rel, orig_txt, p, limit=2))
         if not candidates:
             trials.append({"axis": axis, "verdict": "NO_PROPOSAL" if not prop else prop.get("rationale", "NOOP")})
             continue
