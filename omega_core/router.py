@@ -369,7 +369,7 @@ def jit_hydrate_memories(
             has_ep = ec.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='episodic_fts'").fetchone()
             if has_ep:
                 srows = ec.execute(
-                    "SELECT b.ep_id, b.domain, b.lesson FROM episodic_bank b JOIN episodic_fts f ON b.ep_id = f.ep_id "
+                    "SELECT b.ep_id, b.domain, b.outcome, b.lesson FROM episodic_bank b JOIN episodic_fts f ON b.ep_id = f.ep_id "
                     "WHERE b.lesson != '' AND episodic_fts MATCH ? ORDER BY bm25(episodic_fts) LIMIT 2",
                     (query,),
                 ).fetchall()
@@ -416,7 +416,9 @@ def jit_hydrate_memories(
     if scars:
         tlines = ["<jit_scar_tissue>"]
         for sc in scars:
-            tlines.append(f"- [TRAP:{sc['domain']}] {sc['lesson'][:180]}")
+            _out = str(sc.get("outcome") or "").lower()
+            _tag = "DIRECTIVE" if _out in ("win", "pass", "approve") else "TRAP"
+            tlines.append(f"- [{_tag}:{sc['domain']}] {sc['lesson'][:180]}")
             added_keys.append(f"scar/{sc['ep_id']}")
         tlines.append("</jit_scar_tissue>")
         blocks.append("\n".join(tlines))
@@ -430,6 +432,24 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
     user_input = strip_expansion_blocks(str(payload.get("lastUserInput") or ""))
     conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"
     ensure_dirs(p)
+
+    # Resolve cached spoken voice transcript (<1ms) when AntiGem passes literal "Voice note"
+    if conv_id != "default" and re.fullmatch(r"voice\s+note(?:\s*\([^)]+\))?", user_input.strip(), re.IGNORECASE):
+        try:
+            _up = os.path.expanduser(f"~/.gemini/antigravity-cli/brain/{conv_id}/.user_uploaded")
+            if os.path.isdir(_up):
+                _mp4s = sorted(
+                    (os.path.join(_up, f) for f in os.listdir(_up) if f.startswith("media_") and f.endswith(".mp4")),
+                    key=os.path.getmtime,
+                    reverse=True,
+                )
+                if _mp4s:
+                    from .voice_transcribe import lookup_cached_transcript
+                    _vc = lookup_cached_transcript(_mp4s[0], paths=p)
+                    if _vc and _vc.get("text"):
+                        user_input = str(_vc["text"])
+        except Exception as _exc:
+            _omega_swallow("router_voice_resolve", _exc, hot=True)
 
     # P0 FIX: ALWAYS check post-compact anchor BEFORE user_input dedup!
     # Compaction happens mid-turn while lastUserInput is unchanged; previously dedup skipped restore!
@@ -500,8 +520,11 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         if is_new_user_msg:
             st["last_msg_hash"] = msg_hash
             try:
-                from .cognitive_kernel import reset_turn_cognition
+                from .cognitive_kernel import render_open_commitments, reset_turn_cognition
                 reset_turn_cognition(conv_id, msg_hash, paths=p)
+                _oc = render_open_commitments(conv_id, paths=p)
+                if _oc:
+                    parts.append(_oc)
             except Exception as _exc:
                 _omega_swallow("router_cog_reset", _exc, hot=True)
             seen_intents = set(st.get("injected_intents") or [])

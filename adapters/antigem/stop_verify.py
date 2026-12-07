@@ -286,6 +286,19 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                 from omega_core.errors import swallow as _sw
                 _sw("stop_verify_synthesis", _exc, hot=True)
 
+        # 3b. Persist open commitments from finished draft so user pivots NEVER drop earlier proposed fixes!
+        if conv_id and conv_id != "default" and tpath and os.path.isfile(os.path.expanduser(tpath)):
+            try:
+                from omega_core.cognitive_kernel import extract_open_commitments, update_open_commitments
+                from omega_core.critic import extract_last_turn_from_transcript as _ex_c
+                _lt = _ex_c(tpath)
+                _draft_c = _lt.get("assistant_response") or ""
+                if _draft_c:
+                    update_open_commitments(conv_id, extract_open_commitments(_draft_c), paths=p)
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+                _sw("stop_verify_commitments", _exc, hot=True)
+
         # 4. Detached background voice-note auto-transcription (0ms main turn cost, pre-caches before /compact!)
         if conv_id and conv_id != "default":
             try:

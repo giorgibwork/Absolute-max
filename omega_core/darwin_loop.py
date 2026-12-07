@@ -40,9 +40,9 @@ PROTECTED_PATHS = frozenset({
 })
 
 TOURNAMENT_AXES: tuple[str, ...] = (
+    "paradigm_shift_and_radical_subtraction",
     "latency_and_io_efficiency",
     "reliability_and_edge_case_hardening",
-    "radical_simplification_and_cache",
 )
 
 
@@ -189,15 +189,16 @@ def _ask_darwin_patch(target_file: str, snippet: str, evidence: str, axis: str =
     """Ask $0 Gemini 3 REST for ONE surgical, strictly-scoped improvement patch along a specific axis."""
     from .critic import call_gemini_rest
     prompt = (
-        "You are OMEGA Darwin-Godel Optimizer. Propose ONE small, high-leverage, strictly verifiable "
-        f"code improvement focused on AXIS={axis} for this file.\n"
+        "You are OMEGA Darwin-Godel v13 Optimizer (/be-delusional). Propose ONE structural, high-leverage "
+        f"code upgrade focused on AXIS={axis} for this file — REJECT cosmetic or timid 10% tweaks!\n"
         f"TARGET FILE: {target_file}\n"
         f"EVIDENCE: {evidence}\n"
         "HARD RULES:\n"
-        "1. NEVER weaken security or tests, NEVER add bare `except Exception: pass`, NEVER add circular imports.\n"
-        "2. `old` MUST be an exact, unique verbatim substring present in SNIPPET.\n"
-        "3. Return STRICT JSON ONLY: {\"rationale\": str, \"old\": str, \"new\": str, \"predicted_delta\": float}\n"
-        "4. If no genuine improvement exists along this axis, return {\"rationale\": \"NOOP\", \"old\": \"\", \"new\": \"\", \"predicted_delta\": 0}.\n\n"
+        "1. Aim for 10x leverage: O(n)->O(1) lookup, SQLite batch/index/cache, radical dead-code deletion, or root-cause invariant fix.\n"
+        "2. NEVER weaken security or tests, NEVER add bare `except Exception: pass`, NEVER add circular imports.\n"
+        "3. `old` MUST be an exact, unique verbatim substring present in SNIPPET.\n"
+        "4. Return STRICT JSON ONLY: {\"rationale\": str, \"old\": str, \"new\": str, \"predicted_delta\": float, \"ambition_score\": int_1_to_10}\n"
+        "5. If no >=6/10 structural win exists in this snippet, return {\"rationale\": \"NOOP\", \"old\": \"\", \"new\": \"\", \"predicted_delta\": 0, \"ambition_score\": 0}.\n\n"
         f"SNIPPET:\n```python\n{snippet[:9500]}\n```"
     )
     raw = call_gemini_rest(prompt, response_mime="application/json", timeout_s=28, temperature=0.2)
@@ -252,6 +253,9 @@ def _evaluate_candidate(
     new_s = str(proposal.get("new") or "")
     if not old_s or proposal.get("rationale") == "NOOP":
         return {"id": cid, "axis": axis, "verdict": "NOOP"}
+    amb_score = int(proposal.get("ambition_score", 7) or 0)
+    if amb_score < 6:
+        return {"id": cid, "axis": axis, "verdict": "KILLED_MEDIOCRE_10PCT", "ambition_score": amb_score}
     if old_s not in orig_txt or old_s == new_s:
         return {"id": cid, "axis": axis, "verdict": "KILLED_BAD_ANCHOR"}
     if re.search(r"except\s+Exception\s*:\s*pass\b", new_s):

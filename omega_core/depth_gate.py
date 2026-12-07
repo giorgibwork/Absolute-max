@@ -68,6 +68,12 @@ HEDGE_RX = re.compile(
     r"there\s+is\s+no\s+one[- ]size[- ]fits[- ]all|pros\s+and\s+cons)\b",
     re.IGNORECASE,
 )
+SURRENDER_RX = re.compile(
+    r"\b(?:remaining\s+limit(?:s|ation)?|cannot\s+be\s+done|can'?t\s+be\s+done|"
+    r"not\s+available\s+on\s+(?:android|termux)|still\s+limited\s+to|"
+    r"no\s+prebuilt\s+wheels?|impossible\s+(?:on|without)\s+(?:android|termux))\b",
+    re.IGNORECASE,
+)
 
 
 def _count(rx: re.Pattern[str], text: str) -> int:
@@ -133,7 +139,12 @@ def assess_depth(text: str, *, substantive_min_chars: int = 400) -> dict[str, An
     coverage_only = coverage_items >= 5 and mechanisms == 0
     raw_dump_only = raw_dump_ratio > 0.55 and mechanisms == 0 and chars >= substantive_min_chars
 
-    if coverage_only:
+    surrenders = _count(SURRENDER_RX, t)
+    if surrenders > 0 and not re.search(r"\b(?:workaround|bypass|offload|gemini\s+vision|cloud\s+sandbox|compiled\s+with)\b", t, re.I):
+        missing.append("orthogonal $0 bypass (do not accept platform walls without exhausting clang/cloud/multimodal/stdlib)")
+        verdict = "REVISE"
+        reason = "premature_surrender"
+    elif coverage_only:
         # A short item dump is still coverage-only: many items, zero explanation.
         verdict = "REVISE"
         reason = "coverage_without_mechanism"
@@ -182,10 +193,11 @@ def depth_directive(topic: str = "") -> str:
     focus = f" Topic: {topic[:180]}." if topic else ""
     return (
         "<depth_contract>" + focus +
-        " Before answering: (1) name the non-obvious question underneath the request; "
-        "(2) every material claim: claim -> mechanism (WHY) -> evidence (measured) -> implication -> falsifier; "
-        "(3) never substitute a list of items for an explanation - if you cover N things, state the causal link between them; "
-        "(4) cross-reference everything already in context (doctrine, code, corpus, measurements) instead of summarizing breadth; "
-        "(5) end with the single highest-leverage implication."
+        " Pre-Execution Ceiling-Break & Continuity Contract: "
+        "(1) Ask what the 100x paradigm-shift version is (reject timid 10% patches); "
+        "(2) If blocked locally, route via $0 native clang, $0 Ubuntu cloud offload, $0 Gemini multimodal, or pure-stdlib BEFORE ever claiming a limit; "
+        "(3) Carry forward EVERY earlier proposed fix / open commitment — never drop prior items when the user adds a new angle; "
+        "(4) Every material claim needs mechanism (WHY) -> live measured evidence -> implication -> falsifier; "
+        "(5) Cross-reference context and end with the single highest-leverage implication."
         "</depth_contract>"
     )

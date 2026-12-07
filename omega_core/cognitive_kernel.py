@@ -141,6 +141,7 @@ def _default_state(cid: str) -> dict[str, Any]:
         "raw_edit_count": 0,
         "wall_events": [],
         "bypass_rungs": [],
+        "open_commitments": [],
         "stop_vetoes": 0,
         "blocks_enforced": 0,
         "updated_at": 0,
@@ -457,3 +458,72 @@ def audit_stop_cognition(
         "audit": audit,
         "reason": f"[OMEGA Cognitive Kernel v13.0 -> VETO] {summary}",
     }
+
+
+_COMMITMENT_SECTION_RX = re.compile(
+    r"(?:places\s+our\s+os|still\s+breaks|remaining|unfinished|pending|next\s+steps|todo|gaps?\s+to\s+fix)",
+    re.IGNORECASE,
+)
+
+
+def extract_open_commitments(draft: str) -> list[str]:
+    """Extract unresolved numbered/bulleted fix commitments from an assistant reply so next turns never drop them."""
+    if not draft or not _COMMITMENT_SECTION_RX.search(draft):
+        return []
+    items: list[str] = []
+    in_section = False
+    for ln in draft.splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        if _COMMITMENT_SECTION_RX.search(s) and (s.startswith("#") or s.endswith(":") or "**" in s):
+            in_section = True
+            continue
+        if in_section:
+            if s.startswith("#"):
+                in_section = False
+                continue
+            m = re.match(r"^(?:\d+[.)]|[-*•])\s+(.+)", s)
+            if m:
+                clean = re.sub(r"\*\*|`|\[([^\]]+)\]\([^)]+\)", r"\1", m.group(1)).strip()
+                if len(clean) >= 18:
+                    items.append(clean[:150])
+                    if len(items) >= 6:
+                        break
+    return items
+
+
+def update_open_commitments(conv_id: str, items: list[str], paths: OmegaPaths | None = None) -> list[str]:
+    """Persist open commitments across turns (or clear when empty and explicitly resolved)."""
+    cid = _safe_cid(conv_id)
+    if cid == "default":
+        return []
+    sp = cog_state_path(cid, paths)
+
+    def _op() -> list[str]:
+        st = load_cognitive_state(cid, paths)
+        st["open_commitments"] = [x[:150] for x in items[:6]]
+        _save_cognitive_state(cid, st, paths)
+        return st["open_commitments"]
+
+    try:
+        return locked_file_op(sp + ".lock", _op)
+    except Exception as _exc:
+        _omega_swallow("cog_commitments", _exc, hot=True)
+        return []
+
+
+def render_open_commitments(conv_id: str, paths: OmegaPaths | None = None) -> str:
+    """Render compact <open_commitments> block so user pivots NEVER drop earlier promised fixes."""
+    cid = _safe_cid(conv_id)
+    if cid == "default":
+        return ""
+    st = load_cognitive_state(cid, paths)
+    items = st.get("open_commitments") or []
+    if not items:
+        return ""
+    bullets = " | ".join(f"({i}) {x}" for i, x in enumerate(items[:5], 1))
+    return (
+        "<open_commitments>DO NOT DROP EARLIER PROPOSED FIXES WHEN USER ADDS A NEW ANGLE — "
+        f"carry forward & finish: {bullets}</open_commitments>"
+    )

@@ -145,6 +145,44 @@ class TestOmegaV13CognitiveKernel(unittest.TestCase):
         oc = opencode_enforce("maximize biomech", "Remaining limit: MediaPipe is not available on Android so we are still limited to basic diffs.")
         self.assertEqual(oc["verdict"], "REVISE")
 
+        # 5. Depth gate Pre-Execution Ceiling-Break Contract + premature_surrender -> REVISE
+        from omega_core.depth_gate import assess_depth, depth_directive
+        self.assertIn("Ceiling-Break", depth_directive("optimize OS"))
+        dg = assess_depth("Done. Remaining limit: MediaPipe is not available on Android so we are still limited to simple diffs.")
+        self.assertEqual(dg["verdict"], "REVISE")
+        self.assertEqual(dg["reason"], "premature_surrender")
+
+        # 6. Darwin anti-10%-mediocrity gate kills ambition_score < 6
+        from omega_core.darwin_loop import _evaluate_candidate
+        with tempfile.TemporaryDirectory(dir=_tmp_dir()) as td2:
+            p2 = get_paths(td2)
+            ensure_dirs(p2)
+            ev = _evaluate_candidate(
+                p2, "omega_core/foo.py", {"file": "omega_core/foo.py", "axis": "paradigm_shift_and_radical_subtraction"},
+                "x = 1\n", {"old": "x = 1", "new": "x = 2", "rationale": "tiny tweak", "ambition_score": 3},
+                "paradigm_shift_and_radical_subtraction", 10.0,
+            )
+            self.assertEqual(ev["verdict"], "KILLED_MEDIOCRE_10PCT")
+
+        # 7. Open Commitments tracker carries unfinished items across user pivots!
+        from omega_core.cognitive_kernel import extract_open_commitments, render_open_commitments, update_open_commitments
+        sample_reply = (
+            "### 4 Places Our OS Code STILL Breaks\n"
+            "1. Depth gate lacks pre-execution ceiling-break check.\n"
+            "2. Darwin loop still accepts timid 10% cosmetic patches.\n"
+        )
+        items = extract_open_commitments(sample_reply)
+        self.assertEqual(len(items), 2)
+        with tempfile.TemporaryDirectory(dir=_tmp_dir()) as td3:
+            p3 = get_paths(td3)
+            ensure_dirs(p3)
+            update_open_commitments("conv_commit", items, paths=p3)
+            blk = render_open_commitments("conv_commit", paths=p3)
+            self.assertIn("<open_commitments>", blk)
+            self.assertIn("Depth gate lacks", blk)
+            out_r = route_invocation({"conversationId": "conv_commit", "lastUserInput": "also add code enforcement"}, paths=p3)
+            self.assertIn("<open_commitments>", json.dumps(out_r))
+
         # Zero circular imports preserved!
         repo_root = Path(__file__).resolve().parent.parent
         cm = code_metrics(str(repo_root / "omega_core"))
