@@ -229,8 +229,32 @@ def _extract_verbatim_tail(transcript_file: str, *, max_bytes: int = 655_360) ->
             raw_c = str(rec.get("content") or "")
             cleaned = _TAG_STRIP_RX.sub("", strip_expansion_blocks(raw_c)).strip()
             cleaned = " ".join(cleaned.split())
+            media_list = rec.get("media") or []
+            audio_uris = [
+                str(m.get("uri") or "")
+                for m in media_list
+                if isinstance(m, dict) and str(m.get("mime_type") or "").startswith("audio/") and m.get("uri")
+            ]
+            if audio_uris:
+                try:
+                    from .voice_transcribe import lookup_cached_transcript, transcribe_audio
+                    v_texts: list[str] = []
+                    for auri in audio_uris[:2]:
+                        cached = lookup_cached_transcript(auri)
+                        if cached and cached.get("text"):
+                            v_texts.append(str(cached["text"]))
+                        elif os.path.isfile(auri):
+                            tr = transcribe_audio(auri, engine="auto", timeout_s=8)
+                            if tr.get("ok") and tr.get("text"):
+                                v_texts.append(str(tr["text"]))
+                    if v_texts:
+                        v_joined = " ".join(v_texts)
+                        prefix = cleaned.replace("Voice note", "").replace("Voice Note", "").strip()
+                        cleaned = f"{prefix} [Voice]: {v_joined}".strip() if prefix else f"[Voice]: {v_joined}"
+                except Exception as _exc:
+                    _omega_swallow("compact_anchor_voice", _exc, hot=True)
             if cleaned and cleaned.lower() not in ("/compact", "compact"):
-                u_turns.append(cleaned[:200])
+                u_turns.append(cleaned[:260])
         elif tp == "PLANNER_RESPONSE":
             txt = str(rec.get("content") or rec.get("response") or "").strip()
             if txt and len(txt) >= 30:
@@ -266,7 +290,7 @@ def format_anchor_block(anc: dict[str, Any], transcript_file: str, goal: dict[st
     Combines durable goal state + last 5 verbatim user turns + last 2 verbatim assistant outcomes
     + recent git commits + exact edited files + verified/failed separation so /compact NEVER wipes momentum!
     """
-    lines = ["[Omega Lossless Anchor — Post-Compact Exact Restore v12.1]"]
+    lines = ["[Omega Lossless Anchor — Post-Compact Exact Restore v12.5]"]
     gblock = format_goal_block(goal or load_goal_state())
     if gblock.strip():
         lines.append(gblock)

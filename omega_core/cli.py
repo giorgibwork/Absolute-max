@@ -1706,32 +1706,57 @@ def build_parser() -> argparse.ArgumentParser:
     ppw.add_argument("--no-network", action="store_true")
     ppw.set_defaults(func=cmd_prewarm)
 
-    # darwin — Closed-loop Darwin-Godel self-evolution engine (sandboxed worktree + Goldfish)
-    pdar = sub.add_parser("darwin", help="Autonomous Darwin-Godel OS self-evolution loop (diagnose|run|queue|apply)")
+    # voice — Hybrid Gemini 3 Flash + Offline ARM64 Whisper auto-transcriber
+    pvc = sub.add_parser("voice", help="Hybrid Gemini 3 Flash + offline whisper.cpp voice transcription (transcribe|sync|search|status)")
+    pvc_sub = pvc.add_subparsers(dest="voice_cmd", required=True)
+    pvc_tr = pvc_sub.add_parser("transcribe", help="Transcribe audio file via Gemini Flash with automatic offline Whisper fallback")
+    pvc_tr.add_argument("audio")
+    pvc_tr.add_argument("--engine", default="auto", choices=["auto", "gemini", "whisper"])
+    pvc_tr.add_argument("--force", action="store_true")
+    pvc_tr.set_defaults(func=cmd_voice)
+    pvc_sy = pvc_sub.add_parser("sync", help="Transcribe & cache uncached voice notes across AntiGem conversations")
+    pvc_sy.add_argument("--conv", default="")
+    pvc_sy.add_argument("--max", type=int, default=12)
+    pvc_sy.add_argument("--engine", default="auto", choices=["auto", "gemini", "whisper"])
+    pvc_sy.set_defaults(func=cmd_voice)
+    pvc_se = pvc_sub.add_parser("search", help="Fast <2ms search across all cached voice-note transcripts")
+    pvc_se.add_argument("query", nargs="+")
+    pvc_se.add_argument("--limit", "-n", type=int, default=6)
+    pvc_se.set_defaults(func=cmd_voice)
+    pvc_st = pvc_sub.add_parser("status", help="Show voice transcript cache & offline Whisper readiness")
+    pvc_st.set_defaults(func=cmd_voice)
+
+    # darwin — Closed-loop Darwin-Godel self-evolution engine (sandboxed worktree tournament + Goldfish)
+    pdar = sub.add_parser("darwin", help="Autonomous Darwin-Godel OS self-evolution loop (diagnose|run|nightly|queue|apply)")
     pdar_sub = pdar.add_subparsers(dest="darwin_cmd", required=True)
     pdar_d = pdar_sub.add_parser("diagnose", help="Rank highest-leverage OS improvement targets")
     pdar_d.set_defaults(func=cmd_darwin)
-    pdar_r = pdar_sub.add_parser("run", help="Run one isolated worktree evolution cycle")
+    pdar_r = pdar_sub.add_parser("run", help="Run a multi-candidate isolated worktree evolution tournament")
     pdar_r.add_argument("--file", default="", help="Optional explicit omega_core/*.py target")
+    pdar_r.add_argument("--candidates", type=int, default=2, help="Competing tournament candidates (1-3)")
     pdar_r.add_argument("--dry-run", action="store_true")
     pdar_r.set_defaults(func=cmd_darwin)
+    pdar_n = pdar_sub.add_parser("nightly", help="Autonomous multi-target nightly evolution sweep")
+    pdar_n.add_argument("--targets", type=int, default=3)
+    pdar_n.add_argument("--candidates", type=int, default=2)
+    pdar_n.set_defaults(func=cmd_darwin)
     pdar_q = pdar_sub.add_parser("queue", help="Show queued proven winners ready for 1-tap apply")
     pdar_q.set_defaults(func=cmd_darwin)
     pdar_a = pdar_sub.add_parser("apply", help="Apply a queued Darwin winner patch to main")
     pdar_a.add_argument("win_id")
     pdar_a.set_defaults(func=cmd_darwin)
 
-    # bounty — Autonomous paid GitHub/Algora bounty sniper
-    pbnt = sub.add_parser("bounty", help="Hunt & solve paid GitHub/Algora bounties ranked by EV (scan|inspect|solve)")
+    # bounty — Autonomous paid GitHub/Algora/Opire bounty sniper
+    pbnt = sub.add_parser("bounty", help="Hunt & solve paid GitHub/Algora/Opire bounties ranked by EV (scan|inspect|solve)")
     pbnt_sub = pbnt.add_subparsers(dest="bounty_cmd", required=True)
-    pbnt_sc = pbnt_sub.add_parser("scan", help="Sweep live paid GitHub/Algora bounties ranked by EV")
+    pbnt_sc = pbnt_sub.add_parser("scan", help="Sweep live paid GitHub/Algora/Opire bounties ranked by EV")
     pbnt_sc.add_argument("--limit", "-n", type=int, default=15)
     pbnt_sc.add_argument("--min-usd", type=int, default=50)
     pbnt_sc.set_defaults(func=cmd_bounty)
     pbnt_in = pbnt_sub.add_parser("inspect", help="Inspect issue spec for owner/repo#num")
     pbnt_in.add_argument("ref")
     pbnt_in.set_defaults(func=cmd_bounty)
-    pbnt_so = pbnt_sub.add_parser("solve", help="Clone into isolated sandbox & generate verified PR brief for owner/repo#num")
+    pbnt_so = pbnt_sub.add_parser("solve", help="Clone into sandbox, synthesize fix.patch, run tests & Goldfish review")
     pbnt_so.add_argument("ref")
     pbnt_so.set_defaults(func=cmd_bounty)
 
@@ -1744,38 +1769,45 @@ def build_parser() -> argparse.ArgumentParser:
     pcld_dp.add_argument("job", nargs="?", default="all", choices=["all", "quant-lab", "bounty-radar", "research-harvest", "ci"])
     pcld_dp.add_argument("--topic", default="AI agent self-improvement benchmarks 2026")
     pcld_dp.set_defaults(func=cmd_cloud)
-    pcld_sy = pcld_sub.add_parser("sync", help="Download latest cloud artifacts to ~/.antigem/omega/cloud_sync/")
+    pcld_sy = pcld_sub.add_parser("sync", help="Download & auto-ingest latest cloud artifacts into local OMEGA DBs")
+    pcld_sy.add_argument("--no-ingest", action="store_true")
     pcld_sy.set_defaults(func=cmd_cloud)
 
-    # quant-lab — Walk-forward OOS Quant Hypothesis Factory + Polymarket structural arb
-    pqlab = sub.add_parser("quant-lab", help="Walk-forward OOS Quant Hypothesis Factory + Polymarket structural arb")
+    # quant-lab — Walk-forward OOS Quant Hypothesis Factory + Polymarket CLOB-verified arb
+    pqlab = sub.add_parser("quant-lab", help="Walk-forward OOS Quant Hypothesis Factory + Polymarket CLOB-verified arb")
     pqlab.add_argument("mode", nargs="?", default="run", choices=["run", "polymarket", "meme"])
     pqlab.set_defaults(func=cmd_quant_lab)
 
-    # biomech-v2 — Articulated 3-zone CV kinematics + longitudinal PR tracker
-    pbm2 = sub.add_parser("biomech-v2", help="3-zone kinematics (joint hinge angle, MCV, velocity loss, bar drift) + PR history DB")
+    # biomech-v2 — Articulated 3-zone optical-flow kinematics + VBT RPE/RIR + PR tracker
+    pbm2 = sub.add_parser("biomech-v2", help="3-zone optical-flow kinematics (MCV, tempo, VL-RPE/RIR, sticking ROM, JPEGs) + PR DB")
     pbm2.add_argument("video", nargs="?", default="")
     pbm2.add_argument("--exercise", default="general")
     pbm2.add_argument("--load", type=float, default=0.0)
     pbm2.add_argument("--fps", type=int, default=20)
+    pbm2.add_argument("--height-cm", type=float, default=0.0, help="Optional vertical frame reference height in cm for m/s calibration")
+    pbm2.add_argument("--slowmo", action="store_true", help="Also render 0.35x slow-motion sticking-point MP4 clip")
     pbm2.add_argument("--history", action="store_true")
     pbm2.set_defaults(func=cmd_biomech_v2)
 
-    # hive — Cross-chat Hive Mind distiller + Auto-Tool Forge (AntiGem + OpenCode)
-    phv = sub.add_parser("hive", help="Cross-chat Hive Mind distiller + SkillForge auto-compiler (distill|status)")
+    # hive — Cross-chat Hive Mind distiller + Auto-Tool Micro-Script Forge
+    phv = sub.add_parser("hive", help="Cross-chat + voice Hive Mind distiller & auto-script forge (distill|status)")
     phv.add_argument("mode", nargs="?", default="status", choices=["distill", "status"])
     phv.add_argument("--reset", action="store_true")
     phv.set_defaults(func=cmd_hive)
 
-    # palantir — Personal Palantir causal graph + active contradiction/veto engine
-    ppal = sub.add_parser("palantir", help="Personal Palantir causal knowledge graph & active contradiction radar (sync|check)")
+    # palantir — Personal Palantir 6-silo causal graph + 2-hop chain tracer + brief engine
+    ppal = sub.add_parser("palantir", help="Personal Palantir 6-silo causal graph, 2-hop chain tracer & brief (sync|check|brief)")
     ppal_sub = ppal.add_subparsers(dest="palantir_cmd", required=True)
-    ppal_sy = ppal_sub.add_parser("sync", help="Sync vault + fixes + episodes + self_model + Obsidian into palantir.db")
+    ppal_sy = ppal_sub.add_parser("sync", help="Sync all 6 silos (vault, fixes, episodes, self_model, Obsidian, voice, cloud, corpus)")
     ppal_sy.set_defaults(func=cmd_palantir)
-    ppal_ck = ppal_sub.add_parser("check", help="Check any proposal/plan for contradictions, vetoes, traps & blind spots")
+    ppal_ck = ppal_sub.add_parser("check", help="Check any proposal/plan for contradictions, vetoes, traps & 2-hop causal chains")
     ppal_ck.add_argument("proposal", nargs="+")
     ppal_ck.add_argument("--limit", "-n", type=int, default=6)
     ppal_ck.set_defaults(func=cmd_palantir)
+    ppal_br = ppal_sub.add_parser("brief", help="Generate cross-silo executive intelligence dossier for any topic")
+    ppal_br.add_argument("topic", nargs="+")
+    ppal_br.add_argument("--llm", action="store_true", help="Include $0 Gemini 3 Flash executive synthesis")
+    ppal_br.set_defaults(func=cmd_palantir)
 
     # tools — Live zero-amnesia tool & capability manifest (<15ms warm)
     ptls = sub.add_parser("tools", help="Show live OMEGA CLI subcommands, helpers, skills, subagents & DBs")
@@ -2920,18 +2952,33 @@ def cmd_prewarm(args) -> None:
     _jprint(omega_prewarm(network=not args.no_network))
 
 
+def cmd_voice(args) -> None:
+    from omega_core.voice_transcribe import search_voice_transcripts, sync_brain_voice_notes, transcribe_audio, voice_status
+    sub = args.voice_cmd
+    if sub == "transcribe":
+        _jprint(transcribe_audio(args.audio, engine=args.engine, force=bool(args.force)))
+    elif sub == "sync":
+        _jprint(sync_brain_voice_notes(conv_id=args.conv, max_files=args.max, engine=args.engine))
+    elif sub == "search":
+        _jprint({"ok": True, "hits": search_voice_transcripts(" ".join(args.query), limit=args.limit)})
+    else:
+        _jprint(voice_status())
+
+
 def cmd_darwin(args) -> None:
-    from omega_core.darwin_loop import apply_winner, diagnose_targets, load_queue, run_darwin_cycle
+    from omega_core.darwin_loop import apply_winner, diagnose_targets, load_queue, run_darwin_cycle, run_darwin_nightly
     sub = args.darwin_cmd
     if sub == "diagnose":
         _jprint(diagnose_targets())
+    elif sub == "nightly":
+        _jprint(run_darwin_nightly(max_targets=args.targets, candidates=args.candidates))
     elif sub == "queue":
         q = load_queue()
         _jprint({"ok": True, "count": len(q), "winners": q})
     elif sub == "apply":
         _jprint(apply_winner(args.win_id))
     else:
-        _jprint(run_darwin_cycle(target_file=args.file, dry_run=bool(args.dry_run)))
+        _jprint(run_darwin_cycle(target_file=args.file, dry_run=bool(args.dry_run), candidates=args.candidates))
 
 
 def cmd_bounty(args) -> None:
@@ -2953,7 +3000,7 @@ def cmd_cloud(args) -> None:
     elif sub == "dispatch":
         _jprint(cloud_dispatch(args.job, topic=args.topic))
     else:
-        _jprint(cloud_sync())
+        _jprint(cloud_sync(ingest=not bool(getattr(args, "no_ingest", False))))
 
 
 def cmd_quant_lab(args) -> None:
@@ -2971,7 +3018,14 @@ def cmd_biomech_v2(args) -> None:
     if args.history or not args.video:
         _jprint(biomech_history(exercise=args.exercise))
     else:
-        _jprint(analyze_biomech_v2(args.video, exercise=args.exercise, load_kg=args.load, sample_fps=args.fps))
+        _jprint(analyze_biomech_v2(
+            args.video,
+            exercise=args.exercise,
+            load_kg=args.load,
+            sample_fps=args.fps,
+            height_cm=float(getattr(args, "height_cm", 0.0)),
+            slowmo=bool(getattr(args, "slowmo", False)),
+        ))
 
 
 def cmd_hive(args) -> None:
@@ -2983,9 +3037,11 @@ def cmd_hive(args) -> None:
 
 
 def cmd_palantir(args) -> None:
-    from omega_core.palantir import palantir_check, sync_palantir
+    from omega_core.palantir import palantir_brief, palantir_check, sync_palantir
     if args.palantir_cmd == "sync":
         _jprint(sync_palantir())
+    elif args.palantir_cmd == "brief":
+        _jprint(palantir_brief(" ".join(args.topic), use_llm=bool(getattr(args, "llm", False))))
     else:
         _jprint(palantir_check(" ".join(args.proposal), limit=args.limit))
 

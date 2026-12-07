@@ -844,8 +844,16 @@ def unified_recall(query: str, *, limit: int = 10, paths: Any = None) -> dict[st
             _omega_swallow("recall_past_fixes", _exc, hot=True)
             return []
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
-        futs = {name: ex.submit(fn) for name, fn in (("vault", _vault), ("episodes", _episodes), ("corpus", _corpus), ("memory", _memory), ("past_fixes", _past_fixes))}
+    def _voice() -> list[dict[str, Any]]:
+        try:
+            from .voice_transcribe import search_voice_transcripts
+            return search_voice_transcripts(q, limit=limit, paths=p)
+        except Exception as _exc:
+            _omega_swallow("recall_voice", _exc, hot=True)
+            return []
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        futs = {name: ex.submit(fn) for name, fn in (("vault", _vault), ("episodes", _episodes), ("corpus", _corpus), ("memory", _memory), ("past_fixes", _past_fixes), ("voice", _voice))}
         per_src = {name: f.result() for name, f in futs.items()}
 
     # Reciprocal Rank Fusion (k=60)

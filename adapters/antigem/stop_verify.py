@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sys
+import time
 from typing import Any
 
 _REPO = os.path.expanduser("~/projects/Absolute-max")
@@ -268,6 +269,33 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
             except Exception as _exc:
                 from omega_core.errors import swallow as _sw
                 _sw("stop_verify_synthesis", _exc, hot=True)
+
+        # 4. Detached background voice-note auto-transcription (0ms main turn cost, pre-caches before /compact!)
+        if conv_id and conv_id != "default":
+            try:
+                _up_dir = os.path.expanduser(f"~/.gemini/antigravity-cli/brain/{conv_id}/.user_uploaded")
+                if os.path.isdir(_up_dir):
+                    _mp4s = [f for f in os.listdir(_up_dir) if f.startswith("media_") and f.endswith(".mp4")]
+                    if _mp4s:
+                        _vcache = os.path.join(p.state_dir, "voice_transcripts.json")
+                        _known: set[str] = set()
+                        if os.path.isfile(_vcache):
+                            try:
+                                _known = set((json.loads(open(_vcache, encoding="utf-8").read()).get("by_name") or {}).keys())
+                            except Exception:
+                                _known = set()
+                        if any(m not in _known for m in _mp4s[-4:]):
+                            import subprocess as _sp
+                            _py = os.path.join(p.repo_root, ".venv", "bin", "python3")
+                            if not os.path.isfile(_py):
+                                _py = sys.executable
+                            _sp.Popen(
+                                [_py, "-c", "import sys; from omega_core.voice_transcribe import sync_brain_voice_notes; sync_brain_voice_notes(conv_id=sys.argv[1], max_files=4)", conv_id],
+                                stdout=_sp.DEVNULL, stderr=_sp.DEVNULL, start_new_session=True,
+                            )
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+                _sw("stop_verify_voice_bg", _exc, hot=True)
 
         return {"decision": "stop"}
 

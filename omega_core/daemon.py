@@ -598,10 +598,21 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
             lim = int(_flag_val("--limit", _flag_val("-n", "6")) or 6)
             return 0, _j({"ok": True, "hits": search_past_fixes(q, limit=lim, paths=paths)})
 
-        if cmd == "palantir" and rest and rest[0] == "check":
-            from omega_core.palantir import palantir_check
+        if cmd == "voice" and rest and rest[0] in ("status", "search"):
+            from omega_core.voice_transcribe import search_voice_transcripts, voice_status
+            if rest[0] == "status":
+                return 0, _j(voice_status(paths))
             pos = _pos_args({"--limit", "-n"})
             q = " ".join(pos[1:]).strip()
+            lim = int(_flag_val("--limit", _flag_val("-n", "6")) or 6)
+            return 0, _j({"ok": True, "hits": search_voice_transcripts(q, limit=lim, paths=paths)})
+
+        if cmd == "palantir" and rest and rest[0] in ("check", "brief"):
+            from omega_core.palantir import palantir_brief, palantir_check
+            pos = _pos_args({"--limit", "-n"})
+            q = " ".join(pos[1:]).strip()
+            if rest[0] == "brief":
+                return 0, _j(palantir_brief(q, use_llm=False, paths=paths))
             lim = int(_flag_val("--limit", _flag_val("-n", "6")) or 6)
             return 0, _j(palantir_check(q, limit=lim, paths=paths))
 

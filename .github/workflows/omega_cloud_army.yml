@@ -17,6 +17,9 @@ on:
 permissions:
   contents: read
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
   os-adversarial-ci:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'ci' }}
@@ -26,8 +29,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Zero-Circular-Imports & Code Metrics Gate
+      - name: Zero-Circular-Imports, Compile & Singularity Invariant Gate
         run: |
+          python3 -m compileall -q omega_core adapters tests
           python3 - <<'PY'
           import sys
           sys.path.insert(0, ".")
@@ -37,8 +41,7 @@ jobs:
           print("Modules:", cm["python_graph"]["modules"], "Cycles:", cycles)
           assert cycles == [], f"Circular imports detected: {cycles}"
           PY
-      - name: Compile All Python Modules
-        run: python3 -m compileall -q omega_core adapters tests
+          OMEGA_HOME=/tmp/omega_ci_home python3 -m unittest tests/test_omega_v11_invariants.py tests/test_omega_v12_singularity.py
 
   quant-lab:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'quant-lab' }}
@@ -48,17 +51,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run Polymarket Structural Edge Scanner
+      - name: Run Polymarket Structural Edge + CLOB Depth Scanner
         run: |
           mkdir -p cloud_out
           python3 - <<'PY'
           import json, sys
           sys.path.insert(0, ".")
           from omega_core.quant_lab import scan_polymarket_structural_edges
-          res = scan_polymarket_structural_edges(limit=25)
+          res = scan_polymarket_structural_edges(limit=25, verify_clob=True)
           with open("cloud_out/polymarket_edges.json", "w") as f:
               json.dump(res, f, indent=2)
-          print("Events scanned:", res.get("events_scanned"), "Arbs:", len(res.get("arb_candidates", [])), "Dislocations:", len(res.get("dislocations", [])))
+          print("Events:", res.get("events_scanned"), "Arbs:", len(res.get("arb_candidates", [])), "ExecArbs:", res.get("executable_arbs_found", 0), "Dislocations:", len(res.get("dislocations", [])))
           PY
       - uses: actions/upload-artifact@v4
         with:
@@ -76,7 +79,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Sweep Paid GitHub & Algora Bounties
+      - name: Sweep Paid GitHub, Algora & Opire Bounties
         run: |
           mkdir -p cloud_out
           python3 - <<'PY'
@@ -86,7 +89,7 @@ jobs:
           res = scan_bounties(limit=25, min_usd=50)
           with open("cloud_out/bounty_radar.json", "w") as f:
               json.dump(res, f, indent=2)
-          print("Paid bounties found:", res.get("total_paid_found"))
+          print("Paid bounties found:", res.get("total_paid_found"), "Errors:", res.get("errors"))
           PY
       - uses: actions/upload-artifact@v4
         with:
@@ -112,7 +115,7 @@ jobs:
           topic = os.environ.get("RESEARCH_TOPIC", "AI agent self-improvement 2026")
           items, idxs = live_discover_multi_index(topic, date_sensitive=True, deep_indexes=True)
           with open("cloud_out/research_harvest.json", "w") as f:
-              json.dump({"topic": topic, "indexes": idxs, "count": len(items), "items": items[:60]}, f, indent=2)
+              json.dump({"topic": topic, "indexes": idxs, "count": len(items), "items": items[:80]}, f, indent=2)
           print("Indexes hit:", len(idxs), "Items:", len(items))
           PY
         env:

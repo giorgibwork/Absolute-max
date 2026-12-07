@@ -1,12 +1,16 @@
-"""OMEGA APEX v12.0 — $0 Cloud Compute Army Remote Control (`omega cloud`).
+"""OMEGA APEX v12.5 — $0 Cloud Compute Army Remote Control & Auto-Ingest (`omega cloud`).
 
 Controls free-tier GitHub Actions compute matrices straight from your phone (`gh` CLI, $0.00):
 - `cloud_status()`: live status of recent cloud runs across Absolute-max, omega-cloud-bots,
   and polymarket-scout.
 - `cloud_dispatch(job, topic)`: triggers `.github/workflows/omega_cloud_army.yml` on GitHub's
-  Ubuntu cloud runners (quant-lab, bounty-radar, research-harvest, or all).
-- `cloud_sync()`: downloads the newest cloud run artifacts into `~/.antigem/omega/cloud_sync/`
-  so distilled results sit locally on your phone for <5ms recall.
+  Ubuntu cloud runners (quant-lab, bounty-radar, research-harvest, ci, or all).
+- `cloud_sync(ingest=True)`: downloads the newest completed cloud artifacts into
+  `~/.antigem/omega/cloud_sync/` AND automatically ingests:
+    1. `bounty_radar.json` -> `~/.antigem/omega/bounty_radar.json`
+    2. `polymarket_edges.json` -> merges into `~/.antigem/omega/quant_lab_latest.json`
+    3. `research_harvest.json` -> ingests harvested pages into `omega_corpus.db`
+    4. Refreshes Personal Palantir (`palantir.db`) with cloud-synced reports for <10ms local recall!
 """
 from __future__ import annotations
 
@@ -17,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import OmegaPaths, ensure_dirs, get_paths
+from . import OmegaPaths, atomic_json_write, ensure_dirs, get_paths
 from .errors import swallow as _omega_swallow
 
 CLOUD_REPOS: tuple[str, ...] = (
@@ -78,8 +82,81 @@ def cloud_dispatch(
     }
 
 
-def cloud_sync(*, repo: str = "giorgibwork/Absolute-max", paths: OmegaPaths | None = None) -> dict[str, Any]:
-    """Download latest completed omega_cloud_army artifacts into ~/.antigem/omega/cloud_sync/."""
+def _ingest_synced_artifacts(run_dir: str, paths: OmegaPaths) -> dict[str, Any]:
+    """Ingest downloaded cloud JSON artifacts into local omega stores + corpus + Palantir."""
+    ingested: dict[str, Any] = {"bounty_radar": False, "quant_edges": False, "corpus_docs": 0, "palantir_synced": False}
+    omega_dir = os.path.dirname(paths.evolution_db)
+    rpath = Path(run_dir)
+
+    # 1. Bounty radar
+    for bf in rpath.rglob("bounty_radar.json"):
+        try:
+            data = json.loads(bf.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("top_bounties") is not None:
+                data["synced_from_cloud"] = True
+                atomic_json_write(os.path.join(omega_dir, "bounty_radar.json"), data)
+                ingested["bounty_radar"] = True
+                ingested["bounties_count"] = len(data.get("top_bounties") or [])
+        except Exception as _exc:
+            _omega_swallow("cloud_ingest_bounty", _exc)
+
+    # 2. Polymarket edges -> merge into quant_lab_latest.json
+    for qf in rpath.rglob("polymarket_edges.json"):
+        try:
+            pdata = json.loads(qf.read_text(encoding="utf-8"))
+            ql_path = os.path.join(omega_dir, "quant_lab_latest.json")
+            cur = json.loads(Path(ql_path).read_text(encoding="utf-8")) if os.path.isfile(ql_path) else {"ok": True}
+            cur["polymarket_edges_cloud"] = pdata
+            cur["cloud_sync_ts"] = int(time.time())
+            atomic_json_write(ql_path, cur)
+            ingested["quant_edges"] = True
+            ingested["poly_arbs"] = len(pdata.get("arb_candidates") or [])
+        except Exception as _exc:
+            _omega_swallow("cloud_ingest_quant", _exc)
+
+    # 3. Research harvest -> omega_corpus.db
+    for rf in rpath.rglob("research_harvest.json"):
+        try:
+            rdata = json.loads(rf.read_text(encoding="utf-8"))
+            items = rdata.get("items") or []
+            if items:
+                from .corpus_store import corpus_connect
+                con = corpus_connect(paths)
+                now = int(time.time())
+                added = 0
+                for it in items[:80]:
+                    url = str(it.get("url") or "").strip()
+                    title = str(it.get("title") or "").strip()
+                    snip = str(it.get("snippet") or it.get("summary") or "").strip()
+                    if not url or not title:
+                        continue
+                    con.execute(
+                        """
+                        INSERT OR IGNORE INTO docs(url, source, title, published, text, fetched_at, lane)
+                        VALUES (?, ?, ?, '', ?, ?, 'cloud_army')
+                        """,
+                        (url[:400], str(it.get("source") or "cloud_harvest")[:80], title[:240], snip[:4000] or title[:240], now),
+                    )
+                    added += 1
+                con.commit()
+                con.close()
+                ingested["corpus_docs"] += added
+        except Exception as _exc:
+            _omega_swallow("cloud_ingest_corpus", _exc)
+
+    # 4. Trigger Palantir incremental sync so cloud reports become queryable in <10ms
+    try:
+        from .palantir import sync_palantir
+        pr = sync_palantir(include_obsidian=False, paths=paths)
+        ingested["palantir_synced"] = bool(pr.get("ok"))
+    except Exception as _exc:
+        _omega_swallow("cloud_ingest_palantir", _exc)
+
+    return ingested
+
+
+def cloud_sync(*, repo: str = "giorgibwork/Absolute-max", ingest: bool = True, paths: OmegaPaths | None = None) -> dict[str, Any]:
+    """Download latest completed omega_cloud_army artifacts & auto-ingest into local OMEGA DBs."""
     t0 = time.perf_counter()
     p = paths or get_paths()
     ensure_dirs(p)
@@ -97,8 +174,13 @@ def cloud_sync(*, repo: str = "giorgibwork/Absolute-max", paths: OmegaPaths | No
     run_id = str(runs[0]["databaseId"])
     run_dir = os.path.join(sync_dir, f"run_{run_id}")
     os.makedirs(run_dir, exist_ok=True)
-    drc, dout, derr = _gh_run(["run", "download", run_id, "-R", repo, "-D", run_dir], timeout_s=45)
+    # Skip re-download if already downloaded
+    existing_files = [str(fp) for fp in Path(run_dir).rglob("*") if fp.is_file()]
+    drc, derr = 0, ""
+    if not existing_files:
+        drc, _, derr = _gh_run(["run", "download", run_id, "-R", repo, "-D", run_dir], timeout_s=45)
     files = [str(fp) for fp in Path(run_dir).rglob("*") if fp.is_file()]
+    ingested = _ingest_synced_artifacts(run_dir, p) if (ingest and drc == 0 and files) else {}
     return {
         "ok": drc == 0,
         "ms": round((time.perf_counter() - t0) * 1000.0, 1),
@@ -107,5 +189,6 @@ def cloud_sync(*, repo: str = "giorgibwork/Absolute-max", paths: OmegaPaths | No
         "sync_dir": run_dir,
         "files_synced": len(files),
         "files": files[:20],
+        "ingested": ingested,
         "error": derr.strip()[:200] if drc != 0 else "",
     }

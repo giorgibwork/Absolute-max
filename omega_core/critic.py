@@ -482,6 +482,79 @@ REST_CRITIC_CHAIN = (
 )
 
 
+def call_gemini_rest(
+    prompt: str,
+    *,
+    inline_parts: list[dict[str, Any]] | None = None,
+    response_mime: str | None = None,
+    timeout_s: int = 30,
+    temperature: float = 0.15,
+    model_id: str = "",
+) -> dict[str, Any]:
+    """General-purpose $0 Gemini 3 REST helper with automatic model fallback chain + multimodal inlineData."""
+    api_key = _load_gemini_api_key()
+    if not api_key:
+        return {"ok": False, "error": "no_gemini_api_key", "quota_exhausted": False}
+
+    candidates: list[str] = []
+    req_base = re.sub(r"-(?:xhigh|high|medium|low|minimal)$", "", (model_id or "").strip().lower())
+    if req_base and not req_base.startswith("gemini-4-"):
+        candidates.append(req_base)
+    for m in REST_CRITIC_CHAIN:
+        if m not in candidates:
+            candidates.append(m)
+
+    parts: list[dict[str, Any]] = []
+    if inline_parts:
+        parts.extend(inline_parts)
+    if prompt:
+        parts.append({"text": prompt})
+
+    gen_cfg: dict[str, Any] = {"temperature": float(temperature)}
+    if response_mime:
+        gen_cfg["responseMimeType"] = response_mime
+
+    t0 = time.perf_counter()
+    errors: list[str] = []
+    quota_hit = False
+    for base_model in candidates:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{base_model}:generateContent"
+        payload = {"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg}
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            cands = body.get("candidates") or []
+            cparts = (((cands[0] if cands else {}).get("content") or {}).get("parts") or [])
+            txt = "".join(str(p.get("text") or "") for p in cparts if isinstance(p, dict) and not p.get("thought")).strip()
+            if txt:
+                return {"ok": True, "text": txt, "model": base_model, "latency_ms": elapsed_ms, "quota_exhausted": False}
+            errors.append(f"{base_model}:empty")
+        except urllib.error.HTTPError as e:
+            errors.append(f"{base_model}:http_{e.code}")
+            if e.code == 429:
+                quota_hit = True
+            if e.code in (401, 403):
+                break
+        except Exception as e:
+            errors.append(f"{base_model}:{type(e).__name__}")
+    return {
+        "ok": False,
+        "error": ";".join(errors) or "rest_failed",
+        "quota_exhausted": quota_hit,
+        "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+    }
+
+
+_call_gemini_rest = call_gemini_rest
+
+
 def _invoke_gemini_rest_critic(model_id: str, prompt: str, timeout_s: int = 30) -> dict[str, Any]:
     """Fresh-context pure-stdlib Gemini REST API critic with live Gemini 3 fallback chain."""
     api_key = _load_gemini_api_key()

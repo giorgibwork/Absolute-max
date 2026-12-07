@@ -1,21 +1,22 @@
-"""OMEGA APEX v12.0 — Closed-Loop Darwin-Godel Self-Evolution Engine (`omega darwin`).
+"""OMEGA APEX v12.5 — Closed-Loop Darwin-Godel Self-Evolution Engine (`omega darwin`).
 
-Real empirical self-improvement while you sleep ($0.00):
+Production-grade empirical self-improvement ($0.00):
 1. `diagnose_targets()`: mines real 24h friction.jsonl, errors.jsonl, self_model.db,
    and code-metrics hotspots to rank the highest-leverage concrete code targets.
-2. `run_darwin_cycle(dry_run=False)`:
-   - Picks top non-security-sensitive target (NEVER touches kernel.py / omega_pre_tool.c /
-     pre_tool_guard.py / test weakening).
-   - Creates a disposable git worktree under $TMPDIR (never mutates live main!).
-   - Calls $0 Gemini 3 REST (`omega_core/critic._call_gemini_rest`) for a surgical JSON patch.
-   - Applies patch in the worktree, runs real gates: py_compile + ruff + unittest +
-     code_metrics (circular_imports == 0) + Goldfish zero-context diff review (`omega_core/egm`).
-   - Kills any candidate that fails ANY gate; queues ONLY proven winners into
-     `~/.antigem/omega/darwin_queue.json` + records into `evolution.db` DGM archive.
-3. `apply_winner(win_id)`: cleanly applies a queued winner patch to main & re-runs preflight.
+2. AST Symbol-Level Slicing (`_extract_hot_window`): instead of truncating at [:7500],
+   slices the highest-leverage functions/classes + imports via stdlib `ast`.
+3. Multi-Candidate Tournament (`run_darwin_cycle(..., candidates=2)`):
+   - Generates up to N competing surgical patches across orthogonal axes in isolated `$TMPDIR`
+     git worktrees (never mutates live main!).
+   - Measures real BEFORE vs AFTER import/compile micro-benchmark delta (`ms`) + hard gates:
+     py_compile + ruff + code_metrics (0 circular imports) + unittest + Goldfish diff review.
+   - Ranks surviving candidates by empirical fitness and queues ONLY the highest-fitness winner.
+4. `run_darwin_nightly(max_targets=3)`: unattended multi-target autonomous evolution sweep.
+5. `apply_winner(win_id)`: cleanly applies a queued winner patch to main via `git apply`.
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -38,6 +39,12 @@ PROTECTED_PATHS = frozenset({
     "omega_core/codemode.py",
 })
 
+TOURNAMENT_AXES: tuple[str, ...] = (
+    "latency_and_io_efficiency",
+    "reliability_and_edge_case_hardening",
+    "radical_simplification_and_cache",
+)
+
 
 def _queue_path(paths: OmegaPaths) -> str:
     ensure_dirs(paths)
@@ -58,7 +65,51 @@ def load_queue(paths: OmegaPaths | None = None) -> list[dict[str, Any]]:
 
 
 def _save_queue(items: list[dict[str, Any]], paths: OmegaPaths) -> None:
-    atomic_json_write(_queue_path(paths), items[-30:])
+    atomic_json_write(_queue_path(paths), items[-40:])
+
+
+def _extract_hot_window(src: str, evidence: str, max_chars: int = 9500) -> str:
+    """AST-aware hot-symbol slicer: extracts imports + highest-complexity/evidence-matched functions."""
+    if len(src) <= max_chars:
+        return src
+    lines = src.splitlines()
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return src[:max_chars]
+
+    ev_toks = {t.lower() for t in re.findall(r"[a-zA-Z_][a-zA-Z0-9_]{3,}", evidence or "")}
+    header_end = 1
+    blocks: list[tuple[float, int, int, str]] = []
+    for node in tree.body:
+        if isinstance(node, (ast.Import, ast.ImportFrom, ast.Assign)):
+            header_end = max(header_end, getattr(node, "end_lineno", header_end) or header_end)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            s = max(1, node.lineno)
+            e = getattr(node, "end_lineno", s) or s
+            span = e - s + 1
+            seg = "\n".join(lines[s - 1 : e])
+            kw_bonus = sum(12.0 for t in ev_toks if t in node.name.lower() or t in seg[:400].lower())
+            # Favor substantial hot functions with loops/SQL/subprocess/IO
+            io_bonus = sum(4.0 for k in ("sqlite3", "subprocess", "urlopen", "open(", "for ", "while ") if k in seg)
+            score = span * 0.4 + kw_bonus + io_bonus
+            blocks.append((score, s, e, seg))
+
+    header = "\n".join(lines[: min(header_end, 55)])
+    blocks.sort(key=lambda x: x[0], reverse=True)
+    parts = [header, "# --- AST-SLICED HOT TARGET FUNCTIONS ---"]
+    used = len(header) + 60
+    chosen: list[tuple[int, str]] = []
+    for _, s, e, seg in blocks:
+        if used + len(seg) + 30 > max_chars and chosen:
+            continue
+        chosen.append((s, f"# L{s}-L{e}\n{seg}"))
+        used += len(seg) + 30
+        if used >= max_chars - 400:
+            break
+    chosen.sort(key=lambda x: x[0])
+    parts.extend(seg for _, seg in chosen)
+    return "\n\n".join(parts)[:max_chars]
 
 
 def diagnose_targets(paths: OmegaPaths | None = None) -> dict[str, Any]:
@@ -67,7 +118,6 @@ def diagnose_targets(paths: OmegaPaths | None = None) -> dict[str, Any]:
     p = paths or get_paths()
     targets: list[dict[str, Any]] = []
 
-    # 1. 24h swallowed error hotspots
     err_sum = get_error_summary_24h()
     for tag, cnt in sorted((err_sum.get("by_tag") or {}).items(), key=lambda kv: kv[1], reverse=True):
         cand_file = f"omega_core/{tag.split('_')[0]}.py"
@@ -79,7 +129,6 @@ def diagnose_targets(paths: OmegaPaths | None = None) -> dict[str, Any]:
                 "evidence": f"{cnt} swallowed runtime errors tagged '{tag}' in last 24h",
             })
 
-    # 2. Code-metrics complexity / centrality hotspots (large modules with high fan-in)
     try:
         from .oss_arsenal import code_metrics
         cm = code_metrics(os.path.join(p.repo_root, "omega_core"))
@@ -89,17 +138,16 @@ def diagnose_targets(paths: OmegaPaths | None = None) -> dict[str, Any]:
             fp = os.path.join(p.repo_root, rel)
             if os.path.isfile(fp) and rel not in PROTECTED_PATHS:
                 loc = len(Path(fp).read_text(encoding="utf-8", errors="ignore").splitlines())
-                if loc >= 250:
+                if loc >= 220:
                     targets.append({
                         "file": rel,
                         "axis": "performance_and_clarity",
-                        "priority": min(85, int(row.get("in_deg", 0)) * 8 + min(30, loc // 50)),
+                        "priority": min(88, int(row.get("in_deg", 0)) * 8 + min(30, loc // 50)),
                         "evidence": f"High-centrality module (in_deg={row.get('in_deg')}, pagerank={row.get('pagerank')}, {loc} LOC)",
                     })
     except Exception as _exc:
         _omega_swallow("darwin_metrics", _exc)
 
-    # 3. Friction slow-command hotspots
     fr_path = os.path.join(p.state_dir, "friction.jsonl")
     if os.path.isfile(fr_path):
         try:
@@ -123,7 +171,6 @@ def diagnose_targets(paths: OmegaPaths | None = None) -> dict[str, Any]:
         except Exception as _exc:
             _omega_swallow("darwin_friction", _exc)
 
-    # Dedupe by file, keep highest priority
     by_file: dict[str, dict[str, Any]] = {}
     for t in targets:
         f = t["file"]
@@ -134,25 +181,26 @@ def diagnose_targets(paths: OmegaPaths | None = None) -> dict[str, Any]:
         "ok": True,
         "ms": round((time.perf_counter() - t0) * 1000.0, 1),
         "targets_found": len(ranked),
-        "targets": ranked[:10],
+        "targets": ranked[:12],
     }
 
 
-def _ask_darwin_patch(target_file: str, snippet: str, evidence: str) -> dict[str, Any] | None:
-    """Ask $0 Gemini 3 REST for ONE surgical, strictly-scoped improvement patch (JSON)."""
-    from .critic import _call_gemini_rest
+def _ask_darwin_patch(target_file: str, snippet: str, evidence: str, axis: str = "latency_and_io_efficiency") -> dict[str, Any] | None:
+    """Ask $0 Gemini 3 REST for ONE surgical, strictly-scoped improvement patch along a specific axis."""
+    from .critic import call_gemini_rest
     prompt = (
-        "You are OMEGA Darwin-Godel Optimizer. Propose ONE small, safe, strictly verifiable code "
-        "improvement (bug fix, SQLite/I/O speedup, cache, or edge-case guard) for this file.\n"
+        "You are OMEGA Darwin-Godel Optimizer. Propose ONE small, high-leverage, strictly verifiable "
+        f"code improvement focused on AXIS={axis} for this file.\n"
         f"TARGET FILE: {target_file}\n"
         f"EVIDENCE: {evidence}\n"
         "HARD RULES:\n"
         "1. NEVER weaken security or tests, NEVER add bare `except Exception: pass`, NEVER add circular imports.\n"
-        "2. Return STRICT JSON ONLY: {\"rationale\": str, \"old\": exact substring from snippet, \"new\": replacement, \"predicted_delta\": float}\n"
-        "3. If no high-confidence surgical win exists in this snippet, return {\"rationale\": \"NOOP\", \"old\": \"\", \"new\": \"\", \"predicted_delta\": 0}.\n\n"
-        f"SNIPPET:\n```python\n{snippet[:7500]}\n```"
+        "2. `old` MUST be an exact, unique verbatim substring present in SNIPPET.\n"
+        "3. Return STRICT JSON ONLY: {\"rationale\": str, \"old\": str, \"new\": str, \"predicted_delta\": float}\n"
+        "4. If no genuine improvement exists along this axis, return {\"rationale\": \"NOOP\", \"old\": \"\", \"new\": \"\", \"predicted_delta\": 0}.\n\n"
+        f"SNIPPET:\n```python\n{snippet[:9500]}\n```"
     )
-    raw = _call_gemini_rest(prompt, timeout_s=28)
+    raw = call_gemini_rest(prompt, response_mime="application/json", timeout_s=28, temperature=0.2)
     if not raw or not raw.get("ok"):
         return None
     txt = str(raw.get("text") or "").strip()
@@ -167,13 +215,135 @@ def _ask_darwin_patch(target_file: str, snippet: str, evidence: str) -> dict[str
         return None
 
 
+def _bench_module_import_ms(wt_dir: str, rel_file: str) -> float:
+    """Measure median module import latency across 3 isolated runs."""
+    mod = rel_file.replace("/", ".").removesuffix(".py")
+    times: list[float] = []
+    env = dict(os.environ)
+    env["PYTHONPATH"] = wt_dir
+    for _ in range(3):
+        t0 = time.perf_counter()
+        r = subprocess.run(
+            [sys.executable, "-c", f"import {mod}"],
+            cwd=wt_dir, env=env, capture_output=True, text=True, timeout=10,
+        )
+        if r.returncode != 0:
+            return -1.0
+        times.append((time.perf_counter() - t0) * 1000.0)
+    times.sort()
+    return round(times[len(times) // 2], 2)
+
+
+def _evaluate_candidate(
+    p: OmegaPaths,
+    rel: str,
+    chosen: dict[str, Any],
+    orig_txt: str,
+    proposal: dict[str, Any],
+    axis: str,
+    baseline_ms: float,
+) -> dict[str, Any]:
+    """Run all 5 hard gates + empirical benchmark delta in an isolated disposable git worktree."""
+    t0 = time.perf_counter()
+    tmp_root = os.environ.get("TMPDIR", "/data/user/0/ai.antigem/files/usr/tmp")
+    cid = f"DGM-{uuid.uuid4().hex[:8]}"
+    wt_dir = os.path.join(tmp_root, f"omega_darwin_{cid}")
+    old_s = str(proposal.get("old") or "")
+    new_s = str(proposal.get("new") or "")
+    if not old_s or proposal.get("rationale") == "NOOP":
+        return {"id": cid, "axis": axis, "verdict": "NOOP"}
+    if old_s not in orig_txt or old_s == new_s:
+        return {"id": cid, "axis": axis, "verdict": "KILLED_BAD_ANCHOR"}
+    if re.search(r"except\s+Exception\s*:\s*pass\b", new_s):
+        return {"id": cid, "axis": axis, "verdict": "KILLED_BARE_EXCEPT"}
+
+    try:
+        wt_r = subprocess.run(
+            ["git", "-C", p.repo_root, "worktree", "add", "--detach", wt_dir, "HEAD"],
+            capture_output=True, text=True, timeout=25,
+        )
+        if wt_r.returncode != 0:
+            return {"id": cid, "axis": axis, "verdict": "KILLED_WORKTREE", "error": wt_r.stderr[:180]}
+
+        wt_target = os.path.join(wt_dir, rel)
+        Path(wt_target).write_text(orig_txt.replace(old_s, new_s, 1), encoding="utf-8")
+
+        # Gate 1: py_compile
+        pc = subprocess.run([sys.executable, "-m", "py_compile", wt_target], capture_output=True, text=True, timeout=15)
+        if pc.returncode != 0:
+            return {"id": cid, "axis": axis, "verdict": "KILLED_COMPILE", "error": pc.stderr[:220]}
+
+        # Gate 2: ruff F821/E9 if installed
+        ruff = shutil.which("ruff")
+        if ruff:
+            rf = subprocess.run([ruff, "check", "--select", "E9,F821,F822,F823", wt_target], capture_output=True, text=True, timeout=15)
+            if rf.returncode != 0:
+                return {"id": cid, "axis": axis, "verdict": "KILLED_RUFF", "error": rf.stdout[:220]}
+
+        # Gate 3: zero circular imports
+        from .oss_arsenal import code_metrics
+        cm = code_metrics(os.path.join(wt_dir, "omega_core"))
+        cycles = (cm.get("python_graph") or {}).get("circular_imports") or []
+        if cycles:
+            return {"id": cid, "axis": axis, "verdict": "KILLED_CIRCULAR_IMPORT", "cycles": cycles}
+
+        # Gate 4: real unit tests in isolated OMEGA_HOME
+        env = dict(os.environ)
+        env["PYTHONPATH"] = wt_dir
+        env["OMEGA_HOME"] = os.path.join(tmp_root, f"omega_darwin_home_{cid}")
+        ut = subprocess.run(
+            [sys.executable, "-m", "unittest", "tests/test_state_isolation.py", "tests/test_omega_v11_invariants.py"],
+            cwd=wt_dir, env=env, capture_output=True, text=True, timeout=45,
+        )
+        shutil.rmtree(env["OMEGA_HOME"], ignore_errors=True)
+        if ut.returncode != 0:
+            return {"id": cid, "axis": axis, "verdict": "KILLED_TESTS", "stderr": ut.stderr[-280:]}
+
+        # Empirical latency measurement AFTER patch
+        after_ms = _bench_module_import_ms(wt_dir, rel)
+        delta_ms = round(baseline_ms - after_ms, 2) if (baseline_ms > 0 and after_ms > 0) else 0.0
+
+        diff_txt = subprocess.run(["git", "-C", wt_dir, "diff"], capture_output=True, text=True, timeout=15).stdout
+
+        # Gate 5: Goldfish zero-context diff review
+        from .egm import goldfish_diff_review
+        gf = goldfish_diff_review(diff_txt, ut.stderr[-400:])
+        if not gf.get("approved", False):
+            return {"id": cid, "axis": axis, "verdict": "KILLED_GOLDFISH", "goldfish": gf}
+
+        loc_delta = len(old_s.splitlines()) - len(new_s.splitlines())
+        fitness = round(1.0 + max(-0.2, min(0.5, delta_ms * 0.02)) + max(-0.1, min(0.3, loc_delta * 0.01)) + min(0.3, float(proposal.get("predicted_delta") or 0.0)), 3)
+        return {
+            "id": cid,
+            "ts": int(time.time()),
+            "file": rel,
+            "axis": axis,
+            "rationale": str(proposal.get("rationale") or "")[:300],
+            "predicted_delta": float(proposal.get("predicted_delta") or 0.0),
+            "baseline_import_ms": baseline_ms,
+            "after_import_ms": after_ms,
+            "import_delta_ms": delta_ms,
+            "loc_delta": loc_delta,
+            "fitness": fitness,
+            "goldfish_verdict": gf.get("verdict", "APPROVE"),
+            "diff": diff_txt[:8000],
+            "status": "QUEUED_WINNER",
+            "verdict": "QUEUED_WINNER",
+            "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        }
+    finally:
+        subprocess.run(["git", "-C", p.repo_root, "worktree", "remove", "--force", wt_dir], capture_output=True, timeout=15)
+        shutil.rmtree(wt_dir, ignore_errors=True)
+
+
 def run_darwin_cycle(
     *,
     target_file: str = "",
     dry_run: bool = False,
+    candidates: int = 2,
     paths: OmegaPaths | None = None,
 ) -> dict[str, Any]:
-    """Execute one isolated worktree Darwin-Godel evolution cycle (zero risk to live main)."""
+    """Execute a multi-candidate tournament Darwin-Godel evolution cycle (zero risk to live main)."""
     t0 = time.perf_counter()
     p = paths or get_paths()
     diag = diagnose_targets(p)
@@ -193,105 +363,102 @@ def run_darwin_cycle(
     if not os.path.isfile(abs_f):
         return {"ok": False, "error": f"file_not_found:{rel}"}
 
+    orig_txt = Path(abs_f).read_text(encoding="utf-8", errors="ignore")
+    hot_window = _extract_hot_window(orig_txt, chosen["evidence"])
+
     if dry_run:
         return {
             "ok": True,
             "mode": "dry_run",
             "selected_target": chosen,
-            "top_targets": diag["targets"][:5],
+            "hot_window_chars": len(hot_window),
+            "full_file_chars": len(orig_txt),
+            "tournament_candidates": max(1, min(3, int(candidates))),
+            "top_targets": diag["targets"][:6],
             "queue_size": len(load_queue(p)),
             "ms": round((time.perf_counter() - t0) * 1000.0, 1),
         }
 
-    # Isolated disposable git worktree under $TMPDIR
-    tmp_root = os.environ.get("TMPDIR", "/data/user/0/ai.antigem/files/usr/tmp")
-    cid = f"DGM-{uuid.uuid4().hex[:8]}"
-    wt_dir = os.path.join(tmp_root, f"omega_darwin_{cid}")
-    try:
-        wt_r = subprocess.run(
-            ["git", "-C", p.repo_root, "worktree", "add", "--detach", wt_dir, "HEAD"],
-            capture_output=True, text=True, timeout=25,
-        )
-        if wt_r.returncode != 0:
-            return {"ok": False, "error": f"worktree_add_failed:{wt_r.stderr[:180]}"}
+    n_cands = max(1, min(3, int(candidates)))
+    baseline_ms = _bench_module_import_ms(p.repo_root, rel)
+    trials: list[dict[str, Any]] = []
+    winners: list[dict[str, Any]] = []
 
-        wt_target = os.path.join(wt_dir, rel)
-        orig_txt = Path(wt_target).read_text(encoding="utf-8", errors="ignore")
-        proposal = _ask_darwin_patch(rel, orig_txt[:7500], chosen["evidence"])
-        if not proposal or not proposal.get("old") or proposal.get("rationale") == "NOOP":
-            return {"ok": True, "id": cid, "verdict": "NOOP", "target": chosen, "ms": round((time.perf_counter() - t0) * 1000.0, 1)}
+    for axis in TOURNAMENT_AXES[:n_cands]:
+        prop = _ask_darwin_patch(rel, hot_window, chosen["evidence"], axis=axis)
+        if not prop:
+            trials.append({"axis": axis, "verdict": "NO_PROPOSAL"})
+            continue
+        ev = _evaluate_candidate(p, rel, chosen, orig_txt, prop, axis, baseline_ms)
+        trials.append({k: ev.get(k) for k in ("id", "axis", "verdict", "fitness", "import_delta_ms", "rationale", "error") if ev.get(k) is not None})
+        if ev.get("verdict") == "QUEUED_WINNER":
+            winners.append(ev)
 
-        old_s = str(proposal["old"])
-        new_s = str(proposal["new"])
-        if old_s not in orig_txt or old_s == new_s:
-            return {"ok": True, "id": cid, "verdict": "KILLED_BAD_ANCHOR", "target": chosen, "ms": round((time.perf_counter() - t0) * 1000.0, 1)}
-
-        Path(wt_target).write_text(orig_txt.replace(old_s, new_s, 1), encoding="utf-8")
-
-        # Hard Gate 1: py_compile + ruff F821/E9
-        pc = subprocess.run([sys.executable, "-m", "py_compile", wt_target], capture_output=True, text=True, timeout=15)
-        if pc.returncode != 0:
-            return {"ok": True, "id": cid, "verdict": "KILLED_COMPILE", "error": pc.stderr[:240], "target": chosen}
-
-        # Hard Gate 2: zero circular imports in worktree omega_core
-        from .oss_arsenal import code_metrics
-        cm = code_metrics(os.path.join(wt_dir, "omega_core"))
-        cycles = (cm.get("python_graph") or {}).get("circular_imports") or []
-        if cycles:
-            return {"ok": True, "id": cid, "verdict": "KILLED_CIRCULAR_IMPORT", "cycles": cycles, "target": chosen}
-
-        # Hard Gate 3: run state isolation + v11 invariants inside worktree
-        env = dict(os.environ)
-        env["PYTHONPATH"] = wt_dir
-        env["OMEGA_HOME"] = os.path.join(tmp_root, f"omega_darwin_home_{cid}")
-        ut = subprocess.run(
-            [sys.executable, "-m", "unittest", "tests/test_state_isolation.py", "tests/test_omega_v11_invariants.py"],
-            cwd=wt_dir, env=env, capture_output=True, text=True, timeout=45,
-        )
-        shutil.rmtree(env["OMEGA_HOME"], ignore_errors=True)
-        if ut.returncode != 0:
-            return {"ok": True, "id": cid, "verdict": "KILLED_TESTS", "stderr": ut.stderr[-300:], "target": chosen}
-
-        diff_txt = subprocess.run(["git", "-C", wt_dir, "diff"], capture_output=True, text=True, timeout=15).stdout
-
-        # Hard Gate 4: Goldfish zero-context diff review
-        from .egm import goldfish_diff_review
-        gf = goldfish_diff_review(diff_txt, ut.stderr[-400:])
-        if not gf.get("approved", False):
-            return {"ok": True, "id": cid, "verdict": "KILLED_GOLDFISH", "goldfish": gf, "target": chosen}
-
-        # PROVEN WINNER -> queue for 1-tap merge & record in DGM archive!
-        win = {
-            "id": cid,
-            "ts": int(time.time()),
-            "file": rel,
-            "axis": chosen["axis"],
-            "rationale": str(proposal.get("rationale") or "")[:300],
-            "predicted_delta": float(proposal.get("predicted_delta") or 0.0),
-            "goldfish_verdict": gf.get("verdict", "APPROVE"),
-            "diff": diff_txt[:8000],
-            "status": "QUEUED_WINNER",
+    if not winners:
+        return {
+            "ok": True,
+            "verdict": "NO_WINNER",
+            "target": chosen,
+            "baseline_import_ms": baseline_ms,
+            "trials": trials,
+            "ms": round((time.perf_counter() - t0) * 1000.0, 1),
         }
-        q = load_queue(p)
-        q.append(win)
-        _save_queue(q, p)
 
-        try:
-            from .evo import EvolutionLab
-            EvolutionLab(p).record_archive_variant(
-                chosen["axis"], f"{cid}: {rel}", fitness=1.0, notes=win["rationale"]
-            )
-        except Exception as _exc:
-            _omega_swallow("darwin_archive", _exc)
+    winners.sort(key=lambda w: float(w.get("fitness") or 0.0), reverse=True)
+    champion = winners[0]
+    q = load_queue(p)
+    q.append(champion)
+    _save_queue(q, p)
 
-        return {"ok": True, "id": cid, "verdict": "QUEUED_WINNER", "winner": win, "ms": round((time.perf_counter() - t0) * 1000.0, 1)}
-    finally:
-        subprocess.run(["git", "-C", p.repo_root, "worktree", "remove", "--force", wt_dir], capture_output=True, timeout=15)
-        shutil.rmtree(wt_dir, ignore_errors=True)
+    try:
+        from .evo import EvolutionLab
+        EvolutionLab(p).record_archive_variant(
+            champion["axis"], f"{champion['id']}: {rel}", fitness=float(champion["fitness"]), notes=champion["rationale"]
+        )
+    except Exception as _exc:
+        _omega_swallow("darwin_archive", _exc)
+
+    return {
+        "ok": True,
+        "id": champion["id"],
+        "verdict": "QUEUED_WINNER",
+        "tournament_size": len(trials),
+        "survivors": len(winners),
+        "champion": champion,
+        "trials": trials,
+        "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+    }
+
+
+def run_darwin_nightly(*, max_targets: int = 3, candidates: int = 2, paths: OmegaPaths | None = None) -> dict[str, Any]:
+    """Autonomous multi-target nightly evolution sweep — queues only Goldfish-approved winners."""
+    t0 = time.perf_counter()
+    p = paths or get_paths()
+    diag = diagnose_targets(p)
+    targets = diag.get("targets") or []
+    results: list[dict[str, Any]] = []
+    winners = 0
+    for tgt in targets[: max(1, min(5, int(max_targets)))]:
+        r = run_darwin_cycle(target_file=tgt["file"], candidates=candidates, paths=p)
+        if r.get("verdict") == "QUEUED_WINNER":
+            winners += 1
+        results.append({
+            "file": tgt["file"],
+            "verdict": r.get("verdict"),
+            "id": r.get("id", ""),
+            "survivors": r.get("survivors", 0),
+        })
+    return {
+        "ok": True,
+        "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        "targets_swept": len(results),
+        "winners_queued": winners,
+        "results": results,
+    }
 
 
 def apply_winner(win_id: str, paths: OmegaPaths | None = None) -> dict[str, Any]:
-    """Apply a queued Darwin winner patch to main via `git apply` with preflight verification."""
+    """Apply a queued Darwin winner patch to main via `git apply`."""
     p = paths or get_paths()
     q = load_queue(p)
     item = next((x for x in q if x.get("id") == win_id), None)
