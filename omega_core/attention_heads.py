@@ -228,8 +228,9 @@ def log_impossible_ceiling(
     atomic_json_write(jp, cur[-100:])
 
     md_ok = False
+    md_target = os.path.join(os.path.dirname((paths or get_paths()).evolution_db), "IMPOSSIBLE.md") if os.environ.get("OMEGA_HOME") else IMPOSSIBLE_MD_PATH
     try:
-        mp = Path(IMPOSSIBLE_MD_PATH)
+        mp = Path(md_target)
         mp.parent.mkdir(parents=True, exist_ok=True)
         lines = [
             "# IMPOSSIBLE.md — Verified Ceilings Ledger (Attention Heads Max)",

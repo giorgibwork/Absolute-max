@@ -538,9 +538,12 @@ def _fetch_polymarket_alerts(limit: int = 5) -> list[dict[str, Any]]:
     return out
 
 
-def _write_obsidian_mission(status: dict[str, Any], vault_file: str = OBSIDIAN_MISSION_PATH) -> bool:
-    """Write live Obsidian UK-10K Mission Control dashboard."""
+def _write_obsidian_mission(status: dict[str, Any], vault_file: str = OBSIDIAN_MISSION_PATH, *, paths: OmegaPaths | None = None) -> bool:
+    """Write live Obsidian UK-10K Mission Control dashboard (isolated away from /sdcard under OMEGA_HOME tests)."""
     try:
+        if os.environ.get("OMEGA_HOME") and vault_file == OBSIDIAN_MISSION_PATH:
+            base = os.path.dirname((paths or get_paths()).evolution_db)
+            vault_file = os.path.join(base, "UK_10K_MISSION.md")
         p = Path(vault_file)
         p.parent.mkdir(parents=True, exist_ok=True)
         m = status["mission"]
@@ -646,7 +649,7 @@ def cashflow_status(*, limit: int = 12, write_obsidian: bool = True, paths: Omeg
         "top_opportunities": [dict(r) for r in top_rows],
     }
     if write_obsidian:
-        res["obsidian_updated"] = _write_obsidian_mission(res)
+        res["obsidian_updated"] = _write_obsidian_mission(res, paths=paths)
         res["obsidian_path"] = OBSIDIAN_MISSION_PATH
     return res
 
