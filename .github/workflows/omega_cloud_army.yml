@@ -29,6 +29,10 @@ on:
         description: "Optional test command override"
         required: false
         default: ""
+      preview_url:
+        description: "Public URL for $0 Ubuntu Playwright Chromium Visual QA (desktop+mobile PNG + console errors)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -225,5 +229,77 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: omega-bounty-verify
+          path: cloud_out/
+          retention-days: 7
+
+  visual-qa:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.job == 'visual-qa' && inputs.preview_url != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Capture Real Chromium Desktop + Mobile Screenshots & Console Errors ($0 Playwright)
+        env:
+          PREVIEW_URL: ${{ inputs.preview_url }}
+        run: |
+          mkdir -p cloud_out
+          python3 -m pip install -q playwright
+          python3 -m playwright install chromium
+          python3 - <<'PY'
+          import json, os, time
+          from pathlib import Path
+          from playwright.sync_api import sync_playwright
+
+          url = os.environ["PREVIEW_URL"]
+          console_errors = []
+          page_errors = []
+          failed_reqs = []
+          t0 = time.perf_counter()
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch()
+              # Desktop 1440x900
+              ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+              page = ctx.new_page()
+              page.on("console", lambda m: console_errors.append(m.text[:240]) if m.type == "error" else None)
+              page.on("pageerror", lambda e: page_errors.append(str(e)[:240]))
+              page.on("requestfailed", lambda req: failed_reqs.append(f"{req.url[:120]} ({req.failure})"))
+              resp = page.goto(url, wait_until="networkidle", timeout=30000)
+              status = resp.status if resp else 0
+              title = page.title()
+              load_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+              page.screenshot(path="cloud_out/desktop_1440x900.png", full_page=False)
+              overflow_desktop = page.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
+              ctx.close()
+
+              # Mobile 390x844
+              mctx = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+              mpage = mctx.new_page()
+              mpage.goto(url, wait_until="networkidle", timeout=30000)
+              mpage.screenshot(path="cloud_out/mobile_390x844.png", full_page=False)
+              overflow_mobile = mpage.evaluate("() => document.documentElement.scrollWidth > window.innerWidth")
+              mctx.close()
+              browser.close()
+
+          report = {
+              "ok": status < 400 and len(page_errors) == 0,
+              "url": url,
+              "http_status": status,
+              "title": title,
+              "load_ms": load_ms,
+              "horizontal_overflow_desktop": bool(overflow_desktop),
+              "horizontal_overflow_mobile": bool(overflow_mobile),
+              "console_errors": console_errors[:15],
+              "page_errors": page_errors[:15],
+              "failed_requests": failed_reqs[:15],
+              "ts": int(time.time()),
+          }
+          Path("cloud_out/visual_qa_report.json").write_text(json.dumps(report, indent=2))
+          print("VISUAL_QA_REPORT:", json.dumps(report))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: omega-visual-qa
           path: cloud_out/
           retention-days: 7

@@ -365,6 +365,7 @@ static bool is_daemon_fast_cli(int argc, char **argv) {
     if (strcmp(c, "hive") == 0 && argc >= 2 && strcmp(argv[1], "status") == 0) return true;
     if (strcmp(c, "darwin") == 0 && argc >= 2 && strcmp(argv[1], "queue") == 0) return true;
     if (strcmp(c, "cognitive") == 0 && argc >= 2 && strcmp(argv[1], "status") == 0) return true;
+    if (strcmp(c, "ship") == 0 && argc >= 2 && (strcmp(argv[1], "workspace") == 0 || strcmp(argv[1], "deploy-check") == 0)) return true;
     return false;
 }
 

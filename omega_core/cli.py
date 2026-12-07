@@ -1830,6 +1830,36 @@ def build_parser() -> argparse.ArgumentParser:
     pcog_rs.add_argument("--conv", default="default")
     pcog_rs.set_defaults(func=cmd_cognitive)
 
+    # ship — Universal 7-Stage Project Shipper, Scaffolder & Multi-Repo Command Center
+    pshp = sub.add_parser("ship", help="Universal 7-stage project shipper, scaffolder & workspace board (check|init|workspace|deploy-check)")
+    pshp_sub = pshp.add_subparsers(dest="ship_cmd", required=True)
+    pshp_ck = pshp_sub.add_parser("check", help="Run 7-stage Pre-Ship Gate (git, secrets, compile/lint, tests, Goldfish, optional push/PR)")
+    pshp_ck.add_argument("dir", nargs="?", default=".")
+    pshp_ck.add_argument("--no-tests", action="store_true")
+    pshp_ck.add_argument("--goldfish", action="store_true")
+    pshp_ck.add_argument("--push", action="store_true")
+    pshp_ck.add_argument("-m", "--message", default="")
+    pshp_ck.add_argument("--pr", action="store_true")
+    pshp_ck.add_argument("--pr-title", default="")
+    pshp_ck.set_defaults(func=cmd_ship)
+    pshp_in = pshp_sub.add_parser("init", help="Scaffold a clean production repo with CI + $0 GitHub Pages deploy")
+    pshp_in.add_argument("name")
+    pshp_in.add_argument("--stack", default="vite-ts", choices=["vite-ts", "python", "fastapi", "node-cli"])
+    pshp_in.add_argument("--dest", default="~/projects")
+    pshp_in.set_defaults(func=cmd_ship)
+    pshp_ws = pshp_sub.add_parser("workspace", help="Panoramic multi-repo command center across ~/projects/")
+    pshp_ws.add_argument("--root", default="~/projects")
+    pshp_ws.set_defaults(func=cmd_ship)
+    pshp_dp = pshp_sub.add_parser("deploy-check", help="Audit all $0 hosting & deploy channels on this device")
+    pshp_dp.set_defaults(func=cmd_ship)
+
+    # preview — Automated Web Preview, Cloud Chromium Visual QA & $0 Gemini Vision UI Critic
+    pprv = sub.add_parser("preview", help="Automated web preview, local DOM/asset audit, cloud Chromium PNGs & $0 Gemini Vision UI critic")
+    pprv.add_argument("target", nargs="?", default="", help="Live URL (https://...) or local web dir/HTML file")
+    pprv.add_argument("--cloud-visual", action="store_true", help="Dispatch $0 Ubuntu Playwright Chromium desktop+mobile screenshot & console audit")
+    pprv.add_argument("--screenshot", default="", help="Comma-separated PNG/JPEG path(s) for instant $0 Gemini Vision UI critique")
+    pprv.set_defaults(func=cmd_preview)
+
     # tools — Live zero-amnesia tool & capability manifest (<15ms warm)
     ptls = sub.add_parser("tools", help="Show live OMEGA CLI subcommands, helpers, skills, subagents & DBs")
     ptls.add_argument("--json", action="store_true", help="Output structured JSON inventory")
@@ -3080,6 +3110,42 @@ def cmd_cognitive(args) -> None:
         _jprint({"ok": True, "state": reset_turn_cognition(args.conv, f"manual_{int(_time.time())}")})
     else:
         _jprint(audit_draft_cognition(args.request, args.draft, code_edited=bool(args.code_edited)))
+
+
+def cmd_ship(args) -> None:
+    from omega_core.project_ship import deploy_readiness, init_project, ship_check, workspace_board
+    sub = args.ship_cmd
+    if sub == "init":
+        _jprint(init_project(args.name, stack=args.stack, dest_root=args.dest))
+    elif sub == "workspace":
+        _jprint(workspace_board(root=args.root))
+    elif sub == "deploy-check":
+        _jprint(deploy_readiness())
+    else:
+        res = ship_check(
+            args.dir,
+            run_tests=not bool(args.no_tests),
+            goldfish=bool(args.goldfish),
+            push=bool(args.push),
+            commit_msg=args.message,
+            open_pr=bool(args.pr),
+            pr_title=args.pr_title,
+        )
+        _jprint(res)
+        if not res.get("ok"):
+            sys.exit(1)
+
+
+def cmd_preview(args) -> None:
+    from omega_core.web_preview import preview_target
+    res = preview_target(
+        args.target,
+        cloud_visual=bool(args.cloud_visual),
+        screenshot=args.screenshot,
+    )
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
 
 
 def cmd_tools(args) -> None:

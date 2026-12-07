@@ -163,6 +163,25 @@ def _ingest_synced_artifacts(run_dir: str, paths: OmegaPaths) -> dict[str, Any]:
         except Exception as _exc:
             _omega_swallow("cloud_ingest_bounty_verify", _exc)
 
+    # 3c. Cloud Playwright Visual QA screenshots + report -> ~/.antigem/omega/visual_qa/
+    for vf in rpath.rglob("visual_qa_report.json"):
+        try:
+            import shutil
+            vdata = json.loads(vf.read_text(encoding="utf-8"))
+            vdir = os.path.join(omega_dir, "visual_qa")
+            os.makedirs(vdir, exist_ok=True)
+            copied_pngs: list[str] = []
+            for png in vf.parent.glob("*.png"):
+                dst = os.path.join(vdir, png.name)
+                shutil.copy2(str(png), dst)
+                copied_pngs.append(dst)
+            vdata["local_screenshots"] = copied_pngs
+            atomic_json_write(os.path.join(vdir, "visual_qa_latest.json"), vdata)
+            ingested["visual_qa_synced"] = True
+            ingested["visual_qa_screenshots"] = copied_pngs
+        except Exception as _exc:
+            _omega_swallow("cloud_ingest_visual_qa", _exc)
+
     # 4. Trigger Palantir incremental sync so cloud reports become queryable in <10ms
     try:
         from .palantir import sync_palantir

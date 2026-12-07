@@ -651,6 +651,12 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
             cid = _flag_val("--conv", "default")
             return 0, _j({"ok": True, "state": load_cognitive_state(cid, paths=paths)})
 
+        if cmd == "ship" and rest and rest[0] in ("workspace", "deploy-check"):
+            from omega_core.project_ship import deploy_readiness, workspace_board
+            if rest[0] == "deploy-check":
+                return 0, _j(deploy_readiness())
+            return 0, _j(workspace_board(root=_flag_val("--root", "~/projects")))
+
         if cmd == "repomap":
             from omega_core.power_tools import repo_map
             pos = _pos_args({"--max-files"})
