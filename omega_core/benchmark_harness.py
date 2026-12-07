@@ -13,21 +13,19 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
-import math
 import os
 import re
 import resource
 import sqlite3
 import subprocess
 import sys
-import urllib.request
 import tempfile
 import time
+import urllib.request
 from typing import Any
 
 from . import OmegaPaths, ensure_dirs, get_paths
 from .errors import swallow as _sw
-
 
 BENCHMARK_SCHEMA = """
 CREATE TABLE IF NOT EXISTS benchmark_runs (

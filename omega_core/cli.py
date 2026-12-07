@@ -189,8 +189,12 @@ def cmd_synthesis_stats(args) -> None:
 
 def cmd_benchmark_run(args) -> None:
     from omega_core.benchmark_harness import (
-        run_benchmark, HUMAN_EVAL_SAMPLES, MBPP_SAMPLES, OMEGA_SAMPLES,
-        omega_cli_generator, init_benchmark_db,
+        HUMAN_EVAL_SAMPLES,
+        MBPP_SAMPLES,
+        OMEGA_SAMPLES,
+        init_benchmark_db,
+        omega_cli_generator,
+        run_benchmark,
     )
     init_benchmark_db()
     suites = {

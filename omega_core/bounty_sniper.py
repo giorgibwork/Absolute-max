@@ -433,7 +433,7 @@ def solve_bounty(issue_ref: str, *, cloud_test: bool = False, paths: OmegaPaths 
                         _omega_swallow("bounty_patch_apply", _exc)
 
         if edits_applied > 0:
-            patch_diff = subprocess.run(["git", "-C", sandbox, "diff"], capture_output=True, text=True, timeout=15).stdout
+            patch_diff = subprocess.run(["git", "-C", sandbox, "diff"], capture_output=True, text=True, timeout=15, check=True).stdout
             if patch_diff.strip():
                 Path(os.path.join(qdir, "fix.patch")).write_text(patch_diff, encoding="utf-8")
                 # Stage 3: Run detected local test runner safely in sandbox
