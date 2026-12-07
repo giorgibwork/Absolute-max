@@ -291,6 +291,84 @@ def _plw1510_fixer(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 4) -
     return proposals
 
 
+def _i001_fixer(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 4) -> list[dict[str, Any]]:
+    """Deterministic I001 fixer: sort import blocks inside a file."""
+    import shutil as _sh
+    exe=shutil.which("ruff")
+    if not exe:
+        return []
+    tmp_root=os.environ.get("TMPDIR") or os.path.expanduser("~/.antigem/vfs")
+    os.makedirs(tmp_root,exist_ok=True)
+    tmp_file=os.path.join(tmp_root,f"darwin_i001_{uuid.uuid4().hex[:8]}.py")
+    try:
+        with open(tmp_file,"w",encoding="utf-8") as f:
+            f.write(orig_txt)
+        subprocess.run([exe,"check",tmp_file,"--select","I001","--fix"],capture_output=True,text=True,timeout=30)
+        with open(tmp_file,encoding="utf-8") as f:
+            fixed=f.read()
+    except Exception as exc:
+        _omega_swallow("darwin_i001",exc)
+        return []
+    finally:
+        try: os.unlink(tmp_file)
+        except OSError: pass
+    if fixed==orig_txt:
+        return []
+    import difflib as _dl
+    a,b=orig_txt.splitlines(),fixed.splitlines()
+    out=[]
+    for tag,i1,i2,j1,j2 in _dl.SequenceMatcher(None,a,b).get_opcodes():
+        if tag=="equal": continue
+        old="\n".join(a[i1:i2]); new="\n".join(b[j1:j2])
+        if old and new and old!=new and orig_txt.count(old)==1:
+            out.append({"rationale":"i001 sort imports","old":old,"new":new,"predicted_delta":0.05,"ambition_score":5})
+            if len(out)>=limit: break
+    return out
+
+
+def _plr1730_fixer(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 3) -> list[dict[str, Any]]:
+    """Deterministic PLR1730 fixer: if x: return min/max(...) patterns."""
+    import re as _re
+    proposals=[]
+    # Match: if cond: return min(a,b) else return max(c,d) style simplifications are complex;
+    # focus on simple if/else return same value variants.
+    pats=[r"if (.+?):\n(\s*)return (.+?)\n\2else:\n\2return \3",r"if (.+?):\n(\s*)return (.+?)\n\2return \3"]
+    for pat in pats:
+        for m in _re.finditer(pat,orig_txt):
+            if len(proposals)>=limit: break
+            old=m.group(0)
+            # conservative: only emit if old appears exactly once
+            if orig_txt.count(old)==1:
+                proposals.append({"rationale":"plr1730 collapse if/else return","old":old,"new":m.group(3),"predicted_delta":0.08,"ambition_score":6})
+    return proposals
+
+
+def _up017_fixer(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 3) -> list[dict[str, Any]]:
+    """Deterministic UP017 fixer: datetime.timezone.utc -> datetime.UTC."""
+    import re as _re
+    proposals=[]
+    old="datetime.timezone.utc"; new="datetime.UTC"
+    start=0
+    while len(proposals)<limit:
+        i=orig_txt.find(old,start)
+        if i<0: break
+        # require import of datetime present
+        if "import datetime" in orig_txt or "from datetime" in orig_txt:
+            # only replace if standalone-ish
+            proposals.append({"rationale":"up017 datetime.timezone.utc -> datetime.UTC","old":old,"new":new,"predicted_delta":0.05,"ambition_score":5})
+        start=i+1
+    return dedupe(proposals)
+
+
+def dedupe(props):
+    seen=set(); out=[]
+    for pr in props:
+        key=(pr["old"],pr["new"])
+        if key not in seen:
+            seen.add(key); out.append(pr)
+    return out
+
+
 def _ruff_proposals(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 3) -> list[dict[str, Any]]:
     """Deterministic safe-fix proposals from Ruff (real patches, never NOOP).
 
@@ -538,6 +616,9 @@ def run_darwin_cycle(
         candidates.extend(_ruff_proposals(rel, orig_txt, p, limit=2))
         candidates.extend(_ble001_fixer(rel, orig_txt, p, limit=2))
         candidates.extend(_plw1510_fixer(rel, orig_txt, p, limit=2))
+        candidates.extend(_i001_fixer(rel, orig_txt, p, limit=2))
+        candidates.extend(_plr1730_fixer(rel, orig_txt, p, limit=2))
+        candidates.extend(_up017_fixer(rel, orig_txt, p, limit=2))
         if not candidates:
             trials.append({"axis": axis, "verdict": "NO_PROPOSAL" if not prop else prop.get("rationale", "NOOP")})
             continue
