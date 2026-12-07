@@ -216,6 +216,77 @@ def _ask_darwin_patch(target_file: str, snippet: str, evidence: str, axis: str =
         return None
 
 
+def _goldfish_approved(review: dict[str, Any]) -> bool:
+    """Goldfish returns `decision` on the deterministic floor and `approved` on the LLM path."""
+    return bool(review.get("approved", False)) or str(review.get("decision", "")).upper() == "APPROVE"
+
+
+def _ruff_proposals(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 3) -> list[dict[str, Any]]:
+    """Deterministic safe-fix proposals from Ruff (real patches, never NOOP).
+
+    Darwin's $0 model can refuse to propose anything. This fallback copies the
+    target into $TMPDIR, applies Ruff safe fixes there, and turns the resulting
+    diff into exact old/new anchors so the tournament evaluates real candidates.
+    """
+    exe = shutil.which("ruff")
+    if not exe:
+        return []
+    select = "I,F401,FURB167,UP017,RUF100,F541,UP012,PLR1730"
+    tmp_root = os.environ.get("TMPDIR") or os.path.expanduser("~/.antigem/vfs")
+    os.makedirs(tmp_root, exist_ok=True)
+    tmp_file = os.path.join(tmp_root, f"darwin_ruff_{uuid.uuid4().hex[:8]}.py")
+    try:
+        with open(tmp_file, "w", encoding="utf-8") as f:
+            f.write(orig_txt)
+        subprocess.run(
+            [exe, "check", tmp_file, "--select", select, "--fix"],
+            capture_output=True, text=True, timeout=30,
+        )
+        with open(tmp_file, encoding="utf-8") as f:
+            fixed = f.read()
+    except Exception as exc:
+        _omega_swallow("darwin_ruff_fallback", exc)
+        return []
+    finally:
+        try:
+            os.unlink(tmp_file)
+        except OSError:
+            pass
+    if fixed == orig_txt:
+        return []
+    import difflib
+    a, b = orig_txt.splitlines(), fixed.splitlines()
+    out: list[dict[str, Any]] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b).get_opcodes():
+        if tag == "equal":
+            continue
+        old = "\n".join(a[i1:i2])
+        new = "\n".join(b[j1:j2])
+        if old and new and old != new and orig_txt.count(old) == 1:
+            out.append({
+                "rationale": "ruff deterministic safe autofix",
+                "old": old,
+                "new": new,
+                "predicted_delta": 0.1,
+                "ambition_score": 6,
+            })
+    if not out:
+        changed = [(i1, i2, j1, j2) for tag, i1, i2, j1, j2 in
+                   difflib.SequenceMatcher(None, a, b).get_opcodes() if tag != "equal"]
+        if changed:
+            old = "\n".join(a[min(x[0] for x in changed):max(x[1] for x in changed)])
+            new = "\n".join(b[min(x[2] for x in changed):max(x[3] for x in changed)])
+            if old and new and old != new and orig_txt.count(old) == 1:
+                out.append({
+                    "rationale": "ruff deterministic safe autofix (span)",
+                    "old": old,
+                    "new": new,
+                    "predicted_delta": 0.1,
+                    "ambition_score": 6,
+                })
+    return out[:limit]
+
+
 def _bench_module_import_ms(wt_dir: str, rel_file: str) -> float:
     """Measure median module import latency across 3 isolated runs."""
     mod = rel_file.replace("/", ".").removesuffix(".py")
@@ -312,7 +383,8 @@ def _evaluate_candidate(
         # Gate 5: Goldfish zero-context diff review
         from .egm import goldfish_diff_review
         gf = goldfish_diff_review(diff_txt, ut.stderr[-400:])
-        if not gf.get("approved", False):
+        gf_ok = _goldfish_approved(gf)
+        if not gf_ok:
             return {"id": cid, "axis": axis, "verdict": "KILLED_GOLDFISH", "goldfish": gf}
 
         loc_delta = len(old_s.splitlines()) - len(new_s.splitlines())
@@ -390,13 +462,18 @@ def run_darwin_cycle(
 
     for axis in TOURNAMENT_AXES[:n_cands]:
         prop = _ask_darwin_patch(rel, hot_window, chosen["evidence"], axis=axis)
-        if not prop:
-            trials.append({"axis": axis, "verdict": "NO_PROPOSAL"})
+        candidates: list[dict[str, Any]] = []
+        if prop and prop.get("rationale") != "NOOP" and prop.get("old"):
+            candidates.append(prop)
+        candidates.extend(_ruff_proposals(rel, orig_txt, p, limit=2))
+        if not candidates:
+            trials.append({"axis": axis, "verdict": "NO_PROPOSAL" if not prop else prop.get("rationale", "NOOP")})
             continue
-        ev = _evaluate_candidate(p, rel, chosen, orig_txt, prop, axis, baseline_ms)
-        trials.append({k: ev.get(k) for k in ("id", "axis", "verdict", "fitness", "import_delta_ms", "rationale", "error") if ev.get(k) is not None})
-        if ev.get("verdict") == "QUEUED_WINNER":
-            winners.append(ev)
+        for pr in candidates[:2]:
+            ev = _evaluate_candidate(p, rel, chosen, orig_txt, pr, axis, baseline_ms)
+            trials.append({k: ev.get(k) for k in ("id", "axis", "verdict", "fitness", "import_delta_ms", "rationale", "error") if ev.get(k) is not None})
+            if ev.get("verdict") == "QUEUED_WINNER":
+                winners.append(ev)
 
     if not winners:
         return {

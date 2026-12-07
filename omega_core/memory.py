@@ -893,7 +893,7 @@ def _ensure_past_fixes(conn: sqlite3.Connection, repo_root: str | None = None) -
             "SELECT id, symptom, root_cause, verified_fix FROM past_fixes WHERE content_sha256 = ''"
         ).fetchall()
         for r in rows:
-            blob = f"{r['symptom']}\n{r['root_cause']}\n{r['verified_fix']}".encode("utf-8")
+            blob = f"{r['symptom']}\n{r['root_cause']}\n{r['verified_fix']}".encode()
             sha = hashlib.sha256(blob).hexdigest()
             conn.execute("UPDATE past_fixes SET content_sha256 = ? WHERE id = ?", (sha, r["id"]))
     except sqlite3.OperationalError:
