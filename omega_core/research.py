@@ -1282,6 +1282,31 @@ def live_discover_multi_index(
     return discovered, sorted(indexes_used)
 
 
+def _promote_explicit_urls(urls: list[str] | None, discovered: list[dict[str, str]], indexes: list[str]) -> None:
+    """Explicit --url sources are first-class results: top_hits, RRF and evidence."""
+    already = {str(d.get("url") or "").strip().rstrip("/") for d in discovered}
+    for raw in (urls or []):
+        u = str(raw or "").strip()
+        cu = u.rstrip("/")
+        if not u or cu in already:
+            continue
+        already.add(cu)
+        try:
+            host = urllib.parse.urlparse(u).netloc or ""
+        except Exception as _exc:
+            _omega_swallow("research_url", _exc)
+            host = ""
+        discovered.insert(0, {
+            "url": u,
+            "title": host or u[:90],
+            "snippet": "User-supplied primary source for this research question.",
+            "source": "user_explicit_primary",
+            "lane": "primary",
+        })
+        if "user_explicit_primary" not in indexes:
+            indexes.append("user_explicit_primary")
+
+
 class ResearchEngine:
     def __init__(self, paths: OmegaPaths | None = None, fabric: IntelligenceFabric | None = None):
         self.paths = paths or get_paths()
@@ -1386,6 +1411,7 @@ class ResearchEngine:
         discovered_meta: list[dict[str, str]] = []
         indexes_hit: list[str] = []
         hop2_added = 0
+        _promote_explicit_urls(urls, discovered_meta, indexes_hit)
         if not offline and live_search:
             discovered_meta, indexes_hit = live_discover_multi_index(
                 question, date_sensitive=date_sens, deep_indexes=cfg["deep_indexes"]

@@ -1,4 +1,5 @@
 """Regression: cross-lingual expansion tokens must never become relevance anchors."""
+import json
 import os
 import sys
 import unittest
@@ -19,6 +20,17 @@ class ResearchRelevanceTests(unittest.TestCase):
         titles = [k["title"] for k in kept]
         self.assertNotIn(slop["title"], titles)
         self.assertIn(real["title"], titles)
+
+    def test_explicit_url_becomes_top_hit(self):
+        import subprocess
+        r = subprocess.run(
+            ["python3", "-m", "omega_core.cli", "research", "Horus TermFold coding agents",
+             "--mode", "FAST", "--offline", "--url", "https://github.com/scarif-labs/horus"],
+            capture_output=True, text=True, timeout=60,
+        )
+        d = json.loads(r.stdout)
+        urls = [h["url"] for h in d["top_hits"]]
+        self.assertIn("https://github.com/scarif-labs/horus", urls)
 
 
 if __name__ == "__main__":
