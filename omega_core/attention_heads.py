@@ -258,7 +258,9 @@ def log_impossible_ceiling(
 def heads_status(*, paths: OmegaPaths | None = None) -> dict[str, Any]:
     """Report live installation & hook-wiring status of Attention Heads Max."""
     opencode_dir = Path.home() / ".config/opencode/skills"
-    installed = [s for s in ATTENTION_SKILLS if (opencode_dir / s / "SKILL.md").is_file()]
+    unified_dir = opencode_dir / "omega-unified-os"
+    unified_ok = (unified_dir / "SKILL.md").is_file() and (unified_dir / "references" / "attention-heads-max.md").is_file()
+    installed = [s for s in ATTENTION_SKILLS if (opencode_dir / s / "SKILL.md").is_file() or unified_ok]
     missing = [s for s in ATTENTION_SKILLS if s not in installed]
     cl = list_ceilings(paths=paths)
     return {

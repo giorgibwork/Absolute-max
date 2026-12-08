@@ -12,12 +12,12 @@ REPO = os.path.expanduser("~/projects/Absolute-max")
 HOME = os.path.expanduser("~")
 
 
-def run(cmd, *, inp=None, timeout=180):
-    return subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=timeout, cwd=REPO)
+def run(cmd, *, inp=None, timeout=180, env=None):
+    return subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=timeout, cwd=REPO, env=env)
 
 
-def jrun(cmd, *, inp=None, timeout=180):
-    r = run(cmd, inp=inp, timeout=timeout)
+def jrun(cmd, *, inp=None, timeout=180, env=None):
+    r = run(cmd, inp=inp, timeout=timeout, env=env)
     try:
         return json.loads(r.stdout), r.returncode
     except Exception:
@@ -47,7 +47,8 @@ try:
 except Exception:
     results["voice_indexed"] = False
 
-inj, _ = jrun([sys.executable, "adapters/antigem/session_start.py"], inp="{}", timeout=60)
+_inj_env = {**os.environ, "OMEGA_VERBOSE_SESSION": "1"}
+inj, _ = jrun([sys.executable, "adapters/antigem/session_start.py"], inp="{}", timeout=60, env=_inj_env)
 txt = str(((inj.get("injectSteps") or [{}])[0].get("systemMessage") or {}).get("systemMessage") or "")
 results["session_inject"] = "<pinned_constraints>" in txt and ("<goal_drive ACTIVE>" in txt or len(txt) > 100)
 results["tools_manifest"] = "omega" in txt

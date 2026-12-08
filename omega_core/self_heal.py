@@ -572,7 +572,11 @@ def check_cold_start_parity(*, auto_heal: bool = True) -> dict[str, Any]:
     for link_p, target_p in expected_links:
         if not os.path.exists(target_p):
             continue
-        cur_ok = os.path.islink(link_p) and os.path.realpath(link_p) == os.path.realpath(target_p)
+        try:
+            same = os.path.exists(link_p) and os.path.samefile(link_p, target_p)
+        except OSError:
+            same = False
+        cur_ok = os.path.islink(link_p) and (os.path.realpath(link_p) == os.path.realpath(target_p) or same)
         if not cur_ok:
             if auto_heal:
                 try:

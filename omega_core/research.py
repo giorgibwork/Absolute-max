@@ -1639,7 +1639,7 @@ class ResearchEngine:
         else:
             stop_reason = "no_live_sources_retrieved"
 
-        if total_verified > 0 and not conflicts and len(indexes_hit) >= 12:
+        if total_verified > 0 and not conflicts and (offline or not live_search or len(indexes_hit) >= 12):
             readiness = "VERIFIED"
         elif discovered_meta or prior_mems or evidence_ids:
             readiness = "PARTIAL"

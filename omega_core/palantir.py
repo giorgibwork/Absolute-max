@@ -337,7 +337,7 @@ def sync_palantir(*, include_obsidian: bool = True, paths: OmegaPaths | None = N
                     k = "corpus/" + hashlib.sha1(str(r["url"]).encode("utf-8", errors="ignore")).hexdigest()[:12]
                     if _upsert(con, k, "corpus", str(r["title"] or r["source"]), f"{r['title']} ({r['source']}/{r['lane']}): {r['snip']}", str(r["url"]), now):
                         counts["corpus"] += 1
-                cc.close()()
+                cc.close()
             except Exception as _exc:
                 _omega_swallow("palantir_corpus", _exc)
 

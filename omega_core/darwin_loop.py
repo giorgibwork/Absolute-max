@@ -791,7 +791,7 @@ def run_darwin_cycle(
     try:
         from .evo import EvolutionLab
         EvolutionLab(p).record_archive_variant(
-            champion["axis"], f"{champion['id']}: {rel}", fitness=float(champion["fitness"]), notes=champion["rationale"]
+            champion["axis"], f"{champion['id']}: {rel}", fitness=float(champion["fitness"]), evidence=champion["rationale"]
         )
     except Exception as _exc:
         _omega_swallow("darwin_archive", _exc)
