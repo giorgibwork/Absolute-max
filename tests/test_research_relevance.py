@@ -50,5 +50,18 @@ class ResearchRelevanceTests(unittest.TestCase):
         self.assertGreater(_score_leverage(hostile), _score_leverage(slop))
 
 
+    def test_partial_index_sweep_never_claims_verified(self):
+        import subprocess
+        r = subprocess.run(
+            ["python3", "-m", "omega_core.cli", "research", "sqlite wal checkpoint durability",
+             "--mode", "FAST", "--offline"],
+            capture_output=True, text=True, timeout=60,
+        )
+        d = json.loads(r.stdout)
+        if d.get("indexes_count", 0) < 12:
+            self.assertNotEqual(d["readiness_status"], "VERIFIED")
+            self.assertNotIn("sufficient_multi_index", d["stop_reason"])
+
+
 if __name__ == "__main__":
     unittest.main()

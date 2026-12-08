@@ -1629,11 +1629,17 @@ class ResearchEngine:
         elif total_verified >= cfg["max_urls"]:
             stop_reason = f"mode_cap_reached ({cfg['max_urls']} sources for {m})"
         elif total_verified > 0 or discovered_meta:
-            stop_reason = f"sufficient_multi_index_evidence ({len(indexes_hit)} indexes)"
+            # Vision: 4 indexes of 33 is NOT sufficient. Keep the honest count and
+            # flag the gap instead of declaring victory on a partial sweep.
+            n_idx = len(indexes_hit)
+            stop_reason = (
+                f"partial_multi_index_evidence ({n_idx} indexes; targeting >=12 orthogonal)"
+                if n_idx < 12 else f"sufficient_multi_index_evidence ({n_idx} indexes)"
+            )
         else:
             stop_reason = "no_live_sources_retrieved"
 
-        if total_verified > 0 and not conflicts:
+        if total_verified > 0 and not conflicts and len(indexes_hit) >= 12:
             readiness = "VERIFIED"
         elif discovered_meta or prior_mems or evidence_ids:
             readiness = "PARTIAL"
