@@ -1603,6 +1603,15 @@ class ResearchEngine:
             except Exception as e:
                 errors.append(f"stealth_fetch_batch:{e}")
 
+        # Step 11.5: Calibrated zero-output-token Gemini Decision 1 passage reranking
+        decision_rerank: dict[str, Any] = {"used": False}
+        if not offline and len(top_passages) >= 2:
+            try:
+                from .decisions import rerank_passages_with_decisions
+                top_passages, decision_rerank = rerank_passages_with_decisions(question, top_passages, paths=self.paths)
+            except Exception:
+                pass
+
         # Step 12: Optional Pure Gemini Cross-Pool Parallel Asymmetric Jury
         do_jury = cfg["use_jury"] if challenge is None else bool(challenge)
         jury_out: dict[str, Any] = {}

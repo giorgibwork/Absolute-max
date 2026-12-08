@@ -653,7 +653,11 @@ def evaluate_tool_call(
     _SAFE_READ_TOOLS = {
         "read_file", "read", "view_file", "get_file", "cat",
         "list", "list_dir", "search", "search_web", "grep", "status", "ping",
-        "ask_question", "send_message",
+        "ask_question", "send_message", "list_resources", "read_resource",
+        "mcp_gemini-api_gemini-api-docs_gemini_search_docs",
+        "mcp_gemini-api_gemini-api-docs_gemini_get_doc",
+        "mcp_context7_context7_resolve-library-id",
+        "mcp_context7_context7_query-docs",
     }
     _ORCHESTRATION_TOOLS = {
         "manage_task", "invoke_subagent", "define_subagent", "manage_subagents",

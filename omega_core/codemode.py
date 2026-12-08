@@ -93,6 +93,7 @@ CODEMODE_TOOLS_SPEC: list[dict[str, str]] = [
     {"name": "h.bench", "params": "target, runs=5, warmup=1", "returns": "{ok,median_ms,p95_ms,output_sha256}", "desc": "Bench+SHA"},
     {"name": "h.kv", "params": "key, value=..., ttl=3600", "returns": "{ok,hit,value}", "desc": "<1ms WAL KV"},
     {"name": "h.http", "params": "url, method='GET', cache_ttl=0", "returns": "{ok,status,cached,text,json}", "desc": "Cached HTTP"},
+    {"name": "h.decide", "params": "text, questions, cache_ttl=3600", "returns": "{ok,answers,usage}", "desc": "Decision-1 0-out"},
     {"name": "h.preflight", "params": "target=''", "returns": "{ok,errors}", "desc": "Lint"},
     {"name": "h.test", "params": "target='tests', pattern='test_*.py'", "returns": "{ok,rc,ms,tail}", "desc": "Test"},
     {"name": "h.sh", "params": "cmd, timeout=30, max_lines=24", "returns": "{ok,rc,output}", "desc": "Shell"},
@@ -1347,13 +1348,32 @@ class OmegaHarness:
         self._record_op("http", url[:60], ok_status, ms, f"status={status}")
         return out
 
+    def decide(
+        self,
+        input_text: str,
+        questions: dict[str, dict[str, Any]],
+        *,
+        cache_ttl: int = 3600,
+        timeout: int = 15,
+    ) -> dict[str, Any]:
+        """Zero-output-token Gemini Decision 1 calibrated scoring (`noul`/`choice`/`score`)."""
+        t0 = time.perf_counter()
+        if self.caller_ring == R0_READONLY:
+            msg = "Gate deny: outbound h.decide() blocked in R0_READONLY."
+            self._record_op("decide", f"{len(questions)}q", False, (time.perf_counter() - t0) * 1000, msg)
+            return {"ok": False, "error": msg}
+        from .decisions import decide as _decide
+        res = _decide(input_text, questions, cache_ttl=cache_ttl, timeout=timeout, paths=self.paths)
+        self._record_op("decide", f"{len(questions)}q", bool(res.get("ok")), (time.perf_counter() - t0) * 1000)
+        return _redact_obj(res)
+
 
 _PUBLIC_HARNESS_METHODS = frozenset({
     "read", "slice", "repomap", "rg", "find_symbol", "callers", "outline",
     "write", "edit", "multi_edit", "begin", "commit", "rollback", "transaction",
     "preflight", "test", "sh", "parallel", "mem_search", "chat_recall",
     "episode_recall", "crawl_query", "research", "verify_citations", "quant_sql", "calc", "bavar",
-    "try_patch", "bench", "kv", "http",
+    "try_patch", "bench", "kv", "http", "decide",
 })
 
 
