@@ -117,20 +117,22 @@ def _load_gemini_key() -> str:
         v = (os.environ.get(var) or "").strip()
         if v:
             return v
-    env_file = os.path.expanduser("~/.omega_env")
-    if os.path.isfile(env_file):
-        try:
-            with open(env_file, "r", encoding="utf-8", errors="ignore") as f:
-                for ln in f:
-                    s = ln.strip()
-                    if s.startswith("export "):
-                        s = s[7:].strip()
-                    if s.startswith(("GEMINI_API_KEY=", "GOOGLE_API_KEY=")):
-                        val = s.split("=", 1)[1].split("#", 1)[0].strip().strip("'\"")
-                        if val:
-                            return val
-        except OSError:
-            pass
+    for env_file in (os.path.expanduser("~/.omega_env"), os.path.expanduser("~/.gemini/config/.env")):
+        if not os.path.isfile(env_file):
+            continue
+
+            try:
+                with open(env_file, "r", encoding="utf-8", errors="ignore") as f:
+                    for ln in f:
+                        s = ln.strip()
+                        if s.startswith("export "):
+                            s = s[7:].strip()
+                        if s.startswith(("GEMINI_API_KEY=", "GOOGLE_API_KEY=")):
+                            val = s.split("=", 1)[1].split("#", 1)[0].strip().strip("'\"")
+                            if val:
+                                return val
+            except OSError:
+                pass
     return ""
 
 
