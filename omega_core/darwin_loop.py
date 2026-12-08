@@ -780,7 +780,12 @@ def run_darwin_cycle(
     winners.sort(key=lambda w: float(w.get("fitness") or 0.0), reverse=True)
     champion = winners[0]
     q = load_queue(p)
-    q.append(champion)
+    seen_winners = {str(w.get("id") or "") for w in q}
+    # Keep every independently verified winner, not only the champion.
+    for w in winners:
+        if str(w.get("id") or "") not in seen_winners:
+            q.append(w)
+            seen_winners.add(str(w.get("id") or ""))
     _save_queue(q, p)
 
     try:
@@ -893,5 +898,12 @@ def apply_winner(win_id: str, paths: OmegaPaths | None = None) -> dict[str, Any]
         return {"ok": False, "error": f"patch_no_longer_applies:{ap.stderr[:200]}"}
     subprocess.run(["git", "-C", p.repo_root, "apply", "-"], input=item["diff"], check=True, text=True, timeout=15)
     item["status"] = "APPLIED"
+    # Sibling patches for the same file were generated against the old content.
+    # Mark them stale instead of letting apply loops retry broken patches.
+    for other in q:
+        if other is item or other.get("status") != "QUEUED_WINNER":
+            continue
+        if str(other.get("file") or "") == str(item.get("file") or ""):
+            other["status"] = "STALE_SAME_FILE"
     _save_queue(q, p)
     return {"ok": True, "applied_id": win_id, "file": item["file"]}
