@@ -43,12 +43,12 @@ from . import OmegaPaths, atomic_json_write, ensure_dirs, get_paths, locked_file
 from .errors import swallow as _omega_swallow
 
 BYPASS_RUNGS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
-    ("root_cause_probe", "Inspect exact schema/log/binary/env in 1 command", re.compile(r"\b(?:sqlite3|pragma|gh\s+run\s+view|ast_outline|readelf|nm\b|ldd|pip\s+index|inspect)\b", re.I)),
-    ("native_clang", "Compile native ARM64 C/C++ binary with clang/make", re.compile(r"\b(?:clang\+?\+?|make\s+-|gcc\b|-march=armv8)\b", re.I)),
-    ("cloud_offload", "Offload heavy build/test/sweep to $0 GitHub Actions Ubuntu runner", re.compile(r"\b(?:omega\s+cloud|gh\s+workflow\s+run|bounty-verify|omega_cloud_army)\b", re.I)),
-    ("multimodal_gemini", "Use $0 Gemini 3 Flash REST Vision/Audio inlineData", re.compile(r"\b(?:inlineData|voice_transcribe|extract_neural_pose|omega\s+voice|gemini-3-flash)\b", re.I)),
-    ("stdlib_rewrite", "Pure-stdlib + native FFmpeg/SQLite zero-wheel engine", re.compile(r"\b(?:ffmpeg|omega\s+codemode|omega\s+biomech|sqlite3\.connect)\b", re.I)),
-    ("primary_research", "Run 33-index CN/RU/EN/hostile primary-source research", re.compile(r"\b(?:omega\s+research|omega\s+deep-harvest|omega\s+expert|omega\s+browse)\b", re.I)),
+    ("root_cause_probe", "Inspect exact schema/log/binary/env in 1 command", re.compile(r"\b(?:sqlite3|pragma|gh\s+run\s+view|ast_outline|readelf|nm\b|ldd|pip\s+index|inspect)\b", re.IGNORECASE)),
+    ("native_clang", "Compile native ARM64 C/C++ binary with clang/make", re.compile(r"\b(?:clang\+?\+?|make\s+-|gcc\b|-march=armv8)\b", re.IGNORECASE)),
+    ("cloud_offload", "Offload heavy build/test/sweep to $0 GitHub Actions Ubuntu runner", re.compile(r"\b(?:omega\s+cloud|gh\s+workflow\s+run|bounty-verify|omega_cloud_army)\b", re.IGNORECASE)),
+    ("multimodal_gemini", "Use $0 Gemini 3 Flash REST Vision/Audio inlineData", re.compile(r"\b(?:inlineData|voice_transcribe|extract_neural_pose|omega\s+voice|gemini-3-flash)\b", re.IGNORECASE)),
+    ("stdlib_rewrite", "Pure-stdlib + native FFmpeg/SQLite zero-wheel engine", re.compile(r"\b(?:ffmpeg|omega\s+codemode|omega\s+biomech|sqlite3\.connect)\b", re.IGNORECASE)),
+    ("primary_research", "Run 33-index CN/RU/EN/hostile primary-source research", re.compile(r"\b(?:omega\s+research|omega\s+deep-harvest|omega\s+expert|omega\s+browse)\b", re.IGNORECASE)),
 )
 
 WALL_SIGNAL_RX = re.compile(
@@ -59,7 +59,7 @@ WALL_SIGNAL_RX = re.compile(
 )
 
 # Hard user-vetoed device mutations (NEVER run — ignore read-only grep/echo/test reads)
-_READONLY_PREFIX_RX = re.compile(r"^\s*(?:grep|rg|echo|printf|cat|head|tail|git\s+diff|git\s+log|python3?\s+-m\s+unittest|pytest)\b", re.I)
+_READONLY_PREFIX_RX = re.compile(r"^\s*(?:grep|rg|echo|printf|cat|head|tail|git\s+diff|git\s+log|python3?\s+-m\s+unittest|pytest)\b", re.IGNORECASE)
 USER_VETO_CMD_RX = re.compile(
     r"(?:settings\s+put\s+\w+\s+(?:speed_mode|POWER_PERFORMANCE_MODE_OPEN)\b|"
     r"\bpm\s+(?:uninstall|disable-user|disable)\b)",

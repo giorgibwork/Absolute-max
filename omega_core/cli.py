@@ -3014,7 +3014,12 @@ def cmd_vault_recall(args) -> None:
 
 
 def cmd_vault_seed_fixes(args) -> None:
-    from omega_core.memory import _ensure_past_fixes, _seed_past_fixes_from_git, connect_vault, get_paths
+    from omega_core.memory import (
+        _ensure_past_fixes,
+        _seed_past_fixes_from_git,
+        connect_vault,
+        get_paths,
+    )
     p = get_paths()
     conn = connect_vault(p)
     try:
