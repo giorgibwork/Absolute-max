@@ -47,7 +47,7 @@ class AntiRotTests(unittest.TestCase):
             fake_agy = os.path.join(td, "fake_agy")
             with open(fake_agy, "w", encoding="utf-8") as f:
                 f.write(
-                    "#!/usr/bin/env python3\n"
+                    f"#!{sys.executable}\n"
                     "import os, sys\n"
                     "print('OK', os.environ.get('OMEGA_VERBOSE_SESSION'), sys.argv[-1].splitlines()[-1])\n"
                 )
@@ -77,7 +77,8 @@ class AntiRotTests(unittest.TestCase):
 
             r_ok = write_state_checkpoint(td, objective="Ship anti-rot", force=True)
             self.assertTrue(r_ok["written"])
-            txt = open(r_ok["path"], encoding="utf-8").read()
+            with open(r_ok["path"], encoding="utf-8") as fh:
+                txt = fh.read()
             self.assertIn("Ship anti-rot", txt)
             self.assertIn("init", txt)
 
