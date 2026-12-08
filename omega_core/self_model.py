@@ -15,7 +15,7 @@ import sqlite3
 import time
 from typing import Any
 
-from . import OmegaPaths, atomic_json_write, ensure_dirs, get_paths, safe_fts_query
+from . import OmegaPaths, ensure_dirs, get_paths
 from .errors import swallow as _sw
 
 

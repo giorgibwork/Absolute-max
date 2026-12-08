@@ -96,12 +96,12 @@ def audit_url_local(url: str, *, timeout_s: int = 12) -> dict[str, Any]:
     if status >= 400 or status == 0:
         issues.append({"severity": "P0", "code": "HTTP_ERROR", "detail": f"Page returned HTTP {status}"})
 
-    title_m = re.search(r"<title[^>]*>([\s\S]*?)</title>", html, re.I)
+    title_m = re.search(r"<title[^>]*>([\s\S]*?)</title>", html, re.IGNORECASE)
     title = " ".join((title_m.group(1) if title_m else "").split())[:120]
     if not title:
         issues.append({"severity": "P1", "code": "MISSING_TITLE", "detail": "Missing <title> tag"})
 
-    has_viewport = bool(re.search(r'<meta[^>]+name=["\']viewport["\']', html, re.I))
+    has_viewport = bool(re.search(r'<meta[^>]+name=["\']viewport["\']', html, re.IGNORECASE))
     if not has_viewport:
         issues.append({"severity": "P0", "code": "MISSING_VIEWPORT", "detail": "Missing <meta name='viewport'> (breaks mobile layout!)"})
 

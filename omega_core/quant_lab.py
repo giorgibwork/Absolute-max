@@ -102,8 +102,7 @@ def _monte_carlo_dd95(rets: list[float], *, trials: int = 400, pos_frac: float =
         for _ in range(n):
             r = rets[rng.randrange(n)]
             eq *= max(0.05, 1.0 + r * pos_frac)
-            if eq > peak:
-                peak = eq
+            peak = max(peak, eq)
             dd = (peak - eq) / peak
             if dd > mdd:
                 mdd = dd

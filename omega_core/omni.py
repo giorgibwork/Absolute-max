@@ -293,7 +293,7 @@ def discover_ddgs(query: str, max_results: int = 25) -> list[dict[str, str]]:
     return out[:max_results]
 
 
-from .corpus_store import (  # noqa: E402, F401
+from .corpus_store import (  # noqa: F401
     LOW_SIGNAL_DOMAINS,
     TIER1_DOMAINS,
     TIER2_DOMAINS,
