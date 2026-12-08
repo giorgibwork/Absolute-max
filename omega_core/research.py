@@ -1075,16 +1075,20 @@ def _classify_query_domain(query: str) -> str:
 
 def _filter_relevant_hits(query: str, items: list[dict[str, str]], domain: str) -> list[dict[str, str]]:
     """Eliminate off-topic noise, SEO slop, and cross-domain collisions (e.g., ARM CPU on armwrestling, medical on CLI)."""
+    # Only the ORIGINAL query defines topical anchors. Cross-lingual expansion words
+    # ("AI", "agent", "优化") are deliberately broad discovery terms; using them as
+    # relevance anchors let generic Chinese/Russian blog spam pass the filter.
     anchors = {
         t.lower()
-        for t in tokenize_multilingual(
-            query + " " + expand_chinese_query(query) + " " + native_chinese_query(query) + " " + expand_russian_query(query) + " " + native_russian_query(query),
-            min_latin=2, min_cjk=2, max_tokens=36,
-        )
+        for t in tokenize_multilingual(query, min_latin=2, min_cjk=2, max_tokens=36)
         if t.lower() not in STOPWORDS and t.lower() not in {"оптимизация", "разбор", "практика", "优化", "实战", "踩坑"}
     }
-    # Require distinctive tokens (len >= 3 for Latin or >= 2 for CJK/Cyrillic)
-    strong_anchors = {a for a in anchors if (len(a) >= 3 or any(ord(ch) > 127 for ch in a))}
+    # Distinctive anchors: length >=3, or non-Latin script, or CamelCase/acronym proper nouns.
+    strong_anchors = {
+        a for a in anchors
+        if (len(a) >= 3 or any(ord(ch) > 127 for ch in a))
+        and a not in {"ai", "llm", "uk", "tsb", "cli", "api", "cpu", "gpu", "os"}
+    }
     is_armwrestling = bool(re.search(r"\b(?:armwrestl|pronation|cupping|toproll|riser|backpressure|sidepressure)\b", query, re.IGNORECASE))
     query_is_med = bool(re.search(r"\b(?:disease|cancer|ischemia|patient|clinical|drug|surgery|hospital)\b", query, re.IGNORECASE))
 
@@ -1107,7 +1111,7 @@ def _filter_relevant_hits(query: str, items: list[dict[str, str]], domain: str) 
         # 3. Require at least 1 strong topical anchor match in title or snippet (prevents random HN/Ginkgo/Netflix noise!)
         title_hits = sum(1 for a in strong_anchors if a in title.lower())
         snip_hits = sum(1 for a in strong_anchors if a in blob_low)
-        if strong_anchors and title_hits == 0 and snip_hits < 1:
+        if strong_anchors and title_hits == 0 and snip_hits < 2:
             continue
         it["relevance_hits"] = title_hits * 2 + snip_hits
         kept.append(it)
