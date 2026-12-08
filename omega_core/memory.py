@@ -246,7 +246,7 @@ class KnowledgeFabric:
 
         ring = max(R0_READONLY, min(R3_EXTERNAL_APPROVED, int(capability_ring)))
         now = int(time.time())
-        conn = connect_vault(self.paths)
+        conn = self._get_persistent_conn()
         try:
             conn.execute(
                 """
