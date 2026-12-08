@@ -283,7 +283,6 @@ class MissionKernel:
                 "MISSION_CREATED",
                 {"objective": obj, "task_family": task_family, "autonomy_mode": autonomy_mode},
             )
-            conn.commit()
         finally:
             conn.close()
 
