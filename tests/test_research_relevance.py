@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from omega_core.research import _classify_query_domain, _filter_relevant_hits
+from omega_core.research import _classify_query_domain, _filter_relevant_hits, _score_leverage, _vision_tier
 
 
 class ResearchRelevanceTests(unittest.TestCase):
@@ -31,6 +31,23 @@ class ResearchRelevanceTests(unittest.TestCase):
         d = json.loads(r.stdout)
         urls = [h["url"] for h in d["top_hits"]]
         self.assertIn("https://github.com/scarif-labs/horus", urls)
+
+
+    def test_vision_ranking_primary_and_hostile_beat_slop(self):
+        primary = {"title": "Horus: Run Claude Code on Android",
+                   "snippet": "no root no termux, 17ms p50, 4 sessions",
+                   "source": "github_repos_en", "lane": "primary", "relevance_hits": 6}
+        hostile = {"title": "Android agent failure postmortem",
+                   "snippet": "120ms latency regression, 3 crashes",
+                   "source": "qiita_jp", "lane": "hostile", "relevance_hits": 3}
+        slop = {"title": "2026 Ultimate Guide: You Won't Believe This AI Agent Trick",
+                "snippet": "best practices top 10 game changer",
+                "source": "dev_to", "lane": "practitioner", "relevance_hits": 4}
+        self.assertEqual(_vision_tier(primary), 0)
+        self.assertEqual(_vision_tier(hostile), 0)
+        self.assertGreater(_vision_tier(slop), 2)
+        self.assertGreater(_score_leverage(primary), _score_leverage(slop))
+        self.assertGreater(_score_leverage(hostile), _score_leverage(slop))
 
 
 if __name__ == "__main__":

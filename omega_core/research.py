@@ -1094,6 +1094,10 @@ def _filter_relevant_hits(query: str, items: list[dict[str, str]], domain: str) 
 
     kept: list[dict[str, str]] = []
     for it in items:
+        # User-supplied primary sources bypass topical filtering by design.
+        if str(it.get("source") or "") == "user_explicit_primary":
+            kept.append(it)
+            continue
         url = str(it.get("url") or "").lower()
         title = str(it.get("title") or "")
         snip = str(it.get("snippet") or "")
@@ -1163,29 +1167,64 @@ def _get_index_precision(src_name: str) -> float:
     return cache.get(base, 0.85)
 
 
-def _score_leverage(item: dict[str, Any]) -> float:
-    """Rank discovered items by real-world leverage & utility (NOT wording)."""
-    score = float(item.get("leverage_hint") or 0) + min(12.0, float(item.get("relevance_hits") or 0) * 2.0)
-    src = str(item.get("source") or "")
+# Vision-aligned source tiers: real leverage, not wording.
+# 0 = primary code / hostile failure evidence (highest), 1 = CN/RU deep ecosystems,
+# 2 = academic/primary papers, 3 = general news/aggregators, 4 = slop/SEO (filtered earlier).
+_VISION_TIER: dict[str, int] = {
+    "user_explicit_primary": 0,
+    "github_repos_en": 0, "github_repo": 0, "github_issues": 0, "github_issue": 0,
+    "hn_hostile_comments": 0, "hn_hostile_comment": 0,
+    "github_repos_cn": 1, "gitee_cn": 1, "v2ex_cn": 1, "juejin_cn": 1,
+    "habr_ru": 1, "google_news_ru": 1, "bing_news_ru": 1, "ru_wikipedia": 1,
+    "cyberleninka_ru": 1, "google_news_zh": 1, "bing_news_zh": 1,
+    "arxiv": 2, "openalex": 2, "semantic_scholar": 2, "crossref": 2,
+    "huggingface_papers": 2, "europe_pmc": 2, "qiita_jp": 2, "geeknews_kr": 2,
+    "hn_stories_pts5": 3, "hn_story": 3, "reddit_json": 3, "lobsters": 3,
+    "stackoverflow": 3, "dev_to": 3, "wikipedia": 3, "npm_registry": 3,
+    "crates_io": 3, "google_news_en": 3, "ddg_instant": 3,
+}
+_EFFECT_RX = re.compile(
+    r"(?:\\b\\d+(?:\\.\\d+)?\\s*(?:x|×|%|ms|fps|mb|gb|kb|w|h|kg|reps?|sets?|usd|gel|gbp|nodes?|threads?|qps|rps)\\b"
+    r"|\\b(?:faster|slower|cheaper|fewer|reduced|increased|improved|cut|saved|throughput|latency|latencies|error rate)\\b)",
+    re.IGNORECASE,
+)
+_SLOP_RX = re.compile(
+    r"\\b(?:best practices|top \\d+|ultimate guide|2026 complete|you won.t believe|game changer|revolutionary|must.have|exposed|secret unveiled)\\b",
+    re.IGNORECASE,
+)
+
+
+def _vision_tier(item: dict[str, Any]) -> int:
+    src = str(item.get("source") or "").split("(")[0]
     lane = str(item.get("lane") or "")
-    snip = str(item.get("snippet") or "")
-    # Chinese & Russian deep ecosystems + hostile failure evidence get top leverage priority
-    if src in (
-        "github_repos_cn", "gitee_cn", "v2ex_cn", "juejin_cn", "google_news_zh", "bing_news_zh",
-        "habr_ru", "google_news_ru", "bing_news_ru", "ru_wikipedia", "cyberleninka_ru",
-    ):
-        score += 4.0
+    if str(item.get("source") or "") == "user_explicit_primary":
+        return 0
     if lane == "hostile":
+        return 0
+    return _VISION_TIER.get(src, 3)
+
+
+def _score_leverage(item: dict[str, Any]) -> float:
+    """Rank by real-world leverage: source tier + measured effect size + relevance.
+
+    Vision rule from pinned constraints: primary code, CN/RU/hostile failure lanes,
+    measured effect size. Never blog wording or vanity counts.
+    """
+    snip = f"{item.get('title', '')} {item.get('snippet', '')}"
+    score = float(item.get("leverage_hint") or 0)
+    score += min(12.0, float(item.get("relevance_hits") or 0) * 2.0)
+    score += (4 - _vision_tier(item)) * 4.0
+    if lane_of(item) == "hostile":
         score += 3.5
-    if lane in ("primary", "academic"):
-        score += 2.5
-    if src in ("google_news_en", "huggingface_papers", "semantic_scholar"):
-        score += 2.0
-    # Concrete quantitative/benchmark signals boost leverage regardless of phrasing
-    if re.search(r"\b\d+(?:\.\d+)?\s*(?:x|×|%|ms|fps|mb|gb|kg|reps|sets)\b", snip, re.IGNORECASE):
-        score += 2.5
-    # Weight by empirical historical precision from evolution.db (self-evolving research quality!)
-    return score * (0.4 + 0.6 * _get_index_precision(src))
+    n_effects = len(_EFFECT_RX.findall(snip))
+    score += min(8.0, n_effects * 2.5)
+    if _SLOP_RX.search(snip):
+        score -= 10.0
+    return score * (0.4 + 0.6 * _get_index_precision(str(item.get("source") or "")))
+
+
+def lane_of(item: dict[str, Any]) -> str:
+    return str(item.get("lane") or "")
 
 
 def live_discover_multi_index(
@@ -1296,12 +1335,20 @@ def _promote_explicit_urls(urls: list[str] | None, discovered: list[dict[str, st
         except Exception as _exc:
             _omega_swallow("research_url", _exc)
             host = ""
+        path = ""
+        try:
+            path = urllib.parse.urlparse(u).path.strip("/") or ""
+        except Exception:
+            pass
         discovered.insert(0, {
             "url": u,
-            "title": host or u[:90],
-            "snippet": "User-supplied primary source for this research question.",
+            "title": (path.split("/")[-1] if path else host) or u[:90],
+            "snippet": f"User-supplied primary source ({host}{('/' + path) if path else ''}); full text fetched below.",
             "source": "user_explicit_primary",
             "lane": "primary",
+            "leverage_hint": 18.0,
+            "final_score": 99.0,
+            "rrf_score": 1.0,
         })
         if "user_explicit_primary" not in indexes:
             indexes.append("user_explicit_primary")
@@ -1416,6 +1463,8 @@ class ResearchEngine:
             discovered_meta, indexes_hit = live_discover_multi_index(
                 question, date_sensitive=date_sens, deep_indexes=cfg["deep_indexes"]
             )
+            # Live discovery replaces the list: re-promote explicit primary sources.
+            _promote_explicit_urls(urls, discovered_meta, indexes_hit)
             # SAGE 2026 2-Hop Citation Graph Expansion on Hop-1 arXiv/DOI seeds
             if discovered_meta and m != "FAST":
                 try:
