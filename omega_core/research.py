@@ -1453,7 +1453,8 @@ class ResearchEngine:
         other_urls: list[str] = []
         for d in discovered_meta:
             u = (d.get("url") or "").strip()
-            if not u:
+            if not u or str(d.get("source") or "") == "user_explicit_primary":
+                # Explicit URLs are already in interleaved_urls from --url; do not re-add.
                 continue
             ln = str(d.get("lane") or "practitioner")
             if ln in lane_buckets:
