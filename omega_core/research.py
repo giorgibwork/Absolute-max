@@ -1338,8 +1338,8 @@ def _promote_explicit_urls(urls: list[str] | None, discovered: list[dict[str, st
         path = ""
         try:
             path = urllib.parse.urlparse(u).path.strip("/") or ""
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("research_url", _exc)
         discovered.insert(0, {
             "url": u,
             "title": (path.split("/")[-1] if path else host) or u[:90],
