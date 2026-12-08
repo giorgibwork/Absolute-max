@@ -11,7 +11,6 @@ Implements Doctrine Part V + Giorgi's Non-Consensus & Multilingual standards:
 - Optional Pure Gemini 4 Parallel Asymmetric Jury (Neon XHigh + Carbon High + Hydrogen XHigh)
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import concurrent.futures
 import json
@@ -21,6 +20,8 @@ import subprocess
 import threading
 import time
 from typing import Any
+
+from omega_core.errors import swallow as _omega_swallow
 
 from . import OmegaPaths, get_paths, tokenize_multilingual
 

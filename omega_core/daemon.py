@@ -34,8 +34,6 @@ from typing import Any
 _REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
-from omega_core.errors import swallow as _omega_swallow  # noqa: E402
-
 from omega_core import (
     R0_READONLY,
     R2_WORKSPACE,
@@ -52,6 +50,7 @@ from omega_core.cache_audit import audit_transcript, find_latest_transcript
 from omega_core.codegraph import CodeGraph
 from omega_core.compact_anchor import update_anchor_from_tool
 from omega_core.critic import critique_response, extract_last_turn_from_transcript
+from omega_core.errors import swallow as _omega_swallow
 from omega_core.evo import EvolutionLab
 from omega_core.expert import build_expert_brief
 from omega_core.fabric import IntelligenceFabric
@@ -563,6 +562,7 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
             import contextlib
             import io
             from types import SimpleNamespace
+
             from omega_core.cli import cmd_chat_recall
             pos = _pos_args({"--limit", "-n"})
             q = " ".join(pos).strip()

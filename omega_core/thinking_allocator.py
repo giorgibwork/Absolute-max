@@ -11,7 +11,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-
 # Signals that a task is TRIVIAL — near-zero thinking budget
 TRIVIAL_RX = re.compile(
     r"\b(?:hello|hi|hey|thanks|thank you|ok|yes|no|good|great|nice|cool|"

@@ -229,7 +229,7 @@ def _transcribe_whisper(
             return {"ok": False, "engine": "whisper_cpp", "error": f"whisper_rc_{wr.returncode}:{wr.stderr[:120]}"}
         lines = [ln.strip() for ln in (wr.stdout or "").splitlines() if ln.strip()]
         txt = " ".join(lines)
-        txt = re.sub(r"\[(?:BLANK_AUDIO|MUSIC|NOISE|INAUDIBLE)\]", "", txt, flags=re.I).strip()
+        txt = re.sub(r"\[(?:BLANK_AUDIO|MUSIC|NOISE|INAUDIBLE)\]", "", txt, flags=re.IGNORECASE).strip()
         txt = " ".join(txt.split())
         if not txt:
             return {"ok": False, "engine": "whisper_cpp", "error": "whisper_empty_output"}

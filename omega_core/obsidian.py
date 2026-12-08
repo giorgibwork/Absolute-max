@@ -9,7 +9,6 @@ Projects the entire OMEGA APEX / Absolute Max OS into ONE massive, zero-orphan,
 - Inbox/: The single drop folder for user notes/rules (two-way ingested into SQLite)
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import json
 import os
@@ -18,6 +17,8 @@ import shutil
 import sqlite3
 import time
 from typing import Any
+
+from omega_core.errors import swallow as _omega_swallow
 
 from . import R1_SANDBOX, VERSION, OmegaPaths, get_paths, tune_sqlite
 from .fabric import IntelligenceFabric

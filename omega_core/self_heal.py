@@ -25,7 +25,6 @@ OMEGA detects and fixes regressions without requiring the user to screenshot or 
    boundary on any security-policy relaxation (`kernel.py` / `omega_pre_tool.c`).
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import hashlib
 import json
@@ -40,10 +39,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from omega_core.errors import swallow as _omega_swallow
+
 from . import (
     R2_WORKSPACE,
     OmegaPaths,
-    atomic_json_write,
     ensure_dirs,
     get_paths,
     locked_file_op,

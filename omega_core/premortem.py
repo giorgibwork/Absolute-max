@@ -11,7 +11,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-
 # Mutation targets that are high-risk
 HIGH_RISK_PATHS = re.compile(
     r"(?:omega_core/(?:critic|kernel|router|cli|codemode)\.py|omega_core/__init__\.py|native/omega_(?:pre|post)_tool\.c|~/\.gemini/|~/\.config/opencode/|~/\.omega_env)",

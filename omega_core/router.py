@@ -13,7 +13,6 @@ Design invariants:
    - Automatically surfaces `omega expert "<topic>"` & `omega critic` / `omega-prosecutor`.
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import hashlib
 import json
@@ -21,21 +20,23 @@ import os
 import re
 from typing import Any
 
+from omega_core.errors import swallow as _omega_swallow
+
 from . import (
     R2_WORKSPACE,
-    user_profile,
-    self_model,
-    thinking_allocator,
-    depth_gate,
-    synthesis_ledger,
     OmegaPaths,
     atomic_json_write,
+    depth_gate,
     ensure_dirs,
     get_paths,
     locked_file_op,
     safe_fts_query,
+    self_model,
     strip_expansion_blocks,
+    synthesis_ledger,
+    thinking_allocator,
     tokenize_multilingual,
+    user_profile,
 )
 from .compact_anchor import maybe_post_compact_message
 from .forge import SkillForge
@@ -215,7 +216,7 @@ def classify_user_intent(user_input: str) -> list[dict[str, str]]:
             "intent": "BROWSE",
             "directive": "[Omega->BROWSE] Use `omega browse <url> --session <s> --fill/--click/--submit/--extract/--js` (Chrome-131 TLS + sandboxed Happy-DOM V8 + WebSocket CDP).",
         })
-    if re.search(r"\b(?:egm|goldfish|design.?spec|architecture.?review)\b", txt, re.I):
+    if re.search(r"\b(?:egm|goldfish|design.?spec|architecture.?review)\b", txt, re.IGNORECASE):
         routes.append({
             "intent": "EGM",
             "directive": "[Omega->EGM] Run `omega egm <spec>` for zero-context Goldfish pre-code architect teardown before writing code.",
@@ -520,7 +521,10 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         if is_new_user_msg:
             st["last_msg_hash"] = msg_hash
             try:
-                from .cognitive_kernel import render_open_commitments, reset_turn_cognition
+                from .cognitive_kernel import (
+                    render_open_commitments,
+                    reset_turn_cognition,
+                )
                 reset_turn_cognition(conv_id, msg_hash, paths=p)
                 _oc = render_open_commitments(conv_id, paths=p)
                 if _oc:

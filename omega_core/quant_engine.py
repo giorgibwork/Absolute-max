@@ -14,7 +14,6 @@ from __future__ import annotations
 import datetime
 import json
 import math
-import os
 import sqlite3
 import time
 import urllib.request
@@ -117,11 +116,9 @@ def _portfolio_stats(trades: list[dict[str, Any]]) -> dict[str, Any]:
     max_dd = 0.0
     for x in pnls:
         eq += x
-        if eq > peak:
-            peak = eq
+        peak = max(peak, eq)
         dd = peak - eq
-        if dd > max_dd:
-            max_dd = dd
+        max_dd = max(max_dd, dd)
     return {
         "closed_trades": len(closed),
         "wins": len(wins),
@@ -217,7 +214,7 @@ def scan_polymarket(*, limit: int = 15, min_liq: float = 5000.0, persist: bool =
     except Exception as e:
         return {"ok": False, "error": f"gamma_fetch_failed:{type(e).__name__}:{e}"}
 
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     parsed: list[dict[str, Any]] = []
     for m in raw:
         if not isinstance(m, dict):

@@ -20,7 +20,6 @@ Implements 4 concrete late-2026 research breakthroughs in pure Python + local HT
    overlap between each cited claim and its source text.
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import concurrent.futures
 import json
@@ -32,6 +31,8 @@ import time
 import urllib.parse
 import urllib.request
 from typing import Any
+
+from omega_core.errors import swallow as _omega_swallow
 
 from . import OmegaPaths, get_paths, tokenize_multilingual
 

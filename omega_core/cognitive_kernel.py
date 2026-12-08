@@ -279,7 +279,7 @@ def record_post_tool_cognition(
         st = load_cognitive_state(cid, paths)
         if tool == "search_web":
             st["search_web_count"] = int(st.get("search_web_count") or 0) + 1
-        if tool in ("run_command", "bash") and re.search(r"\bomega\s+(?:research|deep-harvest|expert)\b", cmd, re.I):
+        if tool in ("run_command", "bash") and re.search(r"\bomega\s+(?:research|deep-harvest|expert)\b", cmd, re.IGNORECASE):
             st["omega_research_ran"] = True
         if tool in CODE_EDIT_TOOLS and fpath.endswith(CODE_EXTS) and "/.gemini/antigravity-cli/brain/" not in fpath:
             st["raw_edit_count"] = int(st.get("raw_edit_count") or 0) + 1

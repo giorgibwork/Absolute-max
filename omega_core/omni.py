@@ -12,15 +12,12 @@ instant YouTube transcripts, and document parsing (PDF/DOCX/XLSX/YAML):
 - Document readers for PDF, DOCX, XLSX, YAML.
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import collections
 import concurrent.futures
 import hashlib
-import html.parser
 import os
 import re
-import sqlite3
 import time
 import urllib.parse
 import urllib.request
@@ -28,15 +25,12 @@ import warnings
 import xml.etree.ElementTree as ET
 from typing import Any
 
+from omega_core.errors import swallow as _omega_swallow
+
 warnings.filterwarnings("ignore", message=".*SOCKS support in urllib3.*")
 
 from . import (
-    SCHEMA_BIT_CORPUS,
-    mark_schema_bit,
-    safe_fts_query,
-    schema_has_bit,
     tokenize_multilingual,
-    tune_sqlite,
 )
 from .research import (
     _discover_arxiv,
@@ -64,12 +58,13 @@ from .html_extract import (  # noqa: F401
     BLOCKED_SIGNATURES,
     MAX_PAGE_BYTES,
     MD_MIRROR_HOSTS,
-    _SimpleHTML,
     _extract_response_content,
     _is_gated,
+    _SimpleHTML,
     extract_clean_text,
     maybe_markdown_mirror_url,
 )
+
 
 def fetch_public_page(url: str, timeout: int = 7, client: Any | None = None, impersonate: bool = True) -> dict[str, Any]:
     """Fetch a public HTTP(S) page, .md mirror, or PDF.
@@ -305,6 +300,7 @@ from .corpus_store import (  # noqa: F401
     query_local_corpus,
     score_source_authority,
 )
+
 
 def canonical_url_key(url: str) -> str:
     """Epistemic Guard mirror normalization (arXiv:2611.27095): collapse arXiv abs/html & regional URL mirrors."""

@@ -22,7 +22,6 @@ OMEGA-Exclusive Superpowers:
   - Hard output secret redaction + auto-compression + bounded timeout.
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import ast
 import concurrent.futures
@@ -40,8 +39,11 @@ import tempfile
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+
+from omega_core.errors import swallow as _omega_swallow
 
 from . import (
     R0_READONLY,
@@ -72,35 +74,38 @@ from .power_tools import (
     preflight_check,
     quant_sql,
     repo_map,
-    run_compressed,
 )
 
 # Canonical typed SDK catalog (rendered by `omega codemode stubs [--ts]`)
 CODEMODE_TOOLS_SPEC: list[dict[str, str]] = [
-    {"name": "h.read", "params": "path, start=1, end=None", "returns": "{ok,text,total_lines}", "desc": "Ring/SPIDES file slice"},
-    {"name": "h.slice", "params": "path, symbol", "returns": "{ok,matches:[{kind,code}]}", "desc": "AST fn/class slice"},
-    {"name": "h.repomap", "params": "root='.', max_files=80", "returns": "{ok,files_mapped,entries}", "desc": "Symbol map"},
-    {"name": "h.rg", "params": "pattern, root='.', glob=None, max_hits=40", "returns": "{ok,count,hits}", "desc": "Redacted regex search"},
-    {"name": "h.find_symbol", "params": "name, limit=12", "returns": "{ok,count,hits}", "desc": "CodeGraph symbol"},
-    {"name": "h.callers", "params": "name, hops=2", "returns": "{ok,count,callers}", "desc": "Reverse caller trace"},
-    {"name": "h.outline", "params": "path", "returns": "{ok,outline}", "desc": "File symbol outline"},
-    {"name": "h.edit", "params": "path, target, replacement, count=1, check_syntax=True", "returns": "{ok,replacements,bytes}", "desc": "Atomic exact edit"},
-    {"name": "h.write", "params": "path, content, overwrite=True, check_syntax=True", "returns": "{ok,path,bytes}", "desc": "Atomic write"},
-    {"name": "h.multi_edit", "params": "patches, atomic=True, check_syntax=True, run_preflight=False", "returns": "{ok,applied,rolled_back}", "desc": "Multi-file atomic batch"},
-    {"name": "h.transaction", "params": "", "returns": "ctxmgr", "desc": "with h.transaction(): rollback"},
-    {"name": "h.preflight", "params": "target=''", "returns": "{ok,files_checked,errors}", "desc": "py_compile+ruff+argparse"},
-    {"name": "h.test", "params": "target='tests', pattern='test_*.py'", "returns": "{ok,rc,ms,tail}", "desc": "Unittest runner"},
-    {"name": "h.sh", "params": "cmd, timeout=30, max_lines=24", "returns": "{ok,rc,output}", "desc": "Ring-gated shell"},
-    {"name": "h.parallel", "params": "tasks, max_workers=6", "returns": "dict|list", "desc": "Concurrent fan-out"},
-    {"name": "h.mem_search", "params": "query, limit=6", "returns": "{ok,items}", "desc": "<5ms FTS5 memory"},
-    {"name": "h.chat_recall", "params": "query, limit=6", "returns": "{ok,hits}", "desc": "<5ms EN/ZH/RU chats"},
-    {"name": "h.episode_recall", "params": "query, limit=5", "returns": "{ok,episodes}", "desc": "<5ms scar-tissue"},
-    {"name": "h.crawl_query", "params": "query, top_k=6", "returns": "{ok,hits}", "desc": "<5ms corpus FTS5"},
-    {"name": "h.research", "params": "topic, mode='STANDARD'", "returns": "{ok,top_hits,top_passages,indexes_count}", "desc": "33-index RRF+2-hop sweep"},
-    {"name": "h.verify_citations", "params": "report, offline=False", "returns": "{ok,citation_accuracy_pct,dead_urls}", "desc": "Verify URLs/DOIs+entailment"},
-    {"name": "h.quant_sql", "params": "sql, db='polymarket'", "returns": "{ok,columns,rows}", "desc": "DuckDB 2.0.1 SQL"},
-    {"name": "h.calc", "params": "expr, label='calc'", "returns": "{value,evidence_id}", "desc": "Safe AST math"},
-    {"name": "h.bavar", "params": "action_class, uncertainty=0.2, irreversible=False", "returns": "{tier,checks}", "desc": "Verification router"},
+    {"name": "h.read", "params": "path, start=1, end=None", "returns": "{ok,text,total_lines}", "desc": "Slice"},
+    {"name": "h.slice", "params": "path, symbol", "returns": "{ok,matches}", "desc": "AST"},
+    {"name": "h.repomap", "params": "root='.', max_files=80", "returns": "{ok,entries}", "desc": "Map"},
+    {"name": "h.rg", "params": "pattern, root='.', glob=None", "returns": "{ok,count,hits}", "desc": "Regex"},
+    {"name": "h.find_symbol", "params": "name, limit=12", "returns": "{ok,hits}", "desc": "Symbol"},
+    {"name": "h.callers", "params": "name, hops=2", "returns": "{ok,callers}", "desc": "Callers"},
+    {"name": "h.outline", "params": "path", "returns": "{ok,outline}", "desc": "Outline"},
+    {"name": "h.edit", "params": "path, target, replacement", "returns": "{ok,replacements}", "desc": "Edit"},
+    {"name": "h.write", "params": "path, content, overwrite=True", "returns": "{ok,bytes}", "desc": "Write"},
+    {"name": "h.multi_edit", "params": "patches, atomic=True", "returns": "{ok,applied,rolled_back}", "desc": "Batch"},
+    {"name": "h.transaction", "params": "", "returns": "ctxmgr", "desc": "Rollback"},
+    {"name": "h.try_patch", "params": "patches, verify, timeout=60", "returns": "{ok,rolled_back,verify}", "desc": "Zero-loss patch"},
+    {"name": "h.bench", "params": "target, runs=5, warmup=1", "returns": "{ok,median_ms,p95_ms,output_sha256}", "desc": "Bench+SHA"},
+    {"name": "h.kv", "params": "key, value=..., ttl=3600", "returns": "{ok,hit,value}", "desc": "<1ms WAL KV"},
+    {"name": "h.http", "params": "url, method='GET', cache_ttl=0", "returns": "{ok,status,cached,text,json}", "desc": "Cached HTTP"},
+    {"name": "h.preflight", "params": "target=''", "returns": "{ok,errors}", "desc": "Lint"},
+    {"name": "h.test", "params": "target='tests', pattern='test_*.py'", "returns": "{ok,rc,ms,tail}", "desc": "Test"},
+    {"name": "h.sh", "params": "cmd, timeout=30, max_lines=24", "returns": "{ok,rc,output}", "desc": "Shell"},
+    {"name": "h.parallel", "params": "tasks, max_workers=6", "returns": "dict|list", "desc": "Parallel"},
+    {"name": "h.mem_search", "params": "query, limit=6", "returns": "{ok,items}", "desc": "Memory"},
+    {"name": "h.chat_recall", "params": "query, limit=6", "returns": "{ok,hits}", "desc": "Chats"},
+    {"name": "h.episode_recall", "params": "query, limit=5", "returns": "{ok,episodes}", "desc": "Episodes"},
+    {"name": "h.crawl_query", "params": "query, top_k=6", "returns": "{ok,hits}", "desc": "Corpus"},
+    {"name": "h.research", "params": "topic, mode='STANDARD'", "returns": "{ok,top_hits,indexes_count}", "desc": "33-idx"},
+    {"name": "h.verify_citations", "params": "report, offline=False", "returns": "{ok,citation_accuracy_pct}", "desc": "Citations"},
+    {"name": "h.quant_sql", "params": "sql, db='polymarket'", "returns": "{ok,columns,rows}", "desc": "DuckDB"},
+    {"name": "h.calc", "params": "expr, label='calc'", "returns": "{value,evidence_id}", "desc": "Math"},
+    {"name": "h.bavar", "params": "action_class, uncertainty=0.2", "returns": "{tier,checks}", "desc": "Verify"},
 ]
 
 # Strict allowlist for R0_READONLY / R1_SANDBOX AST sandboxes
@@ -1005,12 +1010,12 @@ class OmegaHarness:
             fq = safe_fts_query(query)
             if fq:
                 rows = con.execute(
-                    "SELECT conv_id, title, ts, snippet(chats_fts, 2, '[', ']', '...', 24) "
+                    "SELECT conv_id, title, heading, snippet(chats_fts, 3, '[', ']', '...', 24) "
                     "FROM chats_fts WHERE chats_fts MATCH ? ORDER BY rank LIMIT ?",
                     (fq, int(limit)),
                 ).fetchall()
                 for r in rows:
-                    hits.append({"conv_id": r[0], "title": r[1], "ts": r[2], "snippet": redact_secrets(str(r[3]))})
+                    hits.append({"conv_id": r[0], "title": r[1], "heading": r[2], "snippet": redact_secrets(str(r[3]))})
         except Exception as e:
             self._record_op("chat_recall", query[:60], False, (time.perf_counter() - t0) * 1000, str(e))
             return {"ok": False, "count": 0, "hits": [], "error": str(e)}
@@ -1089,12 +1094,266 @@ class OmegaHarness:
         self._record_op("bavar", action_class, True, (time.perf_counter() - t0) * 1000)
         return res
 
+    # ── ZERO-LOSS AMBITION & LOCAL-CACHE SUPERPOWERS ──────────────────────────
+
+    def try_patch(
+        self,
+        patches: list[dict[str, Any]],
+        verify: str | Callable[[], Any],
+        *,
+        check_syntax: bool = True,
+        timeout: int = 60,
+    ) -> dict[str, Any]:
+        """Atomic Zero-Loss loop: snapshot -> multi_edit -> verify -> auto-rollback on fail."""
+        t0 = time.perf_counter()
+        self.begin()
+        ed = self.multi_edit(patches, atomic=True, check_syntax=check_syntax)
+        if not ed.get("ok"):
+            self.rollback()
+            ms = (time.perf_counter() - t0) * 1000
+            self._record_op("try_patch", f"{len(patches)} patches", False, ms, "edit_failed_rolled_back")
+            return {"ok": False, "applied": 0, "rolled_back": True, "edit": ed, "verify": None, "ms": round(ms, 2)}
+
+        try:
+            if callable(verify):
+                v_out = verify()
+                v_ok = bool(v_out.get("ok")) if isinstance(v_out, dict) else bool(v_out)
+                v_res: Any = _redact_obj(v_out) if isinstance(v_out, (dict, list, str)) else v_ok
+            else:
+                v_res = self.sh(str(verify), timeout=timeout)
+                v_ok = bool(v_res.get("ok"))
+        except Exception as exc:
+            v_ok = False
+            v_res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+        ms = (time.perf_counter() - t0) * 1000
+        if not v_ok:
+            self.rollback()
+            self._record_op("try_patch", f"{len(patches)} patches", False, ms, "verify_failed_rolled_back")
+            return {"ok": False, "applied": ed.get("applied", 0), "rolled_back": True, "verify": v_res, "ms": round(ms, 2)}
+
+        self.commit()
+        with self._lock:
+            self.tests_passed = True
+            self.code_edited = False
+        self._record_op("try_patch", f"{len(patches)} patches", True, ms, f"applied={ed.get('applied', 0)}")
+        return {"ok": True, "applied": ed.get("applied", 0), "rolled_back": False, "verify": v_res, "ms": round(ms, 2)}
+
+    def bench(
+        self,
+        target: str | Callable[[], Any],
+        *,
+        runs: int = 5,
+        warmup: int = 1,
+        timeout: int = 30,
+    ) -> dict[str, Any]:
+        """Measure latency distribution + output SHA-256 for zero-loss optimization proofs."""
+        t0 = time.perf_counter()
+        n_runs = max(1, min(100, int(runs)))
+        n_warm = max(0, min(10, int(warmup)))
+
+        def _invoke() -> tuple[bool, Any]:
+            if callable(target):
+                out = target()
+                ok = bool(out.get("ok")) if isinstance(out, dict) and "ok" in out else True
+                return ok, out
+            r = self.sh(str(target), timeout=timeout)
+            return bool(r.get("ok")), r.get("output", "")
+
+        for _ in range(n_warm):
+            _invoke()
+
+        samples: list[float] = []
+        all_ok = True
+        last_out: Any = None
+        for _ in range(n_runs):
+            s0 = time.perf_counter()
+            ok, last_out = _invoke()
+            samples.append((time.perf_counter() - s0) * 1000.0)
+            if not ok:
+                all_ok = False
+
+        samples.sort()
+        mid = len(samples) // 2
+        median_ms = samples[mid] if len(samples) % 2 == 1 else (samples[mid - 1] + samples[mid]) / 2.0
+        p95_idx = min(len(samples) - 1, max(0, int(len(samples) * 0.95) - 1))
+        canon = json.dumps(_redact_obj(last_out), sort_keys=True, ensure_ascii=False, default=str)
+        sha = hashlib.sha256(canon.encode("utf-8", errors="ignore")).hexdigest()[:16]
+        res = {
+            "ok": all_ok,
+            "runs": n_runs,
+            "min_ms": round(samples[0], 3),
+            "median_ms": round(median_ms, 3),
+            "p95_ms": round(samples[p95_idx], 3),
+            "mean_ms": round(sum(samples) / len(samples), 3),
+            "output_sha256": sha,
+        }
+        self._record_op("bench", str(target)[:60], all_ok, (time.perf_counter() - t0) * 1000, f"med={res['median_ms']}ms")
+        return res
+
+    def _kv_conn(self) -> sqlite3.Connection:
+        con = getattr(self, "_kv_db_con", None)
+        if con is not None:
+            return con
+        db_dir = os.path.dirname(self.paths.audit_log)
+        os.makedirs(db_dir, exist_ok=True)
+        db_path = os.path.join(db_dir, "codemode_kv.db")
+        con = sqlite3.connect(db_path, timeout=5.0, check_same_thread=False)
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA synchronous=NORMAL")
+        con.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL, exp REAL NOT NULL)")
+        self._kv_db_con = con
+        self._kv_l1: dict[str, tuple[Any, float]] = {}
+        return con
+
+    def kv(self, key: str, value: Any = ..., *, ttl: int = 3600, delete: bool = False) -> dict[str, Any]:
+        """Sub-millisecond persistent SQLite WAL + L1 cache (`h.kv('k')` get, `h.kv('k', val, ttl=3600)` set)."""
+        t0 = time.perf_counter()
+        is_write = delete or (value is not ...)
+        if is_write and self.caller_ring < R1_SANDBOX:
+            msg = f"Gate deny: h.kv() write requires R1_SANDBOX+ (caller is R{self.caller_ring})."
+            self._record_op("kv", key[:60], False, (time.perf_counter() - t0) * 1000, msg)
+            return {"ok": False, "hit": False, "error": msg}
+        now = time.time()
+        l1 = getattr(self, "_kv_l1", None)
+        if not is_write and l1 is not None and key in l1:
+            val, exp = l1[key]
+            if exp >= now:
+                ms = (time.perf_counter() - t0) * 1000
+                self._record_op("kv", key[:60], True, ms, "l1_hit")
+                return {"ok": True, "hit": True, "value": val, "ms": round(ms, 3)}
+            l1.pop(key, None)
+
+        out: dict[str, Any]
+        detail: str
+        with self._lock:
+            con = self._kv_conn()
+            if delete:
+                self._kv_l1.pop(key, None)
+                con.execute("DELETE FROM kv WHERE k = ?", (key,))
+                con.commit()
+                detail = "delete"
+                out = {"ok": True, "hit": False, "deleted": True}
+            elif value is not ...:
+                exp = now + max(1, int(ttl))
+                clean_v = _redact_obj(value)
+                payload = json.dumps(clean_v, ensure_ascii=False, default=str)
+                con.execute("INSERT OR REPLACE INTO kv (k, v, exp) VALUES (?, ?, ?)", (key, payload, exp))
+                con.commit()
+                self._kv_l1[key] = (clean_v, exp)
+                detail = f"set ttl={ttl}s"
+                out = {"ok": True, "hit": True, "value": clean_v}
+            else:
+                row = con.execute("SELECT v, exp FROM kv WHERE k = ?", (key,)).fetchone()
+                if not row or float(row[1]) < now:
+                    if row:
+                        con.execute("DELETE FROM kv WHERE k = ?", (key,))
+                        con.commit()
+                    detail = "miss"
+                    out = {"ok": True, "hit": False, "value": None}
+                else:
+                    val = json.loads(row[0])
+                    self._kv_l1[key] = (val, float(row[1]))
+                    detail = "hit"
+                    out = {"ok": True, "hit": True, "value": val}
+        ms = (time.perf_counter() - t0) * 1000
+        out["ms"] = round(ms, 3)
+        self._record_op("kv", key[:60], True, ms, detail)
+        return out
+
+    def http(
+        self,
+        url: str,
+        *,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+        json_body: Any = None,
+        timeout: int = 10,
+        cache_ttl: int = 0,
+        max_bytes: int = 200000,
+    ) -> dict[str, Any]:
+        """Fast Ring-gated HTTP client with optional sub-ms SQLite WAL TTL caching & secret redaction."""
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+
+        t0 = time.perf_counter()
+        if self.caller_ring == R0_READONLY:
+            msg = "Gate deny: outbound h.http() blocked in R0_READONLY."
+            self._record_op("http", url[:60], False, (time.perf_counter() - t0) * 1000, msg)
+            return {"ok": False, "error": msg}
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            msg = f"Invalid HTTP URL: {url}"
+            self._record_op("http", url[:60], False, (time.perf_counter() - t0) * 1000, msg)
+            return {"ok": False, "error": msg}
+
+        meth = method.upper().strip() or "GET"
+        cache_key = "http:" + hashlib.sha1(f"{meth}:{url}".encode()).hexdigest()[:20]
+        if meth == "GET" and cache_ttl > 0:
+            hit = self.kv(cache_key)
+            if hit.get("hit") and isinstance(hit.get("value"), dict):
+                cached_val = dict(hit["value"])
+                cached_val["cached"] = True
+                cached_val["ms"] = round((time.perf_counter() - t0) * 1000, 3)
+                self._record_op("http", url[:60], True, cached_val["ms"], "cache_hit")
+                return cached_val
+
+        hdrs = {"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"}
+        if headers:
+            hdrs.update({str(k): str(v) for k, v in headers.items()})
+        data = None
+        if json_body is not None:
+            data = json.dumps(json_body).encode("utf-8")
+            hdrs.setdefault("Content-Type", "application/json")
+        req = urllib.request.Request(url, data=data, headers=hdrs, method=meth)
+        try:
+            with urllib.request.urlopen(req, timeout=max(1, min(60, int(timeout)))) as r:
+                raw = r.read(max(1024, int(max_bytes)))
+                status = r.status
+                final_url = r.geturl()
+                ct = str(r.headers.get("Content-Type") or "")
+        except urllib.error.HTTPError as e:
+            raw = e.read(min(16384, max(1024, int(max_bytes))))
+            status = e.code
+            final_url = url
+            ct = str(e.headers.get("Content-Type") or "")
+        except Exception as exc:
+            ms = (time.perf_counter() - t0) * 1000
+            self._record_op("http", url[:60], False, ms, str(exc)[:80])
+            return {"ok": False, "status": 0, "cached": False, "ms": round(ms, 2), "error": redact_secrets(str(exc)[:200])}
+
+        txt = redact_secrets(raw.decode("utf-8", errors="ignore"))
+        parsed_json = None
+        if "json" in ct.lower() or txt.lstrip().startswith(("{", "[")):
+            try:
+                parsed_json = _redact_obj(json.loads(txt))
+            except Exception:
+                parsed_json = None
+        ok_status = 200 <= status < 400
+        ms = (time.perf_counter() - t0) * 1000
+        out = {
+            "ok": ok_status,
+            "status": status,
+            "final_url": final_url,
+            "bytes": len(raw),
+            "cached": False,
+            "ms": round(ms, 2),
+            "text": txt[:12000],
+            "json": parsed_json,
+        }
+        if meth == "GET" and ok_status and cache_ttl > 0:
+            self.kv(cache_key, out, ttl=cache_ttl)
+        self._record_op("http", url[:60], ok_status, ms, f"status={status}")
+        return out
+
 
 _PUBLIC_HARNESS_METHODS = frozenset({
     "read", "slice", "repomap", "rg", "find_symbol", "callers", "outline",
     "write", "edit", "multi_edit", "begin", "commit", "rollback", "transaction",
     "preflight", "test", "sh", "parallel", "mem_search", "chat_recall",
     "episode_recall", "crawl_query", "research", "verify_citations", "quant_sql", "calc", "bavar",
+    "try_patch", "bench", "kv", "http",
 })
 
 

@@ -18,7 +18,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from omega_core.critic import REST_CRITIC_CHAIN, _extract_json_obj, _load_gemini_api_key, critique_response
+from omega_core.critic import (
+    REST_CRITIC_CHAIN,
+    _extract_json_obj,
+    _load_gemini_api_key,
+    critique_response,
+)
 from omega_core.errors import swallow as _omega_swallow
 
 EGM_JSON_SCHEMA: dict[str, Any] = {
@@ -169,7 +174,7 @@ def run_egm_gate(spec_source: str, *, goal: str = "", timeout_s: int = 35) -> di
     if out["fatal_flaws"] or out["android_traps"]:
         try:
             from omega_core.power_tools import episode_add
-            lesson = " | ".join((out["fatal_flaws"][:2] + out["android_traps"][:2]))[:300]
+            lesson = " | ".join(out["fatal_flaws"][:2] + out["android_traps"][:2])[:300]
             episode_add(
                 "egm_goldfish",
                 goal=(goal or f"EGM review {Path(spec_label).name}")[:140],

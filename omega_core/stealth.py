@@ -25,7 +25,6 @@ Measured on AntiGem Android/Termux (Bionic, aarch64, 2026-12-01):
 $0.00, no telemetry, no auth. Fails closed: never claims a bypass that did not happen.
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import hashlib
 import sqlite3
@@ -33,6 +32,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
+
+from omega_core.errors import swallow as _omega_swallow
 
 # ---------------------------------------------------------------------------
 # Impersonation profile sets (verified present in curl_cffi 0.17.0: 63 total)

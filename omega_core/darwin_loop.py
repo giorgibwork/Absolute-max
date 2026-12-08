@@ -293,7 +293,6 @@ def _plw1510_fixer(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 4) -
 
 def _i001_fixer(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 4) -> list[dict[str, Any]]:
     """Deterministic I001 fixer: sort import blocks inside a file."""
-    import shutil as _sh
     exe=shutil.which("ruff")
     if not exe:
         return []
@@ -345,7 +344,6 @@ def _plr1730_fixer(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 3) -
 
 def _up017_fixer(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 3) -> list[dict[str, Any]]:
     """Deterministic UP017 fixer: datetime.timezone.utc -> datetime.UTC."""
-    import re as _re
     proposals=[]
     old="datetime.timezone.utc"; new="datetime.UTC"
     start=0
@@ -372,7 +370,6 @@ def dedupe(props):
 
 def _furbfix(rel: str, orig_txt: str, paths: OmegaPaths, limit: int = 3) -> list[dict[str, Any]]:
     """Deterministic FURB167 fixer: re.IGNORECASE -> re.I, etc."""
-    import re as _re
     proposals = []
     repls = [("re.IGNORECASE", "re.I"), ("re.ASCII", "re.A"), ("re.LOCALE", "re.L"),
              ("re.MULTILINE", "re.M"), ("re.DOTALL", "re.S"), ("re.VERBOSE", "re.X")]

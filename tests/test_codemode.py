@@ -362,5 +362,72 @@ result = {{
             self.assertEqual(d.decision, "force_ask", f"Missed real privilege gate on: {bad_priv} -> {d}")
 
 
+
+    def test_zero_loss_superpowers_try_patch_bench_kv_http(self) -> None:
+        # 1. h.try_patch rolls back byte-exact when verify fails, commits when verify passes
+        bad_script = f"""
+r_fail = h.try_patch(
+    [{{"path": {str(self.f1)!r}, "target": "return a + b", "replacement": "return a + b + 999"}}],
+    verify=lambda: False,
+)
+after_fail = h.read({str(self.f1)!r})["text"]
+r_ok = h.try_patch(
+    [{{"path": {str(self.f1)!r}, "target": "return a + b", "replacement": "return (a + b)"}}],
+    verify=lambda: "(a + b)" in h.read({str(self.f1)!r})["text"],
+)
+after_ok = h.read({str(self.f1)!r})["text"]
+result = {{"r_fail": r_fail, "after_fail": after_fail, "r_ok": r_ok, "after_ok": after_ok}}
+"""
+        res = run_codemode(bad_script, caller_ring=R2_WORKSPACE, paths=self.paths)
+        self.assertTrue(res["ok"], res)
+        d = res["result"]
+        self.assertFalse(d["r_fail"]["ok"])
+        self.assertTrue(d["r_fail"]["rolled_back"])
+        self.assertIn("return a + b", d["after_fail"])
+        self.assertTrue(d["r_ok"]["ok"])
+        self.assertFalse(d["r_ok"]["rolled_back"])
+        self.assertIn("return (a + b)", d["after_ok"])
+
+        # 2. h.bench measures ms + deterministic output_sha256
+        b_res = run_codemode(
+            "result = h.bench(lambda: sum(range(200)), runs=4, warmup=1)",
+            caller_ring=R0_READONLY,
+            paths=self.paths,
+        )
+        self.assertTrue(b_res["ok"], b_res)
+        self.assertTrue(b_res["result"]["ok"])
+        self.assertEqual(len(b_res["result"]["output_sha256"]), 16)
+
+        # 3. h.kv persistent WAL cache + R0 write gate
+        r0_kv = run_codemode("result = h.kv('k1', {'v': 1})", caller_ring=R0_READONLY, paths=self.paths)
+        self.assertFalse(r0_kv["result"]["ok"])
+        r2_kv = run_codemode(
+            "s = h.kv('k1', {'n': 7}, ttl=60); g = h.kv('k1'); d = h.kv('k1', delete=True); m = h.kv('k1'); result = (s, g, d, m)",
+            caller_ring=R2_WORKSPACE,
+            paths=self.paths,
+        )
+        self.assertTrue(r2_kv["ok"], r2_kv)
+        s, g, dl, m_res = r2_kv["result"]
+        self.assertTrue(s["ok"] and g["hit"] and g["value"]["n"] == 7 and dl["deleted"] and not m_res["hit"])
+
+        # 4. h.http blocks R0_READONLY & invalid non-http schemes
+        r0_http = run_codemode("result = h.http('https://example.com')", caller_ring=R0_READONLY, paths=self.paths)
+        self.assertFalse(r0_http["result"]["ok"])
+        bad_scheme = run_codemode("result = h.http('file:///etc/hosts')", caller_ring=R2_WORKSPACE, paths=self.paths)
+        self.assertFalse(bad_scheme["result"]["ok"])
+
+        # 5. h.chat_recall works cleanly against real (conv_id, title, heading, body) FTS5 schema
+        import sqlite3
+        con = sqlite3.connect(self.paths.vault_db)
+        con.execute("CREATE VIRTUAL TABLE IF NOT EXISTS chats_fts USING fts5(conv_id, title, heading, body)")
+        con.execute("INSERT INTO chats_fts(conv_id, title, heading, body) VALUES (?, ?, ?, ?)", ("c1", "Demo Chat", "voice:clip.ogg", "unique_omega_recall_token"))
+        con.commit()
+        con.close()
+        cr = run_codemode("result = h.chat_recall('unique_omega_recall_token')", caller_ring=R0_READONLY, paths=self.paths)
+        self.assertTrue(cr["ok"] and cr["result"]["ok"], cr)
+        self.assertEqual(cr["result"]["count"], 1)
+        self.assertEqual(cr["result"]["hits"][0]["heading"], "voice:clip.ogg")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from typing import Any
 
-
 USER: dict[str, Any] = {
     "id": "giorgi_vermeer",
     "device": "POCO F6 Pro (vermeer), Android 16 / Termux aarch64, non-root uid 2000",

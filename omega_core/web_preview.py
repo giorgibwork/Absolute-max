@@ -105,14 +105,14 @@ def audit_url_local(url: str, *, timeout_s: int = 12) -> dict[str, Any]:
     if not has_viewport:
         issues.append({"severity": "P0", "code": "MISSING_VIEWPORT", "detail": "Missing <meta name='viewport'> (breaks mobile layout!)"})
 
-    has_desc = bool(re.search(r'<meta[^>]+name=["\']description["\']', html, re.I))
-    imgs = re.findall(r"<img\b[^>]*>", html, re.I)
-    missing_alt = sum(1 for im in imgs if not re.search(r'\balt\s*=', im, re.I))
+    has_desc = bool(re.search(r'<meta[^>]+name=["\']description["\']', html, re.IGNORECASE))
+    imgs = re.findall(r"<img\b[^>]*>", html, re.IGNORECASE)
+    missing_alt = sum(1 for im in imgs if not re.search(r'\balt\s*=', im, re.IGNORECASE))
     if missing_alt > 0:
         issues.append({"severity": "P2", "code": "IMG_MISSING_ALT", "detail": f"{missing_alt}/{len(imgs)} <img> tags missing alt attribute"})
 
     # Probe up to 6 static JS/CSS asset URLs for broken 404/500s
-    raw_assets = re.findall(r'(?:src|href)=["\']([^"\']+\.(?:js|mjs|css|png|jpg|svg|webp)(?:\?[^"\']*)?)["\']', html, re.I)
+    raw_assets = re.findall(r'(?:src|href)=["\']([^"\']+\.(?:js|mjs|css|png|jpg|svg|webp)(?:\?[^"\']*)?)["\']', html, re.IGNORECASE)
     broken_assets: list[str] = []
     checked_assets = 0
     seen_a: set[str] = set()

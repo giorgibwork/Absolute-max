@@ -28,10 +28,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import OmegaPaths, get_paths
+from . import OmegaPaths
 from .errors import swallow as _omega_swallow
 
-_SENSITIVE_FILE_RX = re.compile(r"(?:^|/)(?:\.env(?:\.local|\.prod)?|id_rsa|id_ed25519|.*\.pem|.*\.key|credentials\.json|secrets\.json)$", re.I)
+_SENSITIVE_FILE_RX = re.compile(r"(?:^|/)(?:\.env(?:\.local|\.prod)?|id_rsa|id_ed25519|.*\.pem|.*\.key|credentials\.json|secrets\.json)$", re.IGNORECASE)
 
 
 def _run(cmd: list[str], cwd: str, timeout_s: int = 90) -> tuple[int, str, str]:
@@ -326,7 +326,7 @@ def init_project(
                 f'  <script type="module" src="/src/main.js"></script>\n</body>\n</html>\n',
                 encoding="utf-8",
             )
-            (proj / "src" / "main.js").write_text(f'document.querySelector("#app").dataset.ready = "true";\n', encoding="utf-8")
+            (proj / "src" / "main.js").write_text('document.querySelector("#app").dataset.ready = "true";\n', encoding="utf-8")
             (proj / ".github" / "workflows" / "deploy_pages.yml").write_text(
                 "name: Deploy $0 GitHub Pages\non:\n  push:\n    branches: [main]\npermissions:\n  contents: read\n  pages: write\n  id-token: write\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    environment:\n      name: github-pages\n      url: ${{ steps.deployment.outputs.page_url }}\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/configure-pages@v5\n      - uses: actions/upload-pages-artifact@v3\n        with:\n          path: .\n      - id: deployment\n        uses: actions/deploy-pages@v4\n",
                 encoding="utf-8",

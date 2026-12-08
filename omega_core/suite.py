@@ -887,7 +887,11 @@ def run_suite(*, write_baseline_path: str | None = None) -> dict[str, Any]:
         }
 
     def m_ag() -> dict[str, Any]:
-        from .self_heal import build_friction_alert, record_friction, run_benign_replay_gate
+        from .self_heal import (
+            build_friction_alert,
+            record_friction,
+            run_benign_replay_gate,
+        )
 
         record_friction("hook_block", tool="run_command", decision="force_ask", action_class="SPIDES_TAINT", reason="test1", conv_id="ag_conv", paths=spaths)
         record_friction("hook_block", tool="run_command", decision="force_ask", action_class="SPIDES_TAINT", reason="test2", conv_id="ag_conv", paths=spaths)

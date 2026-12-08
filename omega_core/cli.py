@@ -34,9 +34,8 @@ if (
 
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
-from omega_core.errors import swallow as _omega_swallow
-
 from omega_core import R2_WORKSPACE, VERSION, get_paths
+from omega_core.errors import swallow as _omega_swallow
 
 
 def _jprint(obj) -> None:
@@ -608,14 +607,14 @@ def cmd_handoff(args) -> None:
 
 
 def cmd_goal(args) -> None:
+    from omega_core.goal_drive import clear_drive, set_drive
+    from omega_core.goal_drive import load as load_drive
     from omega_core.goal_state import (
         clear_goal_state,
         format_goal_block,
         load_goal_state,
         update_goal_state,
     )
-
-    from omega_core.goal_drive import clear_drive, load as load_drive, set_drive
     if getattr(args, "drive", None):
         if not getattr(args, "until", None):
             _jprint({"ok": False, "error": "--drive requires --until <acceptance command>"})
@@ -628,7 +627,7 @@ def cmd_goal(args) -> None:
         return
     if getattr(args, "until", None) and not getattr(args, "drive", None):
         d = load_drive()
-        if d.get("active") and getattr(args, "until"):
+        if d.get("active") and args.until:
             d["until"] = args.until
             from omega_core import atomic_json_write
             from omega_core.goal_drive import drive_path
@@ -1255,7 +1254,11 @@ def build_parser() -> argparse.ArgumentParser:
     # ticket — Ticket-And-Tools v5.4 management
     ptk = sub.add_parser("ticket", help="Ticket-And-Tools v5.4: create, list, validate tickets")
     ptk_sub = ptk.add_subparsers(dest="action", required=True)
-    from omega_core.ticket import VALID_MODEL_TIERS, VALID_RISK_TIERS, VALID_TOOL_CLASSES
+    from omega_core.ticket import (
+        VALID_MODEL_TIERS,
+        VALID_RISK_TIERS,
+        VALID_TOOL_CLASSES,
+    )
     ptk_new = ptk_sub.add_parser("new")
     ptk_new.add_argument("goal")
     ptk_new.add_argument("--success", required=True)
@@ -3113,7 +3116,12 @@ def cmd_prewarm(args) -> None:
 
 
 def cmd_voice(args) -> None:
-    from omega_core.voice_transcribe import search_voice_transcripts, sync_brain_voice_notes, transcribe_audio, voice_status
+    from omega_core.voice_transcribe import (
+        search_voice_transcripts,
+        sync_brain_voice_notes,
+        transcribe_audio,
+        voice_status,
+    )
     sub = args.voice_cmd
     if sub == "transcribe":
         _jprint(transcribe_audio(args.audio, engine=args.engine, force=bool(args.force)))
@@ -3123,6 +3131,7 @@ def cmd_voice(args) -> None:
         _jprint({"ok": True, "hits": search_voice_transcripts(" ".join(args.query), limit=args.limit)})
     elif sub == "index":
         import json
+
         from omega_core import get_paths
         from omega_core.voice_transcribe import _index_voice_into_vault
         paths = get_paths()
@@ -3145,8 +3154,12 @@ def cmd_voice(args) -> None:
 
 def cmd_darwin(args) -> None:
     from omega_core.darwin_loop import (
-        apply_winner, diagnose_targets, load_queue, run_darwin_autopilot,
-        run_darwin_cycle, run_darwin_nightly,
+        apply_winner,
+        diagnose_targets,
+        load_queue,
+        run_darwin_autopilot,
+        run_darwin_cycle,
+        run_darwin_nightly,
     )
     sub = args.darwin_cmd
     if sub == "diagnose":
@@ -3165,7 +3178,12 @@ def cmd_darwin(args) -> None:
 
 
 def cmd_bounty(args) -> None:
-    from omega_core.bounty_sniper import inspect_bounty, scan_bounties, solve_bounty, verify_bounty_in_cloud
+    from omega_core.bounty_sniper import (
+        inspect_bounty,
+        scan_bounties,
+        solve_bounty,
+        verify_bounty_in_cloud,
+    )
     sub = args.bounty_cmd
     if sub == "scan":
         _jprint(scan_bounties(limit=args.limit, min_usd=args.min_usd))
@@ -3189,7 +3207,11 @@ def cmd_cloud(args) -> None:
 
 
 def cmd_quant_lab(args) -> None:
-    from omega_core.quant_lab import run_meme_hypothesis_factory, run_quant_lab, scan_polymarket_structural_edges
+    from omega_core.quant_lab import (
+        run_meme_hypothesis_factory,
+        run_quant_lab,
+        scan_polymarket_structural_edges,
+    )
     if args.mode == "polymarket":
         _jprint(scan_polymarket_structural_edges(max_days=int(getattr(args, "max_days", 0) or 0)))
     elif args.mode == "meme":
@@ -3233,7 +3255,11 @@ def cmd_palantir(args) -> None:
 
 
 def cmd_cognitive(args) -> None:
-    from omega_core.cognitive_kernel import audit_draft_cognition, load_cognitive_state, reset_turn_cognition
+    from omega_core.cognitive_kernel import (
+        audit_draft_cognition,
+        load_cognitive_state,
+        reset_turn_cognition,
+    )
     sub = args.cog_cmd
     if sub == "status":
         _jprint({"ok": True, "state": load_cognitive_state(args.conv)})
@@ -3245,7 +3271,12 @@ def cmd_cognitive(args) -> None:
 
 
 def cmd_ship(args) -> None:
-    from omega_core.project_ship import deploy_readiness, init_project, ship_check, workspace_board
+    from omega_core.project_ship import (
+        deploy_readiness,
+        init_project,
+        ship_check,
+        workspace_board,
+    )
     sub = args.ship_cmd
     if sub == "init":
         _jprint(init_project(args.name, stack=args.stack, dest_root=args.dest))

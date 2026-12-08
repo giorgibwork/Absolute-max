@@ -194,7 +194,7 @@ def _connect(paths: OmegaPaths | None = None) -> sqlite3.Connection:
 
 
 def _make_opp_id(lane: str, key: str) -> str:
-    h = hashlib.sha256(f"{lane}:{key}".encode("utf-8")).hexdigest()[:10]
+    h = hashlib.sha256(f"{lane}:{key}".encode()).hexdigest()[:10]
     prefix = lane.split("_")[0][:4]
     return f"{prefix}_{h}"
 
@@ -550,7 +550,7 @@ def _write_obsidian_mission(status: dict[str, Any], vault_file: str = OBSIDIAN_M
         lines = [
             "# UK-10K Autonomous Cashflow Mission Control",
             "",
-            f"- **Updated:** `{datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}`",
+            f"- **Updated:** `{datetime.datetime.now(datetime.UTC).strftime('%Y-%m-%d %H:%M UTC')}`",
             f"- **Capital Progress:** `{m['current_gel']:,.1f} / {m['target_gel']:,.0f} GEL` (`{m['progress_pct']:.1f}%`) — Gap: **`{m['gap_gel']:,.1f} GEL`** (`${m['gap_usd']:,.1f} USD`)",
             "- **Principal Protection:** `2,000 GEL FLOOR RING-FENCED (ZERO GAMBLING)`",
             f"- **Countdown:** `{m['days_left']:.1f} days left` | Required Pace: **`+{m['required_gel_per_day']:,.1f} GEL/day`** (`+${m['required_usd_per_day']:,.1f}/day`)",
@@ -834,7 +834,7 @@ def evolve_cashflow(*, paths: OmegaPaths | None = None) -> dict[str, Any]:
     t0 = time.perf_counter()
     con = _connect(paths)
     now = int(time.time())
-    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    now_dt = datetime.datetime.now(datetime.UTC)
 
     expired = 0
     for r in con.execute("SELECT opp_id, deadline_iso FROM opportunities WHERE status = 'discovered' AND deadline_iso != ''").fetchall():

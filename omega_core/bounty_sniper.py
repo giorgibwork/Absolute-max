@@ -378,7 +378,7 @@ def solve_bounty(issue_ref: str, *, cloud_test: bool = False, paths: OmegaPaths 
             f"TITLE: {spec['title']}\nLANGUAGE: {spec['language']}\n"
             f"ISSUE:\n{spec['body'][:2800]}\n"
             f"COMMENTS:\n" + "\n---\n".join(spec.get("recent_comments") or [])[:1200] + "\n\n"
-            f"REPO FILES:\n" + "\n".join(files[:160]) + "\n\n"
+            "REPO FILES:\n" + "\n".join(files[:160]) + "\n\n"
             "Return STRICT JSON ONLY: {\"relevant_files\": [up to 3 exact repo paths], \"test_cmd\": str, \"plan\": str, \"pr_summary\": str}"
         )
         plan_res = call_gemini_rest(plan_prompt, response_mime="application/json", timeout_s=30)

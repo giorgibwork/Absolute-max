@@ -104,8 +104,7 @@ def _monte_carlo_dd95(rets: list[float], *, trials: int = 400, pos_frac: float =
             eq *= max(0.05, 1.0 + r * pos_frac)
             peak = max(peak, eq)
             dd = (peak - eq) / peak
-            if dd > mdd:
-                mdd = dd
+            mdd = max(mdd, dd)
         dds.append(mdd)
     dds.sort()
     return round(dds[min(len(dds) - 1, int(len(dds) * 0.95))] * 100.0, 2)
@@ -148,11 +147,9 @@ def _eval_subset(trades: list[dict[str, Any]], *, fee_rt: float = 0.015, tp_cap:
     max_dd = 0.0
     for r in rets:
         eq *= max(0.05, 1.0 + r * 0.15)
-        if eq > peak_eq:
-            peak_eq = eq
+        peak_eq = max(peak_eq, eq)
         dd = (peak_eq - eq) / peak_eq
-        if dd > max_dd:
-            max_dd = dd
+        max_dd = max(max_dd, dd)
 
     return {
         "n": n,
@@ -408,7 +405,7 @@ def scan_polymarket_structural_edges(
     t0 = time.perf_counter()
     url = GAMMA_EVENTS_URL
     if max_days and int(max_days) > 0:
-        now = datetime.datetime.now(datetime.timezone.utc)
+        now = datetime.datetime.now(datetime.UTC)
         end_max = (now + datetime.timedelta(days=int(max_days))).strftime("%Y-%m-%dT%H:%M:%SZ")
         url = f"{GAMMA_EVENTS_URL}&end_date_min={now.strftime('%Y-%m-%dT%H:%M:%SZ')}&end_date_max={end_max}"
     try:

@@ -10,7 +10,6 @@ from __future__ import annotations
 import re
 from typing import Any
 
-
 # Filler / hedge phrases that add tokens but no signal
 FILLER_RX = [
     (re.compile(r"\b(?:i think|i believe|i feel|in my opinion)\b", re.IGNORECASE), ""),

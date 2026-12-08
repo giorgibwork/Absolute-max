@@ -213,7 +213,7 @@ def log_impossible_ceiling(
     """Record a verified physical/math/policy ceiling to JSON + /sdcard/Documents/OmegaVault/IMPOSSIBLE.md."""
     jp = _ceilings_json_path(paths)
     cur = list_ceilings(paths=paths)["ceilings"]
-    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    now_iso = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d")
     entry = {
         "date": now_iso,
         "domain": (domain or "general").strip()[:80],

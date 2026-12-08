@@ -12,7 +12,6 @@ Implements:
 - `omega_doctor`: <1s self-healing sentinel auditing C hooks, omegactld, .venv, 33-index, Obsidian & KV-cache
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import ast
 import json
@@ -24,6 +23,8 @@ import subprocess
 import sys
 import time
 from typing import Any
+
+from omega_core.errors import swallow as _omega_swallow
 
 from . import OmegaPaths, get_paths
 
@@ -766,6 +767,7 @@ def unified_recall(query: str, *, limit: int = 10, paths: Any = None) -> dict[st
     import concurrent.futures
     import re
     import sqlite3
+
     from . import get_paths
 
     t0 = time.perf_counter()
@@ -1192,7 +1194,7 @@ def research_eval(paths: OmegaPaths | None = None) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 1000x Self-Fix #3: Zero-Cost Char-Trigram Cosine Semantic Reranker (<5ms, 0 external models)
 # ---------------------------------------------------------------------------
-from .episodes import semantic_rerank  # noqa: E402, F401
+from .episodes import semantic_rerank  # noqa: F401
 
 
 # ---------------------------------------------------------------------------

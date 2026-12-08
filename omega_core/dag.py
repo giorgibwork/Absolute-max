@@ -7,7 +7,6 @@ Pure Python 3.14 stdlib + SQLite ($0.00):
 - Bounded per-task retries, idempotency, and crash-resumable SQLite state
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import concurrent.futures
 import json
@@ -15,6 +14,8 @@ import sqlite3
 import time
 from collections.abc import Callable
 from typing import Any
+
+from omega_core.errors import swallow as _omega_swallow
 
 from . import (
     SCHEMA_BIT_DAG,

@@ -247,21 +247,13 @@ def ast_search(kind: str, root_dir: str = ".", *, name_rx: str = "", limit: int 
             if len(hits) >= limit:
                 break
             label = None
-            if k == "func" and isinstance(node, ast.FunctionDef):
-                label = node.name
-            elif k == "async_func" and isinstance(node, ast.AsyncFunctionDef):
-                label = node.name
-            elif k == "class" and isinstance(node, ast.ClassDef):
+            if k == "func" and isinstance(node, ast.FunctionDef) or k == "async_func" and isinstance(node, ast.AsyncFunctionDef) or k == "class" and isinstance(node, ast.ClassDef):
                 label = node.name
             elif k == "try_except" and isinstance(node, ast.ExceptHandler):
                 label = ast.unparse(node.type) if node.type else "bare_except"
             elif k in ("call", "subprocess", "sql") and isinstance(node, ast.Call):
                 cname = ast.unparse(node.func)
-                if k == "call":
-                    label = cname
-                elif k == "subprocess" and "subprocess" in cname:
-                    label = cname
-                elif k == "sql" and cname.endswith(".execute"):
+                if k == "call" or k == "subprocess" and "subprocess" in cname or k == "sql" and cname.endswith(".execute"):
                     label = cname
             if label is not None and (rx is None or rx.search(label)):
                 hits.append({"file": rel, "line": getattr(node, "lineno", 0), "kind": k, "match": label})

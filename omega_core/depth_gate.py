@@ -140,7 +140,7 @@ def assess_depth(text: str, *, substantive_min_chars: int = 400) -> dict[str, An
     raw_dump_only = raw_dump_ratio > 0.55 and mechanisms == 0 and chars >= substantive_min_chars
 
     surrenders = _count(SURRENDER_RX, t)
-    if surrenders > 0 and not re.search(r"\b(?:workaround|bypass|offload|gemini\s+vision|cloud\s+sandbox|compiled\s+with)\b", t, re.I):
+    if surrenders > 0 and not re.search(r"\b(?:workaround|bypass|offload|gemini\s+vision|cloud\s+sandbox|compiled\s+with)\b", t, re.IGNORECASE):
         missing.append("orthogonal $0 bypass (do not accept platform walls without exhausting clang/cloud/multimodal/stdlib)")
         verdict = "REVISE"
         reason = "premature_surrender"

@@ -8,13 +8,14 @@ Inspired by rtk-ai/rtk & TACO (arXiv 2026):
 - Generates <750-char Session Handoff Cards for zero-loss fresh-chat restarts.
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import os
 import re
 import subprocess
 import time
 from typing import Any
+
+from omega_core.errors import swallow as _omega_swallow
 
 from . import VERSION, OmegaPaths, ensure_dirs, get_paths
 from .mission import MissionKernel

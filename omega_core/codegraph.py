@@ -6,7 +6,6 @@ symbols, signatures, docstrings, line ranges, and call edges so agents read
 only the exact 30 lines needed instead of whole files.
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import ast
 import hashlib
@@ -15,6 +14,8 @@ import sqlite3
 import threading
 import time
 from typing import Any
+
+from omega_core.errors import swallow as _omega_swallow
 
 from . import (
     SCHEMA_BIT_CODEGRAPH,

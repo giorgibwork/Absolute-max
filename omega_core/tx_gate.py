@@ -177,7 +177,7 @@ def audit_research_lanes(
     current_year: int | None = None,
 ) -> dict[str, Any]:
     """Enforce non-consensus at data-ingestion time: drop SEO/blog & stale items, require >=min_lanes."""
-    yr_now = current_year or datetime.datetime.now(datetime.timezone.utc).year
+    yr_now = current_year or datetime.datetime.now(datetime.UTC).year
     survivors: list[dict[str, Any]] = []
     dropped_seo = 0
     dropped_stale = 0

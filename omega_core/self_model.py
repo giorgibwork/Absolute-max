@@ -8,16 +8,13 @@ This is CODE that makes the MODEL better — not the open core, not Gemini CLI.
 """
 from __future__ import annotations
 
-import json
 import os
-import re
 import sqlite3
 import time
 from typing import Any
 
 from . import OmegaPaths, ensure_dirs, get_paths
 from .errors import swallow as _sw
-
 
 SELF_MODEL_SCHEMA = """
 CREATE TABLE IF NOT EXISTS self_model_errors (

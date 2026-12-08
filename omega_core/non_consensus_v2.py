@@ -156,7 +156,7 @@ def record_negative_constraint(
     """Persist a permanent negative constraint so OMEGA never repeats a rejected move."""
     items = list_negative_constraints(paths=paths)
     entry = {
-        "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
+        "date": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d"),
         "domain": (domain or "general").strip().lower()[:48],
         "banned": (banned_pattern or "").strip()[:200],
         "reason": (reason or "").strip()[:300],
@@ -364,7 +364,7 @@ def _probe_live_grant_and_hackathon_apis(goal: str) -> list[dict[str, Any]]:
                         "source": "superteam_grants_api",
                         "title": f"[GRANT up to ${g.get('maxReward')} {g.get('token','USDG')}] {g.get('title')}",
                         "url": f"https://earn.superteam.fun/grants/{g.get('slug')}",
-                        "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
+                        "date": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d"),
                         "snippet": str(g.get("shortDescription") or "")[:240],
                     })
     except Exception as _exc:

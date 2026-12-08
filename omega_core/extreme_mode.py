@@ -12,7 +12,6 @@ import time
 from typing import Any
 
 from . import OmegaPaths, atomic_json_write, ensure_dirs, get_paths
-from .errors import swallow as _omega_swallow
 
 TRIGGER_RX = re.compile(
     r"(?:/be-delusional|most extreme|absolutely delusional|delusional|shatter the ceiling|"

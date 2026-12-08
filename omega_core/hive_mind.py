@@ -160,8 +160,7 @@ def _scan_opencode_db(cursor: dict[str, Any]) -> tuple[list[str], list[str], lis
             max_s = last_s
             sess_cmds: list[str] = []
             for seq, pdata in rows:
-                if seq > max_s:
-                    max_s = seq
+                max_s = max(max_s, seq)
                 if not isinstance(pdata, str) or not pdata.startswith("{"):
                     continue
                 try:

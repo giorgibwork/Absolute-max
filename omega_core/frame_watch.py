@@ -23,7 +23,6 @@ Own-cost discipline: sampling is interval-based (default 10s) and idle-tolerant.
 A watcher that introduces jank while measuring jank is broken.
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import json
 import os
@@ -34,6 +33,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from omega_core.errors import swallow as _omega_swallow
 
 # ---------------------------------------------------------------------------
 # Data model

@@ -23,7 +23,6 @@ import re
 import sys
 from typing import Any
 
-
 CONFIRMATION_WASTE_RX = re.compile(
     r"\b(?:want\s+me\s+to\s+apply|say\s+go|do\s+you\s+want\s+me|give\s+(?:the\s+)?go-?ahead|"
     r"shall\s+i\s+proceed|confirm\s+(?:before|to\s+)|ask\s+for\s+(?:permission|approval)|"

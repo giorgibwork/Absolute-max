@@ -16,7 +16,6 @@ Solution:
     then advances `last_seen_checkpoint_step` so subsequent turns stay silent.
 """
 from __future__ import annotations
-from omega_core.errors import swallow as _omega_swallow
 
 import json
 import os
@@ -24,7 +23,16 @@ import re
 import time
 from typing import Any
 
-from . import OmegaPaths, atomic_json_write, ensure_dirs, get_paths, locked_file_op, strip_expansion_blocks
+from omega_core.errors import swallow as _omega_swallow
+
+from . import (
+    OmegaPaths,
+    atomic_json_write,
+    ensure_dirs,
+    get_paths,
+    locked_file_op,
+    strip_expansion_blocks,
+)
 from .goal_state import format_goal_block, load_goal_state
 
 URL_RX = re.compile(r"https?://[^\s\"'<>)\]]{6,180}")
@@ -237,7 +245,10 @@ def _extract_verbatim_tail(transcript_file: str, *, max_bytes: int = 655_360) ->
             ]
             if audio_uris:
                 try:
-                    from .voice_transcribe import lookup_cached_transcript, transcribe_audio
+                    from .voice_transcribe import (
+                        lookup_cached_transcript,
+                        transcribe_audio,
+                    )
                     v_texts: list[str] = []
                     for auri in audio_uris[:2]:
                         cached = lookup_cached_transcript(auri)
