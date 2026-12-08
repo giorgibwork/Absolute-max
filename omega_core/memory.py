@@ -273,18 +273,20 @@ class KnowledgeFabric:
         self.append_grepmem("MEMORY_SAVED", {"key": key.strip(), "family": fam, "ring": ring, "authority": authority}, fam)
         return {"status": "COMMITTED", "key": key.strip(), "task_family": fam, "capability_ring": ring}
 
-    def revoke_memory(self, key: str, superseded_by: str = "") -> dict[str, Any]:
+    def revoke_memory(self, key: str, superseded_by: str = "", conn: sqlite3.Connection | None = None) -> dict[str, Any]:
         now = int(time.time())
-        conn = connect_vault(self.paths)
+        c = conn or connect_vault(self.paths)
         try:
-            cur = conn.execute(
+            cur = c.execute(
                 "UPDATE memories SET status='revoked', superseded_by=?, updated_at=? WHERE key=?",
                 (superseded_by.strip(), now, key.strip()),
             )
-            conn.commit()
+            if not conn:
+                c.commit()
             return {"status": "REVOKED", "key": key.strip(), "rows": cur.rowcount, "superseded_by": superseded_by.strip()}
         finally:
-            conn.close()
+            if not conn:
+                c.close()
 
     def record_memory_feedback(self, key: str, *, positive: bool, note: str = "") -> dict[str, Any]:
         """Leto/AdMem utility loop (arXiv:2611.33005 / 2611.20605): binary credit updates future retrieval utility."""
