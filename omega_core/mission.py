@@ -292,28 +292,13 @@ class MissionKernel:
     def get_mission(self, mission_id: str) -> dict[str, Any]:
         conn = _connect(self.paths)
         try:
+            conn.row_factory = sqlite3.Row
             row = conn.execute("SELECT * FROM missions WHERE mission_id = ?", (mission_id,)).fetchone()
             if not row:
                 raise KeyError(f"Mission not found: {mission_id}")
-            tasks = [
-                dict(r)
-                for r in conn.execute(
-                    "SELECT * FROM tasks WHERE mission_id = ? ORDER BY rowid ASC", (mission_id,)
-                ).fetchall()
-            ]
-            problems = [
-                dict(r)
-                for r in conn.execute(
-                    "SELECT * FROM problem_state WHERE mission_id = ? ORDER BY severity DESC, rowid ASC",
-                    (mission_id,),
-                ).fetchall()
-            ]
-            approvals = [
-                dict(r)
-                for r in conn.execute(
-                    "SELECT * FROM approvals WHERE mission_id = ? ORDER BY created_at DESC", (mission_id,)
-                ).fetchall()
-            ]
+            tasks = [dict(r) for r in conn.execute("SELECT * FROM tasks WHERE mission_id = ? ORDER BY rowid ASC", (mission_id,)).fetchall()]
+            problems = [dict(r) for r in conn.execute("SELECT * FROM problem_state WHERE mission_id = ? ORDER BY severity DESC, rowid ASC", (mission_id,)).fetchall()]
+            approvals = [dict(r) for r in conn.execute("SELECT * FROM approvals WHERE mission_id = ? ORDER BY created_at DESC", (mission_id,)).fetchall()]
         finally:
             conn.close()
 
