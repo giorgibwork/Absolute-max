@@ -895,6 +895,9 @@ def apply_winner(win_id: str, paths: OmegaPaths | None = None) -> dict[str, Any]
         input=item["diff"], capture_output=True, text=True, timeout=15,
     )
     if ap.returncode != 0:
+        # Patch targets moved since generation: mark stale and stop retrying it.
+        item["status"] = "STALE_PATCH"
+        _save_queue(q, p)
         return {"ok": False, "error": f"patch_no_longer_applies:{ap.stderr[:200]}"}
     subprocess.run(["git", "-C", p.repo_root, "apply", "-"], input=item["diff"], check=True, text=True, timeout=15)
     item["status"] = "APPLIED"
