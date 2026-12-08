@@ -1609,8 +1609,8 @@ class ResearchEngine:
             try:
                 from .decisions import rerank_passages_with_decisions
                 top_passages, decision_rerank = rerank_passages_with_decisions(question, top_passages, paths=self.paths)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("research_decisions", _exc)
 
         # Step 12: Optional Pure Gemini Cross-Pool Parallel Asymmetric Jury
         do_jury = cfg["use_jury"] if challenge is None else bool(challenge)
