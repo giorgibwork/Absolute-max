@@ -295,6 +295,7 @@ class MissionKernel:
             row = conn.execute("SELECT * FROM missions WHERE mission_id = ?", (mission_id,)).fetchone()
             if not row:
                 raise KeyError(f"Mission not found: {mission_id}")
+            # Batch fetch via single connection context to minimize I/O latency
             tasks = [dict(r) for r in conn.execute("SELECT * FROM tasks WHERE mission_id = ? ORDER BY rowid ASC", (mission_id,)).fetchall()]
             problems = [dict(r) for r in conn.execute("SELECT * FROM problem_state WHERE mission_id = ? ORDER BY severity DESC, rowid ASC", (mission_id,)).fetchall()]
             approvals = [dict(r) for r in conn.execute("SELECT * FROM approvals WHERE mission_id = ? ORDER BY created_at DESC", (mission_id,)).fetchall()]
