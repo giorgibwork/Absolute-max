@@ -858,14 +858,13 @@ def verbalized_sample_candidates(goal: str, *, k: int = 5, use_llm: bool = True)
 
     if use_llm and not os.environ.get("OMEGA_HOME"):
         prompt = (
-            f"GOAL: {g[:400]}\n"
-            f"Return ONLY JSON with exactly {kk} candidates, prior_p descending 0.55 to <0.15: "
-            '{"candidates": [{"id":"c1","label":"...","prior_p":0.55,"mechanism":"...","falsifier":"..."}, ...]} '
-            "Concrete lever per mechanism; cheapest 48h falsifier each. No prose."
+            f"GOAL: {g[:300]}\n"
+            f"Return ONLY compact JSON with {kk} candidates (prior_p descending 0.55 to 0.06): "
+            '{"candidates":[{"id":"c1","label":"<=6 words","prior_p":0.55,"mechanism":"<=14 words","falsifier":"<=12 words"}]}'
         )
         raw = ""
         try:
-            raw = _call_free_gemini(prompt, max_tokens=2048, timeout_s=18) or ""
+            raw = _call_free_gemini(prompt, max_tokens=1024, timeout_s=22) or ""
         except Exception as _exc:
             _omega_swallow("nc_verbalized_llm", _exc)
             raw = ""
