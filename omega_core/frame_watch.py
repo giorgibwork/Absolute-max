@@ -988,7 +988,6 @@ def _main(argv: list[str]) -> int:
     if args.internal_run:
         global_stop = _global_stop_path()
         roll_n = 0
-        cols = _read_cols_limit()
         while not os.path.exists(global_stop):
             roll_n += 1
             label = f"{args.label}#{roll_n}" if roll_n > 1 else args.label

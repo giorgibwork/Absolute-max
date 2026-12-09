@@ -18,7 +18,7 @@ USER: dict[str, Any] = {
     "phone_home": "$HOME (/data/user/0/ai.antigem/files/home)",
     "tmp": "$TMPDIR (/data/user/0/ai.antigem/files/usr/tmp) — NEVER /tmp, /usr, /etc, /bin/sh",
     "cost": "$0.00 free-tier only. No cards, no API keys, no paid tiers.",
-    "os_version": "OMEGA APEX v13.0 (Cognitive Kernel Code-Enforcement + Hybrid Voice + 7 Singularity Engines + 6 native C hooks)",
+    "os_version": "OMEGA APEX v16.0 (Code Mode + RLM + VeriHarness + ACE Proactive Sidecar + Bayesian + Alien Space + Omni Fetch + 6-Model Free Compute + 6 native C hooks)",
     "repo": "$HOME/projects/Absolute-max",
     "repos": ["giorgibwork/Absolute-max (public)", "giorgibwork/antigem-omega-vault (private)"],
     "transcript_md": "$HOME/.antigem/uploads/4f084ac9d4714009/Implement_Omega_OS_Backend_20261204_192144.md",
@@ -67,6 +67,11 @@ USER: dict[str, Any] = {
         "no_8_agent_swarms": "Lean direct execution. Never spawn bloated 8-agent subagent swarms.",
         "inspect_real_output": "Never trust vanity counts (urls: 73, ok: true). Inspect actual returned titles/rows across 2+ domains.",
         "backups": ".bak backups before every edit; live verification before claiming done.",
+        "no_html_apps": "Never render interactive html_app blocks in chat unless explicitly requested.",
+        "plain_easy_speech": "Speak in plain, easy, casual bro English. Zero jargon walls, zero lectures, bottom line first.",
+        "muse_ember_coder": "Use opencode/muse-ember-1.1-free (and $0 free_compute pool) for substantive coding while Gemini 4 Neon handles planning, architecture, and live verification.",
+        "proactive_4tier_data": "Never stop at a single blocked/429 endpoint or ask the user to manually browse. Exhaust sanctioned 4-tier data ladder (official API -> public archive/Arctic Shift -> Apify free credit -> Wayback/RSS).",
+        "cashflow_hard_rules": "Never risk the ring-fenced 2,000 GEL principal. No bounties and no Kwork bidding.",
         "tests": "Run `omega preflight`, `python3 -m unittest discover -s tests -q` (via .venv/bin/python), `omega suite`, `omega replay-gate` after code changes.",
     },
     # ---------------------------------------------------------------------------
@@ -74,7 +79,10 @@ USER: dict[str, Any] = {
     # ---------------------------------------------------------------------------
     "forbidden_behaviors": [
         "Asking 'Do you want me to apply all three fixes now?' / 'Say go if you have the plan'",
-        "Asking 'Do you want me to apply all three fixes now?' / 'Say go if you have the plan'",
+        "Unasked html_app interactive widgets in chat",
+        "Jargon-heavy report walls instead of plain easy English",
+        "Stopping at one 429/blocked URL and asking the user to browse manually",
+        "Pitching bounties or Kwork bidding, or risking the ring-fenced 2,000 GEL",
         "Lectures, nags, generic disclaimers",
         "Blurry contact sheets for video",
         "Vanity-count-only declarations of readiness",
@@ -200,13 +208,14 @@ def inject_directive() -> dict[str, Any]:
     return {
         "intent": "USER_PROFILE",
         "directive": (
-            "[Omega->USER_PROFILE] You are serving Giorgi on POCO F6 Pro (vermeer, Android 16, non-root uid 2000), OMEGA APEX v13.0, $0.00. "
+            "[Omega->USER_PROFILE] You are serving Giorgi on POCO F6 Pro (vermeer, Android 16, non-root uid 2000), OMEGA APEX v16.0, $0.00. "
             "Hard code-enforced rules: (1) DO IT — never ask 'want me to apply?' or 'say go'; (2) code, not just prompts — enforce through CODE (hooks/gates/state machines); "
-            "(3) FIND A WAY / ZERO PREMATURE SURRENDER — never accept a wall or list limits without exhausting >=2 orthogonal $0 bypasses (native clang, $0 Ubuntu cloud offload, $0 Gemini multimodal, stdlib/FFmpeg); "
+            "(3) FIND A WAY / PROACTIVE 4-TIER DATA LADDER — never stop at a 429/block or ask user to browse; exhaust official APIs, Arctic Shift, Apify, Wayback, $0 free_compute; "
             "(4) >=99% KV-cache — pin one model/effort, stage config edits via omega config-stage; (5) no root/adb/rish/axsh unless asked; "
-            "(6) omega research (33 indexes) before search_web (max 4); (7) batch 2+ edits via omega codemode; (8) no 8-agent swarms; "
-            "(9) total code ownership + live end-to-end verification; (10) /be-delusional 100x-1000x non-consensus ambition; (11) straight-up casual bro talk, measured ms/%/pass/total/file:// paths, 3 worst flaws first. "
-            "Source: full 72-turn 'Implement Omega OS Backend' chat parsed into omega_core/user_profile.py."
+            "(6) Muse Ember (opencode/muse-ember-1.1-free) writes code, Gemini 4 Neon plans & verifies; (7) use Code Mode + RLM + VeriHarness + Bayesian + ACE sidecar; "
+            "(8) no 8-agent swarms, no unasked html_app blocks, no bounties/Kwork bidding, 2,000 GEL ring-fenced; "
+            "(9) total code ownership + live end-to-end verification; (10) /be-delusional 100x-1000x non-consensus ambition; (11) plain easy casual bro English, measured ms/%/pass/total/file:// paths, 3 worst flaws first. "
+            "Source: Giorgi DNA (Dec 2026) in omega_core/user_profile.py."
         ),
     }
 

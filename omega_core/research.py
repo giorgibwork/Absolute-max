@@ -127,6 +127,7 @@ KO_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
 ]
 
 UA = "OmegaApexResearch/9.0 (Android; $0.00 pure-stdlib)"
+WIKI_UA = "OMEGA-Research/15.0 (+https://github.com/giorgibwork/Absolute-max; contact: research@local)"
 
 
 def is_date_sensitive(question: str) -> bool:
@@ -237,18 +238,19 @@ def native_russian_query(question: str) -> str:
     return extract_anchor_terms(question, max_terms=2)
 
 
-def _http_get_json(url: str, timeout: int = 8) -> Any:
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_bytes: int = 196608) -> Any:
+    req = urllib.request.Request(url, headers={"User-Agent": ua or UA, "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read(196608).decode("utf-8", errors="replace"))
-    except Exception:
+            return json.loads(r.read(max(1024, int(max_bytes))).decode("utf-8", errors="replace"))
+    except Exception as _exc:
+        _omega_swallow("research_http", _exc, hot=True)
         return None
 
 
 # --- Orthogonal High-Signal Index Connectors ($0.00) ---
 
-def _discover_hn_stories(query: str, date_sensitive: bool, limit: int = 5) -> list[dict[str, str]]:
+def _discover_hn_stories(query: str, date_sensitive: bool = False, limit: int = 5) -> list[dict[str, str]]:
     """High-signal HN stories only (points >= 5; eliminates pts=0 noise)."""
     ep = "search_by_date" if date_sensitive else "search"
     url = (
@@ -777,18 +779,30 @@ def _discover_bing_news_zh(query: str, limit: int = 4) -> list[dict[str, str]]:
 
 
 def _discover_huggingface_papers(query: str, limit: int = 4) -> list[dict[str, str]]:
-    """HuggingFace Daily Papers search API."""
-    url = f"https://huggingface.co/api/papers/search?q={urllib.parse.quote(query)}"
-    data = _http_get_json(url, timeout=7)
+    """HuggingFace Papers search API (limit= keeps the payload under the read cap)."""
+    lim = max(1, int(limit))
+    url = f"https://huggingface.co/api/papers/search?q={urllib.parse.quote(query)}&limit={lim}"
+    data = _http_get_json(url, timeout=7, max_bytes=1048576)
+    if not isinstance(data, list) or not data:
+        # Daily-papers fallback so a search-endpoint miss never blinds the lane.
+        fb = f"https://huggingface.co/api/daily_papers?search={urllib.parse.quote(query)}&limit={lim}"
+        data = _http_get_json(fb, timeout=7, max_bytes=1048576)
     if not isinstance(data, list):
         return []
     out = []
     for it in data[:limit]:
+        if not isinstance(it, dict):
+            continue
         p = it.get("paper") or it
+        if not isinstance(p, dict):
+            continue
         pid = str(p.get("id") or "")
         title = str(p.get("title") or "")
-        summary = str(p.get("summary") or "")[:360]
-        upvotes = int(p.get("upvotes") or 0)
+        summary = str(p.get("summary") or p.get("ai_summary") or "")[:360]
+        try:
+            upvotes = int(p.get("upvotes") or 0)
+        except (TypeError, ValueError):
+            upvotes = 0
         if pid:
             out.append({
                 "lane": "academic",
@@ -871,18 +885,27 @@ def _reddit_item(d: Any, source: str) -> dict[str, str] | None:
 def _discover_reddit_arctic(query: str, limit: int = 4) -> list[dict[str, str]]:
     """Arctic Shift failover so Reddit JSON 429/empty never blinds research.
 
-    Tier 1: lazy `omega_core.omni_fetch.search_reddit`. Tier 2: direct Arctic
-    Shift recent posts per relevant sub WITHOUT a title= param (title search
-    starves recall), relevance-ranked client-side by query-token overlap.
+    Fan-out is capped at at most 2 targeted subreddits (with 0.8s spacing on
+    the direct tier) so a research sweep stays ~2s instead of ~15s. Tier 1:
+    lazy `omega_core.omni_fetch.search_reddit` WITHOUT a full-phrase queries
+    filter (that starved recall); Tier 2: direct Arctic Shift recent posts
+    per sub WITHOUT a title= param, relevance-ranked client-side.
     """
     _dom0 = _classify_query_domain(query)
     if _dom0 == "sports_health":
-        _subs0 = ("armwrestling", "weightlifting", "Fitness", "bodyweightfitness")
+        _subs0 = ("armwrestling", "weightlifting")
     elif _dom0 == "tech_code":
-        _subs0 = ("programming", "technology", "developers", "LocalLLaMA")
+        _subs0 = ("LocalLLaMA", "programming")
     else:
-        _subs0 = ("technology", "programming", "AskReddit", "developers")
-    # Tier 1 — omni_fetch.search_reddit (lazy, signature-flexible)
+        _subs0 = ("technology", "programming")
+    _subs0 = _subs0[:2]
+    toks = {t.lower() for t in tokenize_multilingual(query, min_latin=3, max_tokens=8) if t.lower() not in STOPWORDS}
+
+    def _overlap(it: dict[str, str]) -> int:
+        hay = (str(it.get("title") or "") + " " + str(it.get("snippet") or "")).lower()
+        return sum(1 for t in toks if t in hay)
+
+    # Tier 1 — omni_fetch.search_reddit (lazy, signature-flexible, <=2 subs)
     try:
         from omega_core import omni_fetch as _of
 
@@ -898,19 +921,22 @@ def _discover_reddit_arctic(query: str, limit: int = 4) -> list[dict[str, str]]:
                     if _alias in _params:
                         _kw[_alias] = query
                         break
-                if "queries" in _params:
-                    _kw["queries"] = [query]
+                # No queries=[full phrase] filter: omni_fetch substring-matches
+                # it and starves recall; rank client-side by token overlap below.
                 if "subreddits" in _params:
-                    _kw["subreddits"] = list(_subs0)
+                    _kw["subreddits"] = list(_subs0[:2])
                 elif "subs" in _params:
-                    _kw["subs"] = list(_subs0)
+                    _kw["subs"] = list(_subs0[:2])
+                if "days" in _params:
+                    _kw["days"] = 7
                 for _alias in ("limit", "max_items", "max", "count", "n"):
                     if _alias in _params:
-                        _kw[_alias] = limit
+                        _kw[_alias] = limit if _alias == "limit" else max(int(limit) * 5, 10)
                         break
                 if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _params.values()):
                     _kw.setdefault("query", query)
                     _kw.setdefault("limit", limit)
+                    _kw.setdefault("subreddits", list(_subs0[:2]))
                 res = _fn(**_kw) if _kw else _fn(query)
             except (TypeError, ValueError):
                 res = _fn(query)
@@ -922,21 +948,17 @@ def _discover_reddit_arctic(query: str, limit: int = 4) -> list[dict[str, str]]:
             if isinstance(res, list):
                 out1 = [it for it in (_reddit_item(r, "reddit_arctic") for r in res) if it]
                 if out1:
+                    out1.sort(key=_overlap, reverse=True)
                     return out1[:limit]
     except Exception as _exc:
         _omega_swallow('research_reddit_arctic', _exc)
-    # Tier 2 — direct Arctic Shift recent posts (no title= param)
-    _dom = _classify_query_domain(query)
-    if _dom == "sports_health":
-        subs = ("armwrestling", "weightlifting", "Fitness", "bodyweightfitness")
-    elif _dom == "tech_code":
-        subs = ("programming", "technology", "developers", "LocalLLaMA")
-    else:
-        subs = ("technology", "programming", "AskReddit", "developers")
-    toks = {t.lower() for t in tokenize_multilingual(query, min_latin=3, max_tokens=8) if t.lower() not in STOPWORDS}
+    # Tier 2 — direct Arctic Shift recent posts (no title= param), <=2 subs, 0.8s spacing
+    subs = _subs0[:2]
     scored: list[tuple[int, int, dict[str, str]]] = []
     _seen_urls: set[str] = set()
-    for sub in subs:
+    for _idx, sub in enumerate(subs):
+        if _idx:
+            time.sleep(0.8)
         data = _http_get_json(
             f"https://arctic-shift.photon-reddit.com/api/posts/search?subreddit={urllib.parse.quote(sub)}&limit=25&sort=desc",
             timeout=7,
@@ -1017,16 +1039,28 @@ def _discover_gitlab_repos(query: str, limit: int = 3) -> list[dict[str, str]]:
 
 
 def _discover_wikipedia(query: str, limit: int = 2) -> list[dict[str, str]]:
-    """Wikipedia OpenSearch API."""
-    url = f"https://en.wikipedia.org/w/api.php?action=opensearch&search={urllib.parse.quote(query)}&limit={limit}&format=json"
-    data = _http_get_json(url, timeout=6)
-    if not isinstance(data, list) or len(data) < 4:
-        return []
-    out = []
-    for title, desc, link in zip(data[1], data[2], data[3]):
-        if str(link).startswith(("http://", "https://")):
-            out.append({"lane": "academic", "source": "wikipedia", "url": str(link), "title": str(title)[:180], "snippet": str(desc)[:300]})
-    return out
+    """Wikipedia OpenSearch API (Wikimedia-compliant descriptive User-Agent)."""
+    _wiki_ua = "OMEGA-Research/15.0 (+https://github.com/giorgibwork/Absolute-max; contact: research@local)"
+    _terms: list[str] = []
+    for _t in (query, extract_anchor_terms(query, max_terms=1)):
+        if _t and _t not in _terms:
+            _terms.append(_t)
+    for _q in _terms:
+        url = f"https://en.wikipedia.org/w/api.php?action=opensearch&search={urllib.parse.quote(_q)}&limit={limit}&format=json"
+        try:
+            data = _http_get_json(url, timeout=6, ua=_wiki_ua)
+        except TypeError as _exc:
+            _omega_swallow("research_wikipedia", _exc, hot=True)
+            data = _http_get_json(url, timeout=6)
+        if not isinstance(data, list) or len(data) < 4:
+            continue
+        out = []
+        for title, desc, link in zip(data[1], data[2], data[3]):
+            if str(link).startswith(("http://", "https://")):
+                out.append({"lane": "academic", "source": "wikipedia", "url": str(link), "title": str(title)[:180], "snippet": str(desc)[:300]})
+        if out:
+            return out
+    return []
 
 
 def _discover_dev_to(query: str, limit: int = 3) -> list[dict[str, str]]:
@@ -1116,17 +1150,28 @@ def _discover_bing_news_ru(query: str, limit: int = 4) -> list[dict[str, str]]:
 
 
 def _discover_ru_wikipedia(query: str, limit: int = 3) -> list[dict[str, str]]:
-    """Russian Wikipedia OpenSearch — authoritative Russian sports science, biomechanics & technical concepts."""
-    ru_q = native_russian_query(query)
-    url = f"https://ru.wikipedia.org/w/api.php?action=opensearch&search={urllib.parse.quote(ru_q)}&limit={limit}&format=json"
-    data = _http_get_json(url, timeout=6)
-    if not isinstance(data, list) or len(data) < 4:
-        return []
-    out = []
-    for title, desc, link in zip(data[1], data[2], data[3]):
-        if str(link).startswith(("http://", "https://")):
-            out.append({"lane": "multilingual", "source": "ru_wikipedia", "url": str(link), "title": str(title)[:180], "snippet": str(desc)[:320]})
-    return out
+    """Russian Wikipedia OpenSearch (Wikimedia-compliant descriptive User-Agent)."""
+    _wiki_ua = "OMEGA-Research/15.0 (+https://github.com/giorgibwork/Absolute-max; contact: research@local)"
+    _terms: list[str] = []
+    for _t in (native_russian_query(query), extract_anchor_terms(query, max_terms=1)):
+        if _t and _t not in _terms:
+            _terms.append(_t)
+    for _q in _terms:
+        url = f"https://ru.wikipedia.org/w/api.php?action=opensearch&search={urllib.parse.quote(_q)}&limit={limit}&format=json"
+        try:
+            data = _http_get_json(url, timeout=6, ua=_wiki_ua)
+        except TypeError as _exc:
+            _omega_swallow("research_ru_wikipedia", _exc, hot=True)
+            data = _http_get_json(url, timeout=6)
+        if not isinstance(data, list) or len(data) < 4:
+            continue
+        out = []
+        for title, desc, link in zip(data[1], data[2], data[3]):
+            if str(link).startswith(("http://", "https://")):
+                out.append({"lane": "multilingual", "source": "ru_wikipedia", "url": str(link), "title": str(title)[:180], "snippet": str(desc)[:320]})
+        if out:
+            return out
+    return []
 
 
 def _discover_cyberleninka_ru(query: str, limit: int = 4) -> list[dict[str, str]]:
@@ -1977,4 +2022,326 @@ def deep_harvest(
         "distinct_domains": len(domains_hit),
         "corpus_db": corpus_db,
         "total_s": round(time.monotonic() - t0, 2),
+    }
+
+
+def _normalize_hypotheses(question: str, hypotheses: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    raw: list[Any] = list(hypotheses or [])
+    hyps: list[dict[str, Any]] = []
+    for i, h in enumerate(raw):
+        if isinstance(h, str):
+            hyps.append({"id": h or f"H{i + 1}", "statement": h, "prior": 0.0})
+            continue
+        if not isinstance(h, dict):
+            continue
+        hid = str(h.get("id") or h.get("name") or h.get("hypothesis") or f"H{i + 1}")
+        entry = dict(h)
+        entry["id"] = hid
+        entry.setdefault("statement", str(h.get("statement") or h.get("text") or question))
+        try:
+            entry["prior"] = float(h.get("prior") or h.get("probability") or h.get("p") or 0.0)
+        except (TypeError, ValueError):
+            entry["prior"] = 0.0
+        hyps.append(entry)
+    if not hyps:
+        return [
+            {"id": "H_yes", "statement": question, "prior": 0.5},
+            {"id": "H_no", "statement": f"Not: {question}", "prior": 0.5},
+        ]
+    total = sum(float(h.get("prior") or 0.0) for h in hyps)
+    if total <= 0:
+        for h in hyps:
+            h["prior"] = round(1.0 / len(hyps), 6)
+    else:
+        for h in hyps:
+            h["prior"] = round(float(h.get("prior") or 0.0) / total, 6)
+    return hyps
+
+
+def _split_support_contradiction(
+    question: str, items: list[dict[str, Any]], paths: OmegaPaths | None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Partition top items into supporting vs contradicting (Decision-1, noul-first).
+
+    0-output-token Decision-1 scoring on BOTH supports and contradicts; skipped
+    when OMEGA_HOME is set (isolated offline tests). Falls back to the hostile
+    lane heuristic so disconfirming evidence is always explicitly separated.
+    """
+    meta: dict[str, Any] = {"used": False, "skipped": False}
+    probs: dict[int, tuple[float, float]] = {}
+    if items and os.environ.get("OMEGA_HOME"):
+        meta.update({"skipped": True, "reason": "OMEGA_HOME_offline"})
+    elif items:
+        try:
+            from .decisions import decide
+
+            lines = [f"QUESTION: {question}"]
+            qs: dict[str, dict[str, Any]] = {}
+            for i, it in enumerate(items[:12]):
+                blob = f"{it.get('title', '')} {it.get('snippet', '')} {it.get('url', '')}"[:420].replace("\n", " ")
+                lines.append(f"[I{i}] ({it.get('lane', 'general')}) {blob}")
+                qs[f"s{i}"] = {"type": "noul", "instructions": f"Does item [I{i}] SUPPORT a yes answer to QUESTION with concrete evidence?"}
+                qs[f"c{i}"] = {"type": "noul", "instructions": f"Does item [I{i}] CONTRADICT a yes answer to QUESTION with concrete evidence?"}
+            res = decide("\n".join(lines), qs, timeout=8, paths=paths)
+            if isinstance(res, dict) and res.get("ok"):
+                answers = res.get("answers") or {}
+                for i in range(min(len(items), 12)):
+                    # noul FIRST: never read confidence before the noul verdict.
+                    s_ans = answers.get(f"s{i}") if isinstance(answers, dict) else None
+                    c_ans = answers.get(f"c{i}") if isinstance(answers, dict) else None
+                    try:
+                        s_noul = float(s_ans.get("noul")) if isinstance(s_ans, dict) and s_ans.get("noul") is not None else None
+                    except (TypeError, ValueError):
+                        s_noul = None
+                    try:
+                        c_noul = float(c_ans.get("noul")) if isinstance(c_ans, dict) and c_ans.get("noul") is not None else None
+                    except (TypeError, ValueError):
+                        c_noul = None
+                    if s_noul is not None and c_noul is not None:
+                        probs[i] = (s_noul, c_noul)
+                if probs:
+                    meta.update({"used": True, "scored": len(probs), "output_tokens": 0})
+                else:
+                    meta["error"] = "no_noul_answers"
+            elif isinstance(res, dict):
+                meta["error"] = str(res.get("error") or "decide_failed")[:200]
+        except Exception as _exc:
+            _omega_swallow("deep_research_decision1", _exc)
+            meta["error"] = f"{type(_exc).__name__}: {_exc}"[:200]
+    supporting: list[dict[str, Any]] = []
+    contradicting: list[dict[str, Any]] = []
+    for idx, it in enumerate(items):
+        item = dict(it)
+        is_hostile = str(item.get("lane") or "") == "hostile" or "hostile" in str(item.get("source") or "")
+        stance = "contradicts" if is_hostile else "supports"
+        if idx in probs:
+            s_prob, c_prob = probs[idx]
+            item["supports_prob"] = round(s_prob, 4)
+            item["contradicts_prob"] = round(c_prob, 4)
+            if c_prob >= 0.5 and c_prob > s_prob:
+                stance = "contradicts"
+            elif s_prob >= 0.5 and s_prob >= c_prob:
+                stance = "supports"
+        item["stance"] = stance
+        item["supports_hypothesis"] = "H_no" if stance == "contradicts" else "H_yes"
+        (contradicting if stance == "contradicts" else supporting).append(item)
+    return supporting, contradicting, meta
+
+
+def _bayesian_posterior(
+    question: str,
+    hyps: list[dict[str, Any]],
+    supporting: list[dict[str, Any]],
+    contradicting: list[dict[str, Any]],
+    paths: OmegaPaths | None = None,
+) -> dict[str, Any]:
+    """Lazy bayesian_engine.bayesian_update with a deterministic naive-Bayes fallback."""
+    import math
+
+    priors: dict[str, float] = {str(h["id"]): float(h.get("prior") or 0.0) for h in hyps}
+    evidence: list[dict[str, Any]] = []
+    for it in supporting:
+        ev = dict(it)
+        ev.setdefault("stance", "supports")
+        ev["supports"] = "H_yes"
+        ev["weight"] = float(it.get("supports_prob") or 0.7)
+        ev.setdefault("text", f"{it.get('title', '')} {it.get('snippet', '')}".strip())
+        _p = min(0.98, max(0.02, float(it.get("supports_prob") or 0.7)))
+        ev["likelihoods"] = {"H_yes": _p, "H_no": round(1.0 - _p, 4)}
+        evidence.append(ev)
+    for it in contradicting:
+        ev = dict(it)
+        ev.setdefault("stance", "contradicts")
+        ev["supports"] = "H_no"
+        ev["weight"] = float(it.get("contradicts_prob") or 0.7)
+        ev.setdefault("text", f"{it.get('title', '')} {it.get('snippet', '')}".strip())
+        _p = min(0.98, max(0.02, float(it.get("contradicts_prob") or 0.7)))
+        ev["likelihoods"] = {"H_yes": round(1.0 - _p, 4), "H_no": _p}
+        evidence.append(ev)
+    try:
+        import importlib
+        import inspect
+
+        mod = importlib.import_module("omega_core.bayesian_engine")
+        fn = getattr(mod, "bayesian_update", None)
+        if not callable(fn):
+            raise AttributeError("bayesian_engine.bayesian_update unavailable")
+        candidate: dict[str, Any] = {
+            "hypotheses": hyps,
+            "priors": priors,
+            "prior": priors,
+            "evidence": evidence,
+            "evidence_items": evidence,
+            "observations": evidence,
+            "question": question,
+            "topic": question,
+            "paths": paths,
+        }
+        try:
+            params = inspect.signature(fn).parameters
+            if any(prm.kind == inspect.Parameter.VAR_KEYWORD for prm in params.values()):
+                res: Any = fn(**candidate)
+            else:
+                kw = {k: v for k, v in candidate.items() if k in params}
+                res = fn(**kw) if kw else fn(hyps, evidence)
+        except TypeError:
+            try:
+                res = fn(hyps, evidence)
+            except TypeError:
+                res = fn(priors, evidence)
+        if isinstance(res, dict):
+            out = dict(res)
+            post = out.get("posteriors") or out.get("posterior") or out.get("probabilities") or out.get("posterior_probabilities")
+            if isinstance(post, dict) and post:
+                out["posteriors"] = post
+                out["posterior"] = post
+            if "bayes_factor" not in out:
+                for _alias in ("bf", "BayesFactor", "bayesFactor"):
+                    if out.get(_alias) is not None:
+                        out["bayes_factor"] = out[_alias]
+                        break
+            if "entropy_reduced_bits" not in out:
+                for _alias in ("bits_reduced", "entropy_reduction", "bits_entropy_reduced", "entropy_reduction_bits", "information_gain_bits"):
+                    if out.get(_alias) is not None:
+                        out["entropy_reduced_bits"] = out[_alias]
+                        break
+            out.setdefault("hypotheses", hyps)
+            out.setdefault("priors", priors)
+            out.setdefault("ok", not bool(out.get("error")))
+            return out
+        if res is not None:
+            return {"ok": True, "result": res, "hypotheses": hyps, "priors": priors}
+        raise AttributeError("bayesian_update returned None")
+    except Exception as _exc:
+        _omega_swallow("deep_research_bayesian_engine", _exc, hot=True)
+    # Deterministic fallback: focal hypothesis (= H_yes when present, else first)
+    # gains log(1.8) per supporting item and loses it per contradicting item.
+    focal = "H_yes" if "H_yes" in priors else (next(iter(priors), "H_yes"))
+    scores: dict[str, float] = {}
+    for hid, pr in priors.items():
+        base = math.log(max(pr, 1e-12))
+        if hid == focal:
+            base += (len(supporting) - len(contradicting)) * math.log(1.8)
+        scores[hid] = base
+    peak = max(scores.values()) if scores else 0.0
+    weights = {k: math.exp(v - peak) for k, v in scores.items()}
+    w_total = sum(weights.values()) or 1.0
+    posteriors = {k: round(v / w_total, 6) for k, v in weights.items()}
+    others = [v for k, v in scores.items() if k != focal]
+    if others:
+        omax = max(others)
+        log_other = omax + math.log(sum(math.exp(v - omax) for v in others))
+        bayes_factor = round(math.exp(max(-30.0, min(30.0, scores[focal] - log_other))), 6) if focal in scores else 1.0
+    else:
+        bayes_factor = 1.0
+
+    def _entropy(dist: dict[str, float]) -> float:
+        return -sum(p * math.log2(p) for p in dist.values() if p > 0)
+
+    reduced = round(_entropy(priors) - _entropy(posteriors), 6) if posteriors else 0.0
+    return {
+        "ok": True,
+        "engine": "fallback_naive_bayes",
+        "hypotheses": hyps,
+        "priors": priors,
+        "posteriors": posteriors,
+        "posterior": posteriors,
+        "bayes_factor": bayes_factor,
+        "entropy_reduced_bits": reduced,
+        "bits_entropy_reduced": reduced,
+        "supporting_count": len(supporting),
+        "contradicting_count": len(contradicting),
+    }
+
+
+def deep_research_bayesian(
+    question: str,
+    hypotheses: list[dict[str, Any]] | None = None,
+    *,
+    mode: str = "STANDARD",
+    fetch_top_bodies: int = 2,
+    paths: OmegaPaths | None = None,
+) -> dict[str, Any]:
+    """Hop1 multi-index discovery -> Decision-1 support/contradiction split ->
+    Hop2 full-body fetch (omni_fetch) -> Bayesian posterior synthesis."""
+    t0 = time.monotonic()
+    q = str(question or "")
+    p = paths or get_paths()
+    hyps = _normalize_hypotheses(q, hypotheses)
+    discovered: list[dict[str, Any]] = []
+    indexes_hit: list[str] = []
+    try:
+        discovered, indexes_hit = live_discover_multi_index(
+            q, date_sensitive=is_date_sensitive(q), deep_indexes=str(mode).upper() != "FAST"
+        )
+    except Exception as _exc:
+        _omega_swallow("deep_research_hop1", _exc)
+        discovered, indexes_hit = [], []
+    if not isinstance(discovered, list):
+        discovered = []
+    supporting, contradicting, decision1 = _split_support_contradiction(q, list(discovered[:12]), p)
+    # Hop 2: full clean bodies for the top primary URLs (PDF/YT/Wayback via omni_fetch).
+    full_bodies: list[dict[str, Any]] = []
+    n_fetch = max(0, int(fetch_top_bodies or 0))
+    if n_fetch:
+        fetch_any = None
+        try:
+            from omega_core.omni_fetch import fetch_any as _fetch_any
+
+            fetch_any = _fetch_any
+        except Exception as _exc:
+            _omega_swallow("deep_research_fetch_import", _exc)
+        if callable(fetch_any):
+            import inspect
+
+            _accepts_paths = False
+            try:
+                _accepts_paths = "paths" in inspect.signature(fetch_any).parameters
+            except (TypeError, ValueError):
+                _accepts_paths = False
+            urls: list[str] = []
+            _seen: set[str] = set()
+            for it in discovered:
+                u = str(it.get("url") or "").strip()
+                if u.startswith(("http://", "https://")) and u.rstrip("/") not in _seen:
+                    _seen.add(u.rstrip("/"))
+                    urls.append(u)
+            for u in urls[:n_fetch]:
+                try:
+                    try:
+                        res = fetch_any(u, paths=p) if _accepts_paths else fetch_any(u)
+                    except TypeError:
+                        res = fetch_any(u)
+                except Exception as _exc:
+                    _omega_swallow("deep_research_fetch", _exc)
+                    full_bodies.append({"ok": False, "url": u, "error": f"{type(_exc).__name__}: {_exc}"[:300]})
+                    continue
+                if isinstance(res, dict):
+                    text = str(res.get("text") or "")
+                    full_bodies.append({
+                        "ok": bool(res.get("ok")) if "ok" in res else bool(text),
+                        "url": str(res.get("final_url") or res.get("url") or u),
+                        "requested_url": u,
+                        "title": str(res.get("title") or "")[:200],
+                        "status": int(res.get("status") or 0) if str(res.get("status") or "0").isdigit() else 0,
+                        "source": str(res.get("source") or ""),
+                        "text": text[:4000],
+                    })
+                elif isinstance(res, str):
+                    full_bodies.append({"ok": bool(res), "url": u, "requested_url": u, "title": "", "text": res[:4000]})
+                else:
+                    full_bodies.append({"ok": False, "url": u, "requested_url": u, "title": "", "text": ""})
+    bayesian = _bayesian_posterior(q, hyps, supporting, contradicting, paths=p)
+    return {
+        "ok": True,
+        "question": q,
+        "mode": str(mode).upper(),
+        "sources_count": len(discovered),
+        "indexes_hit": indexes_hit,
+        "supporting": supporting,
+        "contradicting": contradicting,
+        "full_bodies": full_bodies,
+        "bayesian": bayesian,
+        "decision1": decision1,
+        "ms": round((time.monotonic() - t0) * 1000.0, 1),
     }

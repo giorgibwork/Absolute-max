@@ -550,6 +550,80 @@ def cmd_bavar(args) -> None:
     )
 
 
+def cmd_bayes(args) -> None:
+    """`omega bayes update|calibration` — lazy bayesian_engine dispatch (signature-flexible)."""
+    import importlib
+    import inspect
+
+    def _maybe_json(raw):
+        s = str(raw or "").strip()
+        if not s:
+            return None
+        if s[0] in "[{":
+            try:
+                return json.loads(s)
+            except Exception as _exc:
+                _omega_swallow("cli_bayes_json", _exc, hot=True)
+                return s
+        return s
+
+    try:
+        mod = importlib.import_module("omega_core.bayesian_engine")
+    except Exception as _exc:
+        _omega_swallow("cli_bayes", _exc)
+        _jprint({"ok": False, "error": f"{type(_exc).__name__}: {_exc}"})
+        return
+    action = str(getattr(args, "bayes_action", "") or "")
+    candidate: dict = {}
+    for _name in ("priors", "prior", "evidence", "hypotheses", "likelihoods", "question", "predictions", "outcomes", "data"):
+        _val = _maybe_json(getattr(args, _name, ""))
+        if _val is not None:
+            candidate[_name] = _val
+    if "evidence" in candidate and "evidence_items" not in candidate:
+        candidate["evidence_items"] = candidate["evidence"]
+    if action == "update" and "hypotheses" not in candidate:
+        _priors = candidate.get("priors") or candidate.get("prior")
+        if isinstance(_priors, dict) and _priors:
+            candidate["hypotheses"] = [{"id": str(k), "prior": v} for k, v in _priors.items()]
+        else:
+            candidate["hypotheses"] = [
+                {"id": "H_yes", "statement": candidate.get("question") or "", "prior": 0.5},
+                {"id": "H_no", "statement": "Not", "prior": 0.5},
+            ]
+    if action == "update":
+        fn = getattr(mod, "bayesian_update", None)
+    elif action == "calibration":
+        fn = None
+        for _fn_name in ("calibration_report", "calibration_summary", "assess_calibration", "calibration_metrics", "evaluate_calibration", "calibration"):
+            fn = getattr(mod, _fn_name, None)
+            if callable(fn):
+                break
+    else:
+        fn = None
+    if not callable(fn):
+        _jprint({"ok": False, "error": f"bayesian_engine action {action!r} unavailable"})
+        return
+    try:
+        params = inspect.signature(fn).parameters
+        if any(prm.kind == inspect.Parameter.VAR_KEYWORD for prm in params.values()):
+            res = fn(**candidate)
+        else:
+            kw = {k: v for k, v in candidate.items() if k in params}
+            if kw:
+                res = fn(**kw)
+            else:
+                _pos = [prm.name for prm in params.values() if prm.kind in (prm.POSITIONAL_ONLY, prm.POSITIONAL_OR_KEYWORD)]
+                res = fn(*[candidate.get(n) for n in _pos])
+    except Exception as _exc:
+        _omega_swallow("cli_bayes_call", _exc)
+        _jprint({"ok": False, "error": f"{type(_exc).__name__}: {_exc}"})
+        return
+    if isinstance(res, dict):
+        _jprint(res if "ok" in res else {"ok": not bool(res.get("error")), **res})
+    else:
+        _jprint({"ok": True, "result": res})
+
+
 def cmd_mcp_mode(args) -> None:
     import subprocess
 
@@ -1127,6 +1201,23 @@ def build_parser() -> argparse.ArgumentParser:
     pbav.add_argument("--irreversible", action="store_true")
     pbav.add_argument("--budget", type=float, default=1.0)
     pbav.set_defaults(func=cmd_bavar)
+
+    # bayes (bayesian_engine posteriors + calibration, lazy import)
+    pbayes = sub.add_parser("bayes", help="Bayesian engine: calibrated posteriors & calibration (update|calibration)")
+    pbayes_sub = pbayes.add_subparsers(dest="bayes_action", required=True)
+    pb_upd = pbayes_sub.add_parser("update", help="Bayesian update over hypotheses/evidence (JSON)")
+    pb_upd.add_argument("--priors", default="")
+    pb_upd.add_argument("--prior", default="")
+    pb_upd.add_argument("--evidence", default="")
+    pb_upd.add_argument("--hypotheses", default="")
+    pb_upd.add_argument("--likelihoods", default="")
+    pb_upd.add_argument("--question", default="")
+    pb_cal = pbayes_sub.add_parser("calibration", help="Calibration report over predictions/outcomes (JSON)")
+    pb_cal.add_argument("--predictions", default="")
+    pb_cal.add_argument("--outcomes", default="")
+    pb_cal.add_argument("--data", default="")
+    pb_cal.add_argument("--evidence", default="")
+    pbayes.set_defaults(func=cmd_bayes)
 
     # mcp-mode
     pmcp = sub.add_parser("mcp-mode", help="Toggle MCP server profile (light, ultra, full) to save context tokens")
@@ -2121,6 +2212,33 @@ def build_parser() -> argparse.ArgumentParser:
     pfree_c.add_argument("question")
     pfree_sub.add_parser("bench", help="Benchmark free-model chain")
     pfree.set_defaults(func=cmd_free)
+
+    # rlm — MIT CSAIL Recursive Language Model over huge files/dirs/text (lazy import)
+    prlm = sub.add_parser("rlm", help="MIT RLM: recursive chunked analysis over huge text/files/dirs")
+    prlm.add_argument("source", help="File path, directory path, or raw text")
+    prlm.add_argument("question", help="Question to answer across the full source")
+    prlm.add_argument("--top-k", type=int, default=6)
+    prlm.add_argument("--offline", action="store_true")
+    prlm.set_defaults(func=cmd_rlm)
+
+    # verify — Google Research VeriHarness adversarial claim/evidence verifier (lazy import)
+    pver = sub.add_parser("verify", help="VeriHarness: adversarial workspace claim & consensus verification")
+    pver.add_argument("text", help="Claim/answer text or @filepath to verify against workspace")
+    pver.add_argument("--workspace", default="")
+    pver.add_argument("--offline", action="store_true")
+    pver.set_defaults(func=cmd_verify)
+
+    # ace — Stanford ACE + ICLR GEPA + Meta Proactive Memory Sidecar (lazy import)
+    pace = sub.add_parser("ace", help="ACE+GEPA evolving playbook & proactive sidecar (check|reflect|seed)")
+    pace_sub = pace.add_subparsers(dest="ace_cmd", required=True)
+    pace_c = pace_sub.add_parser("check", help="Run sub-5ms proactive sidecar check on intent/event text")
+    pace_c.add_argument("text")
+    pace_c.add_argument("--limit", type=int, default=3)
+    pace_r = pace_sub.add_parser("reflect", help="Reflect on a failure/correction trace into a durable rule")
+    pace_r.add_argument("trace")
+    pace_r.add_argument("--domain", default="general")
+    pace_sub.add_parser("seed", help="Ensure default Dec 2026 playbook bullets are seeded")
+    pace.set_defaults(func=cmd_ace)
 
     # self-audit / self-heal / replay-gate — Closed-Loop Autonomous Self-Healing Engine
     psa = sub.add_parser("self-audit", help="Scan live transcripts, friction, parity & benign replay gate; auto-heal safe drift")
@@ -3147,6 +3265,55 @@ def cmd_free(args) -> None:
                 _jprint({"ok": False, "error": "free_compute has no bench entrypoint"})
                 sys.exit(1)
             _print_any(_flex_call(_fn))
+    except Exception as _exc:
+        _jprint({"ok": False, "error": f"{type(_exc).__name__}: {_exc}"})
+        sys.exit(1)
+
+
+def cmd_rlm(args) -> None:
+    try:
+        from omega_core import rlm_engine as _rlm
+    except Exception as _exc:
+        _jprint({"ok": False, "error": f"rlm_engine unavailable: {type(_exc).__name__}: {_exc}"})
+        sys.exit(1)
+    try:
+        _print_any(_rlm.rlm_analyze(args.source, args.question, top_k=args.top_k, use_llm=not args.offline))
+    except Exception as _exc:
+        _jprint({"ok": False, "error": f"{type(_exc).__name__}: {_exc}"})
+        sys.exit(1)
+
+
+def cmd_verify(args) -> None:
+    try:
+        from omega_core import veriharness as _vh
+    except Exception as _exc:
+        _jprint({"ok": False, "error": f"veriharness unavailable: {type(_exc).__name__}: {_exc}"})
+        sys.exit(1)
+    try:
+        _txt = str(args.text or "")
+        if _txt.startswith("@") and os.path.isfile(_txt[1:]):
+            with open(_txt[1:], encoding="utf-8", errors="ignore") as _f:
+                _txt = _f.read()
+        _ws = str(args.workspace or "").strip() or None
+        _print_any(_vh.verify_output(_txt, workspace=_ws, use_llm=not args.offline))
+    except Exception as _exc:
+        _jprint({"ok": False, "error": f"{type(_exc).__name__}: {_exc}"})
+        sys.exit(1)
+
+
+def cmd_ace(args) -> None:
+    try:
+        from omega_core import ace_sidecar as _ace
+    except Exception as _exc:
+        _jprint({"ok": False, "error": f"ace_sidecar unavailable: {type(_exc).__name__}: {_exc}"})
+        sys.exit(1)
+    try:
+        if args.ace_cmd == "check":
+            _print_any(_ace.proactive_check([args.text], current_intent=args.text, limit=args.limit))
+        elif args.ace_cmd == "reflect":
+            _print_any(_ace.reflect_trace(args.trace, domain=args.domain, use_llm=False))
+        elif args.ace_cmd == "seed":
+            _print_any(_ace.ensure_seeded())
     except Exception as _exc:
         _jprint({"ok": False, "error": f"{type(_exc).__name__}: {_exc}"})
         sys.exit(1)

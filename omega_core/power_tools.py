@@ -808,11 +808,11 @@ def unified_recall(query: str, *, limit: int = 10, paths: Any = None) -> dict[st
 
     def _corpus() -> list[dict[str, Any]]:
         try:
-            from .research import query_local_corpus
-            res = query_local_corpus(q, limit=limit, paths=p)
+            from .corpus_store import query_local_corpus
+            res = query_local_corpus(q, top_k=limit)
             return [
                 {"source": "corpus", "title": (h.get("title") or h.get("url") or "corpus")[:140], "url": h.get("url", ""), "snippet": (h.get("snippet") or "")[:220]}
-                for h in (res.get("hits") or [])
+                for h in (res.get("top_hits") or res.get("hits") or [])
             ]
         except Exception as _exc:
             _omega_swallow("recall_corpus", _exc, hot=True)

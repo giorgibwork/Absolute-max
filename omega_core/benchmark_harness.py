@@ -742,9 +742,7 @@ def cached_generator(prompt: str, entry_point: str | None = None, p: OmegaPaths 
         con.close()
 
     # Cache miss — generate via the real model (REST), keyword library as fallback
-    t0 = time.perf_counter()
     source = generalized_codemode_generator(prompt)
-    gen_latency_ms = (time.perf_counter() - t0) * 1000.0
 
     ep = entry_point or _extract_entry_point(source) or ""
     try:
@@ -828,7 +826,7 @@ def _gemini_rest_generate(prompt: str, timeout_s: int = 25) -> str:
     key = _load_gemini_api_key()
     if not key:
         return "# no_api_key"
-    model = "gemini-flash-lite-latest"
+    model = "gemini-3.5-flash-lite"
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     body = json.dumps({
         "contents": [{"role": "user", "parts": [{"text": prompt + "\n\nReturn ONLY the Python code, no markdown fences, no explanation."}]}],

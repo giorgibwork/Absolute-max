@@ -48,6 +48,11 @@ except Exception:  # pragma: no cover - decisions is a stdlib-only leaf module
 decide = _decide_impl
 _ORIG_DECIDE = _decide_impl
 
+# Patchable alias: tests may patch ``omega_core.non_consensus_v2.run_free``
+# or ``omega_core.free_compute.run_free``; ``_call_free_gemini`` honours
+# both, lazily importing the latter only on total Gemini failure.
+run_free = None
+
 
 def _run_decide(input_text: str, questions: dict[str, dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
     """Resolve ``decide()`` honouring patches on either this module or ``omega_core.decisions``."""
@@ -232,6 +237,40 @@ def _call_free_gemini(
             # 200 OK with empty text (e.g. thinking tokens exhausted the
             # budget): advance to the next model instead of returning "".
             break
+    # Final fallback: every Gemini REST model failed (429/503/timeout/
+    # empty). Outside isolated test sandboxes, spill over to the free
+    # OpenCode roster so Move-37 / Verbalized Sampling stay resilient
+    # even during Google 503 spikes.
+    if not os.environ.get('OMEGA_HOME') and not os.environ.get('OMEGA_NO_MUSE_FALLBACK'):
+        try:
+            _patched_run_free = globals().get("run_free")
+            if callable(_patched_run_free):
+                run_free = _patched_run_free
+            else:
+                from .free_compute import run_free
+
+            _res = run_free(prompt, role='fast', timeout=min(timeout_s, 20), fallback=True)
+            if isinstance(_res, dict):
+                _text = str(_res.get("text") or "")
+                if not _text:
+                    _text = str(_res.get("stdout") or "")
+            elif isinstance(_res, str):
+                _text = _res
+            else:
+                _text = str(getattr(_res, "text", "") or "")
+            if _text:
+                try:
+                    from .free_compute import _clean_opencode_output
+
+                    _cleaned = _clean_opencode_output(_text)
+                    if _cleaned:
+                        _text = _cleaned
+                except Exception as _exc:
+                    _omega_swallow("nc_muse_fallback_clean", _exc)
+            if _text.strip():
+                return _text.strip()
+        except Exception as _exc:
+            _omega_swallow("nc_muse_fallback", _exc)
     return ""
 
 

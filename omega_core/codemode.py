@@ -427,8 +427,8 @@ class OmegaHarness:
         orig_mode = None
         try:
             orig_mode = os.stat(path).st_mode & 0o777
-        except OSError:
-            pass
+        except OSError as _exc:
+            _omega_swallow("codemode_atomic_write", _exc, hot=True)
         tmp = f"{path}.omega_cm.{os.getpid()}.{threading.get_ident()}.tmp"
         with open(tmp, "wb") as f:
             f.write(data)
@@ -1475,11 +1475,12 @@ class OmegaHarness:
         return {"ok": rc == 0, "rc": rc, "ms": ms, "model": eff_model, "stdout": stdout, "stderr": stderr}
 
     def omni(self, action: str, **kwargs: Any) -> dict[str, Any]:
-        """Dispatch omni_fetch/free_compute/prm_harness/context_fold/skill_crystal (Ring R2+).
+        """Dispatch omni_fetch/free_compute/prm_harness/context_fold/skill_crystal/bayesian_engine (Ring R2+).
 
         Actions: fetch|pdf|youtube|wayback|reddit|x|hn|github|arxiv|apify|triage
         (omni_fetch), council|parallel (free_compute), prm|best_of_n (prm_harness),
-        fold|unfold (context_fold), crystal|lint_crystals (skill_crystal). Dispatch
+        fold|unfold (context_fold), crystal|lint_crystals (skill_crystal),
+        bayes|voi|minimax (bayesian_engine), deep_research (research). Dispatch
         runs WITHOUT holding the harness lock; the op is recorded cleanly afterwards.
         """
         t0 = time.perf_counter()
@@ -1498,14 +1499,23 @@ class OmegaHarness:
             "prm": ("prm_harness", "audit_diff_integrity"), "best_of_n": ("prm_harness", "best_of_n_patch"),
             "fold": ("context_fold", "fold_trajectory"), "unfold": ("context_fold", "unfold_trajectory"),
             "crystal": ("skill_crystal", "match_crystals"), "lint_crystals": ("skill_crystal", "check_antipatterns"),
+            "bayes": ("bayesian_engine", "bayesian_update"),
+            "voi": ("bayesian_engine", "expected_value_of_information"),
+            "minimax": ("bayesian_engine", "minimax_regret_and_kelly"),
+            "deep_research": ("research", "deep_research_bayesian"),
+            "rlm": ("rlm_engine", "rlm_analyze"),
+            "rlm_grep": ("rlm_engine", "rlm_grep_map"),
+            "verify": ("veriharness", "verify_output"),
+            "ace_check": ("ace_sidecar", "proactive_check"),
+            "ace_reflect": ("ace_sidecar", "reflect_trace"),
         }
         _target = _map.get(str(action))
         if _target is None:
             msg = f"Unknown h.omni action {action!r}; expected one of {sorted(_map)}."
             self._record_op("omni", str(action), False, (time.perf_counter() - t0) * 1000, msg)
             return {"ok": False, "error": msg}
-        # Only outbound fetch/compute actions taint the session; prm/fold/crystal are local.
-        if _target[0] in ("omni_fetch", "free_compute"):
+        # Only outbound fetch/compute actions taint the session; prm/fold/crystal/bayes are local.
+        if _target[0] in ("omni_fetch", "free_compute", "research", "rlm_engine"):
             with self._lock:
                 self.tainted_web = True
         _mod_name, _fn_name = _target
@@ -1535,6 +1545,13 @@ class OmegaHarness:
                         if _alias in kwargs:
                             kwargs["code_or_cmd"] = kwargs.pop(_alias)
                             break
+                # bayesian_engine aliases: evidence->evidence_items, priors->{hypotheses}, tests->candidate_tests
+                if "evidence_items" in _params and "evidence_items" not in kwargs and "evidence" in kwargs:
+                    kwargs["evidence_items"] = kwargs.pop("evidence")
+                if "candidate_tests" in _params and "candidate_tests" not in kwargs and "tests" in kwargs:
+                    kwargs["candidate_tests"] = kwargs.pop("tests")
+                if "hypotheses" in _params and "hypotheses" not in kwargs and isinstance(kwargs.get("priors"), dict):
+                    kwargs["hypotheses"] = [{"id": str(k), "prior": v} for k, v in kwargs.pop("priors").items()]
                 # Inject harness paths when the target accepts them (paths= wins over p= alias).
                 _extra_paths: dict[str, Any] = {}
                 if "paths" in _params and "paths" not in kwargs:

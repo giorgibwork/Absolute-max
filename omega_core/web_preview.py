@@ -12,7 +12,7 @@ Never ship a broken, unstyled, or mobile-clipped web app ($0.00):
      capturing full-res **Desktop (1440x900)** + **Mobile (390x844)** PNG screenshots + real
      browser `console.error`, `pageerror`, and failed network requests!
 3. `critique_ui_screenshot(image_paths)`:
-   - Feeds real PNG/JPEG screenshot(s) to `$0` `gemini-3-flash-preview` Vision for brutal UI/UX
+   - Feeds real PNG/JPEG screenshot(s) to `$0` `gemini-3.5-flash-lite` Vision for brutal UI/UX
      critique (`design_score`, `mobile_score`, `visual_bugs`, `top_3_css_fixes`, `ship_verdict`).
 
 Pure DAG leaf: stdlib + __init__ + errors (ZERO circular imports!).
@@ -39,9 +39,8 @@ from . import OmegaPaths, atomic_json_write, ensure_dirs, get_paths
 from .errors import swallow as _omega_swallow
 
 _VISION_CHAIN: tuple[str, ...] = (
-    "gemini-3-flash-preview",
     "gemini-3.5-flash-lite",
-    "gemini-flash-latest",
+    "gemini-4-hydrogen",
 )
 
 

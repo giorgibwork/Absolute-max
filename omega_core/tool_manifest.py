@@ -110,7 +110,7 @@ CORE_WEAPONS: tuple[str, ...] = (
     "nc", "heads", "cashflow", "bounty", "research", "expert",
     "ship", "preview", "codemode", "recall", "vault", "palantir", "cloud",
     "quant-lab", "voice", "biomech-v2", "frame-watch", "doctor", "preflight", "egm", "critic",
-    "omni", "free",
+    "omni", "free", "bayes", "rlm", "verify", "ace",
 )
 
 
@@ -126,7 +126,7 @@ def _format_manifest(inv: dict[str, Any]) -> str:
         f"CORE WEAPONS (`omega <cmd>`, warm omegactld): {' '.join(core)} (+{legacy_n} internal via `omega tools --json`)",
         f"AUTO-SKILLS: {skills}",
         "FAST-PATHS: `omega nc <goal>` (Move-37) · `omega heads` · `omega cashflow` · `omega codemode run -` · `omega ship check` · `omega preview` · `omega recall <q>` · `omega cloud sync` · `omega doctor`",
-        "OMNI/FREE: omni_fetch 4-tier fetch/PDF/YT/Wayback/Arctic-Reddit/Apify-X · free_compute 6-model zero-cost failover/council/self-healing coder · prm_harness+context_fold+skill_crystal via h.omni(prm|best_of_n|fold|unfold|crystal|lint_crystals)",
+        "OMNI/FREE: omni_fetch fetch/PDF/YT/Wayback/Arctic-Reddit/X · free_compute 6-model failover/council/coder · prm_harness+context_fold+skill_crystal via h.omni(prm|best_of_n|fold|unfold|crystal) · bayesian_engine+deep_research via h.omni(bayes|voi|minimax|deep_research)",
         "</omega_tools>",
     ]
     return "\n".join(lines)
@@ -163,8 +163,8 @@ def get_live_tool_manifest(paths: OmegaPaths | None = None, *, force: bool = Fal
             f.write(text + "\n")
         os.replace(tmp, txt_path)
         atomic_json_write(sig_path, {"sig": list(sig), "count": inv["omega_subcommands_count"]})
-    except OSError:
-        pass
+    except OSError as _exc:
+        _omega_swallow("tool_manifest", _exc, hot=True)
     _MEM_CACHE[p.state_dir] = (sig, text, inv)
     return text
 

@@ -576,6 +576,30 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             except Exception as _exc:
                 _omega_swallow("router_crystals", _exc, hot=True)
 
+            # Meta AI Proactive Memory Sidecar + ACE bi-temporal playbook (<2ms warm FTS5, deduped per compaction window)
+            try:
+                from .ace_sidecar import proactive_check as _ace_check
+
+                _seen_ace = set(st.get("injected_ace_bullets") or [])
+                _ace_res = _ace_check([user_input], current_intent=user_input, limit=2, max_chars=280)
+                _fresh_alerts = [
+                    a for a in (_ace_res.get("alerts") or [])
+                    if str(a.get("bullet_id") or "") not in _seen_ace
+                ]
+                if _fresh_alerts:
+                    _ace_lines = [
+                        f"[ACE:{a.get('domain', 'general')}] {a.get('rule', '')}"
+                        for a in _fresh_alerts[:2]
+                        if a.get("rule")
+                    ]
+                    if _ace_lines:
+                        parts.append("<omega_ace_sidecar>\n" + "\n".join(_ace_lines)[:280] + "\n</omega_ace_sidecar>")
+                        st["injected_ace_bullets"] = list(
+                            dict.fromkeys(list(_seen_ace) + [str(a["bullet_id"]) for a in _fresh_alerts[:2]])
+                        )[-20:]
+            except Exception as _exc:
+                _omega_swallow("router_ace_sidecar", _exc, hot=True)
+
             # One-time user profile + shared OpenCode/AGY pinned_constraints digest (never repeated turns 2+)
             if not st.get("profile_injected"):
                 parts.append(user_profile.inject_directive()["directive"])

@@ -605,7 +605,8 @@ result = {{"r_fail": r_fail, "after_fail": after_fail, "r_ok": r_ok, "after_ok":
         fake_free.code_and_verify = _cav
         fake_proc = subprocess.CompletedProcess(args=["opencode"], returncode=1, stdout="", stderr="primary boom")
         h = OmegaHarness(caller_ring=R2_WORKSPACE, paths=self.paths, cwd=self.work)
-        with patch.dict(sys.modules, {"omega_core.free_compute": fake_free}):
+        import omega_core as _oc
+        with patch.dict(sys.modules, {"omega_core.free_compute": fake_free}), patch.object(_oc, "free_compute", fake_free, create=True):
             # verify_cmd delegates to free_compute.code_and_verify (no primary subprocess)
             with patch("omega_core.codemode.subprocess.run") as mock_run:
                 res_v = h.muse("do it", verify_cmd="python3 -m py_compile x.py")
@@ -628,6 +629,65 @@ result = {{"r_fail": r_fail, "after_fail": after_fail, "r_ok": r_ok, "after_ok":
                 self.assertEqual(res_nf["rc"], 1)
             self.assertEqual(len(calls), n_calls)
 
+    def test_omni_bayes_voi_minimax_deep_research_wiring(self) -> None:
+        import types
+        from unittest.mock import patch
+
+        import omega_core.research as _research_mod
+        from omega_core.codemode import OmegaHarness
+        from omega_core.tool_manifest import get_live_tool_manifest
+
+        # Zero new stubs: render stays strictly under the 2800-char budget.
+        self.assertLess(len(render_codemode_stubs()), 2800)
+        self.assertLess(len(render_codemode_stubs(lang="ts")), 2800)
+        manifest = get_live_tool_manifest(self.paths, force=True)
+        self.assertLess(len(manifest), 950)
+        self.assertIn("bayesian_engine+deep_research", manifest)
+
+        calls: list = []
+        fake_bayes = types.ModuleType("omega_core.bayesian_engine")
+
+        def _bu(hypotheses=None, evidence_items=None, evidence=None, priors=None, **kw):
+            calls.append(("bayes", hypotheses, evidence_items or evidence))
+            return {"ok": True, "posteriors": {"H_yes": 0.8, "H_no": 0.2}, "bayes_factor": 4.0}
+
+        def _voi(hypotheses=None, **kw):
+            calls.append(("voi", hypotheses))
+            return {"ok": True, "voi_bits": 0.31}
+
+        def _minimax(options=None, **kw):
+            calls.append(("minimax", options))
+            return {"ok": True, "kelly_fraction": 0.12}
+
+        fake_bayes.bayesian_update = _bu
+        fake_bayes.expected_value_of_information = _voi
+        fake_bayes.minimax_regret_and_kelly = _minimax
+        fake_omni = types.ModuleType("omega_core.omni_fetch")
+        fake_omni.fetch_any = lambda url, paths=None: {"ok": True, "status": 200, "title": "T", "text": f"body:{url}"}
+        fake_hits = [
+            {"lane": "primary", "source": "arxiv", "url": "https://arxiv.org/abs/9", "title": "S", "snippet": "supports"},
+            {"lane": "hostile", "source": "hn_hostile_comment", "url": "https://news.ycombinator.com/item?id=9", "title": "C", "snippet": "contradicts"},
+        ]
+        mods = {"omega_core.bayesian_engine": fake_bayes, "omega_core.omni_fetch": fake_omni}
+        with patch.dict(sys.modules, mods), patch.object(_research_mod, "live_discover_multi_index", return_value=(fake_hits, ["arxiv"])), patch.dict(os.environ, {"OMEGA_HOME": self.omega_home}):
+            h0 = OmegaHarness(caller_ring=R0_READONLY, paths=self.paths, cwd=self.work)
+            self.assertFalse(h0.omni("bayes", hypotheses=[], evidence_items=[])["ok"])
+            h = OmegaHarness(caller_ring=R2_WORKSPACE, paths=self.paths, cwd=self.work)
+            r_bayes = h.omni("bayes", hypotheses=[{"id": "H_yes", "prior": 0.5}], evidence_items=[{"text": "e"}])
+            self.assertTrue(r_bayes["ok"], r_bayes)
+            self.assertEqual(r_bayes["posteriors"]["H_yes"], 0.8)
+            r_voi = h.omni("voi", hypotheses=[{"id": "H_yes", "prior": 0.5}])
+            self.assertTrue(r_voi["ok"] and r_voi.get("voi_bits") == 0.31, r_voi)
+            r_mm = h.omni("minimax", options=["a", "b"])
+            self.assertTrue(r_mm["ok"] and r_mm.get("kelly_fraction") == 0.12, r_mm)
+            r_deep = h.omni("deep_research", question="works?", fetch_top_bodies=1)
+            self.assertTrue(r_deep["ok"], r_deep)
+            self.assertEqual(r_deep["sources_count"], 2)
+            self.assertEqual(r_deep["bayesian"]["posteriors"]["H_yes"], 0.8)
+            self.assertTrue(r_deep["full_bodies"][0]["text"].startswith("body:"))
+            self.assertTrue(r_deep["supporting"] and r_deep["contradicting"])
+        self.assertEqual([c[0] for c in calls], ["bayes", "voi", "minimax", "bayes"])
+
     def test_browser_youtube_pdf_and_wayback_routing(self) -> None:
         import types
         from unittest.mock import patch
@@ -638,7 +698,8 @@ result = {{"r_fail": r_fail, "after_fail": after_fail, "r_ok": r_ok, "after_ok":
         fake_omni.extract_youtube = lambda url: {"title": "Vid", "transcript": "captions here"}
         fake_omni.extract_pdf = lambda url: {"ok": True, "title": "Paper", "text": "pdf text"}
         fake_omni.wayback_fallback = lambda url: {"ok": True, "title": "Archived", "text": "archived text", "url": "https://web.archive.org/x"}
-        with patch.dict(sys.modules, {"omega_core.omni_fetch": fake_omni}):
+        import omega_core as _oc
+        with patch.dict(sys.modules, {"omega_core.omni_fetch": fake_omni}), patch.object(_oc, "omni_fetch", fake_omni, create=True):
             with patch.object(_be, "_stealth_request") as mock_st:
                 res_yt = _be.browse("https://www.youtube.com/watch?v=abc123", session="unit_omni_test")
                 self.assertTrue(res_yt["ok"], res_yt)
