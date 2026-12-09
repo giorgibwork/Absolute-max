@@ -219,26 +219,27 @@ def sync_palantir(*, include_obsidian: bool = True, paths: OmegaPaths | None = N
             try:
                 vc = sqlite3.connect(f"file:{p.vault_db}?mode=ro", uri=True, timeout=8.0)
                 vc.row_factory = sqlite3.Row
-                for r in vc.execute("SELECT key, tags, text, status, origin_uri FROM memories WHERE status='active' LIMIT 400").fetchall():
-                    kind = "veto" if any(k in (r["key"] + " " + r["text"]).lower() for k in ("never ", "veto", "forbidden", "no_risky")) else "fact"
-                    if _upsert(con, f"mem/{r['key']}", kind, f"{r['key']} ({r['tags']})", r["text"], r["origin_uri"] or "omega_vault.db", now):
-                        counts["memories"] += 1
-                try:
-                    for r in vc.execute("SELECT id, symptom, root_cause, verified_fix, provenance_uri FROM past_fixes ORDER BY id DESC LIMIT 200").fetchall():
-                        body = f"Symptom: {r['symptom']} | Root cause: {r['root_cause']} | Verified fix: {r['verified_fix']}"
-                        if _upsert(con, f"fix/{r['id']}", "fix", r["symptom"], body, r["provenance_uri"] or "past_fixes", now):
-                            counts["past_fixes"] += 1
-                except sqlite3.OperationalError:
-                    pass
-                try:
-                    for r in vc.execute("SELECT src_key, rel, dst_key, weight FROM memory_edges LIMIT 500").fetchall():
-                        con.execute(
-                            "INSERT OR REPLACE INTO edges(src_key, rel, dst_key, weight) VALUES (?,?,?,?)",
-                            (f"mem/{r['src_key']}", r["rel"], f"mem/{r['dst_key']}", float(r["weight"] or 1.0)),
-                        )
-                        counts["edges"] += 1
-                except sqlite3.OperationalError:
-                    pass
+                with con:
+                    for r in vc.execute("SELECT key, tags, text, status, origin_uri FROM memories WHERE status='active' LIMIT 400").fetchall():
+                        kind = "veto" if any(k in (r["key"] + " " + r["text"]).lower() for k in ("never ", "veto", "forbidden", "no_risky")) else "fact"
+                        if _upsert(con, f"mem/{r['key']}", kind, f"{r['key']} ({r['tags']})", r["text"], r["origin_uri"] or "omega_vault.db", now):
+                            counts["memories"] += 1
+                    try:
+                        for r in vc.execute("SELECT id, symptom, root_cause, verified_fix, provenance_uri FROM past_fixes ORDER BY id DESC LIMIT 200").fetchall():
+                            body = f"Symptom: {r['symptom']} | Root cause: {r['root_cause']} | Verified fix: {r['verified_fix']}"
+                            if _upsert(con, f"fix/{r['id']}", "fix", r["symptom"], body, r["provenance_uri"] or "past_fixes", now):
+                                counts["past_fixes"] += 1
+                    except sqlite3.OperationalError:
+                        pass
+                    try:
+                        for r in vc.execute("SELECT src_key, rel, dst_key, weight FROM memory_edges LIMIT 500").fetchall():
+                            con.execute(
+                                "INSERT OR REPLACE INTO edges(src_key, rel, dst_key, weight) VALUES (?,?,?,?)",
+                                (f"mem/{r['src_key']}", r["rel"], f"mem/{r['dst_key']}", float(r["weight"] or 1.0)),
+                            )
+                            counts["edges"] += 1
+                    except sqlite3.OperationalError:
+                        pass
                 vc.close()
             except Exception as _exc:
                 _omega_swallow("palantir_vault", _exc)
