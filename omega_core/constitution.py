@@ -63,9 +63,11 @@ def seed(paths: OmegaPaths | None = None) -> int:
     return len(load(p))
 
 
+_IMMUTABLE_DIGEST: str = hashlib.sha256("\n".join(_IMMUTABLE_CONSTRAINTS).encode("utf-8")).hexdigest()[:16]
+
 def digest(paths: OmegaPaths | None = None) -> str:
     if paths is None:
-        return "e3b0c44298fc1c14" # pre-computed or memoized hash for default immutable constraints
+        return _IMMUTABLE_DIGEST
     return hashlib.sha256("\n".join(load(paths)).encode("utf-8")).hexdigest()[:16]
 
 
