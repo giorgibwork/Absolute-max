@@ -107,6 +107,7 @@ CODEMODE_TOOLS_SPEC: list[dict[str, str]] = [
     {"name": "h.quant_sql", "params": "sql, db='polymarket'", "returns": "{ok,columns,rows}", "desc": "DuckDB"},
     {"name": "h.calc", "params": "expr, label='calc'", "returns": "{value,evidence_id}", "desc": "Math"},
     {"name": "h.bavar", "params": "action_class, uncertainty=0.2", "returns": "{tier,checks}", "desc": "Verify"},
+    {"name": "h.muse", "params": "prompt", "returns": "{ok,rc,ms,stdout,stderr}", "desc": "Muse"},
 ]
 
 # Strict allowlist for R0_READONLY / R1_SANDBOX AST sandboxes
@@ -1367,13 +1368,50 @@ class OmegaHarness:
         self._record_op("decide", f"{len(questions)}q", bool(res.get("ok")), (time.perf_counter() - t0) * 1000)
         return _redact_obj(res)
 
+    def muse(
+        self,
+        prompt: str,
+        *,
+        cwd: str | None = None,
+        timeout: int = 120,
+        model: str = "opencode/muse-ember-1.1-free",
+    ) -> dict[str, Any]:
+        """Delegate substantive coding to OpenCode Muse Ember via `opencode run` (Ring R2+)."""
+        t0 = time.perf_counter()
+        if self.caller_ring < R2_WORKSPACE:
+            msg = f"Gate deny: h.muse() requires R2_WORKSPACE (caller is R{self.caller_ring})."
+            self._record_op("muse", model, False, (time.perf_counter() - t0) * 1000, msg)
+            return {"ok": False, "rc": 126, "ms": round((time.perf_counter() - t0) * 1000, 2),
+                    "model": model, "stdout": "", "stderr": msg, "error": msg}
+        run_cwd = self._resolve(cwd) if cwd else (self.paths.repo_root if os.path.isdir(self.paths.repo_root) else self.cwd)
+        rc, stdout, stderr = 1, "", ""
+        try:
+            proc = subprocess.run(
+                ["opencode", "run", "-m", model, str(prompt)],
+                cwd=run_cwd, capture_output=True, text=True, timeout=int(timeout),
+            )
+            rc = int(proc.returncode)
+            stdout = proc.stdout or ""
+            stderr = proc.stderr or ""
+        except subprocess.TimeoutExpired:
+            rc, stderr = 124, f"h.muse() timed out after {timeout}s"
+        except FileNotFoundError:
+            rc, stderr = 127, "opencode binary not found"
+        except Exception as exc:  # noqa: BLE001 — surfaced in result, not swallowed
+            rc, stderr = 1, f"{type(exc).__name__}: {exc}"
+        ms = round((time.perf_counter() - t0) * 1000, 2)
+        stdout = redact_secrets(stdout)
+        stderr = redact_secrets(stderr)
+        self._record_op("muse", model, rc == 0, ms, f"rc={rc}")
+        return {"ok": rc == 0, "rc": rc, "ms": ms, "model": model, "stdout": stdout, "stderr": stderr}
+
 
 _PUBLIC_HARNESS_METHODS = frozenset({
     "read", "slice", "repomap", "rg", "find_symbol", "callers", "outline",
     "write", "edit", "multi_edit", "begin", "commit", "rollback", "transaction",
     "preflight", "test", "sh", "parallel", "mem_search", "chat_recall",
     "episode_recall", "crawl_query", "research", "verify_citations", "quant_sql", "calc", "bavar",
-    "try_patch", "bench", "kv", "http", "decide",
+    "try_patch", "bench", "kv", "http", "decide", "muse",
 })
 
 

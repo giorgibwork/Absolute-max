@@ -40,7 +40,7 @@ from .errors import swallow as _omega_swallow
 
 _VISION_CHAIN: tuple[str, ...] = (
     "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite-preview",
+    "gemini-3.5-flash-lite",
     "gemini-flash-latest",
 )
 

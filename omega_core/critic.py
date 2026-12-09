@@ -487,11 +487,9 @@ def _record_critic_evolution(user_request: str, result: dict[str, Any]) -> None:
 
 
 REST_CRITIC_CHAIN = (
-    "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite-preview",
-    "gemini-flash-latest",
-    "gemini-3.1-flash-lite",
-    "gemini-flash-lite-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
 )
 
 

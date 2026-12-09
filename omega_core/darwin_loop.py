@@ -205,11 +205,13 @@ def _ask_darwin_patch(target_file: str, snippet: str, evidence: str, axis: str =
     if not raw or not raw.get("ok"):
         return None
     txt = str(raw.get("text") or "").strip()
+    txt = re.sub(r"```(?:json)?\s*", "", txt, flags=re.IGNORECASE).strip()
     m = re.search(r"\{[\s\S]*\}", txt)
     if not m:
         return None
+    cand = re.sub(r",\s*([}\]])", r"\1", m.group(0))
     try:
-        parsed = json.loads(m.group(0))
+        parsed = json.loads(cand)
         return parsed if isinstance(parsed, dict) else None
     except Exception as _exc:
         _omega_swallow("darwin_parse", _exc)

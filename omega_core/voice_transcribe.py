@@ -104,11 +104,8 @@ def lookup_cached_transcript(audio_path: str, paths: OmegaPaths | None = None) -
 
 
 _GEMINI_VOICE_CHAIN: tuple[str, ...] = (
-    "gemini-3-flash-preview",
-    "gemini-3.1-flash-lite-preview",
-    "gemini-flash-latest",
-    "gemini-3.1-flash-lite",
-    "gemini-flash-lite-latest",
+    "gemini-3.5-transcribe",
+    "gemini-3.5-flash-lite",
 )
 
 

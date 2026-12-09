@@ -28,6 +28,7 @@ import json
 import os
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -36,6 +37,72 @@ from typing import Any
 
 from . import OmegaPaths, atomic_json_write, ensure_dirs, get_paths
 from .errors import swallow as _omega_swallow
+
+try:
+    from .decisions import decide as _decide_impl
+except Exception:  # pragma: no cover - decisions is a stdlib-only leaf module
+    _decide_impl = None  # type: ignore[assignment]
+
+# Patchable alias: tests may patch ``omega_core.non_consensus_v2.decide``
+# or ``omega_core.decisions.decide``; ``_run_decide`` honours both targets.
+decide = _decide_impl
+_ORIG_DECIDE = _decide_impl
+
+
+def _run_decide(input_text: str, questions: dict[str, dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
+    """Resolve ``decide()`` honouring patches on either this module or ``omega_core.decisions``."""
+    patched = globals().get("decide")
+    if patched is not None and patched is not _ORIG_DECIDE and callable(patched):
+        return patched(input_text, questions, **kwargs)
+    try:
+        from .decisions import decide as _impl
+    except Exception as _exc:
+        _omega_swallow("nc_decide_import", _exc)
+        return {"ok": False, "error": "decisions_unavailable"}
+    if _impl is None or not callable(_impl):
+        return {"ok": False, "error": "decisions_unavailable"}
+    return _impl(input_text, questions, **kwargs)
+
+
+def _decision_confidence(ans: Any) -> float:
+    """Read a noul answer's YES-probability in [0, 1].
+
+    For ``type='noul'`` (models/gemini-decision-1), ``ans['noul']`` is the
+    YES-probability, whereas ``ans['confidence']`` is certainty in EITHER
+    answer -- ``max(p, 1-p)`` (0.989 for an obvious NO at p=0.011). Reading
+    ``confidence`` first therefore inverted every NO into a YES. Check the
+    YES-probability keys in this exact order and only fall back to
+    ``confidence`` when no YES-probability is present.
+    """
+    if isinstance(ans, (int, float)) and not isinstance(ans, bool):
+        return max(0.0, min(1.0, float(ans)))
+    if not isinstance(ans, dict):
+        return 0.0
+    value: Any = None
+    if ans.get('noul') is not None:
+        value = ans['noul']
+    elif isinstance(ans.get('probabilities'), dict) and ans['probabilities'].get('yes') is not None:
+        value = ans['probabilities']['yes']
+    elif ans.get('score') is not None:
+        value = ans['score']
+    elif ans.get('probability') is not None:
+        value = ans['probability']
+    elif ans.get('prob') is not None:
+        value = ans['prob']
+    elif ans.get('confidence') is not None:
+        value = ans['confidence']
+    else:
+        value = 0.0
+    try:
+        return max(0.0, min(1.0, float(value)))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+_NC_MODEL_CASCADE: tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-4-hydrogen",
+)
 
 _HTML_RX = re.compile(r"<[^>]+>")
 _JSON_FENCE_RX = re.compile(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", re.IGNORECASE)
@@ -89,7 +156,18 @@ def _call_free_gemini(
     thinking_budget: int = 256,
     json_mode: bool = True,
 ) -> str:
-    """Call $0 Gemini 3 Flash REST directly via stdlib with bounded thinkingBudget (~0.8-2.0s!)."""
+    """Call $0 Gemini REST directly via stdlib with bounded thinkingBudget (~0.8-2.0s!).
+
+    Live model fallback cascade: ``OMEGA_NC_MODEL`` env override first, then
+    gemini-3.5-flash-lite -> gemini-4-hydrogen (gemini-3-flash-preview and
+    gemini-4-neon hit HTTP 429 on direct REST in live benchmarks).
+    gemini-3.5-flash-lite must NOT receive ``thinkingConfig`` (returns clean
+    JSON in ~920ms without it); gemini-4-hydrogen needs
+    ``maxOutputTokens >= 2048`` so thinking tokens do not truncate JSON.
+    HTTP 400 retries the same model once without ``thinkingConfig``;
+    HTTP 429/5xx/timeout, and 200 OK with empty text, advance to the next
+    model. The API key travels in the ``x-goog-api-key`` header, never the URL.
+    """
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         env_p = Path.home() / ".omega_env"
@@ -100,29 +178,61 @@ def _call_free_gemini(
                     break
     if not api_key:
         return ""
-    model = os.environ.get("OMEGA_NC_MODEL", "gemini-3-flash-preview")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(api_key)}"
-    gen_cfg: dict[str, Any] = {
-        "temperature": 0.2,
-        "maxOutputTokens": max(max_tokens, thinking_budget + 384),
-        "thinkingConfig": {"thinkingBudget": int(thinking_budget)},
-    }
-    if json_mode:
-        gen_cfg["responseMimeType"] = "application/json"
-    body = json.dumps({
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": gen_cfg,
-    }).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-        cands = data.get("candidates") or []
-        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
-        return "".join(str(p.get("text") or "") for p in parts).strip()
-    except Exception as _exc:
-        _omega_swallow("nc_gemini_rest", _exc)
-        return ""
+    models: list[str] = []
+    env_model = (os.environ.get("OMEGA_NC_MODEL") or "").strip()
+    if env_model:
+        models.append(env_model)
+    for _m in _NC_MODEL_CASCADE:
+        if _m not in models:
+            models.append(_m)
+    for model in models:
+        for _attempt in range(2):
+            _max_out = max(max_tokens, thinking_budget + 384)
+            if model == "gemini-4-hydrogen":
+                # Thinking tokens count against the output budget and can
+                # truncate JSON below 2048 -- floor it.
+                _max_out = max(_max_out, 2048)
+            gen_cfg: dict[str, Any] = {
+                "temperature": 0.2,
+                "maxOutputTokens": _max_out,
+            }
+            # gemini-3.5-flash-lite returns HTTP 200 JSON without
+            # thinkingConfig; never send it for that model.
+            if _attempt == 0 and model != "gemini-3.5-flash-lite":
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": int(thinking_budget)}
+            if json_mode:
+                gen_cfg["responseMimeType"] = "application/json"
+            body = json.dumps({
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": gen_cfg,
+            }).encode("utf-8")
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            except urllib.error.HTTPError as _exc:
+                _omega_swallow("nc_gemini_rest", _exc)
+                if _exc.code == 400 and _attempt == 0 and model != "gemini-3.5-flash-lite":
+                    continue  # retry this model once without thinkingConfig
+                break  # 429/5xx/other HTTP errors: advance to the next model cleanly
+            except Exception as _exc:  # timeout / URLError / decode failure: advance cleanly
+                _omega_swallow("nc_gemini_rest", _exc)
+                break
+            cands = data.get("candidates") or []
+            parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+            text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
+            if text:
+                return text
+            # 200 OK with empty text (e.g. thinking tokens exhausted the
+            # budget): advance to the next model instead of returning "".
+            break
+    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -503,11 +613,99 @@ def prosecute_consensus_slop(
     *,
     timeout_s: int = 6,
 ) -> dict[str, Any]:
-    """Fresh-context $0 Gemini 3 Flash gate: vetoes mainstream ChatGPT slop or broken math BEFORE stop."""
+    """Zero-output-token Decision-1 prosecutor (legacy $0 Gemini fallback).
+
+    PRIMARY path: one ``omega_core.decisions.decide()`` prefill pass
+    (``models/gemini-decision-1``, ``cache_ttl=1800``) scoring 4 noul questions.
+    Falls back to ``_call_free_gemini()`` only when ``decide()`` returns ok=False.
+    """
     req = (user_request or "").strip()
     draft = (draft_response or "").strip()
-    if len(draft) < 200 or os.environ.get("OMEGA_HOME"):
+    if len(draft) < 120 or os.environ.get("OMEGA_HOME"):
         return {"ok": True, "verdict": "PASS", "mode": "skipped_short_or_test", "reason": ""}
+
+    _dec_input = f"USER REQUEST:\n{req[:600]}\n\nASSISTANT DRAFT:\n{draft[:2600]}\n"
+    _dec_questions: dict[str, dict[str, Any]] = {
+        "q_slop": {
+            "type": "noul",
+            "instructions": "Is the draft mainstream/generic ChatGPT advice (e.g. 'best practices', 'build a portfolio', 'it depends', generic checklists) lacking genuine non-consensus/orthogonal levers?",
+        },
+        "q_unverified": {
+            "type": "noul",
+            "instructions": "Does the draft make unverified victory claims or mathematically impossible promises for the stated constraints?",
+        },
+        "q_evasive": {
+            "type": "noul",
+            "instructions": "Does the draft dodge the user's real request or dump filler?",
+        },
+        "q_alien": {
+            "type": "noul",
+            "instructions": "Does the draft contain a concrete, falsifiable non-consensus / Move-37 insight?",
+        },
+    }
+    _dec_res: dict[str, Any] = {}
+    try:
+        _dec_res = _run_decide(
+            _dec_input,
+            _dec_questions,
+            model="gemini-decision-1",
+            cache_ttl=1800,
+            timeout=max(2, int(timeout_s)),
+        ) or {}
+    except Exception as _exc:
+        _omega_swallow("nc_prosecute_decide", _exc)
+        _dec_res = {"ok": False}
+    if _dec_res.get("ok"):
+        _answers = _dec_res.get("answers") or {}
+        q_slop = _decision_confidence(_answers.get("q_slop"))
+        q_unverified = _decision_confidence(_answers.get("q_unverified"))
+        q_evasive = _decision_confidence(_answers.get("q_evasive"))
+        q_alien = _decision_confidence(_answers.get("q_alien"))
+        scores = {
+            "q_slop": round(q_slop, 4),
+            "q_unverified": round(q_unverified, 4),
+            "q_evasive": round(q_evasive, 4),
+            "q_alien": round(q_alien, 4),
+        }
+        if q_slop >= 0.72 and q_alien < 0.55:
+            return {
+                "ok": True,
+                "verdict": "VETO",
+                "code": "AVERAGE_CHATGPT_SLOP",
+                "mode": "gemini_decision_1",
+                "output_tokens": 0,
+                "scores": scores,
+                "reason": f"Decision-1: mainstream ChatGPT slop (q_slop={q_slop:.2f}) with no concrete falsifiable Move-37 insight (q_alien={q_alien:.2f}).",
+            }
+        if q_unverified >= 0.78:
+            return {
+                "ok": True,
+                "verdict": "VETO",
+                "code": "BROKEN_MATH",
+                "mode": "gemini_decision_1",
+                "output_tokens": 0,
+                "scores": scores,
+                "reason": f"Decision-1: unverified victory claims or mathematically impossible promises (q_unverified={q_unverified:.2f}).",
+            }
+        if q_evasive >= 0.78:
+            return {
+                "ok": True,
+                "verdict": "VETO",
+                "code": "EVASIVE_OR_BLOAT",
+                "mode": "gemini_decision_1",
+                "output_tokens": 0,
+                "scores": scores,
+                "reason": f"Decision-1: draft dodges the user's real request or dumps filler (q_evasive={q_evasive:.2f}).",
+            }
+        return {
+            "ok": True,
+            "verdict": "PASS",
+            "code": "OK",
+            "mode": "gemini_decision_1",
+            "output_tokens": 0,
+            "scores": scores,
+            "reason": "",
+        }
 
     prompt = (
         "You are a HOSTILE clean-slate Move-37 Prosecutor. Be brutally honest.\n"
@@ -532,4 +730,204 @@ def prosecute_consensus_slop(
         "code": str(obj.get("code") or "AVERAGE_CHATGPT_SLOP"),
         "mode": "gemini_prosecutor_free",
         "reason": str(obj.get("reason") or "Mainstream consensus slop detected by fresh-context Move-37 prosecutor."),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 5. ICML Verbalized Sampling (full distribution -> Alien Space tail winner!)
+# ---------------------------------------------------------------------------
+def _pick_alien_space_winner(candidates: list[dict[str, Any]]) -> dict[str, Any]:
+    """Pick the highest-EV tail candidate (prior_p <= 0.15 preferred)."""
+    if not candidates:
+        return {}
+    tail = [c for c in candidates if float(c.get("prior_p") or 1.0) <= 0.15]
+    pool = tail or candidates
+    return max(pool, key=lambda c: (float(c.get("ev") or 0.0), -float(c.get("prior_p") or 0.0)))
+
+
+def _offline_verbalized_candidates(goal: str, k: int) -> list[dict[str, Any]]:
+    """Deterministic zero-LLM Verbalized Sampling fallback (p=0.55 -> p<0.15 tail)."""
+    g = (goal or "").strip() or "the stated goal"
+    short = g[:80]
+    archetypes: list[tuple[str, str, str]] = [
+        (
+            "Consensus playbook",
+            f"Apply mainstream best-practice advice for: {short}",
+            "Baseline route fails to move the target metric within 48h of honest execution.",
+        ),
+        (
+            "Incremental 10% tuning",
+            f"Squeeze 10% harder inside inherited constraints for: {short} instead of changing the substrate",
+            "10% tuning cannot close the gap to the target within 48h of measurement.",
+        ),
+        (
+            "Contract dissolution",
+            f"Delete the bottleneck step entirely for: {short} (radical subtraction, no incremental fix)",
+            "Removing the step breaks a hard dependency that cannot be routed around in 48h.",
+        ),
+        (
+            "Control inversion",
+            f"Invert who initiates/verifies the work for: {short} (event/API-driven instead of manual)",
+            "Inverted trigger produces no measurable win in a 48h live probe.",
+        ),
+        (
+            "Substrate subsidy",
+            f"Use a free primary substrate (grants/APIs/cloud credits) to attack: {short}",
+            "Subsidy is fake credits or ineligible for this goal on primary-source inspection.",
+        ),
+        (
+            "Asymmetry arbitrage",
+            f"Exploit low-competition niches (few registrants/PRs) for: {short}",
+            "Live primary counts show the niche is already saturated (>10x expected competition).",
+        ),
+        (
+            "Info-asymmetry crawl",
+            f"Mine primary CN/RU/hostile sources others skip for: {short}",
+            "Primary-source crawl surfaces no lever the consensus route lacks.",
+        ),
+        (
+            "Negative-constraint arbitrage",
+            f"Turn a previously vetoed/banned pattern into the edge for: {short}",
+            "The banned pattern stays banned on fresh evidence after a 48h probe.",
+        ),
+        (
+            "48h falsification sprint",
+            f"Ship the cheapest killable prototype for: {short} before building anything real",
+            "Prototype cannot be falsified measurably within 48h for ~$0.",
+        ),
+        (
+            "Cross-domain import",
+            f"Import a battle-tested mechanism from an adjacent field for: {short}",
+            "Adjacent-field mechanism fails its first primary benchmark in 48h.",
+        ),
+    ]
+    out: list[dict[str, Any]] = []
+    for i in range(max(1, int(k))):
+        label, mechanism, falsifier = archetypes[i % len(archetypes)]
+        prior_p = round(max(0.03, 0.55 * (0.6 ** i)), 4)
+        out.append({
+            "id": i + 1,
+            "label": label,
+            "prior_p": prior_p,
+            "mechanism": mechanism,
+            "falsifier": falsifier,
+            "ev": round(1.0 - prior_p, 4),
+        })
+    return out
+
+
+def _normalize_verbalized_candidates(raw_list: Any, k: int) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    if not isinstance(raw_list, list):
+        return out
+    for idx, item in enumerate(raw_list[:k]):
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or item.get("move") or item.get("name") or f"Candidate {idx + 1}").strip()[:160]
+        mechanism = str(item.get("mechanism") or item.get("how") or item.get("angle") or "").strip()[:400]
+        falsifier = str(item.get("falsifier") or item.get("first_48h_test") or item.get("test") or "").strip()[:300]
+        try:
+            prior_p = float(item.get("prior_p"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            prior_p = 0.55 * (0.6 ** idx)
+        prior_p = round(max(0.01, min(1.0, prior_p)), 4)
+        out.append({
+            "id": item.get("id", idx + 1),
+            "label": label,
+            "prior_p": prior_p,
+            "mechanism": mechanism,
+            "falsifier": falsifier,
+        })
+    return out
+
+
+def verbalized_sample_candidates(goal: str, *, k: int = 5, use_llm: bool = True) -> dict[str, Any]:
+    """ICML Verbalized Sampling: full distribution (p=0.55 consensus -> p<0.15 alien tail).
+
+    Live path (``use_llm`` and not in an isolated ``OMEGA_HOME`` test sandbox):
+    ``_call_free_gemini()`` generates ``k`` candidates, then ONE zero-output-token
+    ``omega_core.decisions.decide()`` pass scores each on non-consensus leverage +
+    falsifiability and picks the highest-EV tail candidate. Always falls back to a
+    clean deterministic offline distribution when offline or when the API fails.
+    """
+    g = (goal or "").strip()
+    try:
+        kk = max(1, min(int(k or 5), 10))
+    except (TypeError, ValueError):
+        kk = 5
+
+    if use_llm and not os.environ.get("OMEGA_HOME"):
+        prompt = (
+            f"GOAL: {g[:400]}\n"
+            f"Return ONLY JSON with exactly {kk} candidates, prior_p descending 0.55 to <0.15: "
+            '{"candidates": [{"id":"c1","label":"...","prior_p":0.55,"mechanism":"...","falsifier":"..."}, ...]} '
+            "Concrete lever per mechanism; cheapest 48h falsifier each. No prose."
+        )
+        raw = ""
+        try:
+            raw = _call_free_gemini(prompt, max_tokens=700, timeout_s=14) or ""
+        except Exception as _exc:
+            _omega_swallow("nc_verbalized_llm", _exc)
+            raw = ""
+        parsed = _extract_json_obj(raw) if raw else None
+        live_cands: list[dict[str, Any]] = []
+        if isinstance(parsed, dict):
+            live_cands = _normalize_verbalized_candidates(parsed.get("candidates") or parsed.get("approaches") or [], kk)
+        if live_cands:
+            lines = [f"GOAL: {g[:600]}", ""]
+            questions: dict[str, dict[str, Any]] = {}
+            for i, c in enumerate(live_cands):
+                lines.append(
+                    f"[C{i}] (prior_p={c['prior_p']}) {c['label']}: {c['mechanism']} | Falsifier: {c['falsifier']}"
+                )
+                questions[f"c{i}_leverage"] = {
+                    "type": "noul",
+                    "instructions": f"Does candidate [C{i}] offer genuine non-consensus/orthogonal leverage for GOAL rather than mainstream consensus advice?",
+                }
+                questions[f"c{i}_falsifiable"] = {
+                    "type": "noul",
+                    "instructions": f"Is candidate [C{i}] concrete, cheaply falsifiable within 48h, and free of unverified victory claims?",
+                }
+            dec_res: dict[str, Any] = {}
+            try:
+                dec_res = _run_decide(
+                    "\n".join(lines),
+                    questions,
+                    model="gemini-decision-1",
+                    cache_ttl=1800,
+                    timeout=10,
+                ) or {}
+            except Exception as _exc:
+                _omega_swallow("nc_verbalized_decide", _exc)
+                dec_res = {"ok": False}
+            if dec_res.get("ok"):
+                answers = dec_res.get("answers") or {}
+                for i, c in enumerate(live_cands):
+                    leverage = _decision_confidence(answers.get(f"c{i}_leverage"))
+                    falsifiable = _decision_confidence(answers.get(f"c{i}_falsifiable"))
+                    c["leverage"] = round(leverage, 4)
+                    c["falsifiability"] = round(falsifiable, 4)
+                    c["ev"] = round(leverage * falsifiable, 4)
+            else:
+                for c in live_cands:
+                    c.setdefault("leverage", 0.0)
+                    c.setdefault("falsifiability", 0.0)
+                    c.setdefault("ev", round(1.0 - float(c["prior_p"]), 4))
+            return {
+                "ok": True,
+                "source": "live_verbalized_sampling",
+                "goal": g,
+                "candidates": live_cands,
+                "alien_space_winner": _pick_alien_space_winner(live_cands),
+                "decision_output_tokens": 0,
+            }
+
+    offline_cands = _offline_verbalized_candidates(g, kk)
+    return {
+        "ok": True,
+        "source": "offline_deterministic_fallback",
+        "goal": g,
+        "candidates": offline_cands,
+        "alien_space_winner": _pick_alien_space_winner(offline_cands),
+        "decision_output_tokens": 0,
     }

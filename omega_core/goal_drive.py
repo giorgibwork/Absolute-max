@@ -23,8 +23,11 @@ def drive_path(paths: OmegaPaths | None = None) -> str:
 
 
 def load(paths: OmegaPaths | None = None) -> dict[str, Any]:
+    dp = drive_path(paths)
+    if not os.path.isfile(dp):
+        return {"active": False, "objective": "", "until": "", "attempts": 0}
     try:
-        with open(drive_path(paths), encoding="utf-8") as f:
+        with open(dp, encoding="utf-8") as f:
             d = __import__("json").load(f)
         if isinstance(d, dict):
             return d

@@ -428,6 +428,110 @@ result = {{"r_fail": r_fail, "after_fail": after_fail, "r_ok": r_ok, "after_ok":
         self.assertEqual(cr["result"]["count"], 1)
         self.assertEqual(cr["result"]["hits"][0]["heading"], "voice:clip.ogg")
 
+    def test_muse_ring_gating_mocked_subprocess_and_spec_size(self) -> None:
+        from unittest.mock import patch
+
+        from omega_core.codemode import CODEMODE_TOOLS_SPEC, OmegaHarness
+        from omega_core.router import classify_user_intent
+
+        self.assertLess(len(CODEMODE_TOOLS_SPEC), 2800)
+        self.assertLess(len(render_codemode_stubs()), 2800)
+        self.assertLess(len(render_codemode_stubs(lang="ts")), 2800)
+
+        coding = [r for r in classify_user_intent("fix and refactor the build") if r["intent"] == "CODING"]
+        self.assertEqual(len(coding), 1)
+        self.assertLess(len(coding[0]["directive"]), 160)
+        self.assertIn("Gemini 4", coding[0]["directive"])
+        self.assertIn("Muse Ember", coding[0]["directive"])
+        self.assertIn("h.muse()", coding[0]["directive"])
+        self.assertIn("opencode/muse-ember-1.1-free", coding[0]["directive"])
+
+        fake = subprocess.CompletedProcess(
+            args=["opencode", "run", "-m", "opencode/muse-ember-1.1-free", "write code"],
+            returncode=0, stdout="muse-ok", stderr="",
+        )
+        for ring in (R0_READONLY, R1_SANDBOX):
+            h = OmegaHarness(caller_ring=ring, paths=self.paths, cwd=self.work)
+            with patch("omega_core.codemode.subprocess.run", return_value=fake) as mock_run:
+                res = h.muse("write code")
+                self.assertFalse(res["ok"], res)
+                self.assertEqual(res["model"], "opencode/muse-ember-1.1-free")
+                mock_run.assert_not_called()
+
+        h2 = OmegaHarness(caller_ring=R2_WORKSPACE, paths=self.paths, cwd=self.work)
+        with patch("omega_core.codemode.subprocess.run", return_value=fake) as mock_run:
+            res2 = h2.muse("write code", cwd=self.work)
+            self.assertTrue(res2["ok"], res2)
+            self.assertEqual(res2["rc"], 0)
+            self.assertEqual(res2["stdout"], "muse-ok")
+            self.assertEqual(res2["model"], "opencode/muse-ember-1.1-free")
+            self.assertIn("ms", res2)
+            args, kwargs = mock_run.call_args
+            self.assertEqual(
+                args[0],
+                ["opencode", "run", "-m", "opencode/muse-ember-1.1-free", "write code"],
+            )
+            self.assertEqual(kwargs.get("cwd"), os.path.normpath(self.work))
+
+        with patch("omega_core.codemode.subprocess.run", return_value=fake):
+            res_cm = run_codemode(
+                "result = h.muse('hi')", caller_ring=R2_WORKSPACE, paths=self.paths, cwd=self.work
+            )
+            self.assertTrue(res_cm["ok"], res_cm)
+            self.assertTrue(res_cm["result"]["ok"], res_cm)
+        res_r0 = run_codemode(
+            "result = h.muse('hi')", caller_ring=R0_READONLY, paths=self.paths, cwd=self.work
+        )
+        self.assertTrue(res_r0["ok"], res_r0)
+        self.assertFalse(res_r0["result"]["ok"], res_r0)
+
+    def test_depth_gate_ignores_antigem_expansion_blocks(self) -> None:
+        from omega_core.depth_gate import assess_depth
+
+        crisp = (
+            "Fixed omega_core/codemode.py because the subprocess ran outside the lock, "
+            "which means rollback stays atomic. Verified 12/12 tests PASS in 42 ms at "
+            "omega_core/codemode.py. This implies the gate holds, so the leverage is "
+            "keeping specs compact. It would fail if the lock were held during subprocess."
+        )
+        expansion = (
+            '<antigem-expansion command="">\n'
+            + ("- filler coverage item\n" * 40)
+            + "```\nraw dump payload\n```\n</antigem-expansion>"
+        )
+        with_exp = assess_depth(crisp + expansion)
+        without = assess_depth(crisp)
+        self.assertEqual(with_exp["chars"], without["chars"])
+        self.assertEqual(with_exp["signals"], without["signals"])
+        self.assertEqual(with_exp["coverage_only"], without["coverage_only"])
+        self.assertLess(with_exp["chars"], len(crisp + expansion))
+
+    def test_goal_drive_load_missing_no_error_log(self) -> None:
+        from unittest.mock import patch
+
+        from omega_core import goal_drive
+
+        dp = goal_drive.drive_path(self.paths)
+        if os.path.exists(dp):
+            os.unlink(dp)
+        calls: list[tuple] = []
+        with patch.object(goal_drive, "_omega_swallow", lambda *a, **k: calls.append(a)):
+            d = goal_drive.load(self.paths)
+        self.assertEqual(d, {"active": False, "objective": "", "until": "", "attempts": 0})
+        self.assertEqual(calls, [])
+
+    def test_corpus_connect_importable_callable(self) -> None:
+        from omega_core.corpus_store import _corpus_conn, corpus_connect
+
+        self.assertIs(corpus_connect, _corpus_conn)
+        db = os.path.join(self.work, "sub", "test_corpus.db")
+        con = corpus_connect(db)
+        try:
+            names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            self.assertIn("docs", names)
+        finally:
+            con.close()
+
 
 if __name__ == "__main__":
     unittest.main()

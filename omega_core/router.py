@@ -106,6 +106,7 @@ DEBUG_RX = re.compile(
     r"\b(?:debug\s+protocol|reproduce\s+this\s+crash|root[- ]cause\s+this|502\s+error|503\s+error)\b",
     re.IGNORECASE,
 )
+CODING_RX = re.compile(r"\b(?:build|fix|refactor|implement|code|coding|develop|patch)\b", re.IGNORECASE)
 COMPACT_RX = re.compile(
     r"(?:^|\s)/compact\b|\b(?:compact\s+(?:this\s+chat|now)|run\s+compact|do\s+compact)\b",
     re.IGNORECASE,
@@ -280,6 +281,12 @@ def classify_user_intent(user_input: str) -> list[dict[str, str]]:
         routes.append({
             "intent": "DEBUG",
             "directive": "[Omega->DEBUG] Reproduce with timestamp, read exact logs/code first, verify failure+healthy cases with tests before claiming fixed.",
+        })
+
+    if CODING_RX.search(txt):
+        routes.append({
+            "intent": "CODING",
+            "directive": "[Omega->CODING] Plan/verify with Gemini 4; delegate coding to Muse Ember: h.muse() / `opencode run -m opencode/muse-ember-1.1-free`.",
         })
 
     if HANDOFF_RX.search(txt):

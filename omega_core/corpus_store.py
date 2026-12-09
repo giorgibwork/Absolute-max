@@ -85,6 +85,9 @@ def _corpus_conn(db_path: str, *, read_only: bool = False) -> sqlite3.Connection
     return conn
 
 
+corpus_connect = _corpus_conn
+
+
 TIER1_DOMAINS = (
     "arxiv.org", "github.com", "aclanthology.org", "openreview.net", "neurips.cc",
     "icml.cc", "iclr.cc", "sqlite.org", "docs.python.org", "developer.android.com",

@@ -80,9 +80,15 @@ def _count(rx: re.Pattern[str], text: str) -> int:
     return len(rx.findall(text))
 
 
+_ANTIGEM_EXPANSION_RX = re.compile(
+    r"<antigem-expansion\b[^>]*>[\s\S]*?</antigem-expansion>", re.IGNORECASE
+)
+
+
 def assess_depth(text: str, *, substantive_min_chars: int = 400) -> dict[str, Any]:
     """Score an output for depth vs coverage. Returns verdict + exact missing elements."""
-    t = text or ""
+    text = re.sub(r'```antigem-memory[\s\S]*?```', '', text or '', flags=re.IGNORECASE)
+    t = _ANTIGEM_EXPANSION_RX.sub("", text or "")
     chars = len(t)
     sentences = [s for s in re.split(r"[.!?\n]+", t) if s.strip()]
 
