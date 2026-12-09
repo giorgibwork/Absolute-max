@@ -208,7 +208,7 @@ def sync_palantir(*, include_obsidian: bool = True, paths: OmegaPaths | None = N
         "self_model": 0, "obsidian": 0, "voice": 0, "cloud": 0, "corpus": 0, "edges": 0,
     }
     try:
-        # 1. Hard walls / vetoes (Atomic batch ingestion via _upsert -> nodes + nodes_fts)
+        # 1. Hard walls / vetoes (Atomic batch ingestion via single transaction)
         with con:
             for w in KNOWN_HARD_WALLS:
                 if _upsert(con, w["key"], w["kind"], w["title"], w["body"], w["source"], now):

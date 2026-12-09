@@ -865,7 +865,7 @@ def verbalized_sample_candidates(goal: str, *, k: int = 5, use_llm: bool = True)
         )
         raw = ""
         try:
-            raw = _call_free_gemini(prompt, max_tokens=700, timeout_s=14) or ""
+            raw = _call_free_gemini(prompt, max_tokens=2048, timeout_s=18) or ""
         except Exception as _exc:
             _omega_swallow("nc_verbalized_llm", _exc)
             raw = ""
