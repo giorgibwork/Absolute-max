@@ -112,11 +112,18 @@ def _load_secret(name: str) -> str:
 
 
 def _ensure_venv() -> None:
-    """Append the project .venv site-packages to sys.path once (bare-python proof)."""
+    """Mount repo .venv site-packages AND replay .pth files (editable Scrapling, etc.) once."""
     global _VENV_TRIED
     if _VENV_TRIED:
         return
     _VENV_TRIED = True
+    try:
+        from . import ensure_venv_site_packages
+
+        if ensure_venv_site_packages():
+            return
+    except Exception as exc:
+        _swallow("omni_fetch_venv", exc, hot=True)
     try:
         repo = get_paths().repo_root
         for sd in _glob.glob(os.path.join(repo, ".venv", "lib", "python*", "site-packages")):
@@ -447,6 +454,42 @@ def _pdf_bytes_to_text(data: bytes) -> tuple[int, str]:
     return pages, "\n\n".join(parts)[:_MAX_TEXT_CHARS]
 
 
+def extract_office_doc(url_or_path: str, *, timeout: int = 15) -> dict[str, Any]:
+    """Extract structured text from local or remote .docx / .xlsx documents."""
+    t0 = time.perf_counter()
+    s = (url_or_path or "").strip()
+    base: dict[str, Any] = {"ok": False, "source": "office", "url": s, "title": "", "text": ""}
+    if not s:
+        return {**base, "error": "empty_url_or_path", "ms": _ms(t0)}
+    try:
+        _ensure_venv()
+        from .html_extract import extract_office_bytes
+
+        local = os.path.expanduser(s)
+        if os.path.isfile(local):
+            with open(local, "rb") as f:
+                data = f.read(_MAX_BODY_BYTES)
+        elif s.lower().startswith(("http://", "https://")):
+            raw = _fetch_raw(s, timeout=timeout)
+            if int(raw.get("status", 0)) != 200 or not raw.get("body"):
+                return {**base, "error": raw.get("error") or f"HTTP {raw.get('status', 0)}", "ms": _ms(t0)}
+            data = bytes(raw["body"])
+        else:
+            return {**base, "error": f"not_found:{s}", "ms": _ms(t0)}
+        title, text, err = extract_office_bytes(data, s)
+        if err:
+            return {**base, "error": err, "ms": _ms(t0)}
+        return {"ok": bool(text), "source": "office", "url": s, "title": title or s, "text": text[:_MAX_TEXT_CHARS], "ms": _ms(t0)}
+    except Exception as exc:
+        _swallow("omni_fetch_office", exc, hot=True)
+        return {**base, "error": f"{type(exc).__name__}: {exc}", "ms": _ms(t0)}
+
+
+def _is_office_target(s: str) -> bool:
+    low = (s or "").strip().split("?", 1)[0].split("#", 1)[0].lower()
+    return low.endswith((".docx", ".xlsx"))
+
+
 def extract_pdf(url_or_path: str, *, timeout: int = 15) -> dict[str, Any]:
     """Extract text from a local .pdf path or an http(s) PDF URL via pypdf."""
     t0 = time.perf_counter()
@@ -632,13 +675,20 @@ def fetch_any(
                     "segments": res.get("segments") or [],
                     **({"error": res["error"]} if res.get("error") else {})}
 
-        # Tier 2 (documents): local .pdf path or .pdf URL.
+        # Tier 2 (documents): local/remote .pdf, .docx, .xlsx.
         if _is_local_pdf_path(s) or _is_pdf_url(s):
             res = extract_pdf(s)
             return {"ok": bool(res.get("ok")), "source": "pdf", "url": s, "final_url": s,
                     "status": 200 if res.get("ok") else 0, "cached": False,
                     "ms": float(res.get("ms") or _ms(t0)), "title": "", "text": str(res.get("text") or ""),
                     "links": [], "pages": int(res.get("pages") or 0),
+                    **({"error": res["error"]} if res.get("error") else {})}
+        if _is_office_target(s):
+            res = extract_office_doc(s, timeout=timeout)
+            return {"ok": bool(res.get("ok")), "source": "office", "url": s, "final_url": s,
+                    "status": 200 if res.get("ok") else 0, "cached": False,
+                    "ms": float(res.get("ms") or _ms(t0)), "title": str(res.get("title") or ""),
+                    "text": str(res.get("text") or ""), "links": [],
                     **({"error": res["error"]} if res.get("error") else {})}
 
         # Tier 1: WAL cache first (warm hits avoid the network entirely).
@@ -690,13 +740,35 @@ def fetch_any(
             return {**fail, "final_url": final_url, "status": status,
                     "error": raw.get("error") or f"HTTP {status}", "ms": _ms(t0)}
 
+        if status == 200 and body.startswith(b"PK") and ("wordprocessingml" in ct or "spreadsheetml" in ct or _is_office_target(final_url)):
+            from .html_extract import extract_office_bytes
+
+            otitle, otext, oerr = extract_office_bytes(body, final_url)
+            if not oerr and otext:
+                out = {"ok": True, "source": "office", "url": s, "final_url": final_url,
+                       "status": status, "cached": False, "ms": _ms(t0),
+                       "title": otitle or final_url, "text": otext[:_MAX_TEXT_CHARS], "links": [],
+                       "engine": str(raw.get("engine") or "")}
+                _cache_set(p, key, out, cache_ttl)
+                return out
+
         if b"\x00" in body[:1024] and "text/html" not in ct and "application/json" not in ct:
             return {**fail, "final_url": final_url, "status": status, "error": "binary_skipped", "ms": _ms(t0)}
 
-        title, text, links = _extract_html(_decode_body(body, headers), final_url)
+        decoded_html = _decode_body(body, headers)
+        title, text, links = _extract_html(decoded_html, final_url)
+        published = ""
+        try:
+            from .html_extract import extract_publish_date
+
+            published = extract_publish_date(decoded_html, final_url)
+        except Exception as exc:
+            _swallow("omni_fetch_date", exc, hot=True)
         out = {"ok": bool(text or title), "source": "http", "url": s, "final_url": final_url,
                "status": status, "cached": False, "ms": _ms(t0), "title": title or final_url,
                "text": text, "links": links, "engine": str(raw.get("engine") or "")}
+        if published:
+            out["published"] = published
         if out["ok"]:
             _cache_set(p, key, out, cache_ttl)
         else:

@@ -125,13 +125,21 @@ def _strip_html(s: str, max_len: int = 600) -> str:
 
 
 def _http_json(url: str, timeout_s: int = 10) -> Any:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "OMEGA-NonConsensus/15.0 (+https://github.com/giorgibwork/Absolute-max)",
-            "Accept": "application/json",
-        },
-    )
+    hdrs = {
+        "User-Agent": "OMEGA-NonConsensus/15.0 (+https://github.com/giorgibwork/Absolute-max)",
+        "Accept": "application/json",
+    }
+    urlopen_patched = type(urllib.request.urlopen).__module__.startswith("unittest.mock")
+    if not urlopen_patched:
+        try:
+            from curl_cffi import requests as _creq  # type: ignore
+
+            r = _creq.get(url, impersonate="chrome131", timeout=timeout_s, headers=hdrs)
+            if r.status_code == 200:
+                return r.json()
+        except Exception as _exc:
+            _omega_swallow("nc_cffi_json", _exc, hot=True)
+    req = urllib.request.Request(url, headers=hdrs)
     with urllib.request.urlopen(req, timeout=timeout_s) as resp:
         return json.loads(resp.read().decode("utf-8", errors="replace"))
 

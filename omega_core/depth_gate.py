@@ -71,7 +71,17 @@ HEDGE_RX = re.compile(
 SURRENDER_RX = re.compile(
     r"\b(?:remaining\s+limit(?:s|ation)?|cannot\s+be\s+done|can'?t\s+be\s+done|"
     r"not\s+available\s+on\s+(?:android|termux)|still\s+limited\s+to|"
-    r"no\s+prebuilt\s+wheels?|impossible\s+(?:on|without)\s+(?:android|termux))\b",
+    r"no\s+prebuilt\s+wheels?|impossible\s+(?:on|without)\s+(?:android|termux)|"
+    r"(?:known|accepted|inherent|unavoidable|upstream)\s+limit(?:s|ation)?|"
+    r"(?:lanes?|sources?|endpoints?|feeds?)\s+(?:still\s+)?return(?:ed|s)?\s+(?:empty|nothing|0\s+(?:results?|items?|hits?))|"
+    r"best\s+we\s+can\s+do|nothing\s+(?:else\s+)?we\s+can\s+do|out\s+of\s+our\s+control|"
+    r"upstream\s+(?:blocks?|returns?\s+empty)|still\s+(?:capped|stuck)\s+at\b|good\s+enough\s+for\s+now)\b",
+    re.IGNORECASE,
+)
+SAFETY_BOUNDARY_RX = re.compile(
+    r"\b(?:captcha|hcaptcha|recaptcha|turnstile|datadome|login\s+wall|paywall|"
+    r"auth(?:entication)?\s+(?:wall|required)|2fa|mfa|ring[- ]?fenced|2,?000\s*gel|"
+    r"hard\s+safety|never\s+bypass|privileged\s+shell|no_statistical_edge)\b",
     re.IGNORECASE,
 )
 
@@ -145,9 +155,19 @@ def assess_depth(text: str, *, substantive_min_chars: int = 400) -> dict[str, An
     coverage_only = coverage_items >= 5 and mechanisms == 0
     raw_dump_only = raw_dump_ratio > 0.55 and mechanisms == 0 and chars >= substantive_min_chars
 
-    surrenders = _count(SURRENDER_RX, t)
-    if surrenders > 0 and not re.search(r"\b(?:workaround|bypass|offload|gemini\s+vision|cloud\s+sandbox|compiled\s+with)\b", t, re.IGNORECASE):
-        missing.append("orthogonal $0 bypass (do not accept platform walls without exhausting clang/cloud/multimodal/stdlib)")
+    unquoted_t = re.sub(r'`[^`]{1,80}`|"[^"]{1,60}"|\x27[^\x27]{1,60}\x27', " ", t)
+    surrender_matches = [
+        m for m in SURRENDER_RX.finditer(unquoted_t)
+        if not SAFETY_BOUNDARY_RX.search(unquoted_t[max(0, m.start() - 140) : min(len(unquoted_t), m.end() + 140)])
+    ]
+    surrenders = len(surrender_matches)
+    if surrenders > 0 and not re.search(
+        r"\b(?:workaround|bypass|offload|gemini\s+vision|cloud\s+sandbox|compiled\s+with|"
+        r"revived\s+(?:all|via)|curl_cffi|scrapling|trafilatura|wayback|ensure_venv|open\s+endpoint|reformulat\w*)\b",
+        t,
+        re.IGNORECASE,
+    ):
+        missing.append("orthogonal sanctioned escalation (inventory dormant .venv/local libs, alternate open APIs/curl_cffi/mirrors, or structural reformulation before claiming a ceiling)")
         verdict = "REVISE"
         reason = "premature_surrender"
     elif coverage_only:
@@ -199,9 +219,11 @@ def depth_directive(topic: str = "") -> str:
     focus = f" Topic: {topic[:180]}." if topic else ""
     return (
         "<depth_contract>" + focus +
-        " Pre-Execution Ceiling-Break & Continuity Contract: "
-        "(1) Ask what the 100x paradigm-shift version is (reject timid 10% patches); "
-        "(2) If blocked locally, route via $0 native clang, $0 Ubuntu cloud offload, $0 Gemini multimodal, or pure-stdlib BEFORE ever claiming a limit; "
+        " Pre-Execution Non-Pessimistic Ceiling-Break & Continuity Contract: "
+        "(1) Ask what the 100x-1000x paradigm-shift version is (reject timid 10% patches); "
+        "(2) Treat every 'empty/blocked/capped/missing' wall as a falsifiable hypothesis — exhaust >=3 sanctioned vectors "
+        "(dormant .venv/.pth/local libs via `omega capabilities`, alternate open APIs/curl_cffi/Wayback mirrors, structural reformulation, $0 clang/cloud/multimodal) "
+        "BEFORE claiming a ceiling (never bypass CAPTCHA/login/auth/safety walls); "
         "(3) Carry forward EVERY earlier proposed fix / open commitment — never drop prior items when the user adds a new angle; "
         "(4) Every material claim needs mechanism (WHY) -> live measured evidence -> implication -> falsifier; "
         "(5) Cross-reference context and end with the single highest-leverage implication."

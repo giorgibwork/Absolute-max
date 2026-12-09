@@ -378,3 +378,195 @@ class CodeGraph:
                 (ap,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def _load_call_adj(self) -> tuple[dict[str, set[str]], dict[str, set[str]], dict[str, str]]:
+        """Build forward/reverse symbol call adjacency maps and symbol->file index (<15ms)."""
+        conn = self._read_conn()
+        with self._ro_lock:
+            sym_rows = conn.execute("SELECT name, qualname, file_path FROM symbols").fetchall()
+            edge_rows = conn.execute("SELECT caller_file, caller_symbol, callee_name FROM call_edges").fetchall()
+        defined: dict[str, str] = {}
+        short_to_full: dict[str, str] = {}
+        for r in sym_rows:
+            qn = str(r["qualname"])
+            nm = str(r["name"])
+            fp = str(r["file_path"])
+            defined[qn] = fp
+            short_to_full.setdefault(nm, qn)
+        fwd: dict[str, set[str]] = {}
+        rev: dict[str, set[str]] = {}
+        for r in edge_rows:
+            caller = str(r["caller_symbol"])
+            raw_callee = str(r["callee_name"])
+            callee = raw_callee if raw_callee in defined else short_to_full.get(raw_callee, "")
+            if not callee or callee == caller:
+                continue
+            fwd.setdefault(caller, set()).add(callee)
+            rev.setdefault(callee, set()).add(caller)
+        return fwd, rev, defined
+
+    def graph_analytics(self, *, top_n: int = 12) -> dict[str, Any]:
+        """Compute architectural hotspots (PageRank + in-degree) and Tarjan SCC call cycles (<20ms)."""
+        t0 = time.monotonic()
+        fwd, rev, defined = self._load_call_adj()
+        nodes = sorted(set(defined.keys()) | set(fwd.keys()) | set(rev.keys()))
+        n = len(nodes)
+        if n == 0:
+            return {"ok": True, "nodes": 0, "edges": 0, "hotspots": [], "call_cycles": [], "elapsed_ms": 0.0}
+
+        # Power-iteration PageRank (zero 600ms networkx cold-import cost)
+        alpha = 0.85
+        pr = {u: 1.0 / n for u in nodes}
+        for _ in range(35):
+            nxt = {u: (1.0 - alpha) / n for u in nodes}
+            dangling = sum(pr[u] for u in nodes if not fwd.get(u))
+            for u in nodes:
+                outs = fwd.get(u)
+                if outs:
+                    share = alpha * pr[u] / len(outs)
+                    for v in outs:
+                        if v in nxt:
+                            nxt[v] += share
+            if dangling:
+                add = alpha * dangling / n
+                for u in nodes:
+                    nxt[u] += add
+            pr = nxt
+
+        hotspots = [
+            {
+                "symbol": u,
+                "file": defined.get(u, ""),
+                "pagerank": round(pr[u], 6),
+                "in_degree": len(rev.get(u, ())),
+                "out_degree": len(fwd.get(u, ())),
+            }
+            for u in sorted(nodes, key=lambda x: (pr[x], len(rev.get(x, ()))), reverse=True)[: max(1, int(top_n))]
+            if u in defined
+        ]
+
+        # Iterative Tarjan SCC to detect genuine recursive/mutual call cycles
+        index_counter = 0
+        indices: dict[str, int] = {}
+        lowlink: dict[str, int] = {}
+        on_stack: set[str] = set()
+        stack: list[str] = []
+        cycles: list[list[str]] = []
+
+        for start in nodes:
+            if start in indices:
+                continue
+            call_st: list[tuple[str, list[str], int]] = [(start, sorted(fwd.get(start, ())), 0)]
+            indices[start] = lowlink[start] = index_counter
+            index_counter += 1
+            stack.append(start)
+            on_stack.add(start)
+            while call_st:
+                v, nbrs, idx = call_st[-1]
+                if idx < len(nbrs):
+                    call_st[-1] = (v, nbrs, idx + 1)
+                    w = nbrs[idx]
+                    if w not in indices:
+                        indices[w] = lowlink[w] = index_counter
+                        index_counter += 1
+                        stack.append(w)
+                        on_stack.add(w)
+                        call_st.append((w, sorted(fwd.get(w, ())), 0))
+                    elif w in on_stack:
+                        lowlink[v] = min(lowlink[v], indices[w])
+                else:
+                    call_st.pop()
+                    if call_st:
+                        parent = call_st[-1][0]
+                        lowlink[parent] = min(lowlink[parent], lowlink[v])
+                    if lowlink[v] == indices[v]:
+                        comp: list[str] = []
+                        while True:
+                            w = stack.pop()
+                            on_stack.remove(w)
+                            comp.append(w)
+                            if w == v:
+                                break
+                        if len(comp) >= 2:
+                            cycles.append(sorted(comp)[:12])
+
+        return {
+            "ok": True,
+            "nodes": n,
+            "edges": sum(len(v) for v in fwd.values()),
+            "hotspots": hotspots,
+            "call_cycles": cycles[:15],
+            "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
+        }
+
+    def blast_radius(self, symbol_name: str, *, max_hops: int = 4, limit: int = 60) -> dict[str, Any]:
+        """Transitive upstream impact analysis: every symbol & file affected if `symbol_name` changes."""
+        from collections import deque
+
+        target = (symbol_name or "").strip()
+        if not target:
+            return {"ok": False, "error": "empty_symbol", "impacted_symbols": [], "impacted_files": []}
+        _, rev, defined = self._load_call_adj()
+        seeds = [s for s in set(defined.keys()) | set(rev.keys()) if s == target or s.rsplit(".", 1)[-1] == target]
+        if not seeds:
+            return {"ok": True, "symbol": target, "impacted_symbols": [], "impacted_files": [], "hop_counts": {}}
+        visited: dict[str, int] = {s: 0 for s in seeds}
+        q: deque[tuple[str, int]] = deque((s, 0) for s in seeds)
+        hops_cap = max(1, min(8, int(max_hops)))
+        while q:
+            cur, d = q.popleft()
+            if d >= hops_cap:
+                continue
+            for caller in sorted(rev.get(cur, ())):
+                if caller not in visited:
+                    visited[caller] = d + 1
+                    q.append((caller, d + 1))
+        impacted = [
+            {"symbol": s, "hop": h, "file": defined.get(s, "")}
+            for s, h in sorted(visited.items(), key=lambda kv: (kv[1], kv[0]))
+            if h > 0
+        ][: max(1, int(limit))]
+        files = sorted({x["file"] for x in impacted if x["file"]})
+        hop_counts: dict[str, int] = {}
+        for x in impacted:
+            k = str(x["hop"])
+            hop_counts[k] = hop_counts.get(k, 0) + 1
+        return {
+            "ok": True,
+            "symbol": target,
+            "impacted_count": len(impacted),
+            "impacted_files_count": len(files),
+            "hop_counts": hop_counts,
+            "impacted_symbols": impacted,
+            "impacted_files": files,
+        }
+
+    def call_path(self, src_symbol: str, dst_symbol: str, *, max_hops: int = 8) -> dict[str, Any]:
+        """Shortest directed call path from `src_symbol` to `dst_symbol` via BFS."""
+        from collections import deque
+
+        src = (src_symbol or "").strip()
+        dst = (dst_symbol or "").strip()
+        if not src or not dst:
+            return {"ok": False, "found": False, "path": [], "error": "empty_symbol"}
+        fwd, _, defined = self._load_call_adj()
+        all_nodes = set(defined.keys()) | set(fwd.keys())
+        starts = [s for s in all_nodes if s == src or s.rsplit(".", 1)[-1] == src]
+        goals = {s for s in all_nodes if s == dst or s.rsplit(".", 1)[-1] == dst}
+        if not starts or not goals:
+            return {"ok": True, "found": False, "path": []}
+        q: deque[list[str]] = deque([s] for s in starts)
+        seen: set[str] = set(starts)
+        cap = max(1, min(12, int(max_hops)))
+        while q:
+            path = q.popleft()
+            cur = path[-1]
+            if cur in goals and len(path) >= 1:
+                return {"ok": True, "found": True, "hops": len(path) - 1, "path": path}
+            if len(path) - 1 >= cap:
+                continue
+            for nxt in sorted(fwd.get(cur, ())):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    q.append(path + [nxt])
+        return {"ok": True, "found": False, "path": []}

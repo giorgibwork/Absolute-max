@@ -153,8 +153,94 @@ def extract_clean_text(html_txt: str, url: str = "") -> tuple[str, str, list[str
     return title, re.sub(r"\s+", " ", " ".join(p.chunks)).strip(), links
 
 
+def extract_publish_date(html_txt: str, url: str = "") -> str:
+    """Extract ISO publication/update date (YYYY-MM-DD) using htmldate, with lightweight regex fallback."""
+    if not html_txt:
+        return ""
+    try:
+        import htmldate  # type: ignore
+
+        found = htmldate.find_date(html_txt, url=url or None, outputformat="%Y-%m-%d", original_date=True)
+        if found:
+            return str(found)[:10]
+    except Exception as _exc:
+        _omega_swallow("html_extract_date", _exc)
+    m = re.search(
+        r'(?:article:published_time|datePublished|pubdate|og:updated_time)["\']?\s*(?:content=|:)\s*["\']?(20\d{2}-\d{2}-\d{2})',
+        html_txt[:16000],
+        re.IGNORECASE,
+    )
+    return m.group(1) if m else ""
+
+
+def extract_office_bytes(raw: bytes, filename_or_url: str = "") -> tuple[str, str, str]:
+    """Extract (title, text, err) from .docx or .xlsx ZIP bytes using python-docx / openpyxl."""
+    import io
+    import zipfile
+
+    low = (filename_or_url or "").lower()
+    if not raw or not raw.startswith(b"PK"):
+        return "", "", "not_office_zip"
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            names = set(zf.namelist())
+    except Exception as _exc:
+        _omega_swallow("html_extract_office_zip", _exc)
+        return "", "", "invalid_office_zip"
+
+    if "word/document.xml" in names or low.endswith(".docx"):
+        try:
+            import docx  # type: ignore
+
+            doc = docx.Document(io.BytesIO(raw))
+            parts: list[str] = []
+            for para in doc.paragraphs:
+                t = (para.text or "").strip()
+                if t:
+                    parts.append(t)
+            for tbl in doc.tables[:12]:
+                for row in tbl.rows[:40]:
+                    cells = [c.text.strip().replace("\n", " ") for c in row.cells if c.text and c.text.strip()]
+                    if cells:
+                        parts.append(" | ".join(cells))
+            text = "\n".join(parts).strip()[:40000]
+            title = (getattr(doc.core_properties, "title", "") or "").strip() or filename_or_url
+            return title, text, "" if text else "docx_empty"
+        except Exception as _exc:
+            _omega_swallow("html_extract_docx", _exc)
+            return "", "", f"docx_parse_failed:{type(_exc).__name__}"
+
+    if "xl/workbook.xml" in names or low.endswith(".xlsx"):
+        try:
+            import openpyxl  # type: ignore
+
+            wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+            parts: list[str] = []
+            try:
+                for sheet in wb.sheetnames[:8]:
+                    ws = wb[sheet]
+                    parts.append(f"## Sheet: {sheet}")
+                    row_n = 0
+                    for row in ws.iter_rows(values_only=True):
+                        vals = [str(v).strip() for v in row if v is not None and str(v).strip()]
+                        if vals:
+                            parts.append(" | ".join(vals[:16]))
+                            row_n += 1
+                            if row_n >= 80:
+                                break
+            finally:
+                wb.close()
+            text = "\n".join(parts).strip()[:40000]
+            return filename_or_url, text, "" if text else "xlsx_empty"
+        except Exception as _exc:
+            _omega_swallow("html_extract_xlsx", _exc)
+            return "", "", f"xlsx_parse_failed:{type(_exc).__name__}"
+
+    return "", "", "unsupported_zip_binary"
+
+
 def _extract_response_content(raw: bytes, final_url: str, content_type: str = "") -> tuple[str, str, list[str], str]:
-    """Decode HTML or PDF bytes cleanly; reject binary noise and anti-bot gates."""
+    """Decode HTML, PDF, DOCX, or XLSX bytes cleanly; reject unknown binary noise and anti-bot gates."""
     ct = (content_type or "").lower()
     if raw.startswith(b"%PDF-") or "application/pdf" in ct:
         try:
@@ -177,8 +263,17 @@ def _extract_response_content(raw: bytes, final_url: str, content_type: str = ""
             except Exception as _exc:
                 _omega_swallow("omni", _exc)
             return (meta_title or final_url, text, [], "")
-        except Exception:
+        except Exception as _exc:
+            _omega_swallow("omni_pdf_parse", _exc, hot=True)
             return ("", "", [], "pdf_parse_failed")
+    if raw.startswith(b"PK") and (
+        any(ext in (final_url or "").lower() for ext in (".docx", ".xlsx"))
+        or "wordprocessingml" in ct
+        or "spreadsheetml" in ct
+    ):
+        otitle, otext, oerr = extract_office_bytes(raw, final_url)
+        if not oerr and otext:
+            return (otitle or final_url, otext, [], "")
     if b"\x00" in raw[:1024]:
         return ("", "", [], "binary_skipped")
     html_txt = raw.decode("utf-8", errors="replace")

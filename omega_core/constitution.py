@@ -28,6 +28,7 @@ DEFAULT_CONSTRAINTS = [
     "Never risk the ring-fenced 2,000 GEL principal. No live meme trading without 200+ OOS positive-edge paper trades.",
     "Never spawn agent swarms. Lean direct execution, batch calls, tiny outputs.",
     "Fail closed on missing evidence. Put unverified claims in ## UNVERIFIED, never in ## Evidence.",
+    "Non-pessimistic default: treat every 'empty/blocked/capped/unavailable' wall as a falsifiable hypothesis; exhaust >=3 sanctioned vectors (dormant .venv/local libs, open APIs/mirrors/curl_cffi, structural reformulation) before claiming a ceiling. Hard safety/CAPTCHA/auth/capital walls stay inviolable.",
 ]
 
 
@@ -60,11 +61,11 @@ def digest(paths: OmegaPaths | None = None) -> str:
     return hashlib.sha256("\n".join(load(paths)).encode("utf-8")).hexdigest()[:16]
 
 
-def block(paths: OmegaPaths | None = None, *, budget: int = 900) -> str:
+def block(paths: OmegaPaths | None = None, *, budget: int = 2600) -> str:
     lines = ["<pinned_constraints>", "Rules below are hard. They survive compaction, model swaps and new chats:"]
     used = sum(len(x) + 3 for x in lines)
     for c in load(paths):
-        item = "- " + c[:140]
+        item = "- " + c[:220]
         if used + len(item) + 1 > budget:
             break
         lines.append(item)

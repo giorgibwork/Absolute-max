@@ -1352,6 +1352,125 @@ def challenge_consensus(
 
 
 # ---------------------------------------------------------------------------
+# 4b. Symbolic Math Claim Verification (sympy-powered, zero eval())
+# ---------------------------------------------------------------------------
+
+_MATH_EQ_RX = re.compile(
+    r"(?<![A-Za-z0-9_./])"
+    r"([0-9][0-9,]*(?:\.[0-9]+)?(?:\s*[+\-*/×x]\s*[0-9][0-9,]*(?:\.[0-9]+)?)+)"
+    r"\s*(?:=|≈)\s*"
+    r"(-?[0-9][0-9,]*(?:\.[0-9]+)?)(%?)",
+    re.IGNORECASE,
+)
+
+
+def _eval_numeric_expr_safe(expr_str: str) -> float | None:
+    """Safely evaluate a pure arithmetic expression using sympy (or AST fallback), never eval()."""
+    cleaned = (
+        expr_str.replace(",", "")
+        .replace("×", "*")
+        .replace("X", "*")
+        .replace("x", "*")
+        .strip()
+    )
+    if not cleaned or not re.fullmatch(r"[0-9.+\-*/()\s]+", cleaned):
+        return None
+    try:
+        from sympy import Float, Integer, Rational  # type: ignore
+        from sympy.parsing.sympy_parser import parse_expr  # type: ignore
+
+        val = parse_expr(
+            cleaned,
+            local_dict={},
+            global_dict={"__builtins__": {}, "Integer": Integer, "Float": Float, "Rational": Rational},
+            evaluate=True,
+        )
+        return float(val.evalf())
+    except Exception as _exc:
+        _omega_swallow("veriharness_sympy", _exc, hot=True)
+    # Pure AST arithmetic fallback (never eval!)
+    try:
+        node = ast.parse(cleaned, mode="eval").body
+
+        def _walk(n: ast.AST) -> float:
+            if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+                return float(n.value)
+            if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.UAdd, ast.USub)):
+                v = _walk(n.operand)
+                return v if isinstance(n.op, ast.UAdd) else -v
+            if isinstance(n, ast.BinOp):
+                a, b = _walk(n.left), _walk(n.right)
+                if isinstance(n.op, ast.Add):
+                    return a + b
+                if isinstance(n.op, ast.Sub):
+                    return a - b
+                if isinstance(n.op, ast.Mult):
+                    return a * b
+                if isinstance(n.op, ast.Div) and b != 0:
+                    return a / b
+            raise ValueError("unsupported_ast")
+
+        return _walk(node)
+    except Exception as _exc:
+        _omega_swallow("veriharness_math_ast", _exc, hot=True)
+        return None
+
+
+def verify_math_claims(text: Any, *, rel_tol: float = 0.025) -> dict[str, Any]:
+    """Deterministically verify explicit arithmetic/percentage equations in text via sympy.
+
+    Catches LLM math hallucinations (e.g. '52 / 64 = 90%', '2000 * 3.5 = 8000') in <30ms.
+    """
+    t0 = time.perf_counter()
+    s = "" if text is None else str(text)
+    verified: list[dict[str, Any]] = []
+    refuted: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for m in _MATH_EQ_RX.finditer(s):
+        raw_expr = m.group(1).strip()
+        raw_rhs = m.group(2).strip()
+        is_pct = bool(m.group(3))
+        sig = f"{raw_expr}={raw_rhs}{'%' if is_pct else ''}"
+        if sig in seen:
+            continue
+        seen.add(sig)
+        # Skip ratios inside version strings / dates / URLs
+        if _inside_url(s, m.start()):
+            continue
+        lhs = _eval_numeric_expr_safe(raw_expr)
+        if lhs is None:
+            continue
+        try:
+            rhs = float(raw_rhs.replace(",", ""))
+        except ValueError:
+            continue
+        expected = lhs * 100.0 if is_pct else lhs
+        scale = max(1.0, abs(expected), abs(rhs))
+        diff = abs(expected - rhs)
+        ok = diff <= max(0.05, rel_tol * scale)
+        entry = {
+            "kind": "math_equation",
+            "expr": raw_expr,
+            "claimed": rhs,
+            "is_percent": is_pct,
+            "expected": round(expected, 4),
+            "status": "VERIFIED" if ok else "REFUTED",
+            "evidence": f"{raw_expr} = {round(expected, 4)}{'%' if is_pct else ''} (claimed {rhs}{'%' if is_pct else ''})",
+        }
+        if ok:
+            verified.append(entry)
+        else:
+            refuted.append(entry)
+    return {
+        "ok": len(refuted) == 0,
+        "checked": len(verified) + len(refuted),
+        "verified": verified,
+        "refuted": refuted,
+        "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
+# ---------------------------------------------------------------------------
 # 5. Orchestration
 # ---------------------------------------------------------------------------
 
@@ -1364,12 +1483,12 @@ def verify_output(
     run_probes: bool = True,
     use_llm: bool = True,
 ) -> dict[str, Any]:
-    """Full VeriHarness pipeline: extract -> probe -> Lane1 -> Lane2.
+    """Full VeriHarness pipeline: extract -> probe -> math -> Lane1 -> Lane2.
 
     Returns ``{ok, verdict, grounding_score, verified_claims, refuted_claims,
     unverified_claims, disagreement_resolutions, consensus_challenges,
-    elapsed_ms}`` (plus ``claims``/``probes``/``ms``). Verdict semantics:
-    ``REFUTED`` if any probe refutes a claim; else ``CHALLENGED`` if Lane 2
+    math_verification, elapsed_ms}`` (plus ``claims``/``probes``/``ms``). Verdict semantics:
+    ``REFUTED`` if any probe or math equation refutes a claim; else ``CHALLENGED`` if Lane 2
     raised challenges, any claim stayed UNVERIFIED, or a disagreement stayed
     unresolved; else ``VERIFIED``. ``ok`` is True only for ``VERIFIED``.
     """
@@ -1406,6 +1525,10 @@ def verify_output(
     refuted_claims = [_merged(p) for p in probes if p["status"] == "REFUTED"]
     unverified_claims = [_merged(p) for p in probes if p["status"] == "UNVERIFIED"]
 
+    math_verification = verify_math_claims(text_str) if run_probes else {"ok": True, "checked": 0, "verified": [], "refuted": [], "ms": 0.0}
+    for mr in math_verification.get("refuted") or []:
+        refuted_claims.append(mr)
+
     disagreement_resolutions: list[dict[str, Any]] = []
     if candidates:
         disagreement_resolutions = resolve_disagreements(
@@ -1417,8 +1540,9 @@ def verify_output(
     )
     consensus_challenges = challenge_result["challenges"]
 
-    if claims:
-        grounding_score = round(len(verified_claims) / len(claims), 4)
+    total_checked = len(claims) + len(math_verification.get("refuted") or [])
+    if total_checked:
+        grounding_score = round(len(verified_claims) / total_checked, 4)
     else:
         grounding_score = 1.0
 
@@ -1440,6 +1564,7 @@ def verify_output(
         "unverified_claims": unverified_claims,
         "disagreement_resolutions": disagreement_resolutions,
         "consensus_challenges": consensus_challenges,
+        "math_verification": math_verification,
         "claims": claims,
         "probes": probes,
         "elapsed_ms": elapsed_ms,

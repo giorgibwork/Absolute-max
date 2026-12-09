@@ -519,6 +519,18 @@ def cmd_code(args) -> None:
         _jprint(cg.trace_callers(args.symbol, max_hops=args.hops, limit=args.limit))
     elif args.action == "outline":
         _jprint(cg.file_outline(args.file))
+    elif args.action == "analytics":
+        _jprint(cg.graph_analytics(top_n=args.top))
+    elif args.action == "blast-radius":
+        _jprint(cg.blast_radius(args.symbol, max_hops=args.hops, limit=args.limit))
+    elif args.action == "path":
+        _jprint(cg.call_path(args.src, args.dst, max_hops=args.hops))
+
+
+def cmd_capabilities(args) -> None:
+    from omega_core.capability_radar import scan_capabilities
+
+    _jprint(scan_capabilities(repo_root=args.repo or None))
 
 
 def cmd_dream(args) -> None:
@@ -1174,7 +1186,22 @@ def build_parser() -> argparse.ArgumentParser:
     pc_c.add_argument("--limit", type=int, default=25)
     pc_o = pc_sub.add_parser("outline")
     pc_o.add_argument("file")
+    pc_a = pc_sub.add_parser("analytics")
+    pc_a.add_argument("--top", type=int, default=12)
+    pc_br = pc_sub.add_parser("blast-radius")
+    pc_br.add_argument("symbol")
+    pc_br.add_argument("--hops", type=int, default=4)
+    pc_br.add_argument("--limit", type=int, default=60)
+    pc_p = pc_sub.add_parser("path")
+    pc_p.add_argument("src")
+    pc_p.add_argument("dst")
+    pc_p.add_argument("--hops", type=int, default=8)
     pc.set_defaults(func=cmd_code)
+
+    # capabilities (Non-Pessimistic Live Capability & Dormant-Weapon Radar)
+    pcap = sub.add_parser("capabilities", help="Live .venv/dormant-lib, binary & swallowed-error radar (<100ms)")
+    pcap.add_argument("--repo", default="")
+    pcap.set_defaults(func=cmd_capabilities)
 
     # dream
     pdrm = sub.add_parser("dream", help="Offline Dreaming consolidation & failure-signature clustering")

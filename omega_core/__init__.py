@@ -8,11 +8,84 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from dataclasses import dataclass
 from typing import Any
 
 VERSION = "10.0.0-apex"
 __version__ = VERSION
+
+_VENV_SITE_PACKAGES_MOUNTED = False
+
+
+def _venv_swallow(tag: str, exc: BaseException) -> None:
+    """Route a venv-mount failure to omega_core.errors.swallow; never raises."""
+    try:
+        from omega_core.errors import swallow
+
+        swallow(tag, exc)
+    except Exception as _exc2:
+        print(f"omega_core:{tag}: {_exc2}", file=sys.stderr)
+
+
+def ensure_venv_site_packages() -> bool:
+    """Append repo ``.venv`` site-packages to ``sys.path`` once (idempotent, fail-safe).
+
+    Plain ``python3`` (not ``.venv/bin/python``) cannot otherwise import
+    curl_cffi / trafilatura / pypdf / scrapling. Manually appending
+    site-packages does NOT process ``.pth`` files, so editable installs
+    (Scrapling 0.5.2) stay invisible — replay each ``.pth`` exactly as
+    ``site.py`` would: plain directory lines are appended, ``import ...``
+    lines are executed once (repo's own venv bootstrap, same trust level).
+    Repeat calls are O(1) via the module flag. Returns True iff a ``.venv``
+    site-packages dir for this interpreter exists (mounted or already present).
+    Never raises: an absent ``.venv`` simply returns False.
+    """
+    global _VENV_SITE_PACKAGES_MOUNTED
+    if _VENV_SITE_PACKAGES_MOUNTED:
+        return True
+    try:
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        site_packages = os.path.join(
+            repo_root,
+            ".venv",
+            "lib",
+            f"python{sys.version_info.major}.{sys.version_info.minor}",
+            "site-packages",
+        )
+        if not os.path.isdir(site_packages):
+            return False
+        if site_packages not in sys.path:
+            sys.path.append(site_packages)
+        try:
+            import glob
+
+            for pth_path in sorted(glob.glob(os.path.join(site_packages, "*.pth"))):
+                try:
+                    with open(pth_path, encoding="utf-8", errors="ignore") as f:
+                        for raw_line in f:
+                            line = raw_line.strip()
+                            if not line or line.startswith("#"):
+                                continue
+                            if line.startswith("import "):
+                                exec(line, {})
+                            elif os.path.isdir(line) and line not in sys.path:
+                                sys.path.append(line)
+                except Exception as _exc:
+                    _venv_swallow("venv_pth_replay", _exc)
+        except Exception as _exc:
+            _venv_swallow("venv_pth_scan", _exc)
+        _VENV_SITE_PACKAGES_MOUNTED = True
+        return True
+    except Exception as _exc:
+        _venv_swallow("venv_mount", _exc)
+        return False
+
+
+try:
+    ensure_venv_site_packages()
+except Exception as _exc:  # helper is fail-safe by design; belt-and-braces only
+    _venv_swallow("venv_mount_init", _exc)
 
 # Fast SQLite schema-ready bitmask stored in PRAGMA user_version (avoids write-locked DDL on every hot-path read)
 SCHEMA_EPOCH = 9 << 16

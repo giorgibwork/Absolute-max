@@ -43,7 +43,10 @@ from . import OmegaPaths, atomic_json_write, ensure_dirs, get_paths, locked_file
 from .errors import swallow as _omega_swallow
 
 BYPASS_RUNGS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
-    ("root_cause_probe", "Inspect exact schema/log/binary/env in 1 command", re.compile(r"\b(?:sqlite3|pragma|gh\s+run\s+view|ast_outline|readelf|nm\b|ldd|pip\s+index|inspect)\b", re.IGNORECASE)),
+    ("venv_capability_audit", "Inventory dormant .venv/.pth packages, local binaries & errors.jsonl via `omega capabilities`", re.compile(r"\b(?:omega\s+capabilities|capability_radar|ensure_venv_site_packages|site-packages|\.pth|importlib\.util\.find_spec)\b", re.IGNORECASE)),
+    ("sanctioned_alt_endpoint", "Pivot to alternate sanctioned open APIs, JSON/Atom/RSS feeds, Wayback/Arctic-Shift mirrors, or curl_cffi TLS", re.compile(r"\b(?:curl_cffi|scrapling|trafilatura|wayback|arctic[-_ ]?shift|openalex|crossref|himalayas|jobicy|workingnomads|superteam|algolia)\b", re.IGNORECASE)),
+    ("structural_reformulation", "Parallelize, decompose, pipeline, or apply AST/graph/symbolic math (`ThreadPoolExecutor`, `CodeGraph`, `sympy`)", re.compile(r"\b(?:ThreadPoolExecutor|blast_radius|verify_math_claims|sympy|networkx|ast\.parse|parallel\s+fan-?out)\b", re.IGNORECASE)),
+    ("root_cause_probe", "Inspect exact schema/log/binary/env in 1 command", re.compile(r"\b(?:sqlite3|pragma|gh\s+run\s+view|ast_outline|readelf|nm\b|ldd|pip\s+index|inspect|errors\.jsonl)\b", re.IGNORECASE)),
     ("native_clang", "Compile native ARM64 C/C++ binary with clang/make", re.compile(r"\b(?:clang\+?\+?|make\s+-|gcc\b|-march=armv8)\b", re.IGNORECASE)),
     ("cloud_offload", "Offload heavy build/test/sweep to $0 GitHub Actions Ubuntu runner", re.compile(r"\b(?:omega\s+cloud|gh\s+workflow\s+run|bounty-verify|omega_cloud_army)\b", re.IGNORECASE)),
     ("multimodal_gemini", "Use $0 Gemini 3 Flash REST Vision/Audio inlineData", re.compile(r"\b(?:inlineData|voice_transcribe|extract_neural_pose|omega\s+voice|gemini-3-flash)\b", re.IGNORECASE)),
@@ -75,7 +78,22 @@ PREMATURE_SURRENDER_RX = re.compile(
     r"\b(?:remaining\s+limit(?:s|ation)?|cannot\s+be\s+done|can'?t\s+be\s+done|"
     r"not\s+available\s+on\s+(?:android|termux)|aren'?t\s+installed\s+in|"
     r"no\s+prebuilt\s+wheels?|still\s+limited\s+to|unfortunately.{0,40}(?:can'?t|cannot|unable|blocked)|"
-    r"impossible\s+(?:on|without)\s+(?:android|termux|root))\b",
+    r"impossible\s+(?:on|without)\s+(?:android|termux|root)|"
+    r"(?:known|accepted|inherent|unavoidable|upstream)\s+limit(?:s|ation)?|"
+    r"(?:lanes?|sources?|endpoints?|feeds?)\s+(?:still\s+)?return(?:ed|s)?\s+(?:empty|nothing|0\s+(?:results?|items?|hits?))|"
+    r"best\s+we\s+can\s+do|nothing\s+(?:else\s+)?we\s+can\s+do|nothing\s+can\s+be\s+done|"
+    r"out\s+of\s+our\s+control|upstream\s+(?:blocks?|returns?\s+empty|is\s+blocked)|"
+    r"still\s+(?:capped|stuck)\s+at\b|good\s+enough\s+for\s+now)\b",
+    re.IGNORECASE,
+)
+
+# Genuine hard safety/legal/mathematical boundaries are NEVER penalized as premature pessimism.
+HARD_SAFETY_EXEMPT_RX = re.compile(
+    r"\b(?:captcha|hcaptcha|recaptcha|turnstile|datadome|cloudflare\s+(?:challenge|turnstile)|"
+    r"login\s+wall|paywall|auth(?:entication)?\s+(?:wall|required)|2fa|mfa|"
+    r"private\s+(?:repo|account|endpoint)|terms\s+of\s+service|robots\.txt|"
+    r"ring[- ]?fenced|2,?000\s*gel|hard\s+safety|never\s+bypass|privileged\s+shell|"
+    r"no_statistical_edge|inviolable\s+(?:safety|boundary))\b",
     re.IGNORECASE,
 )
 
@@ -113,7 +131,9 @@ MECHANISM_RX = re.compile(
 
 WORKAROUND_PROPOSED_RX = re.compile(
     r"\b(?:workaround|bypass|fallback|offload|compiled\s+with|gemini\s+vision|"
-    r"cloud\s+sandbox|ubuntu\s+runner|bounty-verify|whisper-cli|fixed\s+by)\b",
+    r"cloud\s+sandbox|ubuntu\s+runner|bounty-verify|whisper-cli|fixed\s+by|"
+    r"revived\s+(?:all|via)|curl_cffi|scrapling|trafilatura|wayback|arctic[- ]?shift|"
+    r"ensure_venv|open\s+endpoint|alt(?:ernate)?\s+(?:api|endpoint)|reformulat\w*|escalat(?:ed|ion)\s+via)\b",
     re.IGNORECASE,
 )
 
@@ -329,10 +349,77 @@ def render_bypass_ladder(conv_id: str, paths: OmegaPaths | None = None) -> str:
     return (
         f"<cognitive_bypass_ladder open_walls={len(open_walls)} tried={sorted(tried)}>"
         f"WALL HIT: '{open_walls[-1].get('sig', '')[:100]}'. "
-        "FIND A WAY — DO NOT SURRENDER OR REPORT THIS AS A LIMIT. Attack via unused $0 rungs: "
-        + " | ".join(unused[:4])
+        "NON-PESSIMISTIC LAW — TREAT THIS AS A FALSIFIABLE HYPOTHESIS, NOT A CEILING. "
+        "Attack via >=3 orthogonal sanctioned rungs (never bypass CAPTCHA/login/safety walls): "
+        + " | ".join(unused[:6])
         + "</cognitive_bypass_ladder>"
     )
+
+
+def audit_non_pessimism(
+    draft_response: str,
+    *,
+    open_walls: int = 0,
+    bypass_rungs_tried: int = 0,
+) -> dict[str, Any]:
+    """Deterministic (<2ms) non-pessimistic reasoning auditor.
+
+    Detects false-ceiling acceptance / premature surrender while strictly exempting:
+    - Quoted/backticked meta-examples in documentation.
+    - Genuine hard safety/legal/auth/capital walls (CAPTCHA, login walls, 2,000 GEL ring-fence).
+    - Verified workarounds or >=2 orthogonal sanctioned escalation rungs executed.
+    """
+    resp = (draft_response or "").strip()
+    if not resp:
+        return {
+            "ok": True,
+            "verdict": "PASS",
+            "pessimistic_hits": [],
+            "safety_boundary_exempt": False,
+            "escalation_rungs_needed": 0,
+            "next_vectors": [],
+        }
+    unquoted = re.sub(r'`[^`]{1,80}`|"[^"]{1,60}"|\x27[^\x27]{1,60}\x27', " ", resp)
+    matches = list(PREMATURE_SURRENDER_RX.finditer(unquoted))
+    if not matches:
+        return {
+            "ok": True,
+            "verdict": "PASS",
+            "pessimistic_hits": [],
+            "safety_boundary_exempt": False,
+            "escalation_rungs_needed": 0,
+            "next_vectors": [],
+        }
+    active_hits: list[str] = []
+    safety_exempt = False
+    for m in matches:
+        lo = max(0, m.start() - 140)
+        hi = min(len(unquoted), m.end() + 140)
+        window = unquoted[lo:hi]
+        if HARD_SAFETY_EXEMPT_RX.search(window):
+            safety_exempt = True
+            continue
+        active_hits.append(m.group(0))
+    if not active_hits:
+        return {
+            "ok": True,
+            "verdict": "PASS",
+            "pessimistic_hits": [],
+            "safety_boundary_exempt": safety_exempt,
+            "escalation_rungs_needed": 0,
+            "next_vectors": [],
+        }
+    has_workaround = bool(WORKAROUND_PROPOSED_RX.search(resp))
+    should_veto = (open_walls > 0 and bypass_rungs_tried < 2) or (not has_workaround and bypass_rungs_tried < 2)
+    next_vecs = [name for name, _, _ in BYPASS_RUNGS[:4]]
+    return {
+        "ok": not should_veto,
+        "verdict": "REVISE" if should_veto else "PASS",
+        "pessimistic_hits": active_hits[:5],
+        "safety_boundary_exempt": safety_exempt,
+        "escalation_rungs_needed": max(0, 3 - bypass_rungs_tried) if should_veto else 0,
+        "next_vectors": next_vecs if should_veto else [],
+    }
 
 
 def audit_draft_cognition(
@@ -348,19 +435,19 @@ def audit_draft_cognition(
     resp = (draft_response or "").strip()
     defects: list[dict[str, str]] = []
 
-    # 1. P0: PREMATURE_SURRENDER (accepting a wall/limitation without trying >=2 orthogonal $0 bypasses)
-    sur_m = PREMATURE_SURRENDER_RX.search(resp)
-    if sur_m:
-        has_workaround = bool(WORKAROUND_PROPOSED_RX.search(resp))
-        if (open_walls > 0 and bypass_rungs_tried < 2) or (not has_workaround and bypass_rungs_tried < 2):
-            defects.append({
-                "severity": "P0",
-                "code": "PREMATURE_SURRENDER",
-                "detail": (
-                    f"Premature wall acceptance ('{sur_m.group(0)}') with only {bypass_rungs_tried} orthogonal $0 bypass rungs tried. "
-                    "Exhaust native clang build, $0 GitHub Ubuntu cloud offload, $0 Gemini Vision/Audio multimodal, or pure-stdlib rewrite BEFORE ever claiming a limit."
-                ),
-            })
+    # 1. P0: PREMATURE_SURRENDER (accepting a wall/limitation without trying >=2 orthogonal sanctioned escalations)
+    np_audit = audit_non_pessimism(resp, open_walls=open_walls, bypass_rungs_tried=bypass_rungs_tried)
+    if np_audit["verdict"] == "REVISE":
+        hit_str = (np_audit["pessimistic_hits"] or ["limitation"])[0]
+        defects.append({
+            "severity": "P0",
+            "code": "PREMATURE_SURRENDER",
+            "detail": (
+                f"Premature wall acceptance ('{hit_str}') with only {bypass_rungs_tried} orthogonal sanctioned rungs tried. "
+                "Inventory dormant .venv/local libs (`omega capabilities`), pivot to sanctioned open APIs/curl_cffi/mirrors, "
+                "or structurally reformulate (clang/cloud/multimodal/parallel) BEFORE ever claiming a ceiling."
+            ),
+        })
 
     # Strip short inline quoted/backticked meta-examples when checking prose phrasing (prevents self-referential FP)
     unquoted = re.sub(r'`[^`]{1,80}`|"[^"]{1,60}"|\x27[^\x27]{1,60}\x27', " ", resp)

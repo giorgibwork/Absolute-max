@@ -669,6 +669,32 @@ class OmegaHarness:
         self._record_op("outline", fp, True, (time.perf_counter() - t0) * 1000)
         return {"ok": True, "path": fp, "outline": out}
 
+    def graph_analytics(self, top_n: int = 12) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        res = CodeGraph(self.paths).graph_analytics(top_n=top_n)
+        self._record_op("graph_analytics", f"top={top_n}", bool(res.get("ok")), (time.perf_counter() - t0) * 1000)
+        return res
+
+    def blast_radius(self, symbol: str, max_hops: int = 4, limit: int = 60) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        res = CodeGraph(self.paths).blast_radius(symbol, max_hops=max_hops, limit=limit)
+        self._record_op("blast_radius", symbol, bool(res.get("ok")), (time.perf_counter() - t0) * 1000)
+        return res
+
+    def call_path(self, src: str, dst: str, max_hops: int = 8) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        res = CodeGraph(self.paths).call_path(src, dst, max_hops=max_hops)
+        self._record_op("call_path", f"{src}->{dst}", bool(res.get("ok")), (time.perf_counter() - t0) * 1000)
+        return res
+
+    def capabilities(self) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        from .capability_radar import scan_capabilities
+
+        res = scan_capabilities(paths=self.paths, repo_root=self.paths.repo_root)
+        self._record_op("capabilities", "radar", bool(res.get("ok")), (time.perf_counter() - t0) * 1000)
+        return res
+
     # ── MUTATIONS (RING-GATED + SYNTAX-CHECKED + ATOMIC TRANSACTIONAL) ────────
 
     def write(self, path: str, content: str, *, overwrite: bool = True, check_syntax: bool = True) -> dict[str, Any]:

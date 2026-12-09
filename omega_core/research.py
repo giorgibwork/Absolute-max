@@ -239,6 +239,26 @@ def native_russian_query(question: str) -> str:
 
 
 def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_bytes: int = 196608) -> Any:
+    """JSON GET: curl_cffi chrome131 impersonation first, stdlib urllib fallback.
+
+    A curl_cffi transport failure OR a non-200 status falls through to urllib
+    (some sanctioned APIs reject one TLS fingerprint but accept the other).
+    Returns parsed JSON, or None on any failure. Never raises.
+    """
+    try:
+        from curl_cffi import requests as _cr
+
+        _r = _cr.get(
+            url,
+            impersonate="chrome131",
+            timeout=timeout,
+            headers={"User-Agent": ua or UA, "Accept": "application/json"},
+            allow_redirects=True,
+        )
+        if int(getattr(_r, "status_code", 0)) == 200 and _r.text:
+            return json.loads(_r.text[: max(1024, int(max_bytes))])
+    except Exception as _exc:
+        _omega_swallow("research_http_curl", _exc, hot=True)
     req = urllib.request.Request(url, headers={"User-Agent": ua or UA, "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -246,6 +266,161 @@ def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_byt
     except Exception as _exc:
         _omega_swallow("research_http", _exc, hot=True)
         return None
+
+
+def _http_get_text(
+    url: str,
+    timeout: int = 7,
+    *,
+    headers: dict[str, str] | None = None,
+    data: bytes | None = None,
+    method: str = "GET",
+) -> tuple[int, str]:
+    """Text GET/POST: curl_cffi chrome131 first, urllib fallback. Never raises.
+
+    Returns ``(status, text)``; ``(0, "")`` only on transport failure. A real
+    HTTP error status returns its body so callers can reject non-XML/non-HTML
+    payloads themselves (e.g. Bing News RSS degrading to an HTML interstitial).
+    """
+    hdrs = {"User-Agent": UA, "Accept": "*/*", **(headers or {})}
+    try:
+        from curl_cffi import requests as _cr
+
+        if (method or "GET").upper() == "POST":
+            _r = _cr.post(url, data=data, headers=hdrs, impersonate="chrome131", timeout=timeout, allow_redirects=True)
+        else:
+            _r = _cr.get(url, headers=hdrs, impersonate="chrome131", timeout=timeout, allow_redirects=True)
+        _text = _r.text or ""
+        return int(getattr(_r, "status_code", 0)), _text[:262144]
+    except Exception as _exc:
+        _omega_swallow("research_http_text_curl", _exc, hot=True)
+    try:
+        req = urllib.request.Request(url, data=data, headers=hdrs, method=(method or "GET").upper())
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            _raw = r.read(262144)
+            return int(getattr(r, "status", 200) or 200), _raw.decode("utf-8", errors="replace")
+    except Exception as _exc:
+        _omega_swallow("research_http_text", _exc, hot=True)
+        return 0, ""
+
+
+def _http_post_json(url: str, payload: Any, timeout: int = 7) -> Any:
+    """JSON POST via _http_get_text (curl_cffi -> urllib). Returns parsed JSON or None."""
+    status, text = _http_get_text(
+        url,
+        timeout=timeout,
+        headers={"Content-Type": "application/json"},
+        data=json.dumps(payload).encode("utf-8"),
+        method="POST",
+    )
+    if status != 200 or not text:
+        return None
+    try:
+        return json.loads(text)
+    except Exception as _exc:
+        _omega_swallow("research_http_post_json", _exc, hot=True)
+        return None
+
+
+def _parse_rss_items(xml_text: str, limit: int, *, source: str, lane: str = "multilingual") -> list[dict[str, str]]:
+    """Parse RSS ``<item>`` elements; invalid XML / no items -> [] (never raises)."""
+    if not xml_text:
+        return []
+    try:
+        root = ET.fromstring(xml_text.encode("utf-8", errors="replace") if isinstance(xml_text, str) else xml_text)
+    except Exception as _exc:
+        _omega_swallow("research_rss_parse", _exc, hot=True)
+        return []
+    out: list[dict[str, str]] = []
+    for item in root.findall(".//item")[: max(0, int(limit or 0))]:
+        link = (item.findtext("link") or "").strip()
+        title = re.sub(r"\s+", " ", (item.findtext("title") or "")).strip()
+        desc = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", (item.findtext("description") or ""))).strip()
+        pub = (item.findtext("pubDate") or "")[:25]
+        if link.startswith(("http://", "https://")):
+            out.append({"lane": lane, "source": source, "url": link, "title": title[:180], "snippet": (desc or title)[:360], "published_at": pub})
+    return out
+
+
+def _rss_hits(url: str, limit: int, *, source: str, lane: str = "multilingual", timeout: int = 7) -> list[dict[str, str]]:
+    """Fetch + parse an RSS endpoint; non-XML/interstitial responses yield []."""
+    _status, text = _http_get_text(url, timeout=timeout)
+    if not text:
+        return []
+    return _parse_rss_items(text, limit, source=source, lane=lane)
+
+
+def _unwrap_ddg_redirect(url: str) -> str:
+    """Unwrap a DuckDuckGo ``/l/?uddg=<target>&rut=...`` redirect to the real URL."""
+    u = (url or "").strip()
+    if "uddg=" not in u:
+        return u
+    try:
+        vals = urllib.parse.parse_qs(urllib.parse.urlparse(u).query).get("uddg") or []
+        if vals and str(vals[0]).startswith(("http://", "https://")):
+            return str(vals[0])
+    except Exception as _exc:
+        _omega_swallow("research_ddg_uddg", _exc, hot=True)
+    return u
+
+
+def _parse_ddg_lite_html(html_text: str, limit: int = 4) -> list[dict[str, str]]:
+    """Parse DuckDuckGo Lite results with Scrapling Selector (regex fallback).
+
+    Pairs ``a.result-link`` hrefs/titles with sibling ``td.result-snippet``
+    text by document order and unwraps ``uddg=`` redirects cleanly.
+    """
+    if not html_text:
+        return []
+    lim = max(0, int(limit or 0))
+    try:
+        from scrapling.parser import Selector
+
+        sel = Selector(html_text)
+        hrefs = sel.css("a.result-link::attr(href)").getall()
+        titles = [t.strip() for t in sel.css("a.result-link::text").getall()]
+        snippets: list[str] = []
+        for el in sel.css("td.result-snippet"):
+            try:
+                snippets.append(re.sub(r"\s+", " ", " ".join(el.css("::text").getall())).strip())
+            except Exception as _exc:
+                _omega_swallow("research_ddg_snippet", _exc, hot=True)
+                snippets.append("")
+        out: list[dict[str, str]] = []
+        for i, href in enumerate(hrefs[:lim]):
+            u = _unwrap_ddg_redirect(str(href))
+            if u.startswith(("http://", "https://")):
+                out.append({
+                    "lane": "primary",
+                    "source": "ddg_lite",
+                    "url": u,
+                    "title": (titles[i] if i < len(titles) else u)[:180],
+                    "snippet": (snippets[i] if i < len(snippets) else "")[:400],
+                })
+        if out:
+            return out
+    except Exception as _exc:
+        _omega_swallow("research_ddg_lite_parse", _exc, hot=True)
+    # Regex fallback (bare python without Scrapling): same pairing, uglier but alive.
+    try:
+        hrefs = re.findall(r"<a[^>]*href=[\"']([^\"']+)[\"'][^>]*class=[\"']result-link[\"']", html_text) or re.findall(r"<a[^>]*class=[\"']result-link[\"'][^>]*href=[\"']([^\"']+)[\"']", html_text)
+        titles = [re.sub(r"<[^>]+>", "", t).strip() for t in re.findall(r"class=[\"']result-link[\"'][^>]*>([^<]+)</a>", html_text)]
+        snippets = [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", s)).strip() for s in re.findall(r"class=[\"']result-snippet[\"'][^>]*>(.*?)</td>", html_text, re.DOTALL)]
+        out = []
+        for i, href in enumerate(hrefs[:lim]):
+            u = _unwrap_ddg_redirect(href.replace("&amp;", "&"))
+            if u.startswith(("http://", "https://")):
+                out.append({
+                    "lane": "primary",
+                    "source": "ddg_lite",
+                    "url": u,
+                    "title": (titles[i] if i < len(titles) else u)[:180],
+                    "snippet": (snippets[i] if i < len(snippets) else "")[:400],
+                })
+        return out
+    except Exception as _exc:
+        _omega_swallow("research_ddg_lite_regex", _exc, hot=True)
+        return []
 
 
 # --- Orthogonal High-Signal Index Connectors ($0.00) ---
@@ -376,34 +551,7 @@ def _discover_habr_ru(query: str, limit: int = 4) -> list[dict[str, str]]:
     """Russian Habr universal search RSS across ANY domain (Android, biomechanics, systems, AI, $0.00)."""
     ru_q = urllib.parse.quote(expand_russian_query(query))
     url = f"https://habr.com/ru/rss/search/?q={ru_q}&order_by=relevance&target_type=posts"
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    try:
-        with urllib.request.urlopen(req, timeout=8) as r:
-            xml_raw = r.read(163840)
-        root = ET.fromstring(xml_raw)
-    except Exception:
-        return []
-    out = []
-    for item in root.findall(".//item"):
-        title = (item.findtext("title") or "").strip()
-        link = (item.findtext("link") or "").strip()
-        desc = re.sub(r"<[^>]+>", " ", (item.findtext("description") or ""))
-        desc = re.sub(r"\s+", " ", desc).strip()
-        pub = (item.findtext("pubDate") or "")[:25]
-        if link.startswith("http"):
-            out.append(
-                {
-                    "lane": "multilingual",
-                    "source": "habr_ru",
-                    "url": link,
-                    "title": title[:180],
-                    "snippet": desc[:500],
-                    "published_at": pub,
-                }
-            )
-            if len(out) >= limit:
-                break
-    return out
+    return _rss_hits(url, limit, source="habr_ru", lane="multilingual", timeout=8)
 
 
 def _discover_geeknews_kr(query: str, limit: int = 4) -> list[dict[str, str]]:
@@ -413,7 +561,8 @@ def _discover_geeknews_kr(query: str, limit: int = 4) -> list[dict[str, str]]:
         with urllib.request.urlopen(req, timeout=8) as r:
             xml_raw = r.read(163840)
         root = ET.fromstring(xml_raw)
-    except Exception:
+    except Exception as _exc:
+        _omega_swallow("research_lane", _exc, hot=True)
         return []
     toks = [t.lower() for t in tokenize_multilingual(query + " " + expand_korean_query(query), min_latin=3, min_cjk=2, max_tokens=8)]
     ns = {"a": "http://www.w3.org/2005/Atom"}
@@ -456,7 +605,8 @@ def _discover_github_issues(query: str, limit: int = 5) -> list[dict[str, str]]:
         if r.returncode != 0:
             return []
         data = json.loads(r.stdout)
-    except Exception:
+    except Exception as _exc:
+        _omega_swallow("research_lane", _exc, hot=True)
         return []
     out = []
     for it in data.get("items", []):
@@ -489,7 +639,8 @@ def _discover_github_repos(query: str, *, chinese: bool = False, limit: int = 5)
         if r.returncode != 0:
             return []
         data = json.loads(r.stdout)
-    except Exception:
+    except Exception as _exc:
+        _omega_swallow("research_lane", _exc, hot=True)
         return []
     out = []
     for repo in data.get("items", []):
@@ -509,44 +660,111 @@ def _discover_github_repos(query: str, *, chinese: bool = False, limit: int = 5)
 
 
 def _discover_gitee_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
-    """Chinese Gitee public repository search API ($0.00)."""
+    """Chinese Gitee repo search (4s cap); GitHub CN-context + Juejin on failure.
+
+    Gitee's v5 search commonly 403s/times out from datacenter-class IPs;
+    failing over to GitHub Chinese-context repo search plus Juejin technical
+    articles means Chinese engineering discovery never silently returns 0.
+    """
     zh_q = urllib.parse.quote(expand_chinese_query(query))
-    data = _http_get_json(f"https://gitee.com/api/v5/search/repositories?q={zh_q}&sort=stars_count&order=desc&per_page={limit}", timeout=8)
-    if not isinstance(data, list):
-        return []
-    out = []
-    for repo in data[:limit]:
-        u = str(repo.get("html_url") or "")
-        if u.startswith("http"):
-            out.append(
-                {
-                    "lane": "chinese",
-                    "source": f"gitee_cn(stars={repo.get('stargazers_count', 0)})",
-                    "url": u,
-                    "title": f"{repo.get('full_name','')}: {str(repo.get('description') or '')[:140]}",
-                    "snippet": str(repo.get("description") or "")[:400],
-                }
-            )
-    return out
+    data = _http_get_json(f"https://gitee.com/api/v5/search/repositories?q={zh_q}&sort=stars_count&order=desc&per_page={limit}", timeout=4)
+    out: list[dict[str, str]] = []
+    if isinstance(data, list):
+        for repo in data[:limit]:
+            if not isinstance(repo, dict):
+                continue
+            u = str(repo.get("html_url") or "")
+            if u.startswith("http"):
+                out.append(
+                    {
+                        "lane": "chinese",
+                        "source": f"gitee_cn(stars={repo.get('stargazers_count', 0)})",
+                        "url": u,
+                        "title": f"{repo.get('full_name','')}: {str(repo.get('description') or '')[:140]}",
+                        "snippet": str(repo.get("description") or "")[:400],
+                    }
+                )
+    if out:
+        return out
+    gh_q = urllib.parse.quote(query + ' 中文')
+    gh = _http_get_json(f"https://api.github.com/search/repositories?q={gh_q}&sort=stars&per_page={limit}", timeout=8)
+    if isinstance(gh, dict):
+        for repo in (gh.get("items") or [])[:limit]:
+            if not isinstance(repo, dict):
+                continue
+            u = str(repo.get("html_url") or "")
+            if u.startswith(("http://", "https://")):
+                out.append(
+                    {
+                        "lane": "chinese",
+                        "source": f"github_cn_fallback(stars={repo.get('stargazers_count', 0)})",
+                        "url": u,
+                        "title": f"{repo.get('full_name','')}: {str(repo.get('description') or '')[:140]}",
+                        "snippet": str(repo.get("description") or "")[:400],
+                        "published_at": str(repo.get("pushed_at") or "")[:20],
+                    }
+                )
+    if len(out) < limit:
+        seen = {h["url"].rstrip("/") for h in out}
+        for h in _discover_juejin_cn(query, limit=limit):
+            if h["url"].rstrip("/") not in seen:
+                out.append(h)
+                seen.add(h["url"].rstrip("/"))
+            if len(out) >= limit:
+                break
+    return out[:limit]
+
+
+def _openalex_abstract(work: dict[str, Any]) -> str:
+    """Reconstruct plain abstract text from OpenAlex's inverted index ('' if absent)."""
+    inv = work.get("abstract_inverted_index")
+    if not isinstance(inv, dict) or not inv:
+        return ""
+    try:
+        positioned: list[tuple[int, str]] = []
+        for word, positions in inv.items():
+            if isinstance(positions, list):
+                positioned.extend((int(p), str(word)) for p in positions)
+        positioned.sort()
+        return " ".join(w for _p, w in positioned)
+    except Exception as _exc:
+        _omega_swallow("research_openalex_abstract", _exc, hot=True)
+        return ""
 
 
 def _discover_openalex(query: str, limit: int = 4) -> list[dict[str, str]]:
     """OpenAlex (250M+ scholarly papers, citation-ranked, free JSON API)."""
-    url = f"https://api.openalex.org/works?search={urllib.parse.quote(query)}&sort=cited_by_count:desc&per-page={limit}"
+    url = f"https://api.openalex.org/works?search={urllib.parse.quote(query)}&per-page={limit}&sort=cited_by_count:desc"
     data = _http_get_json(url, timeout=8)
     if not isinstance(data, dict):
         return []
     out = []
     for w in data.get("results", []):
-        loc = (w.get("primary_location") or {}).get("landing_page_url") or w.get("doi") or w.get("id") or ""
+        if not isinstance(w, dict):
+            continue
+        doi = str(w.get("doi") or "")
+        loc = (
+            (w.get("primary_location") or {}).get("landing_page_url")
+            or (f"https://doi.org/{doi}" if doi and not doi.startswith("http") else "")
+            or w.get("id")
+            or ""
+        )
         if str(loc).startswith("http"):
+            try:
+                cites = int(w.get("cited_by_count") or 0)
+            except (TypeError, ValueError):
+                cites = 0
+            abstract = _openalex_abstract(w)
+            title = str(w.get("title") or "")
             out.append(
                 {
                     "lane": "academic",
-                    "source": f"openalex(cites={w.get('cited_by_count', 0)})",
+                    "source": f"openalex(cites={cites})",
                     "url": str(loc),
-                    "title": str(w.get("title") or "")[:180],
+                    "title": title[:180],
+                    "snippet": (f"[cites={cites}|yr={w.get('publication_year', '')}] " + (abstract or title))[:460],
                     "published_at": str(w.get("publication_year") or ""),
+                    "leverage_hint": min(10, 3 + cites // 500),
                 }
             )
     return out
@@ -600,7 +818,23 @@ def _discover_europe_pmc(query: str, limit: int = 3) -> list[dict[str, str]]:
     return out
 
 
-def _discover_ddg(query: str, limit: int = 2) -> list[dict[str, str]]:
+def _discover_ddg(query: str, limit: int = 4) -> list[dict[str, str]]:
+    """DuckDuckGo Lite HTML via curl_cffi (chrome131) + Scrapling Selector.
+
+    ``uddg=`` redirect URLs are unwrapped to the real target. The Instant
+    Answer JSON API is kept strictly as fallback when Lite yields 0 hits.
+    """
+    try:
+        _status, _html = _http_get_text(
+            f"https://lite.duckduckgo.com/lite/?q={urllib.parse.quote(query)}",
+            timeout=7,
+        )
+        hits = _parse_ddg_lite_html(_html, int(limit or 4))
+    except Exception as _exc:
+        _omega_swallow("research_ddg_lite", _exc, hot=True)
+        hits = []
+    if hits:
+        return hits
     url = f"https://api.duckduckgo.com/?q={urllib.parse.quote(query)}&format=json&no_html=1&skip_disambig=1"
     data = _http_get_json(url, timeout=8)
     if not isinstance(data, dict):
@@ -657,7 +891,8 @@ def _discover_arxiv(query: str, limit: int = 4) -> list[dict[str, str]]:
                     }
                 )
         return out
-    except Exception:
+    except Exception as _exc:
+        _omega_swallow("research_lane", _exc, hot=True)
         return []
 
 
@@ -671,25 +906,44 @@ def _discover_google_news(query: str, *, zh: bool = False, limit: int = 5) -> li
         params = f"q={urllib.parse.quote(q_text)}&hl=en-US&gl=US&ceid=US:en"
         src, lane = "google_news_en", "practitioner"
     url = f"https://news.google.com/rss/search?{params}"
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    try:
-        with urllib.request.urlopen(req, timeout=7) as r:
-            xml_raw = r.read(131072)
-        root = ET.fromstring(xml_raw)
-        out = []
-        for item in root.findall(".//item")[:limit]:
-            link = (item.findtext("link") or "").strip()
-            title = re.sub(r"\s+", " ", (item.findtext("title") or "")).strip()
-            pub = (item.findtext("pubDate") or "")[:25]
-            if link.startswith(("http://", "https://")):
-                out.append({"lane": lane, "source": src, "url": link, "title": title[:180], "snippet": title[:300], "published_at": pub})
-        return out
-    except Exception:
-        return []
+    return _rss_hits(url, limit, source=src, lane=lane, timeout=7)
 
 
 def _discover_v2ex_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
-    """V2EX Chinese senior developer discussions (hot + latest union filtered by query anchors)."""
+    """V2EX full-archive search via SoV2EX JSON API; hot+latest union as fallback.
+
+    SoV2EX (Elasticsearch over the whole V2EX archive) returns
+    ``hits[]._source.{id,title,content,replies}``; the old hot/latest-only
+    union missed almost every query and is now fallback-only.
+    """
+    sov_url = f"https://www.sov2ex.com/api/search?q={urllib.parse.quote(query)}&size={limit}"
+    data = _http_get_json(sov_url, timeout=8, max_bytes=262144)
+    sov_out: list[dict[str, str]] = []
+    if isinstance(data, dict) and isinstance(data.get("hits"), list):
+        for h in data["hits"][:limit]:
+            if not isinstance(h, dict):
+                continue
+            src = h.get("_source")
+            if not isinstance(src, dict):
+                continue
+            tid = str(src.get("id") or h.get("_id") or "").strip()
+            if not tid:
+                continue
+            try:
+                replies = int(src.get("replies") or 0)
+            except (TypeError, ValueError):
+                replies = 0
+            content = re.sub(r"\s+", " ", str(src.get("content") or "")).strip()
+            sov_out.append({
+                "lane": "multilingual",
+                "source": "sov2ex_cn",
+                "url": f"https://www.v2ex.com/t/{tid}",
+                "title": str(src.get("title") or "")[:180],
+                "snippet": f"[V2EX replies={replies}] " + content[:320],
+                "leverage_hint": min(10, 3 + replies // 10),
+            })
+    if sov_out:
+        return sov_out
     items: list[dict[str, Any]] = []
     for ep in ("https://www.v2ex.com/api/topics/hot.json", "https://www.v2ex.com/api/topics/latest.json"):
         d = _http_get_json(ep, timeout=6)
@@ -728,54 +982,59 @@ def _discover_v2ex_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
 
 
 def _discover_juejin_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
-    """Juejin (掘金) Chinese deep engineering articles API."""
+    """Juejin (掘金) Chinese deep engineering articles API (id_type=0 full search)."""
     q_zh = expand_chinese_query(query)
-    url = "https://api.juejin.cn/search_api/v1/search"
-    body = json.dumps({"key_word": q_zh[:60], "id_type": 2, "cursor": "0", "limit": limit, "search_type": 0, "sort_type": 0}).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers={"User-Agent": UA, "Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=7) as r:
-            data = json.loads(r.read(131072).decode("utf-8", "replace"))
-        out = []
-        for it in (data.get("data") or [])[:limit]:
-            rm = (it.get("result_model") or {})
-            info = (rm.get("article_info") or {})
-            aid = str(info.get("article_id") or "")
-            title = re.sub(r"<[^>]+>", "", str(info.get("title") or "")).strip()
-            brief = re.sub(r"<[^>]+>", "", str(info.get("brief_content") or "")).strip()
-            if aid:
-                out.append({
-                    "lane": "multilingual",
-                    "source": "juejin_cn",
-                    "url": f"https://juejin.cn/post/{aid}",
-                    "title": title[:180],
-                    "snippet": brief[:360],
-                    "leverage_hint": min(10, 4 + int(info.get("digg_count") or 0) // 25),
-                })
-        return out
-    except Exception:
+    data = _http_post_json(
+        "https://api.juejin.cn/search_api/v1/search",
+        {"key_word": q_zh[:60], "id_type": 0, "cursor": "0", "limit": limit, "search_type": 0},
+        timeout=7,
+    )
+    if not isinstance(data, dict):
         return []
+    out: list[dict[str, str]] = []
+    for it in (data.get("data") or [])[:limit]:
+        if not isinstance(it, dict):
+            continue
+        rm = it.get("result_model") or {}
+        info = rm.get("article_info") or {} if isinstance(rm, dict) else {}
+        if not isinstance(info, dict):
+            continue
+        aid = str(info.get("article_id") or "")
+        title = re.sub(r"<[^>]+>", "", str(info.get("title") or "")).strip()
+        brief = re.sub(r"<[^>]+>", "", str(info.get("brief_content") or "")).strip()
+        try:
+            diggs = int(info.get("digg_count") or 0)
+        except (TypeError, ValueError):
+            diggs = 0
+        if aid:
+            out.append({
+                "lane": "multilingual",
+                "source": "juejin_cn",
+                "url": f"https://juejin.cn/post/{aid}",
+                "title": title[:180],
+                "snippet": brief[:360],
+                "leverage_hint": min(10, 4 + diggs // 25),
+            })
+    return out
 
 
 def _discover_bing_news_zh(query: str, limit: int = 4) -> list[dict[str, str]]:
-    """Bing News Chinese RSS — broad Chinese technical & industry index."""
+    """Bing News Chinese RSS; Juejin CN search, then Google News ZH, on non-RSS.
+
+    Live Bing ZH frequently degrades to an HTML interstitial (no ``<item>``);
+    that must never blind the lane, so any empty/invalid Bing response falls
+    through to Juejin (``api.juejin.cn/search_api/v1/search``, id_type=0) and
+    then Google News ZH RSS.
+    """
     q_zh = native_chinese_query(query)
     url = f"https://www.bing.com/news/search?q={urllib.parse.quote(q_zh)}&format=rss&mkt=zh-CN"
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    try:
-        with urllib.request.urlopen(req, timeout=7) as r:
-            xml_raw = r.read(131072)
-        root = ET.fromstring(xml_raw)
-        out = []
-        for item in root.findall(".//item")[:limit]:
-            link = (item.findtext("link") or "").strip()
-            title = re.sub(r"\s+", " ", (item.findtext("title") or "")).strip()
-            desc = re.sub(r"<[^>]+>", "", (item.findtext("description") or "")).strip()
-            if link.startswith(("http://", "https://")):
-                out.append({"lane": "multilingual", "source": "bing_news_zh", "url": link, "title": title[:180], "snippet": desc[:320]})
-        return out
-    except Exception:
-        return []
+    hits = _rss_hits(url, limit, source="bing_news_zh", lane="multilingual", timeout=7)
+    if hits:
+        return hits
+    juejin = _discover_juejin_cn(query, limit=limit)
+    if juejin:
+        return juejin[:limit]
+    return _discover_google_news(query, zh=True, limit=limit)[:limit]
 
 
 def _discover_huggingface_papers(query: str, limit: int = 4) -> list[dict[str, str]]:
@@ -816,28 +1075,41 @@ def _discover_huggingface_papers(query: str, limit: int = 4) -> list[dict[str, s
 
 
 def _discover_semantic_scholar(query: str, limit: int = 4) -> list[dict[str, str]]:
-    """Semantic Scholar Graph API — citation-weighted academic papers."""
+    """Semantic Scholar Graph API; OpenAlex, then Crossref, on 429/error/empty.
+
+    S2's unauthenticated search endpoint rate-limits hard (live HTTP 429);
+    failing over seamlessly keeps the academic lane alive instead of empty.
+    """
     url = (
         f"https://api.semanticscholar.org/graph/v1/paper/search"
         f"?query={urllib.parse.quote(query)}&limit={limit}&fields=title,url,citationCount,year,abstract"
     )
     data = _http_get_json(url, timeout=7)
-    if not isinstance(data, dict):
-        return []
-    out = []
-    for it in (data.get("data") or [])[:limit]:
-        u = str(it.get("url") or "")
-        cites = int(it.get("citationCount") or 0)
-        if u.startswith(("http://", "https://")):
-            out.append({
-                "lane": "academic",
-                "source": "semantic_scholar",
-                "url": u,
-                "title": str(it.get("title") or "")[:180],
-                "snippet": f"[cites={cites}|yr={it.get('year','')}] " + str(it.get("abstract") or "")[:320],
-                "leverage_hint": min(10, 3 + cites // 50),
-            })
-    return out
+    out: list[dict[str, str]] = []
+    if isinstance(data, dict):
+        for it in (data.get("data") or [])[:limit]:
+            if not isinstance(it, dict):
+                continue
+            u = str(it.get("url") or "")
+            try:
+                cites = int(it.get("citationCount") or 0)
+            except (TypeError, ValueError):
+                cites = 0
+            if u.startswith(("http://", "https://")):
+                out.append({
+                    "lane": "academic",
+                    "source": "semantic_scholar",
+                    "url": u,
+                    "title": str(it.get("title") or "")[:180],
+                    "snippet": f"[cites={cites}|yr={it.get('year','')}] " + str(it.get("abstract") or "")[:320],
+                    "leverage_hint": min(10, 3 + cites // 50),
+                })
+    if out:
+        return out
+    oa = _discover_openalex(query, limit=limit)
+    if oa:
+        return oa
+    return _discover_crossref(query, limit=limit)
 
 
 def _discover_crossref(query: str, limit: int = 3) -> list[dict[str, str]]:
@@ -1002,7 +1274,8 @@ def _discover_reddit_json(query: str, limit: int = 4) -> list[dict[str, str]]:
     try:
         with urllib.request.urlopen(req, timeout=7) as r:
             data = json.loads(r.read(131072).decode("utf-8", "replace"))
-    except Exception:
+    except Exception as _exc:
+        _omega_swallow("research_reddit_json", _exc, hot=True)
         return _discover_reddit_arctic(query, limit=limit)
     if not isinstance(data, dict):
         return _discover_reddit_arctic(query, limit=limit)
@@ -1111,42 +1384,24 @@ def _discover_google_news_ru(query: str, limit: int = 5) -> list[dict[str, str]]
     """Google News Russian RSS index — Russian engineering, sports science & research."""
     ru_q = native_russian_query(query)
     url = f"https://news.google.com/rss/search?q={urllib.parse.quote(ru_q)}&hl=ru&gl=RU&ceid=RU:ru"
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    try:
-        with urllib.request.urlopen(req, timeout=7) as r:
-            xml_raw = r.read(131072)
-        root = ET.fromstring(xml_raw)
-        out = []
-        for item in root.findall(".//item")[:limit]:
-            link = (item.findtext("link") or "").strip()
-            title = re.sub(r"\s+", " ", (item.findtext("title") or "")).strip()
-            pub = (item.findtext("pubDate") or "")[:25]
-            if link.startswith(("http://", "https://")):
-                out.append({"lane": "multilingual", "source": "google_news_ru", "url": link, "title": title[:180], "snippet": title[:320], "published_at": pub})
-        return out
-    except Exception:
-        return []
+    return _rss_hits(url, limit, source="google_news_ru", lane="multilingual", timeout=7)
 
 
 def _discover_bing_news_ru(query: str, limit: int = 4) -> list[dict[str, str]]:
-    """Bing News Russian RSS index."""
+    """Bing News Russian RSS; Habr RU search, then Google News RU, on non-RSS.
+
+    Any response that is not valid XML with ``<item>`` elements (interstitial,
+    consent wall, empty feed) falls through instead of blinding the lane.
+    """
     ru_q = native_russian_query(query)
     url = f"https://www.bing.com/news/search?q={urllib.parse.quote(ru_q)}&format=rss&mkt=ru-RU"
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    try:
-        with urllib.request.urlopen(req, timeout=7) as r:
-            xml_raw = r.read(131072)
-        root = ET.fromstring(xml_raw)
-        out = []
-        for item in root.findall(".//item")[:limit]:
-            link = (item.findtext("link") or "").strip()
-            title = re.sub(r"\s+", " ", (item.findtext("title") or "")).strip()
-            desc = re.sub(r"<[^>]+>", "", (item.findtext("description") or "")).strip()
-            if link.startswith(("http://", "https://")):
-                out.append({"lane": "multilingual", "source": "bing_news_ru", "url": link, "title": title[:180], "snippet": desc[:320]})
-        return out
-    except Exception:
-        return []
+    hits = _rss_hits(url, limit, source="bing_news_ru", lane="multilingual", timeout=7)
+    if hits:
+        return hits
+    habr = _discover_habr_ru(query, limit=limit)
+    if habr:
+        return habr[:limit]
+    return _discover_google_news_ru(query, limit=limit)[:limit]
 
 
 def _discover_ru_wikipedia(query: str, limit: int = 3) -> list[dict[str, str]]:
@@ -1216,7 +1471,8 @@ def _discover_cyberleninka_ru(query: str, limit: int = 4) -> list[dict[str, str]
                     "leverage_hint": 6,
                 })
         return out
-    except Exception:
+    except Exception as _exc:
+        _omega_swallow("research_lane", _exc, hot=True)
         return []
 
 
@@ -1965,7 +2221,8 @@ def deep_harvest(
                 u, lane, depth, src = futs[fut]
                 try:
                     res = fut.result(timeout=1).to_dict()
-                except Exception:
+                except Exception as _exc:
+                    _omega_swallow("research_harvest_fetch", _exc, hot=True)
                     failed += 1
                     continue
                 if res.get("ok") and res.get("text"):
@@ -2259,11 +2516,18 @@ def deep_research_bayesian(
     hypotheses: list[dict[str, Any]] | None = None,
     *,
     mode: str = "STANDARD",
-    fetch_top_bodies: int = 2,
+    fetch_top_bodies: int = 8,
+    max_bodies: int = 8,
     paths: OmegaPaths | None = None,
 ) -> dict[str, Any]:
-    """Hop1 multi-index discovery -> Decision-1 support/contradiction split ->
-    Hop2 full-body fetch (omni_fetch) -> Bayesian posterior synthesis."""
+    """Hop1 multi-index discovery -> Decision-1 split -> Hop2 full-body fetch
+    -> Bayesian posterior synthesis.
+
+    Hop2 reads up to ``max_bodies`` (default 8, hard cap) full pages in
+    parallel (ThreadPoolExecutor max_workers=6, 5s per page) via omni_fetch
+    (curl_cffi + Trafilatura + Scrapling Selector), falling back to
+    StealthFetcher when omni_fetch is unavailable.
+    """
     t0 = time.monotonic()
     q = str(question or "")
     p = paths or get_paths()
@@ -2280,9 +2544,11 @@ def deep_research_bayesian(
     if not isinstance(discovered, list):
         discovered = []
     supporting, contradicting, decision1 = _split_support_contradiction(q, list(discovered[:12]), p)
-    # Hop 2: full clean bodies for the top primary URLs (PDF/YT/Wayback via omni_fetch).
+    # Hop 2: full clean bodies for the top URLs, in parallel (PDF/YT/Wayback
+    # via omni_fetch; StealthFetcher fallback). 5s per page, max_workers=6.
     full_bodies: list[dict[str, Any]] = []
-    n_fetch = max(0, int(fetch_top_bodies or 0))
+    _cap = max(0, int(max_bodies or 0))
+    n_fetch = min(max(0, int(fetch_top_bodies or 0)), _cap)
     if n_fetch:
         fetch_any = None
         try:
@@ -2291,46 +2557,90 @@ def deep_research_bayesian(
             fetch_any = _fetch_any
         except Exception as _exc:
             _omega_swallow("deep_research_fetch_import", _exc)
-        if callable(fetch_any):
-            import inspect
+        import inspect
 
-            _accepts_paths = False
+        _accepts_paths = False
+        _accepts_timeout = False
+        if callable(fetch_any):
             try:
-                _accepts_paths = "paths" in inspect.signature(fetch_any).parameters
+                _params = inspect.signature(fetch_any).parameters
+                _has_var_kw = any(prm.kind == inspect.Parameter.VAR_KEYWORD for prm in _params.values())
+                _accepts_paths = "paths" in _params or _has_var_kw
+                _accepts_timeout = "timeout" in _params or _has_var_kw
             except (TypeError, ValueError):
-                _accepts_paths = False
-            urls: list[str] = []
-            _seen: set[str] = set()
-            for it in discovered:
-                u = str(it.get("url") or "").strip()
-                if u.startswith(("http://", "https://")) and u.rstrip("/") not in _seen:
-                    _seen.add(u.rstrip("/"))
-                    urls.append(u)
-            for u in urls[:n_fetch]:
+                _accepts_paths = True
+
+        def _body_record(res: Any, u: str) -> dict[str, Any]:
+            if hasattr(res, "to_dict"):
                 try:
+                    res = res.to_dict()
+                except Exception as _exc:
+                    _omega_swallow("deep_research_fetch_todict", _exc, hot=True)
+            if isinstance(res, dict):
+                text = str(res.get("text") or "")
+                return {
+                    "ok": bool(res.get("ok")) if "ok" in res else bool(text),
+                    "url": str(res.get("final_url") or res.get("url") or u),
+                    "requested_url": u,
+                    "title": str(res.get("title") or "")[:200],
+                    "status": int(res.get("status") or 0) if str(res.get("status") or "0").isdigit() else 0,
+                    "source": str(res.get("source") or ""),
+                    "text": text[:4000],
+                }
+            if isinstance(res, str):
+                return {"ok": bool(res), "url": u, "requested_url": u, "title": "", "text": res[:4000]}
+            return {"ok": False, "url": u, "requested_url": u, "title": "", "text": ""}
+
+        def _fetch_one(u: str) -> dict[str, Any]:
+            try:
+                if callable(fetch_any):
+                    _kw: dict[str, Any] = {}
+                    if _accepts_paths:
+                        _kw["paths"] = p
+                    if _accepts_timeout:
+                        _kw["timeout"] = 5
                     try:
-                        res = fetch_any(u, paths=p) if _accepts_paths else fetch_any(u)
+                        res = fetch_any(u, **_kw)
                     except TypeError:
                         res = fetch_any(u)
-                except Exception as _exc:
-                    _omega_swallow("deep_research_fetch", _exc)
-                    full_bodies.append({"ok": False, "url": u, "error": f"{type(_exc).__name__}: {_exc}"[:300]})
-                    continue
-                if isinstance(res, dict):
-                    text = str(res.get("text") or "")
-                    full_bodies.append({
-                        "ok": bool(res.get("ok")) if "ok" in res else bool(text),
-                        "url": str(res.get("final_url") or res.get("url") or u),
-                        "requested_url": u,
-                        "title": str(res.get("title") or "")[:200],
-                        "status": int(res.get("status") or 0) if str(res.get("status") or "0").isdigit() else 0,
-                        "source": str(res.get("source") or ""),
-                        "text": text[:4000],
-                    })
-                elif isinstance(res, str):
-                    full_bodies.append({"ok": bool(res), "url": u, "requested_url": u, "title": "", "text": res[:4000]})
                 else:
-                    full_bodies.append({"ok": False, "url": u, "requested_url": u, "title": "", "text": ""})
+                    from omega_core.stealth import get_default_fetcher
+
+                    res = get_default_fetcher(p).get(u, timeout=5, max_attempts=2)
+                return _body_record(res, u)
+            except Exception as _exc:
+                _omega_swallow("deep_research_fetch", _exc)
+                return {"ok": False, "url": u, "requested_url": u, "title": "", "text": "", "error": f"{type(_exc).__name__}: {_exc}"[:300]}
+
+        urls: list[str] = []
+        _seen: set[str] = set()
+        for it in discovered:
+            u = str(it.get("url") or "").strip()
+            if u.startswith(("http://", "https://")) and u.rstrip("/") not in _seen:
+                _seen.add(u.rstrip("/"))
+                urls.append(u)
+        selected = urls[:n_fetch]
+        if selected:
+            slots: list[dict[str, Any] | None] = [None] * len(selected)
+            _executor = concurrent.futures.ThreadPoolExecutor(max_workers=6)
+            _futures = {_executor.submit(_fetch_one, u): _i for _i, u in enumerate(selected)}
+            try:
+                _overall = 5 * (-(-len(selected) // 6)) + 5
+                for _fut in concurrent.futures.as_completed(_futures, timeout=_overall):
+                    _i = _futures[_fut]
+                    try:
+                        slots[_i] = _fut.result(timeout=5)
+                    except Exception as _exc:
+                        _omega_swallow("deep_research_fetch_future", _exc)
+                        slots[_i] = {"ok": False, "url": selected[_i], "requested_url": selected[_i], "title": "", "text": "", "error": f"{type(_exc).__name__}: {_exc}"[:300]}
+            except Exception as _exc:
+                _omega_swallow("deep_research_fetch_parallel", _exc)
+            finally:
+                _executor.shutdown(wait=False, cancel_futures=True)
+            for _i, _rec in enumerate(slots):
+                if _rec is None:
+                    _rec = {"ok": False, "url": selected[_i], "requested_url": selected[_i], "title": "", "text": "", "error": "timeout_5s_per_page"}
+                full_bodies.append(_rec)
     bayesian = _bayesian_posterior(q, hyps, supporting, contradicting, paths=p)
     return {
         "ok": True,

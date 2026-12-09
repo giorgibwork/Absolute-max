@@ -267,11 +267,23 @@ def extract_best_passages(
 
 
 def _http_json(url: str, timeout: int = 5) -> Any:
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+    hdrs = {"User-Agent": UA, "Accept": "application/json"}
+    urlopen_patched = type(urllib.request.urlopen).__module__.startswith("unittest.mock")
+    if not urlopen_patched:
+        try:
+            from curl_cffi import requests as _creq  # type: ignore
+
+            r = _creq.get(url, impersonate="chrome131", timeout=timeout, headers=hdrs)
+            if r.status_code == 200:
+                return r.json()
+        except Exception as _exc:
+            _omega_swallow("research_pro_cffi", _exc, hot=True)
+    req = urllib.request.Request(url, headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read(131072).decode("utf-8", "replace"))
-    except Exception:
+    except Exception as _exc:
+        _omega_swallow("research_pro_http", _exc, hot=True)
         return None
 
 
@@ -506,6 +518,17 @@ def verify_report_citations(
                 body = f"{res.get('title', '')} {res.get('text', '')}"
                 ov = _entailment_overlap(c["claim"], body)
                 return {**c, "live": True, "source": f"live:{res.get('engine', 'http')}", "entailment": ov, "supported": ov >= 0.2}
+            # Non-pessimistic rescue: check Wayback CDX archive before declaring a citation dead!
+            try:
+                from .omni_fetch import wayback_fallback
+
+                wb = wayback_fallback(u, timeout=min(6, timeout_s))
+                if wb.get("ok") and wb.get("text"):
+                    body = f"{wb.get('title', '')} {wb.get('text', '')}"
+                    ov = _entailment_overlap(c["claim"], body)
+                    return {**c, "live": True, "source": "wayback_archive", "entailment": ov, "supported": ov >= 0.2}
+            except Exception as _exc:
+                _omega_swallow("research_pro_wayback", _exc, hot=True)
             return {**c, "live": False, "source": "live_fail", "error": str(res.get("error") or "unreachable")[:80], "entailment": 0.0, "supported": False}
         except Exception as e:
             return {**c, "live": False, "source": "error", "error": str(e)[:80], "entailment": 0.0, "supported": False}

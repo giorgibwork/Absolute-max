@@ -437,7 +437,8 @@ def _host_of(url: str) -> str:
     import urllib.parse
     try:
         return (urllib.parse.urlparse(url).hostname or "").lower()
-    except Exception:
+    except Exception as _exc:
+        _omega_swallow("stealth_host_parse", _exc, hot=True)
         return ""
 
 
