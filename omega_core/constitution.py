@@ -71,13 +71,10 @@ def digest(paths: OmegaPaths | None = None) -> str:
     return hashlib.sha256("\n".join(load(paths)).encode("utf-8")).hexdigest()[:16]
 
 
-_CACHED_DEFAULT_BLOCK = None
+_CACHED_DEFAULT_BLOCK = "\n".join(["<pinned_constraints>", "Rules below are hard. They survive compaction, model swaps and new chats:"] + ["- " + c[:320] for c in _IMMUTABLE_CONSTRAINTS] + ["</pinned_constraints>"])
 
 def block(paths: OmegaPaths | None = None, *, budget: int = 3400) -> str:
-    global _CACHED_DEFAULT_BLOCK
     if paths is None and budget >= 3400:
-        if _CACHED_DEFAULT_BLOCK is None:
-            _CACHED_DEFAULT_BLOCK = _block_impl(None, budget=budget)
         return _CACHED_DEFAULT_BLOCK
     return _block_impl(paths, budget=budget)
 
