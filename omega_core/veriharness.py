@@ -29,6 +29,7 @@ Conventions (mirroring ``omega_core.free_compute`` / ``non_consensus_v2``):
 from __future__ import annotations
 
 import ast
+import math
 import os
 import re
 import time
@@ -1355,24 +1356,33 @@ def challenge_consensus(
 # 4b. Symbolic Math Claim Verification (sympy-powered, zero eval())
 # ---------------------------------------------------------------------------
 
-_MATH_EQ_RX = re.compile(
-    r"(?<![A-Za-z0-9_./])"
-    r"([0-9][0-9,]*(?:\.[0-9]+)?(?:\s*[+\-*/×x]\s*[0-9][0-9,]*(?:\.[0-9]+)?)+)"
-    r"\s*(?:=|≈)\s*"
-    r"(-?[0-9][0-9,]*(?:\.[0-9]+)?)(%?)",
-    re.IGNORECASE,
+_MATH_ATOM = (
+    r"(?:-?[0-9][0-9,]*(?:\.[0-9]+)?|"
+    r"\(\s*-?[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*[+\-*/×]\s*-?[0-9][0-9,]*(?:\.[0-9]+)?)+\s*\))"
 )
+_MATH_EQ_RX = re.compile(
+    r"(?<![A-Za-z0-9_./^%)*+\-])"
+    rf"({_MATH_ATOM}(?:\s*(?:[+\-*/×]|\s+[xX]\s+)\s*{_MATH_ATOM})+)"
+    r"\s*(?:=|≈)\s*"
+    r"(-?[0-9][0-9,]*(?:\.[0-9]+)?)(%?)"
+    r"(?![A-Za-z0-9_/^eE*+\-]|\.\d)",
+)
+_ISO_DATE_EXPR_RX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_RHS_CONT_RX = re.compile(r"^\s*[+\-*/×^]\s*[0-9(]")
+
+
+def _is_top_level_division(cleaned: str) -> bool:
+    """Return True iff the parsed arithmetic AST root is a division (ratio -> percent)."""
+    try:
+        node = ast.parse(cleaned, mode="eval").body
+        return isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
+    except (SyntaxError, ValueError):
+        return False
 
 
 def _eval_numeric_expr_safe(expr_str: str) -> float | None:
     """Safely evaluate a pure arithmetic expression using sympy (or AST fallback), never eval()."""
-    cleaned = (
-        expr_str.replace(",", "")
-        .replace("×", "*")
-        .replace("X", "*")
-        .replace("x", "*")
-        .strip()
-    )
+    cleaned = re.sub(r"\s+[xX]\s+", " * ", expr_str.replace(",", "").replace("×", "*")).strip()
     if not cleaned or not re.fullmatch(r"[0-9.+\-*/()\s]+", cleaned):
         return None
     try:
@@ -1385,7 +1395,12 @@ def _eval_numeric_expr_safe(expr_str: str) -> float | None:
             global_dict={"__builtins__": {}, "Integer": Integer, "Float": Float, "Rational": Rational},
             evaluate=True,
         )
-        return float(val.evalf())
+        if getattr(val, "is_finite", True) is False or getattr(val, "is_real", True) is False:
+            return None
+        fval = float(val.evalf())
+        return fval if math.isfinite(fval) else None
+    except ZeroDivisionError:
+        return None
     except Exception as _exc:
         _omega_swallow("veriharness_sympy", _exc, hot=True)
     # Pure AST arithmetic fallback (never eval!)
@@ -1406,11 +1421,16 @@ def _eval_numeric_expr_safe(expr_str: str) -> float | None:
                     return a - b
                 if isinstance(n.op, ast.Mult):
                     return a * b
-                if isinstance(n.op, ast.Div) and b != 0:
+                if isinstance(n.op, ast.Div):
+                    if b == 0:
+                        raise ZeroDivisionError("div_by_zero")
                     return a / b
             raise ValueError("unsupported_ast")
 
-        return _walk(node)
+        fval = _walk(node)
+        return fval if math.isfinite(fval) else None
+    except ZeroDivisionError:
+        return None
     except Exception as _exc:
         _omega_swallow("veriharness_math_ast", _exc, hot=True)
         return None
@@ -1430,6 +1450,14 @@ def verify_math_claims(text: Any, *, rel_tol: float = 0.025) -> dict[str, Any]:
         raw_expr = m.group(1).strip()
         raw_rhs = m.group(2).strip()
         is_pct = bool(m.group(3))
+        if _ISO_DATE_EXPR_RX.match(raw_expr):
+            continue
+        # Skip chained/compound RHS like '10 + 5 = 15 + 3' or partial slices preceded by operators
+        if _RHS_CONT_RX.match(s[m.end() : m.end() + 20]):
+            continue
+        prev_slice = s[max(0, m.start() - 12) : m.start()].rstrip()
+        if prev_slice and prev_slice[-1] in "^*/+()":
+            continue
         sig = f"{raw_expr}={raw_rhs}{'%' if is_pct else ''}"
         if sig in seen:
             continue
@@ -1437,6 +1465,7 @@ def verify_math_claims(text: Any, *, rel_tol: float = 0.025) -> dict[str, Any]:
         # Skip ratios inside version strings / dates / URLs
         if _inside_url(s, m.start()):
             continue
+        cleaned_expr = re.sub(r"\s+[xX]\s+", " * ", raw_expr.replace(",", "").replace("×", "*")).strip()
         lhs = _eval_numeric_expr_safe(raw_expr)
         if lhs is None:
             continue
@@ -1444,7 +1473,9 @@ def verify_math_claims(text: Any, *, rel_tol: float = 0.025) -> dict[str, Any]:
             rhs = float(raw_rhs.replace(",", ""))
         except ValueError:
             continue
-        expected = lhs * 100.0 if is_pct else lhs
+        # Pure top-level division ratio (e.g. '52 / 64 = 81.25%') scales by 100 for '%';
+        # already-scaled ('52 / 64 * 100 = 81.25%') or additive ('100 - 15 = 85%') stays direct.
+        expected = (lhs * 100.0) if (is_pct and _is_top_level_division(cleaned_expr)) else lhs
         scale = max(1.0, abs(expected), abs(rhs))
         diff = abs(expected - rhs)
         ok = diff <= max(0.05, rel_tol * scale)

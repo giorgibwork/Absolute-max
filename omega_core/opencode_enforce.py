@@ -82,7 +82,13 @@ RESEARCH_REQ_RX = re.compile(
 )
 
 
-def enforce(user_request: str, assistant_response: str) -> dict[str, Any]:
+def enforce(
+    user_request: str,
+    assistant_response: str,
+    *,
+    open_walls: int = 0,
+    bypass_rungs_tried: int = 0,
+) -> dict[str, Any]:
     """Run all OpenCode-only enforcement checks. Returns a result dict."""
     req = (user_request or "").strip()
     resp = (assistant_response or "").strip()
@@ -94,7 +100,12 @@ def enforce(user_request: str, assistant_response: str) -> dict[str, Any]:
     # 0. Shared OMEGA Cognitive Kernel v13.0 checks (PREMATURE_SURRENDER + MEDIOCRE_CEILING)
     try:
         from omega_core.cognitive_kernel import audit_draft_cognition
-        ck = audit_draft_cognition(req, resp)
+        ck = audit_draft_cognition(
+            req,
+            resp,
+            open_walls=open_walls,
+            bypass_rungs_tried=bypass_rungs_tried,
+        )
         for d in ck.get("defects") or []:
             if d["code"] in ("PREMATURE_SURRENDER", "MEDIOCRE_CEILING"):
                 defects.append(d)
@@ -165,7 +176,7 @@ def enforce(user_request: str, assistant_response: str) -> dict[str, Any]:
     except ImportError:
         assess_depth = None
     if assess_depth is not None:
-        dg = assess_depth(resp)
+        dg = assess_depth(resp, bypass_rungs_tried=bypass_rungs_tried)
         if dg["verdict"] == "REVISE":
             defects.append({
                 # Pure list-dumping (coverage with zero mechanism) is a hard failure.

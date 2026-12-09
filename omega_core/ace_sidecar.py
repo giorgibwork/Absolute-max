@@ -167,9 +167,9 @@ SEED_BULLETS: tuple[dict[str, str], ...] = (
     {
         "id": "seed_4tier_proactive_data_ladder",
         "domain": "omega",
-        "rule": "Proactive data ladder (4-tier): 1) local state/DB/files, 2) indexed local corpus/memory, 3) live web/API primary sources, 4) LLM reflection. Cheapest tier that answers wins.",
+        "rule": "Proactive data ladder (4-tier) + Anti-Obvious-Search & Anti-Pessimism: 1) local state/DB/files, 2) indexed local corpus/memory, 3) `omega research` live 32-index primary/CN/RU sources (POCO F6 Pro = Redmi K70 / 红米K70 / vermeer -> 澎湃OS/触控采样率/跟手性/温控; never obvious English search_web spam), 4) LLM reflection. Diagnose root cause and test >=2 sanctioned alternatives (.venv/.pth, open APIs, curl_cffi+Scrapling, $0 free compute) before ever claiming blocked/empty/impossible.",
         "anti_pattern": "llm-first when local state already answers",
-        "triggers": "proactive data ladder local-first tier corpus memory",
+        "triggers": "proactive data ladder local-first tier corpus memory poco f6 pro vermeer k70 红米k70 search_web blocked empty impossible",
         "source_trace": "seed:dec2026-ace-gepa",
     },
     {
@@ -820,6 +820,38 @@ def _extract_reflection(trace_text: Any, domain: str = "general") -> dict[str, s
             "anti_pattern": " ".join(str(anti).split()),
             "triggers": " ".join(str(triggers).split()),
         }
+
+    if re.search(r"veriharness_refuted|refuted.*claim|file not found for symbol|out of range", lower):
+        return finish(
+            "veriharness_refuted",
+            "Before citing any file path, line number, AST symbol, or arithmetic in a reply, verify it directly against real files on disk; never fabricate paths or line numbers.",
+            "cite nonexistent file path or out-of-range line number",
+            "veriharness_refuted refuted file_path line_ref symbol hallucination",
+        )
+
+    if re.search(r"lazy_search_block|lazy_search_spam|poco f6 pro.*search_web|site:source\.android\.com", lower):
+        return finish(
+            "lazy_search",
+            "Run `omega research` FIRST with native Chinese (POCO F6 Pro = 红米K70, 澎湃OS, 触控采样率, 跟手性, 温控) and Russian practitioner terms instead of obvious English search_web spam.",
+            "English-only search_web for POCO F6 Pro or repeated search_web without omega research",
+            "lazy_search search_web poco vermeer k70 红米k70 omega research",
+        )
+
+    if re.search(r"premature_surrender|pessimistic_slop|pessimistic false-ceiling", lower):
+        return finish(
+            "premature_surrender",
+            "Never claim blocked, empty, or impossible without diagnosing root cause and testing >=2 sanctioned alternatives (.venv/.pth, open APIs, RSS/JSON, curl_cffi+Scrapling, $0 free compute).",
+            "claim blocked empty or impossible without testing alternatives",
+            "premature_surrender pessimistic blocked empty impossible workaround",
+        )
+
+    if re.search(r"move37_prosecutor|average_chatgpt_slop", lower):
+        return finish(
+            "move37_slop",
+            "Eliminate mainstream ChatGPT checklists and deliver orthogonal Move-37 mechanisms backed by primary code, CN/RU practitioner sources, or measured benchmarks.",
+            "generic mainstream checklist without non-consensus mechanism",
+            "move37 average_chatgpt_slop consensus non-consensus orthogonal",
+        )
 
     if re.search(r"\b429\b|rate[\s_-]?limit|quota|resource_exhausted|too many requests", lower):
         return finish(

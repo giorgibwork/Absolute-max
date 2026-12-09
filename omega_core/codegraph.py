@@ -433,6 +433,7 @@ class CodeGraph:
                     nxt[u] += add
             pr = nxt
 
+        defined_nodes = [u for u in nodes if u in defined]
         hotspots = [
             {
                 "symbol": u,
@@ -441,8 +442,7 @@ class CodeGraph:
                 "in_degree": len(rev.get(u, ())),
                 "out_degree": len(fwd.get(u, ())),
             }
-            for u in sorted(nodes, key=lambda x: (pr[x], len(rev.get(x, ()))), reverse=True)[: max(1, int(top_n))]
-            if u in defined
+            for u in sorted(defined_nodes, key=lambda x: (pr[x], len(rev.get(x, ()))), reverse=True)[: max(1, int(top_n))]
         ]
 
         # Iterative Tarjan SCC to detect genuine recursive/mutual call cycles

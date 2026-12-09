@@ -194,12 +194,31 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
             turn = extract_last_turn_from_transcript(tpath)
             req = last_user or turn["user_request"]
             draft = turn["assistant_response"]
-            # 1a. Unified reasoning gate: one model-agnostic policy across all harnesses.
+
+            def _ace_reflect_veto(veto_reason: str) -> None:
+                try:
+                    from omega_core.ace_sidecar import reflect_trace as _ace_reflect
+                    _ace_reflect(veto_reason, outcome="failure", domain="behavior", use_llm=False, paths=p)
+                except Exception as _exc:
+                    from omega_core.errors import swallow as _sw
+                    _sw("stop_verify_ace_reflect", _exc, hot=True)
+
+            # 1a. Unified reasoning gate: one model-agnostic policy across all harnesses (bounded retries).
             try:
                 from omega_core.reasoning_gate import audit as _unified_audit
-                _u = _unified_audit(conv_id, req, draft, code_edited=code_edited, paths=p)
-                if _u.get("block"):
-                    return {"decision": "continue", "reason": "Unified reasoning gate: " + str(_u.get("reason", ""))[:200]}
+                _u_cnt = int(state.get("unified_continues") or 0) if state.get("last_unified_user_hash") == user_hash else 0
+                if _u_cnt < MAX_STOP_CONTINUES:
+                    _u = _unified_audit(conv_id, req, draft, code_edited=code_edited, paths=p)
+                    if _u.get("block"):
+                        state["last_unified_user_hash"] = user_hash
+                        state["unified_continues"] = _u_cnt + 1
+                        try:
+                            atomic_json_write(st_path, state)
+                        except Exception:
+                            pass
+                        _u_reason = "Unified reasoning gate: " + str(_u.get("reason", ""))[:200]
+                        _ace_reflect_veto(f"unified_gate: {_u_reason}")
+                        return {"decision": "continue", "reason": _u_reason}
             except Exception as _exc:
                 from omega_core.errors import swallow as _sw
                 _sw("stop_unified_gate", _exc, hot=True)
@@ -215,10 +234,36 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                                 record_error(_d["code"].lower(), _d["detail"][:180], context="cognitive_stop_veto", p=p)
                         except Exception:
                             pass
+                        _ace_reflect_veto(f"cognitive_stop_veto: {_cog['reason']}")
                         return {"decision": "continue", "reason": _cog["reason"]}
                 except Exception as _exc:
                     from omega_core.errors import swallow as _sw
                     _sw("stop_verify_cog", _exc, hot=True)
+            # 1b2. Deterministic <5ms VeriHarness disk-grounding gate (zero LLM calls, bounded max 1 retry per user_hash)
+            if len(draft) >= 240 and state.get("last_veriharness_user_hash") != user_hash:
+                try:
+                    from omega_core.veriharness import verify_output as _vh_verify
+                    _vh = _vh_verify(draft, workspace=p.repo_root, use_llm=False)
+                    _refuted = _vh.get("refuted_claims") or []
+                    if _vh.get("verdict") == "REFUTED" and len(_refuted) > 0:
+                        state["last_veriharness_user_hash"] = user_hash
+                        try:
+                            atomic_json_write(st_path, state)
+                        except Exception:
+                            pass
+                        _ev_txt = "; ".join(
+                            str(c.get("evidence") or c.get("text") or "")[:120]
+                            for c in _refuted[:3]
+                        )
+                        _vh_reason = (
+                            f"[OMEGA VeriHarness -> REFUTED ({len(_refuted)} claim(s))] {_ev_txt}. "
+                            "Verify cited file paths, line numbers, AST symbols, or arithmetic against real disk state before stopping."
+                        )
+                        _ace_reflect_veto(f"veriharness_refuted: {_vh_reason}")
+                        return {"decision": "continue", "reason": _vh_reason}
+                except Exception as _exc:
+                    from omega_core.errors import swallow as _sw
+                    _sw("stop_verify_veriharness", _exc, hot=True)
             # 1c. Synchronous $0 Move-37 "Average-ChatGPT Killer" Prosecutor on high-stakes/Move-37 turns (max 1/turn, <=6s)
             if (
                 len(draft) >= 420
@@ -238,9 +283,11 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                         except Exception:
                             pass
                         if _pr.get("verdict") == "VETO":
+                            _m37_reason = f"[OMEGA Move-37 Prosecutor v15.0 -> VETO ({_pr.get('code')})] {_pr.get('reason')}"
+                            _ace_reflect_veto(f"move37_prosecutor: {_m37_reason}")
                             return {
                                 "decision": "continue",
-                                "reason": f"[OMEGA Move-37 Prosecutor v15.0 -> VETO ({_pr.get('code')})] {_pr.get('reason')}",
+                                "reason": _m37_reason,
                             }
                 except Exception as _exc:
                     from omega_core.errors import swallow as _sw

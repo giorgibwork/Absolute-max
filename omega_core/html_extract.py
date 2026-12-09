@@ -160,7 +160,13 @@ def extract_publish_date(html_txt: str, url: str = "") -> str:
     try:
         import htmldate  # type: ignore
 
-        found = htmldate.find_date(html_txt, url=url or None, outputformat="%Y-%m-%d", original_date=True)
+        found = htmldate.find_date(
+            html_txt,
+            url=url or None,
+            outputformat="%Y-%m-%d",
+            original_date=True,
+            extensive_search=False,
+        )
         if found:
             return str(found)[:10]
     except Exception as _exc:
@@ -183,7 +189,10 @@ def extract_office_bytes(raw: bytes, filename_or_url: str = "") -> tuple[str, st
         return "", "", "not_office_zip"
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-            names = set(zf.namelist())
+            infos = zf.infolist()
+            if sum(i.file_size for i in infos) > 30 * 1024 * 1024:
+                return "", "", "zip_too_large"
+            names = {i.filename for i in infos}
     except Exception as _exc:
         _omega_swallow("html_extract_office_zip", _exc)
         return "", "", "invalid_office_zip"

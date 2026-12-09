@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from omega_core import ensure_dirs, get_paths
-from omega_core.bounty_sniper import _ALGORA_RX, _OPIRE_RX
+from omega_core.bounty_sniper import _ALGORA_RX, _OPIRE_RX, _gh_api_json
 from omega_core.capability_radar import (
     scan_capabilities,
     scan_local_binaries,
@@ -26,15 +26,17 @@ from omega_core.cognitive_kernel import (
     render_bypass_ladder,
     reset_turn_cognition,
 )
-from omega_core.constitution import DEFAULT_CONSTRAINTS, block
+from omega_core.constitution import DEFAULT_CONSTRAINTS, block, seed
 from omega_core.depth_gate import assess_depth, depth_directive
 from omega_core.html_extract import (
     _extract_response_content,
     extract_office_bytes,
     extract_publish_date,
 )
+from omega_core.memory import KnowledgeFabric
 from omega_core.omni_fetch import extract_office_doc, fetch_any
 from omega_core.reasoning_gate import audit as unified_audit
+from omega_core.research_pro import verify_report_citations
 from omega_core.veriharness import verify_math_claims, verify_output
 
 
@@ -48,8 +50,15 @@ class TestNonPessimisticReasoningRules(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=_tmp_dir()) as td:
             p = get_paths(td)
             ensure_dirs(p)
+            seed(p)
             b = block(p)
             self.assertIn("Non-pessimistic default:", b)
+            self.assertIn("inviolable", b)
+            # Also verify KnowledgeFabric SessionStart telegraphic block never truncates the safety carve-out
+            kf = KnowledgeFabric(p)
+            ctx = kf.compile_context(task_family="global", mission_id=None, budget_chars=3600, telegraphic=True)["context"]
+            self.assertIn("Non-pessimistic default:", ctx)
+            self.assertIn("inviolable", ctx)
 
     def test_bypass_rungs_include_capability_audit_and_alt_endpoints(self) -> None:
         names = [n for n, _, _ in BYPASS_RUNGS]
@@ -80,19 +89,45 @@ class TestNonPessimisticReasoningRules(unittest.TestCase):
             "That endpoint enforces a Cloudflare Turnstile CAPTCHA and login wall; known limitation because we never bypass auth or CAPTCHAs.",
             "Live trading is a known limitation because the 2,000 GEL principal is ring-fenced and NO_STATISTICAL_EDGE_STAY_PAPER fired.",
             "Quoted rule example: `known limitation` and `best we can do` are flagged by the non-pessimism gate.",
+            "We hit a Cloudflare Turnstile CAPTCHA on that domain.\n\n" + ("context " * 30) + "\nTherefore that endpoint is a known limitation.",
         ]
         for txt in safe_cases:
             res = audit_non_pessimism(txt)
             self.assertEqual(res["verdict"], "PASS", msg=f"False positive on safe text: {txt}")
 
     def test_audit_non_pessimism_passes_when_sanctioned_escalation_used(self) -> None:
-        fixed = (
-            "6/32 lanes originally returned empty; revived via curl_cffi TLS impersonation, "
-            "Scrapling Selector, and alternate open endpoints with ensure_venv_site_packages."
-        )
-        res = audit_non_pessimism(fixed)
-        self.assertEqual(res["verdict"], "PASS")
-        self.assertEqual(audit_draft_cognition("fix lanes", fixed)["verdict"], "PASS")
+        solved_cases = [
+            "6/32 lanes originally returned empty; revived via curl_cffi TLS impersonation, Scrapling Selector, and alternate open endpoints with ensure_venv_site_packages.",
+            "The old endpoint returned empty, so we switched to the official GraphQL API and retrieved 25 items.",
+            "Those 6 lanes returned empty; resolved by loading .venv packages directly.",
+        ]
+        for fixed in solved_cases:
+            res = audit_non_pessimism(fixed)
+            self.assertEqual(res["verdict"], "PASS", msg=f"False positive on solved case: {fixed}")
+            self.assertEqual(audit_draft_cognition("fix lanes", fixed)["verdict"], "PASS")
+
+    def test_reasoning_gate_respects_bypass_rungs_and_veto_cap(self) -> None:
+        with tempfile.TemporaryDirectory(dir=_tmp_dir()) as td:
+            p = get_paths(td)
+            ensure_dirs(p)
+            seed(p)
+            reset_turn_cognition("conv_rungs", "t1", paths=p)
+            record_post_tool_cognition("conv_rungs", "run_command", {"CommandLine": "omega capabilities"}, ok=True, paths=p)
+            record_post_tool_cognition("conv_rungs", "run_command", {"CommandLine": "curl_cffi test"}, ok=True, paths=p)
+            record_post_tool_cognition("conv_rungs", "run_command", {"CommandLine": "ThreadPoolExecutor test"}, ok=True, paths=p)
+            draft = "After exhausting three orthogonal probes (45ms, 3/3 checked), upstream returns empty on that feed."
+            ug = unified_audit("conv_rungs", "check feed", draft, paths=p)
+            self.assertFalse(any("PREMATURE_SURRENDER" in str(d) for d in ug["defects"]))
+
+            # Verify veto cap stops infinite Stop-hook loops after MAX_COGNITIVE_STOP_VETOES (2)
+            reset_turn_cognition("conv_cap", "t2", paths=p)
+            bad = "Known limitation: upstream returns empty on that feed."
+            r1 = unified_audit("conv_cap", "fix it", bad, paths=p)
+            r2 = unified_audit("conv_cap", "fix it", bad, paths=p)
+            r3 = unified_audit("conv_cap", "fix it", bad, paths=p)
+            self.assertTrue(r1["block"])
+            self.assertTrue(r2["block"])
+            self.assertFalse(any("PREMATURE_SURRENDER" in str(d) for d in r3["defects"]))
 
     def test_empty_input_and_bypass_ladder_injection(self) -> None:
         self.assertEqual(audit_non_pessimism("")["verdict"], "PASS")
@@ -124,6 +159,22 @@ class TestCapabilityRadar(unittest.TestCase):
             self.assertFalse(rv["ok"])
             self.assertFalse(rv["venv_mounted"])
             self.assertEqual(scan_swallowed_hotspots(missing), [])
+
+            # Empty .venv must NEVER report uninstalled packages as dormant
+            empty_repo = os.path.join(td, "empty_repo")
+            sp = os.path.join(empty_repo, ".venv", "lib", "python3.14", "site-packages")
+            os.makedirs(sp)
+            os.makedirs(os.path.join(empty_repo, "omega_core"))
+            rel_src = os.path.join(empty_repo, "vendor_src")
+            os.makedirs(rel_src)
+            Path(os.path.join(rel_src, "orjson.py")).write_text("x = 1\n", encoding="utf-8")
+            Path(os.path.join(sp, "rel.pth")).write_text("../../../../vendor_src\n", encoding="utf-8")
+            rv_empty = scan_venv_packages(empty_repo)
+            self.assertTrue(rv_empty["venv_mounted"])
+            self.assertEqual(rv_empty["dormant_packages"], ["orjson"])
+            self.assertTrue(rv_empty["packages"]["orjson"]["importable"])
+            self.assertFalse(rv_empty["packages"]["curl_cffi"]["installed"])
+            self.assertNotIn("curl_cffi", rv_empty["dormant_packages"])
 
             err_file = os.path.join(td, "errors.jsonl")
             Path(err_file).write_text(
@@ -190,6 +241,14 @@ class TestHtmlAndOfficeExtractors(unittest.TestCase):
         _, _, bad_err = extract_office_bytes(b"\x00\x01\x02corrupt", "bad.docx")
         self.assertEqual(bad_err, "not_office_zip")
 
+        # Oversized / ZIP-bomb archive fails closed cleanly
+        import zipfile
+        fake_info = zipfile.ZipInfo("word/document.xml")
+        fake_info.file_size = 50 * 1024 * 1024
+        with mock.patch("zipfile.ZipFile.infolist", return_value=[fake_info]):
+            _, _, big_err = extract_office_bytes(raw_docx, "bomb.docx")
+            self.assertEqual(big_err, "zip_too_large")
+
 
 class TestCodeGraphAnalytics(unittest.TestCase):
     def test_hotspots_cycles_blast_radius_and_call_path(self) -> None:
@@ -201,7 +260,8 @@ class TestCodeGraphAnalytics(unittest.TestCase):
                 "def mid():\n    return leaf()\n\n"
                 "def entry():\n    return mid()\n\n"
                 "def cyc_a():\n    return cyc_b()\n\n"
-                "def cyc_b():\n    return cyc_a()\n",
+                "def cyc_b():\n    return cyc_a()\n\n"
+                "cyc_a()\n",
                 encoding="utf-8",
             )
             p = get_paths(os.path.join(td, "omega_home"))
@@ -210,8 +270,9 @@ class TestCodeGraphAnalytics(unittest.TestCase):
             idx = cg.index_directory(src_dir)
             self.assertEqual(idx["files_indexed"], 1)
 
-            ga = cg.graph_analytics(top_n=5)
+            ga = cg.graph_analytics(top_n=2)
             self.assertTrue(ga["ok"])
+            self.assertEqual(len(ga["hotspots"]), 2)
             self.assertGreaterEqual(ga["nodes"], 5)
             self.assertTrue(any({"cyc_a", "cyc_b"}.issubset(set(c)) for c in ga["call_cycles"]))
 
@@ -248,6 +309,35 @@ class TestVeriHarnessSymbolicMath(unittest.TestCase):
 
         # Empty / non-math text stays clean
         self.assertTrue(verify_math_claims("")["ok"])
+
+        # Regression cases: negatives, parens, scaled percentages, exponents, hex, dates, div-by-zero
+        must_pass = [
+            "-10 + 5 = -5",
+            "52 / 64 * 100 = 81.25%",
+            "100 - 15 = 85%",
+            "50 + 25 = 75%",
+            "(10 + 5) * 2 = 30",
+            "(2 + 3) * 4 + 1 = 21",
+            "(52 + 8) / 60 = 100%",
+            "2^3 + 1 = 9",
+            "0x10 = 16",
+            "10 / 0 = 0",
+            "2026-12-09 = 1",
+            "10 + 5 = 15 + 3",
+        ]
+        for eq in must_pass:
+            res = verify_math_claims(eq)
+            self.assertTrue(res["ok"], msg=f"False refutation on {eq!r}: {res['refuted']}")
+
+        must_refute = [
+            "(10 + 5) * 2 = 40",
+            "-10 + 5 = 5",
+            "100 - 15 = 90%",
+            "1 / 2 = 0.5%",
+        ]
+        for eq in must_refute:
+            res = verify_math_claims(eq)
+            self.assertFalse(res["ok"], msg=f"Missed hallucination on {eq!r}")
 
 
 class TestCashflowAndBountyFixes(unittest.TestCase):
@@ -292,6 +382,38 @@ class TestCashflowAndBountyFixes(unittest.TestCase):
             self.assertEqual(len(rc), 4)
             sources = {x["raw"]["source"] for x in rc}
             self.assertEqual(sources, {"remotive", "jobicy", "himalayas", "workingnomads"})
+
+    def test_bounty_gh_api_rest_fallback_on_rate_limit_and_missing_binary(self) -> None:
+        with mock.patch("subprocess.run", return_value=mock.Mock(returncode=1, stdout="", stderr="HTTP 403 secondary rate limit")), \
+             mock.patch("omega_core.bounty_sniper._http_get_json_cffi", return_value={"items": [{"id": 1}]}) as m_rest:
+            res = _gh_api_json("search/issues?q=bounty", retries=0)
+            self.assertEqual(res["items"][0]["id"], 1)
+            self.assertTrue(m_rest.called)
+
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError("gh missing")), \
+             mock.patch("omega_core.bounty_sniper._http_get_json_cffi", return_value={"items": [{"id": 2}]}) as m_rest2:
+            res2 = _gh_api_json("search/issues?q=bounty", retries=0)
+            self.assertEqual(res2["items"][0]["id"], 2)
+            self.assertTrue(m_rest2.called)
+
+    def test_research_pro_wayback_rescue_on_dead_url_and_stealth_exception(self) -> None:
+        md = "Exact neural pose biomechanics claim verified at https://dead.example.com/post"
+        fake_wb = {"ok": True, "title": "Archived", "text": "Exact neural pose biomechanics claim verified here"}
+        with tempfile.TemporaryDirectory(dir=_tmp_dir()) as td:
+            p = get_paths(td)
+            ensure_dirs(p)
+            # Case 1: stealth_fetch returns ok=False
+            with mock.patch("omega_core.stealth.stealth_fetch", return_value=mock.Mock(to_dict=lambda: {"ok": False, "error": "HTTP 404"})), \
+                 mock.patch("omega_core.omni_fetch.wayback_fallback", return_value=fake_wb):
+                r1 = verify_report_citations(md, max_citations=2, timeout_s=4, paths=p)
+                self.assertEqual(r1["verified_live"], 1)
+                self.assertEqual(r1["details"][0]["source"], "wayback_archive")
+            # Case 2: stealth_fetch raises exception -> Wayback rescue STILL triggers
+            with mock.patch("omega_core.stealth.stealth_fetch", side_effect=RuntimeError("conn reset")), \
+                 mock.patch("omega_core.omni_fetch.wayback_fallback", return_value=fake_wb):
+                r2 = verify_report_citations(md, max_citations=2, timeout_s=4, paths=p)
+                self.assertEqual(r2["verified_live"], 1)
+                self.assertEqual(r2["details"][0]["source"], "wayback_archive")
 
 
 if __name__ == "__main__":

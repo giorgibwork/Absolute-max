@@ -312,7 +312,7 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
                     paths=paths,
                 )
                 _strict_cage = os.environ.get("OMEGA_STRICT_COG_CAGE") == "1"
-                if not _ok_cog and (_strict_cage or _cog_code in ("USER_VETO_BLOCK", "KV_CACHE_SHIELD")):
+                if not _ok_cog and (_strict_cage or _cog_code in ("USER_VETO_BLOCK", "KV_CACHE_SHIELD", "LAZY_SEARCH_BLOCK", "LAZY_SEARCH_SPAM")):
                     from omega_core.kernel import GateDecision
                     dec = GateDecision("deny", _cog_code, _cog_reason, ring)
             except Exception as _exc:

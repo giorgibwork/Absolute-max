@@ -510,6 +510,7 @@ def verify_report_citations(
                 ov = _entailment_overlap(c["claim"], f"{title} {abs_t}")
                 return {**c, "live": True, "source": "crossref_api", "entailment": ov, "supported": ov >= 0.2}
 
+        live_err = "unreachable"
         try:
             from .stealth import stealth_fetch
 
@@ -518,20 +519,22 @@ def verify_report_citations(
                 body = f"{res.get('title', '')} {res.get('text', '')}"
                 ov = _entailment_overlap(c["claim"], body)
                 return {**c, "live": True, "source": f"live:{res.get('engine', 'http')}", "entailment": ov, "supported": ov >= 0.2}
-            # Non-pessimistic rescue: check Wayback CDX archive before declaring a citation dead!
-            try:
-                from .omni_fetch import wayback_fallback
-
-                wb = wayback_fallback(u, timeout=min(6, timeout_s))
-                if wb.get("ok") and wb.get("text"):
-                    body = f"{wb.get('title', '')} {wb.get('text', '')}"
-                    ov = _entailment_overlap(c["claim"], body)
-                    return {**c, "live": True, "source": "wayback_archive", "entailment": ov, "supported": ov >= 0.2}
-            except Exception as _exc:
-                _omega_swallow("research_pro_wayback", _exc, hot=True)
-            return {**c, "live": False, "source": "live_fail", "error": str(res.get("error") or "unreachable")[:80], "entailment": 0.0, "supported": False}
+            live_err = str(res.get("error") or "unreachable")[:80]
         except Exception as e:
-            return {**c, "live": False, "source": "error", "error": str(e)[:80], "entailment": 0.0, "supported": False}
+            live_err = str(e)[:80]
+            _omega_swallow("research_pro_stealth", e, hot=True)
+        # Non-pessimistic rescue: check Wayback CDX archive before declaring a citation dead!
+        try:
+            from .omni_fetch import wayback_fallback
+
+            wb = wayback_fallback(u, timeout=min(6, timeout_s))
+            if wb.get("ok") and wb.get("text"):
+                body = f"{wb.get('title', '')} {wb.get('text', '')}"
+                ov = _entailment_overlap(c["claim"], body)
+                return {**c, "live": True, "source": "wayback_archive", "entailment": ov, "supported": ov >= 0.2}
+        except Exception as _exc:
+            _omega_swallow("research_pro_wayback", _exc, hot=True)
+        return {**c, "live": False, "source": "live_fail", "error": live_err, "entailment": 0.0, "supported": False}
 
     details: list[dict[str, Any]] = []
     ex = concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(cites)))

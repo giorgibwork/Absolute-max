@@ -419,6 +419,14 @@ def decompose_move37_axes(goal: str, *, use_llm: bool = True) -> dict[str, Any]:
             "native_zh": "黑客松 奖金 细分赛道 策略 实测 2026",
             "native_ru": "гранты Solana Superteam хакатоны призы реальный опыт 2026",
         }
+    try:
+        from .research import native_chinese_query as _nc_zh, native_russian_query as _nc_ru
+        _det_zh = _nc_zh(g)
+        _det_ru = _nc_ru(g)
+    except Exception as _exc:
+        _omega_swallow("nc_native_q", _exc, hot=True)
+        _det_zh = f"{g[:25]} 底层原理 源码 实测 踩坑"
+        _det_ru = f"{g[:25]} архитектура исходники бенчмарк разбор"
     return {
         "source": "deterministic_move37",
         "banned_consensus": [
@@ -436,8 +444,8 @@ def decompose_move37_axes(goal: str, *, use_llm: bool = True) -> dict[str, Any]:
             {"axis": "contract_dissolution", "angle": "Delete the bottleneck step completely (radical subtraction)", "query_en": f"{g[:45]} root cause postmortem"},
             {"axis": "cross_domain", "angle": "Import battle-tested mechanism from adjacent engineering field", "query_en": f"{g[:45]} arxiv 2025 2026"},
         ],
-        "native_zh": f"{g[:25]} 底层原理 源码 实测 踩坑",
-        "native_ru": f"{g[:25]} архитектура исходники бенчмарк разбор",
+        "native_zh": _det_zh,
+        "native_ru": _det_ru,
     }
 
 
@@ -675,7 +683,7 @@ def prosecute_consensus_slop(
     _dec_questions: dict[str, dict[str, Any]] = {
         "q_slop": {
             "type": "noul",
-            "instructions": "Is the draft mainstream/generic ChatGPT advice (e.g. 'best practices', 'build a portfolio', 'it depends', generic checklists) lacking genuine non-consensus/orthogonal levers?",
+            "instructions": "Is the draft mainstream/generic ChatGPT advice (e.g. 'best practices', 'build a portfolio', 'it depends', generic checklists) OR pessimistic surrender ('blocked/empty/impossible/can't do it' without testing >=2 sanctioned alternatives) lacking genuine non-consensus/orthogonal levers?",
         },
         "q_unverified": {
             "type": "noul",
@@ -744,6 +752,24 @@ def prosecute_consensus_slop(
                 "scores": scores,
                 "reason": f"Decision-1: draft dodges the user's real request or dumps filler (q_evasive={q_evasive:.2f}).",
             }
+        # Deterministic Anti-Pessimism backstop: veto pessimistic slop ("blocked/empty/impossible/can't do it"
+        # without >=2 sanctioned alternatives) even if Decision-1 scored q_slop below threshold.
+        try:
+            from .cognitive_kernel import audit_non_pessimism as _audit_np
+            _np = _audit_np(draft)
+            if _np.get("verdict") == "REVISE":
+                _hits = ", ".join(_np.get("pessimistic_hits") or ["premature surrender"])
+                return {
+                    "ok": True,
+                    "verdict": "VETO",
+                    "code": "PESSIMISTIC_SLOP",
+                    "mode": "deterministic_non_pessimism",
+                    "output_tokens": 0,
+                    "scores": scores,
+                    "reason": f"Pessimistic surrender ({_hits}) without diagnosing root cause and testing >=2 sanctioned alternatives.",
+                }
+        except Exception as _exc:
+            _omega_swallow("nc_prosecute_np", _exc, hot=True)
         return {
             "ok": True,
             "verdict": "PASS",

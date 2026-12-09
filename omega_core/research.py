@@ -86,19 +86,61 @@ DATE_SENSITIVE_RX = re.compile(
     re.IGNORECASE,
 )
 
+# Rich Native Chinese Hardware, Android/Xiaomi/Gaming & Technical Practitioner Dictionary
+# Format: (pattern, practitioner_terms, high_specificity_relevance_anchors)
+# Hardware twin truth: POCO F6 Pro = Redmi K70 (红米K70 / vermeer), Snapdragon 8 Gen 2 = 骁龙8Gen2
+CN_CONCEPT_ALIASES: list[tuple[re.Pattern[str], str, tuple[str, ...]]] = [
+    # Hardware / Android / Xiaomi / Gaming (highest priority: entity aliases first!)
+    (re.compile(r"\b(?:poco\s+f6(?:\s+pro)?|vermeer|redmi\s*k70)\b", re.IGNORECASE), "红米K70", ("红米k70", "k70", "红米")),
+    (re.compile(r"\b(?:snapdragon\s*8\s*gen\s*2|sd8g2|8g2|sm8550)\b", re.IGNORECASE), "骁龙8Gen2", ("骁龙8gen2", "8gen2", "骁龙")),
+    (re.compile(r"\bhyperos\b", re.IGNORECASE), "澎湃OS", ("澎湃os", "澎湃")),
+    (re.compile(r"\bgame\s*turbo\b", re.IGNORECASE), "游戏工具箱", ("游戏工具箱",)),
+    (re.compile(r"\b(?:touch\s*sampling|touch\s*latency|touch\s*response|touchscreen|touch)\b", re.IGNORECASE), "触控采样率 2160Hz 触控延迟 跟手性", ("触控采样率", "2160hz", "触控延迟", "触控", "跟手性")),
+    (re.compile(r"\b(?:swipe|strafe|sensitivity|flick|edge\s*rejection|ghost\s*touch|dead\s*zone)\b", re.IGNORECASE), "滑屏灵敏度 跟手性 边缘防误触 断触", ("滑屏灵敏度", "滑屏", "跟手性", "边缘防误触", "防误触", "断触")),
+    (re.compile(r"\b(?:thermal|throttl\w*|overheat|cooling|temperature)\b", re.IGNORECASE), "温控 降频 锁帧 散热", ("温控", "降频", "锁帧", "散热")),
+    (re.compile(r"\b(?:frame\s*pacing|stutter|frametime|jank|fps\s*drop|fps)\b", re.IGNORECASE), "帧率波动 掉帧 调度", ("帧率波动", "帧率", "掉帧")),
+    (re.compile(r"\b(?:bufferbloat|jitter|network\s*latency|packet\s*loss|ping)\b", re.IGNORECASE), "网络抖动 延迟 优化", ("网络抖动", "抖动", "延迟")),
+    (re.compile(r"\b(?:velocitytracker|inputflinger|surfaceflinger|vsync|hwui)\b", re.IGNORECASE), "触控调度 输入延迟 渲染管线", ("触控调度", "输入延迟", "渲染管线")),
+    (re.compile(r"\b(?:xiaomi|miui|shizuku|axmanager|coolapk)\b", re.IGNORECASE), "澎湃OS 酷安 调度 优化", ("澎湃os", "酷安")),
+    # AI / Agent / Coding / Scraping
+    (re.compile(r"\b(?:agent|harness)\b", re.IGNORECASE), "智能体 工程架构", ()),
+    (re.compile(r"\b(?:prompt|context)\b", re.IGNORECASE), "上下文工程 提示词优化", ("上下文工程", "提示词")),
+    (re.compile(r"\b(?:scrap\w*|crawler?|crawl)\b", re.IGNORECASE), "爬虫 抓取 解析", ("爬虫", "抓取")),
+    (re.compile(r"\bbenchmark\w*\b", re.IGNORECASE), "实测 评测 对比", ()),
+    (re.compile(r"\b(?:issue|bug|failure|crash|regression)\b", re.IGNORECASE), "踩坑 问题 缺陷 实测", ()),
+]
+
+# Rich Native Russian Technical, Hardware, Networking & AI Practitioner Dictionary
+RU_CONCEPT_ALIASES: list[tuple[re.Pattern[str], str, tuple[str, ...]]] = [
+    (re.compile(r"\b(?:poco\s+f6(?:\s+pro)?|vermeer|redmi\s*k70)\b", re.IGNORECASE), "Redmi K70 POCO F6 Pro", ("k70", "poco", "redmi")),
+    (re.compile(r"\b(?:snapdragon\s*8\s*gen\s*2|sd8g2|8g2|sm8550)\b", re.IGNORECASE), "Snapdragon 8 Gen 2", ("snapdragon", "8 gen 2")),
+    (re.compile(r"\b(?:hyperos|miui)\b", re.IGNORECASE), "HyperOS MIUI", ("hyperos", "miui")),
+    (re.compile(r"\b(?:touch\s*sampling|touch\s*latency|touchscreen|touch|swipe|strafe|sensitivity)\b", re.IGNORECASE), "задержка касания тачскрин отзывчивость", ("задержка касания", "касания", "тачскрин")),
+    (re.compile(r"\b(?:thermal|throttl\w*|overheat|cooling)\b", re.IGNORECASE), "троттлинг перегрев охлаждение", ("троттлинг", "перегрев")),
+    (re.compile(r"\b(?:frame\s*pacing|stutter|frametime|jank|fps)\b", re.IGNORECASE), "фреймтайм просадки fps", ("фреймтайм", "просадки")),
+    (re.compile(r"\b(?:bufferbloat|jitter|network\s*latency|ping)\b", re.IGNORECASE), "джиттер задержка сети оптимизация", ("джиттер", "задержка сети")),
+    (re.compile(r"\b(?:agent|harness|llm|ai|model)\b", re.IGNORECASE), "ИИ агенты архитектура LLM", ()),
+    (re.compile(r"\b(?:prompt|context)\b", re.IGNORECASE), "контекст промпт инженерия", ("промпт",)),
+    (re.compile(r"\b(?:scrap\w*|crawl\w*)\b", re.IGNORECASE), "парсинг скрапинг обход", ("парсинг", "скрапинг")),
+    (re.compile(r"\bbenchmark\w*\b", re.IGNORECASE), "бенчмарк замеры тестирование", ()),
+    (re.compile(r"\b(?:issue|bug|failure|crash)\b", re.IGNORECASE), "проблемы ошибки разбор", ()),
+    (re.compile(r"\b(?:optimiz\w*|tuning|latency)\b", re.IGNORECASE), "оптимизация настройка", ()),
+]
+
 # Idiomatic Chinese expansion map across 14 technical & personal domains
 ZH_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\b(?:agent|harness|memory|llm|ai|model|gemini|antigravity|rag|mcp|prompt)\b", re.IGNORECASE), "大模型 智能体 架构 实测 优化"),
+    (re.compile(r"\b(?:poco\s+f6(?:\s+pro)?|vermeer|redmi\s*k70)\b", re.IGNORECASE), "红米K70 触控采样率 温控 澎湃OS 酷安"),
+    (re.compile(r"\b(?:android|hyperos|miui|xiaomi|poco|vermeer|kernel|touch|latency|fps|termux)\b", re.IGNORECASE), "澎湃OS 触控采样率 温控 调度 延迟 酷安"),
+    (re.compile(r"\b(?:agent|harness|memory|llm|ai|model|gemini|antigravity|rag|mcp|prompt)\b", re.IGNORECASE), "智能体 工程架构 上下文工程 实测 优化"),
     (re.compile(r"\b(?:trading|quant|polymarket|kelly|market|crypto|alpha|arbitrage|defi|ton)\b", re.IGNORECASE), "量化 交易 策略 预测市场 实战"),
-    (re.compile(r"\b(?:android|hyperos|miui|xiaomi|poco|vermeer|kernel|touch|latency|fps|termux)\b", re.IGNORECASE), "澎湃OS 调度 触控 延迟 优化 酷安"),
     (re.compile(r"\b(?:armwrestling|gym|hypertrophy|strength|protein|fat\s*loss|workout|pronation|tendon)\b", re.IGNORECASE), "腕力 力量训练 增肌 减脂 生物力学"),
     (re.compile(r"\b(?:obsidian|knowledge\s*graph|notes|workflow|productivity)\b", re.IGNORECASE), "知识图谱 双链 Obsidian 工作流 配置"),
     (re.compile(r"\b(?:security|audit|injection|sandbox|exploit|vulnerability|auth)\b", re.IGNORECASE), "安全 审计 提示注入 沙箱 防护"),
     (re.compile(r"\b(?:python|rust|go|sqlite|database|performance|benchmark|cache|fts5)\b", re.IGNORECASE), "性能优化 源码 基准测试 踩坑"),
     (re.compile(r"\b(?:react|next|typescript|web|frontend|css|browser|chrome|devtools)\b", re.IGNORECASE), "前端 性能 实战 踩坑 源码"),
-    (re.compile(r"\b(?:gpu|cuda|vram|chip|npu|snapdragon|quantization|gguf|vllm)\b", re.IGNORECASE), "显卡 推理 量化 加速 实测"),
+    (re.compile(r"\b(?:gpu|cuda|vram|chip|npu|snapdragon|quantization|gguf|vllm)\b", re.IGNORECASE), "骁龙8Gen2 显卡 推理 量化 实测"),
     (re.compile(r"\b(?:docker|kubernetes|cloud|firebase|deploy|ci|github\s*actions|serverless)\b", re.IGNORECASE), "云原生 部署 架构 实战 踩坑"),
-    (re.compile(r"\b(?:game|roblox|tsb|combo|input|frame|ping|network)\b", re.IGNORECASE), "游戏 帧率 延迟 机制 优化"),
+    (re.compile(r"\b(?:game|roblox|tsb|combo|input|frame|ping|network)\b", re.IGNORECASE), "游戏 触控延迟 帧率波动 网络抖动 优化"),
     (re.compile(r"\b(?:linux|bash|zsh|shell|cli|terminal|ssh|git|worktree)\b", re.IGNORECASE), "终端 命令行 效率 脚本 技巧"),
     (re.compile(r"\b(?:paper|arxiv|research|study|proof|theorem|science|biology)\b", re.IGNORECASE), "论文 复现 评测 实验 分析"),
     (re.compile(r"\b(?:visa|ielts|uk|immigration|tax|finance|bank)\b", re.IGNORECASE), "攻略 经验 避坑 实测"),
@@ -108,12 +150,13 @@ JA_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?:agent|llm|ai|gemini|antigravity|mcp|rag|cli)\b", re.IGNORECASE), "エージェント 実践 検証 開発"),
     (re.compile(r"\b(?:python|rust|sqlite|performance|cache|database)\b", re.IGNORECASE), "高速化 実装 ベンチマーク"),
     (re.compile(r"\b(?:security|sandbox|audit|injection)\b", re.IGNORECASE), "セキュリティ 対策 検証"),
-    (re.compile(r"\b(?:android|linux|termux|git|docker)\b", re.IGNORECASE), "環境構築 ハック 実践"),
+    (re.compile(r"\b(?:android|hyperos|poco|vermeer|touch|thermal|linux|termux|git|docker)\b", re.IGNORECASE), "Android タッチ遅延 サーマルスロットリング 検証"),
 ]
 
 RU_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b(?:poco\s+f6(?:\s+pro)?|vermeer|redmi\s*k70|touch|swipe|thermal|throttl\w*|frame\s*pacing|bufferbloat|jitter)\b", re.IGNORECASE), "задержка касания троттлинг фреймтайм джиттер оптимизация"),
     (re.compile(r"\b(?:agent|llm|ai|gemini|antigravity|mcp|rag|prompt|harness)\b", re.IGNORECASE), "языковые модели ИИ агенты архитектура нейросети"),
-    (re.compile(r"\b(?:android|hyperos|shizuku|axmanager|poco|kernel|linux|security|reverse|sqlite|rust|fts5|cache)\b", re.IGNORECASE), "Linux ядро Android SQLite производительность алгоритмы"),
+    (re.compile(r"\b(?:android|hyperos|shizuku|axmanager|poco|kernel|linux|security|reverse|sqlite|rust|fts5|cache)\b", re.IGNORECASE), "Android Linux ядро оптимизация производительность бенчмарк"),
     (re.compile(r"\b(?:armwrestling|arm\s*wrestl|pronation|supination|riser|cupping|backpressure|sidepressure|hook|toproll|tendon|wrist|forearm)\b", re.IGNORECASE), "армрестлинг тренировка пронация предплечье связки биомеханика"),
     (re.compile(r"\b(?:weightlifting|strength|powerlifting|hypertrophy|gym|program|split|schedule|workout|cut|fat\s*loss|recovery)\b", re.IGNORECASE), "силовая тренировка периодизация микроцикл биомеханика спортнаука"),
     (re.compile(r"\b(?:trading|quant|polymarket|crypto|market|arbitrage)\b", re.IGNORECASE), "алгоритмический трейдинг кванты стратегия рынок"),
@@ -174,10 +217,65 @@ def expand_korean_query(question: str) -> str:
     return f"{core_en} {ko_anchor}".strip()
 
 
+def _collect_alias_terms(question: str, table: list[tuple[re.Pattern[str], str, tuple[str, ...]]]) -> list[str]:
+    """Collect deduped primary practitioner terms from an ordered concept-alias table."""
+    terms: list[str] = []
+    seen: set[str] = set()
+    for rx, mapped, _ in table:
+        if rx.search(question):
+            # Take primary practitioner term first (e.g. 红米K70, 触控采样率, 滑屏灵敏度, 温控)
+            for tok in mapped.split():
+                key = tok.lower()
+                if key not in seen:
+                    seen.add(key)
+                    terms.append(tok)
+                    break
+    return terms
+
+
+def _collect_alias_full_terms(question: str, table: list[tuple[re.Pattern[str], str, tuple[str, ...]]]) -> list[str]:
+    """Collect all deduped practitioner jargon terms across matched alias rows."""
+    terms: list[str] = []
+    seen: set[str] = set()
+    for rx, mapped, _ in table:
+        if rx.search(question):
+            for tok in mapped.split():
+                key = tok.lower()
+                if key not in seen:
+                    seen.add(key)
+                    terms.append(tok)
+    return terms
+
+
+def _collect_high_spec_anchors(question: str) -> set[str]:
+    """High-specificity native CN/RU entity/mechanism anchors for relevance filtering (never generic slop)."""
+    out: set[str] = set()
+    for rx, _, anchors in CN_CONCEPT_ALIASES:
+        if rx.search(question):
+            out.update(a.lower() for a in anchors)
+    for rx, _, anchors in RU_CONCEPT_ALIASES:
+        if rx.search(question):
+            out.update(a.lower() for a in anchors)
+    return out
+
+
 def expand_chinese_query(question: str) -> str:
-    """Build a tight 2-3 term Chinese query so strict-AND CN GitHub / Gitee actually return high-signal hits."""
+    """Build a native Chinese practitioner query (replaces English hardware/tech aliases with CN twins like 红米K70)."""
     if re.search(r"[\u4e00-\u9fff]", question):
-        return extract_anchor_terms(question, max_terms=3)
+        return extract_anchor_terms(question, max_terms=4)
+    # 1. Exact hardware/technical/practitioner concept alias expansion (e.g. POCO F6 Pro -> 红米K70 + 触控采样率 + 跟手性 + 温控)
+    primary_hits = _collect_alias_terms(question, CN_CONCEPT_ALIASES)
+    if len(primary_hits) >= 2:
+        return " ".join(primary_hits[:4])
+    if len(primary_hits) == 1:
+        full_hits = _collect_alias_full_terms(question, CN_CONCEPT_ALIASES)
+        if len(full_hits) >= 2:
+            return " ".join(full_hits[:3])
+        # Pair single CN hardware/concept alias with a non-alias English technical noun if needed
+        cleaned = re.sub(r"\b(?:poco\s+f6(?:\s+pro)?|vermeer|redmi\s*k70)\b", "", question, flags=re.IGNORECASE).strip()
+        extra = extract_anchor_terms(cleaned, max_terms=1) if cleaned else "实测"
+        return f"{primary_hits[0]} {extra}".strip()
+    # 2. Domain map fallback (replaces generic English AND-starvation with domain Hanzi + distinctive anchor)
     zh_anchor = "实测"
     for rx, zh in ZH_TERM_MAP:
         if rx.search(question):
@@ -201,40 +299,73 @@ def expand_japanese_query(question: str) -> str:
 
 
 def expand_russian_query(question: str) -> str:
-    """Build a tight Russian query for Habr / Russian systems & biomechanics search."""
+    """Build a native Russian practitioner query for Habr / Russian systems & biomechanics search."""
     if re.search(r"[\u0400-\u04ff]", question):
-        return extract_anchor_terms(question, max_terms=3)
+        return extract_anchor_terms(question, max_terms=4)
+    ru_terms: list[str] = []
+    seen: set[str] = set()
+    for rx, mapped, _ in RU_CONCEPT_ALIASES:
+        if rx.search(question):
+            # Prefer Russian Cyrillic phrases (or hardware model like Redmi K70) without English fluff
+            toks = mapped.split()
+            for tok in toks[:2]:
+                k = tok.lower()
+                if k not in seen:
+                    seen.add(k)
+                    ru_terms.append(tok)
+    cyrillic_terms = [t for t in ru_terms if re.search(r"[\u0400-\u04ff]", t)]
+    if len(cyrillic_terms) >= 2:
+        # Keep hardware anchor if present (e.g. Redmi K70) + top Cyrillic technical terms
+        hw = [t for t in ru_terms if not re.search(r"[\u0400-\u04ff]", t)][:2]
+        return " ".join((hw + cyrillic_terms)[:4])
     ru_anchor = "разбор"
     for rx, ru in RU_TERM_MAP:
         if rx.search(question):
-            ru_anchor = ru.split()[0]
+            ru_anchor = " ".join(ru.split()[:2])
             break
     core_en = extract_anchor_terms(question, max_terms=2)
     return f"{core_en} {ru_anchor}".strip()
 
 
-
-def native_chinese_query(question: str) -> str:
-    """Pure 2-term native Hanzi query for Chinese news/ecosystems (no English AND-starvation!)."""
+def native_chinese_query(question: str, *, max_terms: int = 3) -> str:
+    """Pure native Hanzi/CN-twin query for Chinese indexes (ZERO dumb English POCO/vermeer strings!)."""
     if re.search(r"[\u4e00-\u9fff]", question):
-        return extract_anchor_terms(question, max_terms=2)
+        return extract_anchor_terms(question, max_terms=max_terms)
+    primary = _collect_alias_terms(question, CN_CONCEPT_ALIASES)
+    if primary:
+        if len(primary) == 1:
+            full = _collect_alias_full_terms(question, CN_CONCEPT_ALIASES)
+            return " ".join(full[:max_terms])
+        return " ".join(primary[:max_terms])
     for rx, zh in ZH_TERM_MAP:
         if rx.search(question):
             toks = zh.split()
-            return " ".join(toks[:2])
+            return " ".join(toks[:max_terms])
     return expand_chinese_query(question)
 
 
-def native_russian_query(question: str) -> str:
-    """Pure 2-term native Cyrillic query for Russian news & CyberLeninka journals (no English AND-starvation!)."""
+def native_russian_query(question: str, *, max_terms: int = 3) -> str:
+    """Pure native Russian Cyrillic practitioner query for RU news, Habr & CyberLeninka."""
     if re.search(r"[\u0400-\u04ff]", question):
-        return extract_anchor_terms(question, max_terms=2)
+        return extract_anchor_terms(question, max_terms=max_terms)
+    cyr: list[str] = []
+    seen: set[str] = set()
+    for rx, mapped, _ in RU_CONCEPT_ALIASES:
+        if rx.search(question):
+            for tok in mapped.split():
+                if re.search(r"[\u0400-\u04ff]", tok) and tok.lower() not in seen:
+                    seen.add(tok.lower())
+                    cyr.append(tok)
+                    if len(cyr) >= max_terms:
+                        return " ".join(cyr[:max_terms])
+    if len(cyr) >= 2:
+        return " ".join(cyr[:max_terms])
     for rx, ru in RU_TERM_MAP:
         if rx.search(question):
-            toks = [w for w in ru.split() if w.lower() not in {"оптимизация", "разбор", "практика", "методика", "исследование"}]
+            toks = [w for w in ru.split() if re.search(r"[\u0400-\u04ff]", w) and w.lower() not in {"разбор", "практика", "методика", "исследование"}]
             if len(toks) >= 2:
-                return " ".join(toks[:2])
-            return " ".join(ru.split()[:2])
+                return " ".join(toks[:max_terms])
+            return " ".join(ru.split()[:max_terms])
     return extract_anchor_terms(question, max_terms=2)
 
 
@@ -487,8 +618,11 @@ def _discover_hn_comments(query: str, limit: int = 5, *, hostile: bool = False) 
 
 def _discover_qiita_jp(query: str, limit: int = 4) -> list[dict[str, str]]:
     """Japanese Qiita public API v2 — deep Japanese engineering guides ($0.00)."""
-    q2 = extract_anchor_terms(query, max_terms=2)
-    data = _http_get_json(f"https://qiita.com/api/v2/items?page=1&per_page={limit}&query={urllib.parse.quote(q2)}", timeout=8)
+    q_ja = expand_japanese_query(query)
+    data = _http_get_json(f"https://qiita.com/api/v2/items?page=1&per_page={limit}&query={urllib.parse.quote(q_ja)}", timeout=8)
+    if not isinstance(data, list) or not data:
+        q2 = extract_anchor_terms(query, max_terms=2)
+        data = _http_get_json(f"https://qiita.com/api/v2/items?page=1&per_page={limit}&query={urllib.parse.quote(q2)}", timeout=8)
     if not isinstance(data, list) or not data:
         q1 = extract_anchor_terms(query, max_terms=1)
         data = _http_get_json(f"https://qiita.com/api/v2/items?page=1&per_page={limit}&query={urllib.parse.quote(q1)}", timeout=8)
@@ -549,9 +683,21 @@ def _discover_lobsters(query: str, limit: int = 4) -> list[dict[str, str]]:
 
 def _discover_habr_ru(query: str, limit: int = 4) -> list[dict[str, str]]:
     """Russian Habr universal search RSS across ANY domain (Android, biomechanics, systems, AI, $0.00)."""
-    ru_q = urllib.parse.quote(expand_russian_query(query))
+    ru_q = urllib.parse.quote(native_russian_query(query))
     url = f"https://habr.com/ru/rss/search/?q={ru_q}&order_by=relevance&target_type=posts"
-    return _rss_hits(url, limit, source="habr_ru", lane="multilingual", timeout=8)
+    hits = _rss_hits(url, limit, source="habr_ru", lane="multilingual", timeout=8)
+    if hits:
+        return hits
+    ru_q2 = urllib.parse.quote(expand_russian_query(query))
+    if ru_q2 != ru_q:
+        return _rss_hits(
+            f"https://habr.com/ru/rss/search/?q={ru_q2}&order_by=relevance&target_type=posts",
+            limit,
+            source="habr_ru",
+            lane="multilingual",
+            timeout=8,
+        )
+    return []
 
 
 def _discover_geeknews_kr(query: str, limit: int = 4) -> list[dict[str, str]]:
@@ -593,8 +739,9 @@ def _discover_geeknews_kr(query: str, limit: int = 4) -> list[dict[str, str]]:
 
 
 def _discover_github_issues(query: str, limit: int = 5) -> list[dict[str, str]]:
-    """GitHub Issues/PRs sorted by reactions/comments via authenticated `gh api` ($0.00)."""
+    """GitHub Issues/PRs sorted by reactions/comments via `gh api` with public REST fallback ($0.00)."""
     q = urllib.parse.quote(f"{query} is:issue")
+    data: Any = None
     try:
         r = subprocess.run(
             ["gh", "api", f"search/issues?q={q}&sort=comments&order=desc&per_page={limit}"],
@@ -602,11 +749,13 @@ def _discover_github_issues(query: str, limit: int = 5) -> list[dict[str, str]]:
             text=True,
             timeout=10,
         )
-        if r.returncode != 0:
-            return []
-        data = json.loads(r.stdout)
+        if r.returncode == 0 and r.stdout.strip():
+            data = json.loads(r.stdout)
     except Exception as _exc:
         _omega_swallow("research_lane", _exc, hot=True)
+    if not isinstance(data, dict) or not data.get("items"):
+        data = _http_get_json(f"https://api.github.com/search/issues?q={q}&sort=comments&order=desc&per_page={limit}", timeout=8)
+    if not isinstance(data, dict):
         return []
     out = []
     for it in data.get("items", []):
@@ -626,9 +775,10 @@ def _discover_github_issues(query: str, limit: int = 5) -> list[dict[str, str]]:
 
 
 def _discover_github_repos(query: str, *, chinese: bool = False, limit: int = 5) -> list[dict[str, str]]:
-    """GitHub Repos (English or Chinese deep ecosystem) via authenticated `gh api` ($0.00)."""
+    """GitHub Repos (English or Chinese deep ecosystem) via `gh api` with public REST fallback ($0.00)."""
     q_text = expand_chinese_query(query) if chinese else query
     q = urllib.parse.quote(q_text)
+    data: Any = None
     try:
         r = subprocess.run(
             ["gh", "api", f"search/repositories?q={q}&sort=stars&order=desc&per_page={limit}"],
@@ -636,11 +786,13 @@ def _discover_github_repos(query: str, *, chinese: bool = False, limit: int = 5)
             text=True,
             timeout=10,
         )
-        if r.returncode != 0:
-            return []
-        data = json.loads(r.stdout)
+        if r.returncode == 0 and r.stdout.strip():
+            data = json.loads(r.stdout)
     except Exception as _exc:
         _omega_swallow("research_lane", _exc, hot=True)
+    if not isinstance(data, dict) or not data.get("items"):
+        data = _http_get_json(f"https://api.github.com/search/repositories?q={q}&sort=stars&order=desc&per_page={limit}", timeout=8)
+    if not isinstance(data, dict):
         return []
     out = []
     for repo in data.get("items", []):
@@ -686,7 +838,7 @@ def _discover_gitee_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
                 )
     if out:
         return out
-    gh_q = urllib.parse.quote(query + ' 中文')
+    gh_q = urllib.parse.quote(expand_chinese_query(query))
     gh = _http_get_json(f"https://api.github.com/search/repositories?q={gh_q}&sort=stars&per_page={limit}", timeout=8)
     if isinstance(gh, dict):
         for repo in (gh.get("items") or [])[:limit]:
@@ -898,26 +1050,29 @@ def _discover_arxiv(query: str, limit: int = 4) -> list[dict[str, str]]:
 
 def _discover_google_news(query: str, *, zh: bool = False, limit: int = 5) -> list[dict[str, str]]:
     """Google News RSS index (EN or ZH-CN) — zero-cost Google-indexed discovery."""
-    q_text = native_chinese_query(query) if zh else query
     if zh:
+        q_text = native_chinese_query(query, max_terms=3)
         params = f"q={urllib.parse.quote(q_text)}&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
-        src, lane = "google_news_zh", "multilingual"
-    else:
-        params = f"q={urllib.parse.quote(q_text)}&hl=en-US&gl=US&ceid=US:en"
-        src, lane = "google_news_en", "practitioner"
-    url = f"https://news.google.com/rss/search?{params}"
-    return _rss_hits(url, limit, source=src, lane=lane, timeout=7)
+        hits = _rss_hits(f"https://news.google.com/rss/search?{params}", limit, source="google_news_zh", lane="multilingual", timeout=7)
+        if hits:
+            return hits
+        # Tighter 2-term native Hanzi retry prevents strict-AND starvation on multi-concept queries
+        q2 = native_chinese_query(query, max_terms=2)
+        if q2 and q2 != q_text:
+            params2 = f"q={urllib.parse.quote(q2)}&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
+            return _rss_hits(f"https://news.google.com/rss/search?{params2}", limit, source="google_news_zh", lane="multilingual", timeout=7)
+        return []
+    params = f"q={urllib.parse.quote(query)}&hl=en-US&gl=US&ceid=US:en"
+    return _rss_hits(f"https://news.google.com/rss/search?{params}", limit, source="google_news_en", lane="practitioner", timeout=7)
 
 
 def _discover_v2ex_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
-    """V2EX full-archive search via SoV2EX JSON API; hot+latest union as fallback.
-
-    SoV2EX (Elasticsearch over the whole V2EX archive) returns
-    ``hits[]._source.{id,title,content,replies}``; the old hot/latest-only
-    union missed almost every query and is now fallback-only.
-    """
-    sov_url = f"https://www.sov2ex.com/api/search?q={urllib.parse.quote(query)}&size={limit}"
+    """V2EX full-archive search via SoV2EX JSON API (native Chinese query first); hot+latest fallback."""
+    zh_q = native_chinese_query(query, max_terms=2)
+    sov_url = f"https://www.sov2ex.com/api/search?q={urllib.parse.quote(zh_q)}&size={limit}"
     data = _http_get_json(sov_url, timeout=8, max_bytes=262144)
+    if not (isinstance(data, dict) and data.get("hits")) and zh_q != query:
+        data = _http_get_json(f"https://www.sov2ex.com/api/search?q={urllib.parse.quote(query)}&size={limit}", timeout=8, max_bytes=262144)
     sov_out: list[dict[str, str]] = []
     if isinstance(data, dict) and isinstance(data.get("hits"), list):
         for h in data["hits"][:limit]:
@@ -983,12 +1138,20 @@ def _discover_v2ex_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
 
 def _discover_juejin_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
     """Juejin (掘金) Chinese deep engineering articles API (id_type=0 full search)."""
-    q_zh = expand_chinese_query(query)
+    q_zh = native_chinese_query(query, max_terms=2)
     data = _http_post_json(
         "https://api.juejin.cn/search_api/v1/search",
         {"key_word": q_zh[:60], "id_type": 0, "cursor": "0", "limit": limit, "search_type": 0},
         timeout=7,
     )
+    if not (isinstance(data, dict) and (data.get("data") or [])):
+        q_alt = expand_chinese_query(query)
+        if q_alt and q_alt != q_zh:
+            data = _http_post_json(
+                "https://api.juejin.cn/search_api/v1/search",
+                {"key_word": q_alt[:60], "id_type": 0, "cursor": "0", "limit": limit, "search_type": 0},
+                timeout=7,
+            )
     if not isinstance(data, dict):
         return []
     out: list[dict[str, str]] = []
@@ -1431,21 +1594,21 @@ def _discover_ru_wikipedia(query: str, limit: int = 3) -> list[dict[str, str]]:
 
 def _discover_cyberleninka_ru(query: str, limit: int = 4) -> list[dict[str, str]]:
     """CyberLeninka Russian open-access peer-reviewed academic journals (sports science, biomechanics, CS)."""
-    ru_q = native_russian_query(query)
-    body = json.dumps({"mode": "articles", "q": ru_q[:80], "size": limit, "from": 0}).encode("utf-8")
-    req = urllib.request.Request(
+    ru_q = native_russian_query(query, max_terms=2)
+    data = _http_post_json(
         "https://cyberleninka.ru/api/search",
-        data=body,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
+        {"mode": "articles", "q": ru_q[:80], "size": limit, "from": 0},
+        timeout=7,
     )
+    if not isinstance(data, dict):
+        return []
     try:
-        with urllib.request.urlopen(req, timeout=7) as r:
-            data = json.loads(r.read(131072).decode("utf-8", "replace"))
         out = []
+        anchors = {
+            t.lower()
+            for t in tokenize_multilingual(query + " " + ru_q, min_latin=3, min_cjk=2, max_tokens=12)
+            if t.lower() not in STOPWORDS
+        } | _collect_high_spec_anchors(query)
         for art in (data.get("articles") or [])[:limit]:
             link = str(art.get("link") or "")
             if link and not link.startswith("http"):
@@ -1453,12 +1616,6 @@ def _discover_cyberleninka_ru(query: str, limit: int = 4) -> list[dict[str, str]
             name = re.sub(r"<[^>]+>", "", str(art.get("name") or "")).strip()
             ann = re.sub(r"<[^>]+>", "", str(art.get("annotation") or "")).strip()
             if link.startswith("https://"):
-                # Relevance gate: require >=1 anchor token from the query in title/annotation,
-                # so generic medical-acronym matches (e.g. CLI -> Critical Limb Ischemia) never enter.
-                anchors = {
-                    t.lower()
-                    for t in tokenize_multilingual(query, min_latin=3, min_cjk=2, max_tokens=10)
-                }
                 hay = (name + " " + ann).lower()
                 if anchors and not any(a in hay for a in anchors):
                     continue
@@ -1509,12 +1666,13 @@ def _filter_relevant_hits(query: str, items: list[dict[str, str]], domain: str) 
         for t in tokenize_multilingual(query, min_latin=2, min_cjk=2, max_tokens=36)
         if t.lower() not in STOPWORDS and t.lower() not in {"оптимизация", "разбор", "практика", "优化", "实战", "踩坑"}
     }
-    # Distinctive anchors: length >=3, or non-Latin script, or CamelCase/acronym proper nouns.
+    # Distinctive anchors: length >=3, or non-Latin script, or high-specificity CN/RU entity/mechanism aliases
+    # (never broad generic terms like "AI"/"智能体"/"大模型"/"优化" so generic blog spam is still dropped!).
     strong_anchors = {
         a for a in anchors
         if (len(a) >= 3 or any(ord(ch) > 127 for ch in a))
         and a not in {"ai", "llm", "uk", "tsb", "cli", "api", "cpu", "gpu", "os"}
-    }
+    } | _collect_high_spec_anchors(query)
     is_armwrestling = bool(re.search(r"\b(?:armwrestl|pronation|cupping|toproll|riser|backpressure|sidepressure)\b", query, re.IGNORECASE))
     query_is_med = bool(re.search(r"\b(?:disease|cancer|ischemia|patient|clinical|drug|surgery|hospital)\b", query, re.IGNORECASE))
 
@@ -1610,12 +1768,12 @@ _VISION_TIER: dict[str, int] = {
     "crates_io": 3, "google_news_en": 3, "ddg_instant": 3,
 }
 _EFFECT_RX = re.compile(
-    r"(?:\\b\\d+(?:\\.\\d+)?\\s*(?:x|×|%|ms|fps|mb|gb|kb|w|h|kg|reps?|sets?|usd|gel|gbp|nodes?|threads?|qps|rps)\\b"
-    r"|\\b(?:faster|slower|cheaper|fewer|reduced|increased|improved|cut|saved|throughput|latency|latencies|error rate)\\b)",
+    r"(?:\b\d+(?:\.\d+)?\s*(?:x|×|%|ms|fps|hz|mb|gb|kb|w|h|kg|reps?|sets?|usd|gel|gbp|nodes?|threads?|qps|rps)\b"
+    r"|\b(?:faster|slower|cheaper|fewer|reduced|increased|improved|cut|saved|throughput|latency|latencies|error rate)\b)",
     re.IGNORECASE,
 )
 _SLOP_RX = re.compile(
-    r"\\b(?:best practices|top \\d+|ultimate guide|2026 complete|you won.t believe|game changer|revolutionary|must.have|exposed|secret unveiled)\\b",
+    r"\b(?:best practices|top \d+|ultimate guide|2026 complete|you won.t believe|game changer|revolutionary|must.have|exposed|secret unveiled)\b",
     re.IGNORECASE,
 )
 
@@ -2104,8 +2262,10 @@ class ResearchEngine:
             "date": today,
             "date_sensitive": date_sens,
             "chinese_query": zh_query,
+            "native_chinese_query": native_chinese_query(question),
             "japanese_query": expand_japanese_query(question),
             "russian_query": expand_russian_query(question),
+            "native_russian_query": native_russian_query(question),
             "korean_query": expand_korean_query(question),
             "indexes_hit": indexes_hit,
             "indexes_count": len(indexes_hit),

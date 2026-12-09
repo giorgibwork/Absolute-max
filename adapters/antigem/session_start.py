@@ -79,7 +79,7 @@ def main() -> None:
             task_family="global",
             mission_id=None,
             caller_ring=R2_WORKSPACE,
-            budget_chars=2200,
+            budget_chars=3600,
             telegraphic=True,
         )
     except Exception:

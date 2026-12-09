@@ -41,7 +41,6 @@ static const char *SAFE_R0_TOOLS[] = {
     "view_file",
     "get_file",
     "list_dir",
-    "search_web",
     "ask_question",
     "send_message",
     NULL

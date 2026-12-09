@@ -28,7 +28,9 @@ DEFAULT_CONSTRAINTS = [
     "Never risk the ring-fenced 2,000 GEL principal. No live meme trading without 200+ OOS positive-edge paper trades.",
     "Never spawn agent swarms. Lean direct execution, batch calls, tiny outputs.",
     "Fail closed on missing evidence. Put unverified claims in ## UNVERIFIED, never in ## Evidence.",
-    "Non-pessimistic default: treat every 'empty/blocked/capped/unavailable' wall as a falsifiable hypothesis; exhaust >=3 sanctioned vectors (dormant .venv/local libs, open APIs/mirrors/curl_cffi, structural reformulation) before claiming a ceiling. Hard safety/CAPTCHA/auth/capital walls stay inviolable.",
+    "Non-pessimistic default: treat soft walls as falsifiable; exhaust >=3 sanctioned vectors (.venv, open APIs/curl_cffi, reformulation) first. Hard safety/CAPTCHA/auth/2k GEL walls stay inviolable.",
+    "Device hardware truth: POCO F6 Pro = Redmi K70 (红米K70 / vermeer). Always expand device/tech searches into native Chinese (红米K70, 澎湃OS, 触控采样率, 跟手性, 温控) & Russian practitioner terms via omega research first.",
+    "Anti-obvious-search: never spam generic English search_web (e.g. 'POCO F6 Pro', site:source.android.com). Run omega research first; cap search_web <=2 gap-fills.",
 ]
 
 
@@ -61,11 +63,11 @@ def digest(paths: OmegaPaths | None = None) -> str:
     return hashlib.sha256("\n".join(load(paths)).encode("utf-8")).hexdigest()[:16]
 
 
-def block(paths: OmegaPaths | None = None, *, budget: int = 2600) -> str:
+def block(paths: OmegaPaths | None = None, *, budget: int = 3400) -> str:
     lines = ["<pinned_constraints>", "Rules below are hard. They survive compaction, model swaps and new chats:"]
     used = sum(len(x) + 3 for x in lines)
     for c in load(paths):
-        item = "- " + c[:220]
+        item = "- " + c[:320]
         if used + len(item) + 1 > budget:
             break
         lines.append(item)

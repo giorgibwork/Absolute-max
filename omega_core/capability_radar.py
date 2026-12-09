@@ -66,7 +66,13 @@ def _pth_info(site_packages: list[str]) -> tuple[list[str], list[str]]:
             if data is None: continue
             for raw in data.splitlines():
                 line = raw.strip()
-                if line and not line.startswith((b"#", b"import ")) and os.path.isdir(line): dirs.append(os.fsdecode(line))
+                if not line or line.startswith((b"#", b"import ")):
+                    continue
+                cand = os.fsdecode(line)
+                if not os.path.isabs(cand):
+                    cand = os.path.normpath(os.path.join(sp, cand))
+                if os.path.isdir(cand):
+                    dirs.append(cand)
     return sorted(set(names)), dirs
 
 def _importable(name: str, search_paths: list[str]) -> bool:
@@ -127,8 +133,10 @@ def scan_venv_packages(repo_root: str | os.PathLike[str] | None = None) -> dict[
     packages: dict[str, Any] = {}; dormant: list[str] = []
     for pkg in HIGH_LEVERAGE_PACKAGES:
         cand = (_norm(pkg),) + tuple(_norm(a) for a in _ALIASES.get(pkg, ())); modules = refs[pkg]
-        packages[pkg] = {"installed": any(c in top or c in dist_map for c in cand), "importable": _importable(pkg, search_paths), "refs": len(modules), "modules": modules, "version": next((dist_map[c] for c in cand if c in dist_map), None)}
-        if len(modules) <= 1: dormant.append(pkg)
+        importable = _importable(pkg, search_paths) if search_paths else False
+        installed = any(c in top or c in dist_map for c in cand) or importable
+        packages[pkg] = {"installed": installed, "importable": importable, "refs": len(modules), "modules": modules, "version": next((dist_map[c] for c in cand if c in dist_map), None)}
+        if (installed or importable) and len(modules) <= 1: dormant.append(pkg)
     return {"ok": os.path.isdir(root), "repo_root": root, "venv_mounted": bool(site_packages), "site_packages": site_packages,
             "pth_files": pth_files, "installed_packages": sorted(dist_map), "venv_packages": packages, "packages": packages, "dormant_packages": dormant}
 

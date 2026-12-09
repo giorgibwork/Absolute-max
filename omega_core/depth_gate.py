@@ -95,7 +95,12 @@ _ANTIGEM_EXPANSION_RX = re.compile(
 )
 
 
-def assess_depth(text: str, *, substantive_min_chars: int = 400) -> dict[str, Any]:
+def assess_depth(
+    text: str,
+    *,
+    substantive_min_chars: int = 400,
+    bypass_rungs_tried: int = 0,
+) -> dict[str, Any]:
     """Score an output for depth vs coverage. Returns verdict + exact missing elements."""
     text = re.sub(r'```antigem-memory[\s\S]*?```', '', text or '', flags=re.IGNORECASE)
     t = _ANTIGEM_EXPANSION_RX.sub("", text or "")
@@ -158,11 +163,13 @@ def assess_depth(text: str, *, substantive_min_chars: int = 400) -> dict[str, An
     unquoted_t = re.sub(r'`[^`]{1,80}`|"[^"]{1,60}"|\x27[^\x27]{1,60}\x27', " ", t)
     surrender_matches = [
         m for m in SURRENDER_RX.finditer(unquoted_t)
-        if not SAFETY_BOUNDARY_RX.search(unquoted_t[max(0, m.start() - 140) : min(len(unquoted_t), m.end() + 140)])
+        if not SAFETY_BOUNDARY_RX.search(unquoted_t[max(0, m.start() - 450) : min(len(unquoted_t), m.end() + 450)])
     ]
     surrenders = len(surrender_matches)
-    if surrenders > 0 and not re.search(
+    if surrenders > 0 and bypass_rungs_tried < 2 and not re.search(
         r"\b(?:workaround|bypass|offload|gemini\s+vision|cloud\s+sandbox|compiled\s+with|"
+        r"fixed\s+(?:by|in|with|via)|resolved\s+(?:by|via)|solved\s+(?:by|via)|repaired\s+(?:by|via)|"
+        r"switched\s+to|migrated\s+to|replaced\s+with|pivoted\s+to|upgraded\s+to|"
         r"revived\s+(?:all|via)|curl_cffi|scrapling|trafilatura|wayback|ensure_venv|open\s+endpoint|reformulat\w*)\b",
         t,
         re.IGNORECASE,

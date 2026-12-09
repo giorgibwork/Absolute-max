@@ -746,9 +746,9 @@ class KnowledgeFabric:
                     pins = sorted(set(str(x) for x in json.load(pf)))
                 if pins:
                     if telegraphic:
-                        pin_lines = ["<pinned_constraints>"] + [f"- {c[:115]}" for c in pins] + ["</pinned_constraints>"]
+                        pin_lines = ["<pinned_constraints>"] + [f"- {c[:220]}" for c in pins] + ["</pinned_constraints>"]
                     else:
-                        pin_lines = ["<pinned_constraints>"] + [f"- {c[:180]}" for c in pins] + ["</pinned_constraints>"]
+                        pin_lines = ["<pinned_constraints>"] + [f"- {c[:260]}" for c in pins] + ["</pinned_constraints>"]
                     if try_add("\n".join(pin_lines)):
                         manifest["pins"] = len(pins)
             except Exception as _exc:

@@ -70,7 +70,11 @@ def _http_get_json_cffi(url: str, timeout_s: int = 12, headers: dict[str, str] |
 def _gh_api_json(endpoint: str, timeout_s: int = 18, retries: int = 2) -> Any:
     last_err = ""
     for attempt in range(retries + 1):
-        r = subprocess.run(["gh", "api", endpoint], capture_output=True, text=True, timeout=timeout_s)
+        try:
+            r = subprocess.run(["gh", "api", endpoint], capture_output=True, text=True, timeout=timeout_s)
+        except (OSError, subprocess.TimeoutExpired) as _exc:
+            last_err = f"{type(_exc).__name__}: {_exc}"[:220]
+            break
         if r.returncode == 0:
             return json.loads(r.stdout or "{}")
         last_err = r.stderr.strip()[:220] or f"gh_api_rc_{r.returncode}"

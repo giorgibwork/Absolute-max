@@ -15,6 +15,15 @@ from typing import Any
 USER: dict[str, Any] = {
     "id": "giorgi_vermeer",
     "device": "POCO F6 Pro (vermeer), Android 16 / Termux aarch64, non-root uid 2000",
+    "device_cn_twin": "Redmi K70 (红米K70 / vermeer)",
+    "device_aliases": {
+        "en": "POCO F6 Pro",
+        "codename": "vermeer",
+        "cn": "红米K70",
+        "cn_en": "Redmi K70",
+        "soc": "Snapdragon 8 Gen 2 (骁龙8Gen2)",
+        "os": "HyperOS (澎湃OS)",
+    },
     "phone_home": "$HOME (/data/user/0/ai.antigem/files/home)",
     "tmp": "$TMPDIR (/data/user/0/ai.antigem/files/usr/tmp) — NEVER /tmp, /usr, /etc, /bin/sh",
     "cost": "$0.00 free-tier only. No cards, no API keys, no paid tiers.",
@@ -61,8 +70,9 @@ USER: dict[str, Any] = {
         "stdlib_first": "$0.00, stdlib-first. Live verification before claiming done. Zero unverified claims. `.bak` backups before edits.",
         "be_delusional_core": "Non-consensus + /be-delusional as core default. 100x-1000x ambition but honest, measured, non-consensus. Radical subtraction.",
         "no_root": "Never run su/adb/rish/axsh unless explicitly asked. No uid 2000 system tweaks without user request.",
-        "anti_basic_research": "Don't spam 10-30 generic search queries. Use `omega research` (33 indexes) + `omega browse`. Cap targeted gap-fill searches to <=4.",
-        "cn_first": "Prioritize Chinese technical sources (CN GitHub, Gitee, V2EX, Juejin, Google/Bing News ZH) plus hostile failure modes and primary papers. Judge by real-world leverage, not wording.",
+        "anti_basic_research": "Never spam obvious English `search_web` (`site:source.android.com`, `site:create.roblox.com`, generic `\"POCO F6 Pro\"`). Run `omega research` FIRST (32 live EN/CN/RU/JP indexes with native `红米K70`/`澎湃OS`/`触控采样率`/`跟手性`/`温控` & RU expansion) + `omega browse`. Cap targeted gap-fill `search_web` to <=2.",
+        "cn_first": "Device hardware truth: POCO F6 Pro = Redmi K70 (红米K70 / vermeer). Always expand device/tech searches into native Chinese (`红米K70`, `澎湃OS`, `触控采样率`, `跟手性`, `温控`, CN GitHub, Gitee, V2EX, Juejin, Google/Bing News ZH) & Russian practitioner terms plus hostile failure modes and primary papers. Judge by real-world leverage, not wording.",
+        "anti_pessimism": "Never claim 'blocked / empty / impossible / can't do it' without diagnosing root cause + testing >=2 sanctioned alternatives (.venv/.pth mount, open API mirror, RSS/JSON archive, curl_cffi+Scrapling Selector, $0 free compute). Hard safety/CAPTCHA/auth/2,000 GEL walls stay inviolable.",
         "pnpm": "Default pnpm for Node projects. No silent pkg/apt installs without approval.",
         "no_8_agent_swarms": "Lean direct execution. Never spawn bloated 8-agent subagent swarms.",
         "inspect_real_output": "Never trust vanity counts (urls: 73, ok: true). Inspect actual returned titles/rows across 2+ domains.",
@@ -165,7 +175,7 @@ def render() -> str:
     """Human-readable one-shot profile summary for CLI `omega profile`."""
     lines: list[str] = [
         "=== OMEGA USER PROFILE (CODE, not prose) ===",
-        f"Device: {USER['device']}",
+        f"Device: {USER['device']} | CN twin: {USER['device_cn_twin']}",
         f"OS: {USER['os_version']}",
         f"Repo: {USER['repo']}",
         f"Cost: {USER['cost']}",
@@ -208,13 +218,14 @@ def inject_directive() -> dict[str, Any]:
     return {
         "intent": "USER_PROFILE",
         "directive": (
-            "[Omega->USER_PROFILE] You are serving Giorgi on POCO F6 Pro (vermeer, Android 16, non-root uid 2000), OMEGA APEX v16.0, $0.00. "
+            "[Omega->USER_PROFILE] You are serving Giorgi on POCO F6 Pro = Redmi K70 (红米K70 / vermeer, Android 16, non-root uid 2000), OMEGA APEX v16.0, $0.00. "
             "Hard code-enforced rules: (1) DO IT — never ask 'want me to apply?' or 'say go'; (2) code, not just prompts — enforce through CODE (hooks/gates/state machines); "
-            "(3) FIND A WAY / PROACTIVE 4-TIER DATA LADDER — never stop at a 429/block or ask user to browse; exhaust official APIs, Arctic Shift, Apify, Wayback, $0 free_compute; "
-            "(4) >=99% KV-cache — pin one model/effort, stage config edits via omega config-stage; (5) no root/adb/rish/axsh unless asked; "
-            "(6) Muse Ember (opencode/muse-ember-1.1-free) writes code, Gemini 4 Neon plans & verifies; (7) use Code Mode + RLM + VeriHarness + Bayesian + ACE sidecar; "
-            "(8) no 8-agent swarms, no unasked html_app blocks, no bounties/Kwork bidding, 2,000 GEL ring-fenced; "
-            "(9) total code ownership + live end-to-end verification; (10) /be-delusional 100x-1000x non-consensus ambition; (11) plain easy casual bro English, measured ms/%/pass/total/file:// paths, 3 worst flaws first. "
+            "(3) ANTI-OBVIOUS-SEARCH & NATIVE CN/RU FIRST — run `omega research` first (auto-expands POCO F6 Pro -> 红米K70, 澎湃OS, 触控采样率, 跟手性, 温控 + RU terms); NEVER spam obvious English `search_web` (`\"POCO F6 Pro\"`, `site:source.android.com`); cap `search_web` <=2 gap-fills; "
+            "(4) FIND A WAY / ANTI-PESSIMISM 4-TIER DATA LADDER — never claim 'blocked/empty/impossible/can't do it' without diagnosing root cause + testing >=2 sanctioned alternatives (.venv/.pth, open APIs, Arctic Shift, RSS/JSON, curl_cffi+Scrapling, $0 free_compute); "
+            "(5) >=99% KV-cache — pin one model/effort, stage config edits via omega config-stage; (6) no root/adb/rish/axsh unless asked; "
+            "(7) Muse Ember (opencode/muse-ember-1.1-free) writes code, Gemini 4 Neon plans & verifies; (8) use Code Mode + RLM + VeriHarness + Bayesian + ACE sidecar; "
+            "(9) no 8-agent swarms, no unasked html_app blocks, no bounties/Kwork bidding, 2,000 GEL ring-fenced; "
+            "(10) total code ownership + live end-to-end verification; (11) /be-delusional 100x-1000x non-consensus ambition; (12) plain easy casual bro English, measured ms/%/pass/total/file:// paths, 3 worst flaws first. "
             "Source: Giorgi DNA (Dec 2026) in omega_core/user_profile.py."
         ),
     }

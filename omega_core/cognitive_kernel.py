@@ -74,8 +74,20 @@ KV_PROTECTED_CONFIG_RX = re.compile(
     re.IGNORECASE,
 )
 
+# Anti-Obvious-Search: Giorgi's phone is POCO F6 Pro = Redmi K70 (红米K70 / vermeer).
+# Never let raw English-only search_web query POCO F6 Pro / vermeer without native Chinese 红米K70/K70 terms!
+_EN_VERMEER_SEARCH_RX = re.compile(
+    r"\b(?:poco\s+f6(?:\s+pro)?|vermeer)\b",
+    re.IGNORECASE,
+)
+_CN_K70_MARKER_RX = re.compile(
+    r"(?:红米\s*k70|红米|\bk70\b|[\u4e00-\u9fff]{2,})",
+    re.IGNORECASE,
+)
+
 PREMATURE_SURRENDER_RX = re.compile(
     r"\b(?:remaining\s+limit(?:s|ation)?|cannot\s+be\s+done|can'?t\s+be\s+done|"
+    r"can'?t\s+do\s+it|cannot\s+do\s+it|is\s+(?:completely\s+)?blocked|is\s+impossible|"
     r"not\s+available\s+on\s+(?:android|termux)|aren'?t\s+installed\s+in|"
     r"no\s+prebuilt\s+wheels?|still\s+limited\s+to|unfortunately.{0,40}(?:can'?t|cannot|unable|blocked)|"
     r"impossible\s+(?:on|without)\s+(?:android|termux|root)|"
@@ -131,7 +143,9 @@ MECHANISM_RX = re.compile(
 
 WORKAROUND_PROPOSED_RX = re.compile(
     r"\b(?:workaround|bypass|fallback|offload|compiled\s+with|gemini\s+vision|"
-    r"cloud\s+sandbox|ubuntu\s+runner|bounty-verify|whisper-cli|fixed\s+by|"
+    r"cloud\s+sandbox|ubuntu\s+runner|bounty-verify|whisper-cli|fixed\s+(?:by|in|with|via)|"
+    r"resolved\s+(?:by|via)|solved\s+(?:by|via)|repaired\s+(?:by|via)|"
+    r"switched\s+to|migrated\s+to|replaced\s+with|pivoted\s+to|upgraded\s+to|"
     r"revived\s+(?:all|via)|curl_cffi|scrapling|trafilatura|wayback|arctic[- ]?shift|"
     r"ensure_venv|open\s+endpoint|alt(?:ernate)?\s+(?:api|endpoint)|reformulat\w*|escalat(?:ed|ion)\s+via)\b",
     re.IGNORECASE,
@@ -248,20 +262,33 @@ def check_pre_tool_cognition(
                 "Stage it via `omega config-stage add <target> <source>` instead.",
             )
 
+    # Rule B2: Anti-Obvious-Search Device Gate (stateless — runs even on default conv!)
+    # Immediately block raw English-only search_web queries for POCO F6 Pro / vermeer without 红米K70 / K70 terms.
+    if tool == "search_web":
+        _q = str(args.get("query") or args.get("q") or "").strip()
+        if _q and _EN_VERMEER_SEARCH_RX.search(_q) and not _CN_K70_MARKER_RX.search(_q):
+            return (
+                False,
+                "LAZY_SEARCH_BLOCK",
+                "[COGNITIVE KERNEL DENY: LAZY_SEARCH_BLOCK] English-only search_web for POCO F6 Pro/vermeer blocked — "
+                "its exact Chinese twin is 红米K70! Run `omega research \"<topic>\"` first (auto-expands to native 红米K70 + "
+                "触控采样率/跟手性/温控 across 32 indexes) or query with native Chinese `红米K70` practitioner terms.",
+            )
+
     # Stateful per-turn enforcement (only on real tracked conversations so stateless replay tests stay 0 FP!)
     if cid == "default":
         return True, "OK", ""
 
     st = load_cognitive_state(cid, paths)
 
-    # Rule C: Anti-Lazy-Search-Spam Gate (max 4 raw search_web calls without omega research)
+    # Rule C: Anti-Lazy-Search-Spam Gate (block 3rd+ raw search_web call without omega research)
     if tool == "search_web":
-        if int(st.get("search_web_count") or 0) >= 4 and not bool(st.get("omega_research_ran")):
+        if int(st.get("search_web_count") or 0) >= 2 and not bool(st.get("omega_research_ran")):
             return (
                 False,
                 "LAZY_SEARCH_SPAM",
-                "[COGNITIVE KERNEL DENY: LAZY_SEARCH_SPAM] 4 raw search_web calls already fired this turn without `omega research`. "
-                "Run `omega research \"<topic>\"` (33 indexes CN+RU+EN+hostile) first!",
+                "[COGNITIVE KERNEL DENY: LAZY_SEARCH_SPAM] 2 raw search_web calls already fired this turn without `omega research`. "
+                "Run `omega research \"<topic>\"` (32 live EN/CN/RU/JP/hostile indexes with native 红米K70 & practitioner expansion) first!",
             )
 
     # Rule D: Anti-Serial-Edit Waste Gate (block 3rd+ raw edit_file/write_file on workspace code in one turn)
@@ -393,8 +420,8 @@ def audit_non_pessimism(
     active_hits: list[str] = []
     safety_exempt = False
     for m in matches:
-        lo = max(0, m.start() - 140)
-        hi = min(len(unquoted), m.end() + 140)
+        lo = max(0, m.start() - 450)
+        hi = min(len(unquoted), m.end() + 450)
         window = unquoted[lo:hi]
         if HARD_SAFETY_EXEMPT_RX.search(window):
             safety_exempt = True

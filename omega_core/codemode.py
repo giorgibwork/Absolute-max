@@ -671,19 +671,31 @@ class OmegaHarness:
 
     def graph_analytics(self, top_n: int = 12) -> dict[str, Any]:
         t0 = time.perf_counter()
-        res = CodeGraph(self.paths).graph_analytics(top_n=top_n)
+        cg = CodeGraph(self.paths)
+        try:
+            res = cg.graph_analytics(top_n=top_n)
+        finally:
+            cg.close()
         self._record_op("graph_analytics", f"top={top_n}", bool(res.get("ok")), (time.perf_counter() - t0) * 1000)
         return res
 
     def blast_radius(self, symbol: str, max_hops: int = 4, limit: int = 60) -> dict[str, Any]:
         t0 = time.perf_counter()
-        res = CodeGraph(self.paths).blast_radius(symbol, max_hops=max_hops, limit=limit)
+        cg = CodeGraph(self.paths)
+        try:
+            res = cg.blast_radius(symbol, max_hops=max_hops, limit=limit)
+        finally:
+            cg.close()
         self._record_op("blast_radius", symbol, bool(res.get("ok")), (time.perf_counter() - t0) * 1000)
         return res
 
     def call_path(self, src: str, dst: str, max_hops: int = 8) -> dict[str, Any]:
         t0 = time.perf_counter()
-        res = CodeGraph(self.paths).call_path(src, dst, max_hops=max_hops)
+        cg = CodeGraph(self.paths)
+        try:
+            res = cg.call_path(src, dst, max_hops=max_hops)
+        finally:
+            cg.close()
         self._record_op("call_path", f"{src}->{dst}", bool(res.get("ok")), (time.perf_counter() - t0) * 1000)
         return res
 

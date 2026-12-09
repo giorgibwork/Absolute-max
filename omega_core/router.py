@@ -45,7 +45,7 @@ from .tool_manifest import get_live_tool_manifest
 
 # Synonym bridge + task_family inference so everyday speech hits exact vault keys & respects Scoped-ORC
 JIT_SYNONYMS: list[tuple[re.Pattern[str], str, str]] = [
-    (re.compile(r"\b(?:phone|poco|f6|roblox|touch|fps|hyperos|adb|ladb|shizuku|axmanager)\b", re.IGNORECASE), "vermeer", "vermeer"),
+    (re.compile(r"\b(?:phone|poco|f6|k70|vermeer|roblox|touch|fps|hyperos|adb|ladb|shizuku|axmanager)\b|红米|澎湃|触控|温控", re.IGNORECASE), "vermeer", "vermeer"),
     (re.compile(r"\b(?:tsb|saitama|claw|dash|combo)\b", re.IGNORECASE), "saitama", "vermeer"),
     (re.compile(r"\b(?:money|bet|odds|kelly|polygon|usdc|cashout|binance|bank|gel|polymarket)\b", re.IGNORECASE), "polymarket", "finance"),
     (re.compile(r"\b(?:bounty|bounties|pr|issue|github\s+earn|superteam|cashflow|lari|10000\s*gel|freelance)\b", re.IGNORECASE), "cashflow", "finance"),
@@ -188,12 +188,21 @@ def classify_user_intent(user_input: str) -> list[dict[str, str]]:
     if DEEP_RESEARCH_RX.search(txt):
         routes.append({
             "intent": "DEEP_RESEARCH",
-            "directive": "[Omega->DEEP] Run `omega research \"<topic>\"` (full 33-index CN+RU+EN+Academic+Hostile sweep) + `omega deep-harvest \"<topic>\" --pages 500` + `omega expert \"<topic>\" --acquire --markdown`.",
+            "directive": (
+                "[Omega->DEEP] Anti-Obvious-Search Gate: run `omega research \"<topic>\"` FIRST "
+                "(32 live EN/CN/RU/JP/Academic/Hostile indexes with native CN/RU practitioner expansion; "
+                "device truth: POCO F6 Pro = Redmi K70 / 红米K70 / vermeer -> 澎湃OS/触控采样率/跟手性/温控). "
+                "NEVER spam obvious English `search_web` (`site:source.android.com`, generic `\"POCO F6 Pro\"`); cap `search_web` <=2 gap-fills. "
+                "Also chain `omega deep-harvest \"<topic>\" --pages 500` + `omega expert \"<topic>\" --acquire --markdown`."
+            ),
         })
     elif FAST_RESEARCH_RX.search(txt):
         routes.append({
             "intent": "FAST_RESEARCH",
-            "directive": "[Omega->FAST] Query `omega crawl \"<topic>\" --query-only` (<5ms, 0 tokens) before running repeated `search_web`.",
+            "directive": (
+                "[Omega->FAST] Run `omega crawl \"<topic>\" --query-only` (<5ms, 0 tokens) and `omega research \"<topic>\"` "
+                "(native CN 红米K70/澎湃OS/触控采样率 & RU practitioner expansion) before `search_web` (cap <=2 gap-fills; never obvious English spam)."
+            ),
         })
 
     if EXPERT_RX.search(txt):
@@ -305,8 +314,9 @@ def classify_user_intent(user_input: str) -> list[dict[str, str]]:
         routes.append({
             "intent": "ANDROID_UID2000",
             "directive": (
-                "[Omega->ANDROID_UID2000] Concise Systems Protocol (prefer AxManager `axsh` FIRST via `BRIDGE=$(command -v axsh || command -v rish)`; NO 30x search_web spam, NO multi edit_file, NO DeepInvestigator subagent chains, NO rambling thinking loops): "
-                "(1) Batch parallel reads/research (`omega research` 33 indexes + `omega recall`; cap `search_web` <=4 gap-fills). "
+                "[Omega->ANDROID_UID2000] Hardware truth: POCO F6 Pro = Redmi K70 (红米K70 / vermeer, 骁龙8Gen2, 澎湃OS). "
+                "Concise Systems Protocol (prefer AxManager `axsh` FIRST via `BRIDGE=$(command -v axsh || command -v rish)`; NO obvious English search_web spam, NO multi edit_file, NO DeepInvestigator subagent chains, NO rambling thinking loops): "
+                "(1) Run `omega research` FIRST (auto-expands to native CN 红米K70 + 触控采样率/跟手性/温控 & RU terms across 32 indexes) + `omega recall`; cap `search_web` <=2 gap-fills (NEVER English-only `\"POCO F6 Pro\"` or `site:source.android.com`). "
                 "(2) Batch ALL live read-only probes (`dumpsys input`, `dumpsys SurfaceFlinger`, `cmd device_config list input_native_boot`, `cmd game`, `getprop`) + rollback snapshot into ONE command, and ALL verified reversible writes into ONE script. "
                 "(3) Reject placebo props — every tweak requires verified BEFORE/AFTER metrics (`dumpsys gfxinfo`, `SurfaceFlinger renderRate`, `dumpsys input`). "
                 "(4) Batch 2+ edits in ONE `omega codemode run -` and verify with `$0` `omega critic --llm`; keep reply crisp."
