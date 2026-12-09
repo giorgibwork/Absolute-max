@@ -38,6 +38,8 @@ def path(paths: OmegaPaths | None = None) -> str:
     return (paths or get_paths()).pinned_constraints
 
 
+_IMMUTABLE_CONSTRAINTS: tuple[str, ...] = tuple(sorted(set(DEFAULT_CONSTRAINTS)))
+
 def load(paths: OmegaPaths | None = None) -> list[str]:
     fp = path(paths)
     try:
@@ -47,7 +49,7 @@ def load(paths: OmegaPaths | None = None) -> list[str]:
             return sorted({str(x) for x in data if str(x).strip()})
     except Exception as _exc:
         _omega_swallow("constitution", _exc)
-    return sorted(set(DEFAULT_CONSTRAINTS))
+    return list(_IMMUTABLE_CONSTRAINTS)
 
 
 def seed(paths: OmegaPaths | None = None) -> int:
