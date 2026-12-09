@@ -477,24 +477,29 @@ def bulk_crawl(
                         batch.append(u)
                 if not batch:
                     break
-                for res in ex.map(lambda u: fetch_public_page(u, timeout=6, client=shared_cli), batch):
-                    if res.get("ok"):
-                        fetched_full += 1
-                        rows.append(
-                            {
-                                "url": res["url"],
-                                "source": f"full:{res.get('engine', 'http')}",
-                                "lane": "primary",
-                                "title": res.get("title", res["url"])[:180],
-                                "published": "",
-                                "text": res["text"][:10000],
-                            }
-                        )
-                        for lk in res.get("links", [])[:4]:
-                            if lk not in seen_urls and len(queue) < crawl_cap * 3:
-                                queue.append(lk)
-                    elif res.get("error") == "gated_antibot_skipped":
-                        gated_skipped += 1
+                futures = {ex.submit(fetch_public_page, u, timeout=6, client=shared_cli): u for u in batch}
+                for f in concurrent.futures.as_completed(futures):
+                    try:
+                        res = f.result()
+                        if res.get("ok"):
+                            fetched_full += 1
+                            rows.append(
+                                {
+                                    "url": res["url"],
+                                    "source": f"full:{res.get('engine', 'http')}",
+                                    "lane": "primary",
+                                    "title": res.get("title", res["url"])[:180],
+                                    "published": "",
+                                    "text": res["text"][:10000],
+                                }
+                            )
+                            for lk in res.get("links", [])[:4]:
+                                if lk not in seen_urls and len(queue) < crawl_cap * 3:
+                                    queue.append(lk)
+                        elif res.get("error") == "gated_antibot_skipped":
+                            gated_skipped += 1
+                    except Exception as _exc:
+                        _omega_swallow("omni_batch", _exc)
     finally:
         if shared_cli is not None:
             try:
