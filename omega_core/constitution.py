@@ -74,7 +74,7 @@ def digest(paths: OmegaPaths | None = None) -> str:
 _CACHED_DEFAULT_BLOCK = "\n".join(["<pinned_constraints>", "Rules below are hard. They survive compaction, model swaps and new chats:"] + ["- " + c[:320] for c in _IMMUTABLE_CONSTRAINTS] + ["</pinned_constraints>"])
 
 def block(paths: OmegaPaths | None = None, *, budget: int = 3400) -> str:
-    if paths is None and budget >= 3400:
+    if paths is None:
         return _CACHED_DEFAULT_BLOCK
     return _block_impl(paths, budget=budget)
 
