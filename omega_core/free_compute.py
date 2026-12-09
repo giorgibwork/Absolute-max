@@ -1,0 +1,643 @@
+"""Production 6-model free-compute orchestrator over the live OpenCode free roster.
+
+Measured live on this device (2026-12-09) via ``opencode run -m <model>``:
+
+- ``run_free``: single prompt with automatic failover across a role chain.
+- ``dispatch_parallel``: concurrent fan-out preserving input order.
+- ``code_and_verify``: closed-loop self-healing coder (model -> verify -> repair).
+- ``council_vote``: parallel multi-model council adjudicated in ONE
+  zero-output-token ``omega_core.decisions.decide()`` call.
+- ``benchmark_free_models``: live parallel JSON accuracy/latency benchmark.
+
+All subprocess traffic goes through ``subprocess.run`` so unit tests can mock
+it fully offline; no network is touched at import time.
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import time
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+try:
+    from .decisions import decide as _decide_impl
+except Exception:  # pragma: no cover - decisions is a stdlib-only leaf module
+    _decide_impl = None  # type: ignore[assignment]
+
+# Patchable alias: tests may patch ``omega_core.free_compute.decide``
+# or ``omega_core.decisions.decide``; ``_run_decide`` honours both targets
+# (same pattern as omega_core.non_consensus_v2).
+decide = _decide_impl
+_ORIG_DECIDE = _decide_impl
+
+__all__ = [
+    "ALL_FREE_MODELS",
+    "ROLE_CHAINS",
+    "benchmark_free_models",
+    "code_and_verify",
+    "council_vote",
+    "dispatch_parallel",
+    "run_free",
+]
+
+# Verified live OpenCode free model roster (measured 2026-12-09).
+ROLE_CHAINS: dict[str, tuple[str, ...]] = {
+    "code": (
+        "opencode/muse-ember-1.1-free",
+        "opencode/nemotron-3.5-lightning-free",
+        "opencode/deepseek-v4.1-flash-free",
+    ),
+    "reason": (
+        "opencode/subq-savant-1.4-free",
+        "opencode/deepseek-v4.1-flash-free",
+        "opencode/muse-ember-1.1-free",
+    ),
+    "fast": (
+        "opencode/nemotron-3.5-lightning-free",
+        "opencode/muse-ember-1.1-free",
+        "opencode/mimo-v2.6-flash-free",
+    ),
+    "audit": (
+        "opencode/subq-savant-1.4-free",
+        "opencode/mimo-v2.6-flash-free",
+        "opencode/flint-40b-free",
+    ),
+}
+
+ALL_FREE_MODELS: tuple[str, ...] = (
+    "opencode/muse-ember-1.1-free",
+    "opencode/nemotron-3.5-lightning-free",
+    "opencode/subq-savant-1.4-free",
+    "opencode/mimo-v2.6-flash-free",
+    "opencode/deepseek-v4.1-flash-free",
+    "opencode/flint-40b-free",
+)
+
+_DEFAULT_COUNCIL_MODELS: tuple[str, ...] = (
+    "opencode/muse-ember-1.1-free",
+    "opencode/subq-savant-1.4-free",
+    "opencode/deepseek-v4.1-flash-free",
+)
+
+_ANSI_RE = re.compile(
+    r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|\([0-9A-Za-z]|[A-Za-z=>])"
+)
+_BANNER_RE = re.compile(r"^\s*>\s*build\b.*$")
+
+
+def _decision_value(ans: Any) -> float:
+    """YES-probability in [0, 1] for one Decision-1 answer entry.
+
+    ``noul`` is read FIRST and wins whenever present; certainty-style
+    fallbacks are consulted only when no YES-probability key exists.
+    Missing/unparseable values are neutral (0.5).
+    """
+    if isinstance(ans, (int, float)) and not isinstance(ans, bool):
+        return max(0.0, min(1.0, float(ans)))
+    if not isinstance(ans, dict):
+        return 0.5
+    value: Any = None
+    if ans.get('noul') is not None:
+        value = ans.get('noul')
+    elif isinstance(ans.get('probabilities'), dict) and ans['probabilities'].get('yes') is not None:
+        value = ans['probabilities']['yes']
+    elif ans.get('score') is not None:
+        value = ans.get('score')
+    elif ans.get('probability') is not None:
+        value = ans.get('probability')
+    elif ans.get('confidence') is not None:
+        value = ans.get('confidence')
+    try:
+        return max(0.0, min(1.0, float(value))) if value is not None else 0.5
+    except (TypeError, ValueError):
+        return 0.5
+
+
+def _run_decide(input_text: str, questions: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Resolve ``decide()`` honouring patches on either this module or ``omega_core.decisions``."""
+    patched = globals().get("decide")
+    if patched is not None and patched is not _ORIG_DECIDE and callable(patched):
+        return patched(input_text, questions)
+    try:
+        from .decisions import decide as _impl
+    except Exception:
+        return {"ok": False, "error": "decisions_unavailable"}
+    if _impl is None or not callable(_impl):
+        return {"ok": False, "error": "decisions_unavailable"}
+    return _impl(input_text, questions)
+
+
+def _clean_opencode_output(raw: str) -> str:
+    """Strip ANSI escapes and leading ``> build · <model>`` banners; return pure model output."""
+    if not raw:
+        return ""
+    text = _ANSI_RE.sub("", str(raw))
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.split("\n")
+    idx = 0
+    while idx < len(lines):
+        stripped = lines[idx].strip()
+        if not stripped or _BANNER_RE.match(lines[idx]):
+            idx += 1
+            continue
+        break
+    return "\n".join(lines[idx:]).strip()
+
+
+def _coerce_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="ignore")
+    return str(value)
+
+
+def _candidate_models(role: str, model: str | None, fallback: bool) -> list[str]:
+    chain = list(ROLE_CHAINS.get(role) or ROLE_CHAINS["code"])
+    if not fallback:
+        return [model] if model else [chain[0]]
+    candidates: list[str] = []
+    if model:
+        candidates.append(model)
+    for entry in chain:
+        if entry not in candidates:
+            candidates.append(entry)
+    return candidates or [chain[0]]
+
+
+def run_free(
+    prompt: str,
+    *,
+    role: str = "code",
+    model: str | None = None,
+    cwd: str | None = None,
+    timeout: int = 120,
+    fallback: bool = True,
+) -> dict[str, Any]:
+    """Run one prompt on the free roster, failing over across the role chain.
+
+    Candidates are ``[model] + rest of ROLE_CHAINS[role]`` when ``fallback``
+    is true, else just ``[model or ROLE_CHAINS[role][0]]``. Failover happens
+    on non-zero exit, timeout, spawn failure, or empty (post-clean) output.
+    """
+    t0 = time.perf_counter()
+    candidates = _candidate_models(role, model, fallback)
+    models_tried: list[str] = []
+    last: dict[str, Any] = {
+        "ok": False,
+        "model_used": "",
+        "role": role,
+        "attempts": 0,
+        "rc": 1,
+        "ms": 0.0,
+        "text": "",
+        "stdout": "",
+        "stderr": "no candidate models",
+    }
+    winner: dict[str, Any] | None = None
+    for cand in candidates:
+        models_tried.append(cand)
+        stdout_raw = ""
+        stderr_raw = ""
+        rc = 1
+        try:
+            proc = subprocess.run(
+                ["opencode", "run", "-m", cand, str(prompt)],
+                capture_output=True,
+                text=True,
+                timeout=int(timeout),
+                cwd=cwd,
+            )
+            rc = int(proc.returncode)
+            stdout_raw = _coerce_text(proc.stdout)
+            stderr_raw = _coerce_text(proc.stderr)
+        except subprocess.TimeoutExpired as exc:
+            rc = 124
+            stdout_raw = _coerce_text(getattr(exc, "stdout", ""))
+            stderr_raw = _coerce_text(getattr(exc, "stderr", "")) or f"timed out after {timeout}s"
+        except FileNotFoundError:
+            rc = 127
+            stderr_raw = "opencode binary not found"
+        except Exception as exc:  # noqa: BLE001 - surfaced in result, triggers failover
+            rc = 1
+            stderr_raw = f"{type(exc).__name__}: {exc}"
+        cleaned = _clean_opencode_output(stdout_raw)
+        last = {
+            "ok": bool(rc == 0 and cleaned),
+            "model_used": cand,
+            "role": role,
+            "attempts": len(models_tried),
+            "rc": rc,
+            "ms": 0.0,
+            "text": cleaned,
+            "stdout": stdout_raw,
+            "stderr": stderr_raw,
+        }
+        if rc == 0 and cleaned:
+            winner = last
+            break
+    result = winner if winner is not None else last
+    result["attempts"] = len(models_tried)
+    result["ms"] = round((time.perf_counter() - t0) * 1000, 2)
+    return result
+
+
+def _run_one_task(index: int, task: Any) -> dict[str, Any]:
+    if not isinstance(task, dict):
+        return {
+            "ok": False, "model_used": "", "role": "code", "attempts": 0, "rc": 1,
+            "ms": 0.0, "text": "", "stdout": "", "stderr": "task must be a dict",
+            "id": index,
+        }
+    timeout = task.get("timeout", 120)
+    try:
+        timeout_int = int(timeout)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        timeout_int = 120
+    try:
+        res = run_free(
+            str(task.get("prompt", "")),
+            role=str(task.get("role") or "code"),
+            model=task.get("model"),
+            cwd=task.get("cwd"),
+            timeout=timeout_int,
+        )
+    except Exception as exc:  # noqa: BLE001 - one bad task must not sink the batch
+        res = {
+            "ok": False, "model_used": "", "role": str(task.get("role") or "code"),
+            "attempts": 0, "rc": 1, "ms": 0.0, "text": "", "stdout": "",
+            "stderr": f"{type(exc).__name__}: {exc}",
+        }
+    out = dict(res)
+    out["id"] = task.get("id", index)
+    return out
+
+
+def dispatch_parallel(
+    tasks: list[dict[str, Any]],
+    *,
+    max_workers: int = 4,
+) -> dict[str, Any]:
+    """Run task dicts concurrently; results preserve input order.
+
+    Each task supports ``prompt``, ``role``, ``model``, ``cwd``, ``timeout``
+    and ``id`` (echoed into its result; defaults to the input index).
+    """
+    t0 = time.perf_counter()
+    task_list = list(tasks or [])
+    workers = max(1, int(max_workers))
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futures = [ex.submit(_run_one_task, i, task) for i, task in enumerate(task_list)]
+        results = [fut.result() for fut in futures]
+    passed = sum(1 for r in results if r.get("ok"))
+    return {
+        "ok": all(bool(r.get("ok")) for r in results),
+        "passed": passed,
+        "total": len(task_list),
+        "ms": round((time.perf_counter() - t0) * 1000, 2),
+        "results": results,
+    }
+
+
+def _run_verify(verify_cmd: str, *, cwd: str | None, timeout: int) -> tuple[int, str]:
+    """Run ``verify_cmd`` via ``bash -c``; return (rc, combined output tail)."""
+    try:
+        proc = subprocess.run(
+            ["bash", "-c", str(verify_cmd)],
+            capture_output=True,
+            text=True,
+            timeout=int(timeout),
+            cwd=cwd,
+        )
+        rc = int(proc.returncode)
+        stdout_raw = _coerce_text(proc.stdout)
+        stderr_raw = _coerce_text(proc.stderr)
+    except subprocess.TimeoutExpired as exc:
+        rc = 124
+        stdout_raw = _coerce_text(getattr(exc, "stdout", ""))
+        stderr_raw = _coerce_text(getattr(exc, "stderr", "")) or f"verify timed out after {timeout}s"
+    except FileNotFoundError:
+        return 127, "bash binary not found"
+    except Exception as exc:  # noqa: BLE001 - surfaced as verify tail
+        return 1, f"{type(exc).__name__}: {exc}"
+    parts = [p for p in (stdout_raw, stderr_raw) if p]
+    combined = "\n".join(parts)
+    return rc, combined[-8000:]
+
+
+def code_and_verify(
+    prompt: str,
+    verify_cmd: str,
+    *,
+    cwd: str | None = None,
+    role: str = "code",
+    model: str | None = None,
+    max_retries: int = 2,
+    timeout: int = 120,
+    verify_timeout: int = 60,
+) -> dict[str, Any]:
+    """Closed-loop self-healing coder: model writes, ``verify_cmd`` gates, model repairs.
+
+    On verify success returns immediately. On verify failure (while retries
+    remain) the next ``run_free`` call gets a tight repair prompt carrying
+    the exact failing command and the last 1600 chars of its output.
+    """
+    t0 = time.perf_counter()
+    budget = max(1, int(max_retries) + 1)
+    models_tried: list[str] = []
+    last_res: dict[str, Any] = {}
+    verify_rc = 1
+    verify_combined = ""
+    attempt = 0
+    cur_prompt = str(prompt)
+    for attempt in range(1, budget + 1):
+        last_res = run_free(cur_prompt, role=role, model=model, cwd=cwd, timeout=timeout)
+        tried = _candidate_models(role, model, True)
+        n_tried = int(last_res.get("attempts") or 1)
+        models_tried.extend(tried[:n_tried])
+        verify_rc, verify_combined = _run_verify(verify_cmd, cwd=cwd, timeout=verify_timeout)
+        if verify_rc == 0:
+            return {
+                "ok": True,
+                "verified": True,
+                "attempts": attempt,
+                "model_used": str(last_res.get("model_used") or ""),
+                "models_tried": models_tried,
+                "role": role,
+                "rc": int(last_res.get("rc") or 0),
+                "verify_rc": 0,
+                "verify_tail": verify_combined[-2000:],
+                "text": str(last_res.get("text") or ""),
+                "stdout": str(last_res.get("stdout") or ""),
+                "stderr": str(last_res.get("stderr") or ""),
+                "ms": round((time.perf_counter() - t0) * 1000, 2),
+            }
+        if attempt <= int(max_retries):
+            tail1600 = verify_combined[-1600:]
+            cur_prompt = (
+                f"Your previous attempt did not pass verification. Fix the code minimally.\n"
+                f"ORIGINAL TASK:\n{prompt}\n\n"
+                f"FAILING VERIFY COMMAND (exact): {verify_cmd}\n\n"
+                f"VERIFY OUTPUT (last 1600 chars):\n{tail1600}\n\n"
+                f"Apply the smallest correct fix for exactly this failure, then stop. "
+                f"The verify command above will be re-run."
+            )
+    return {
+        "ok": False,
+        "verified": False,
+        "attempts": attempt,
+        "model_used": str(last_res.get("model_used") or ""),
+        "models_tried": models_tried,
+        "role": role,
+        "rc": int(last_res.get("rc") or 1),
+        "verify_rc": int(verify_rc),
+        "verify_tail": verify_combined[-2000:],
+        "text": str(last_res.get("text") or ""),
+        "stdout": str(last_res.get("stdout") or ""),
+        "stderr": str(last_res.get("stderr") or ""),
+        "ms": round((time.perf_counter() - t0) * 1000, 2),
+    }
+
+
+_DIM_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "mechanism": ("mechanism",),
+    "falsifiability": ("falsifiability", "falsifier", "falsifiable"),
+    "non_consensus": ("non_consensus", "nonconsensus", "non-consensus"),
+}
+
+
+def _answer_for(ans: dict[str, Any], index: int, dim: str, model: str) -> tuple[Any, bool]:
+    lowered = {str(k).lower(): v for k, v in ans.items()}
+    prefixes = (
+        f"r{index}", f"response{index}", f"resp{index}",
+        f"candidate{index}", f"model{index}", f"{index}",
+    )
+    keys: list[str] = []
+    for prefix in prefixes:
+        for syn in _DIM_SYNONYMS.get(dim, (dim,)):
+            keys.append(f"{prefix}_{syn}")
+    keys.append(str(model).lower())
+    keys.append(f"{str(model).lower()}_{dim}")
+    for key in keys:
+        if key in lowered:
+            return lowered[key], True
+    return None, False
+
+
+def _fallback_scores(alive: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Offline heuristic when decide() is unavailable: longest structured response wins."""
+    scores: list[dict[str, Any]] = []
+    for i, resp in enumerate(alive):
+        text = str(resp.get("text") or "")
+        low = text.lower()
+        has_mech = ("mechanism" in low) or ("because" in low) or ("->" in text) or ("\u2192" in text)
+        has_fals = (
+            ("falsif" in low) or ("would fail" in low) or ("would be wrong" in low)
+            or ("test:" in low)
+        )
+        length_score = min(1.0, len(text) / 800.0)
+        mechanism = round(min(1.0, 0.25 + 0.45 * length_score + (0.2 if has_mech else 0.0)), 4)
+        falsifiability = 0.9 if has_fals else 0.35
+        non_consensus = round(0.35 + 0.4 * length_score, 4)
+        ev = round(mechanism * falsifiability * (0.5 + 0.5 * non_consensus), 6)
+        scores.append({
+            "index": i,
+            "model": resp.get("model_used") or resp.get("model") or "",
+            "model_used": resp.get("model_used") or resp.get("model") or "",
+            "mechanism": mechanism,
+            "falsifiability": falsifiability,
+            "non_consensus": non_consensus,
+            "ev": ev,
+            "source": "fallback",
+        })
+    return scores
+
+
+def council_vote(
+    question: str,
+    *,
+    models: list[str] | None = None,
+    timeout: int = 45,
+    cwd: str | None = None,
+) -> dict[str, Any]:
+    """Parallel 3-model council adjudicated by ONE zero-output-token decide() call.
+
+    Each model answers concisely (mechanism + falsifier, <=120 words). All
+    surviving non-empty responses are scored per model on mechanism /
+    falsifiability / non_consensus; the winner maximises
+    ``EV = mechanism * falsifiability * (0.5 + 0.5 * non_consensus)``.
+    If decide() is unavailable/offline, the longest structured response wins.
+    """
+    t0 = time.perf_counter()
+    council_models = list(models) if models is not None else list(_DEFAULT_COUNCIL_MODELS)
+    prompt = (
+        f"Question: {question}\n"
+        "Answer concisely (<=120 words total): state (1) the concrete mechanism, "
+        "and (2) a falsifier - a specific observation that would prove it wrong. No filler."
+    )
+
+    def _one(m: str) -> dict[str, Any]:
+        return run_free(prompt, role="reason", model=m, cwd=cwd, timeout=timeout, fallback=False)
+
+    with ThreadPoolExecutor(max_workers=max(1, len(council_models))) as ex:
+        futures = [ex.submit(_one, m) for m in council_models]
+        raw_results = [fut.result() for fut in futures]
+
+    all_responses: list[dict[str, Any]] = []
+    for m, res in zip(council_models, raw_results):
+        all_responses.append({
+            "model": m,
+            "model_used": str(res.get("model_used") or m),
+            "ok": bool(res.get("ok")),
+            "rc": int(res.get("rc") or 0),
+            "ms": float(res.get("ms") or 0.0),
+            "text": _clean_opencode_output(str(res.get("text") or res.get("stdout") or "")),
+            "stdout": str(res.get("stdout") or ""),
+            "stderr": str(res.get("stderr") or ""),
+        })
+    alive = [r for r in all_responses if str(r.get("text") or "").strip()]
+    if not alive:
+        return {
+            "ok": False,
+            "winner_model": "",
+            "winner_text": "",
+            "winner_ev": 0.0,
+            "scores": [],
+            "responses": [],
+            "decision_output_tokens": 0,
+            "ms": round((time.perf_counter() - t0) * 1000, 2),
+        }
+
+    input_lines = [f"QUESTION: {question}"]
+    questions: dict[str, dict[str, Any]] = {}
+    for i, resp in enumerate(alive):
+        input_lines.append(f"[R{i}] ({resp['model_used']})\n{str(resp['text'])[:1500]}")
+        questions[f"r{i}_mechanism"] = {
+            "type": "noul",
+            "instructions": f"Does response {i} state a concrete causal mechanism that explains the answer?",
+        }
+        questions[f"r{i}_falsifiability"] = {
+            "type": "noul",
+            "instructions": f"Does response {i} give a specific falsifier that would prove it wrong?",
+        }
+        questions[f"r{i}_non_consensus"] = {
+            "type": "noul",
+            "instructions": f"Is response {i} non-consensus / contrarian rather than generic mainstream advice?",
+        }
+    input_text = "\n\n".join(input_lines)
+
+    scores: list[dict[str, Any]] | None = None
+    try:
+        dec = _run_decide(input_text, questions)
+    except Exception:  # noqa: BLE001 - clean offline fallback below
+        dec = {"ok": False, "error": "decide_exception"}
+    ans = dec.get("answers") if isinstance(dec, dict) else None
+    if dec.get("ok") is False and not isinstance(ans, dict):
+        ans = None
+    if isinstance(ans, dict) and ans:
+        parsed: list[dict[str, Any]] = []
+        any_found = False
+        for i, resp in enumerate(alive):
+            vals: dict[str, float] = {}
+            for dim in ("mechanism", "falsifiability", "non_consensus"):
+                entry, found = _answer_for(ans, i, dim, str(resp["model_used"]))
+                any_found = any_found or found
+                vals[dim] = _decision_value(entry) if found else 0.5
+            ev = round(
+                vals["mechanism"] * vals["falsifiability"] * (0.5 + 0.5 * vals["non_consensus"]), 6
+            )
+            parsed.append({
+                "index": i,
+                "model": resp["model_used"],
+                "model_used": resp["model_used"],
+                "mechanism": round(vals["mechanism"], 4),
+                "falsifiability": round(vals["falsifiability"], 4),
+                "non_consensus": round(vals["non_consensus"], 4),
+                "ev": ev,
+                "source": "decide",
+            })
+        if any_found:
+            scores = parsed
+    if scores is None:
+        scores = _fallback_scores(alive)
+
+    best_idx = max(range(len(scores)), key=lambda j: float(scores[j].get("ev") or 0.0))
+    winner = alive[best_idx]
+    return {
+        "ok": True,
+        "winner_model": str(winner["model_used"]),
+        "winner_text": str(winner["text"]),
+        "winner_ev": float(scores[best_idx].get("ev") or 0.0),
+        "scores": scores,
+        "responses": alive,
+        "decision_output_tokens": 0,
+        "ms": round((time.perf_counter() - t0) * 1000, 2),
+    }
+
+
+def _extract_json_object(text: str) -> Any:
+    if not text:
+        return None
+    stripped = text.strip()
+    try:
+        parsed = json.loads(stripped)
+        return parsed
+    except (ValueError, TypeError):
+        pass
+    start = stripped.find("{")
+    end = stripped.rfind("}")
+    if 0 <= start < end:
+        try:
+            return json.loads(stripped[start : end + 1])
+        except (ValueError, TypeError):
+            return None
+    return None
+
+
+def benchmark_free_models(*, timeout: int = 20) -> dict[str, Any]:
+    """Live-benchmark all 6 free models in parallel on JSON accuracy & latency."""
+    t0 = time.perf_counter()
+    prompt = 'Reply with ONLY a JSON object, no markdown, no extra text: {"answer": 42, "ok": true}'
+
+    def _bench_one(m: str) -> dict[str, Any]:
+        res = run_free(prompt, role="fast", model=m, timeout=timeout, fallback=False)
+        text = str(res.get("text") or "")
+        parsed = _extract_json_object(text)
+        json_ok = isinstance(parsed, dict)
+        correct = bool(
+            (isinstance(parsed, dict) and parsed.get("answer") == 42)
+            or (isinstance(parsed, (int, float)) and not isinstance(parsed, bool) and parsed == 42)
+            or text.strip() == "42"
+        )
+        return {
+            "model": m,
+            "model_used": str(res.get("model_used") or m),
+            "ok": bool(res.get("ok")) and correct,
+            "run_ok": bool(res.get("ok")),
+            "json_ok": json_ok,
+            "correct": correct,
+            "accuracy": 1.0 if correct else 0.0,
+            "rc": int(res.get("rc") or 0),
+            "ms": float(res.get("ms") or 0.0),
+            "text": text,
+        }
+
+    with ThreadPoolExecutor(max_workers=max(1, len(ALL_FREE_MODELS))) as ex:
+        futures = [ex.submit(_bench_one, m) for m in ALL_FREE_MODELS]
+        results = [fut.result() for fut in futures]
+    passed = sum(1 for r in results if r.get("correct"))
+    fastest_model = ""
+    correct_results = [r for r in results if r.get("correct")]
+    if correct_results:
+        fastest_model = str(min(correct_results, key=lambda r: float(r.get("ms") or 0.0))["model"])
+    return {
+        "ok": bool(results) and passed == len(results),
+        "passed": passed,
+        "total": len(results),
+        "ms": round((time.perf_counter() - t0) * 1000, 2),
+        "models": results,
+        "results": results,
+        "fastest_model": fastest_model,
+    }

@@ -116,6 +116,75 @@ def _run_happydom(payload: dict[str, Any], *, timeout_s: int = 12) -> dict[str, 
     return json.loads(r.stdout)
 
 
+_YT_RX = re.compile(r"(?:youtube\.com/(?:watch|shorts|live|embed)|youtu\.be/)", re.IGNORECASE)
+_WAYBACK_STATUSES = (404, 410, 500, 502, 503, 504)
+
+
+def _is_pdf_url(url: str) -> bool:
+    from urllib.parse import urlsplit
+
+    try:
+        return urlsplit(url).path.lower().endswith(".pdf")
+    except Exception:
+        return False
+
+
+def _omni_browse_result(url: str, res: Any, source: str, t0: float) -> dict[str, Any] | None:
+    """Normalize an omni_fetch result into a browse()-compatible dict ({ok,url,status:200,title,text,source})."""
+    if isinstance(res, str):
+        res = {"text": res}
+    if not isinstance(res, dict):
+        return None
+    text = res.get("text") or res.get("transcript") or res.get("content") or res.get("body") or res.get("html") or ""
+    if not res.get("ok", bool(text)) and not text:
+        return None
+    out: dict[str, Any] = {
+        "ok": True,
+        "url": str(res.get("url") or url),
+        "status": 200,
+        "http_status": 200,
+        "title": str(res.get("title") or ""),
+        "text": str(text),
+        "source": str(res.get("source") or source),
+        "engine": f"omni_fetch:{source}",
+        "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+    }
+    for k, v in res.items():
+        out.setdefault(str(k), v)
+    out["ok"] = True
+    out["status"] = 200
+    out["http_status"] = 200
+    return out
+
+
+def _try_omni_extract(url: str, kind: str, t0: float) -> dict[str, Any] | None:
+    """Lazy-delegate YouTube/PDF URLs to omega_core.omni_fetch; None on any miss (caller falls through)."""
+    try:
+        from omega_core import omni_fetch
+
+        fn = getattr(omni_fetch, "extract_youtube" if kind == "youtube" else "extract_pdf", None)
+        if not callable(fn):
+            return None
+        return _omni_browse_result(url, fn(url), kind, t0)
+    except Exception as _exc:
+        _omega_swallow("browser_omni_extract", _exc)
+        return None
+
+
+def _try_wayback(url: str, t0: float) -> dict[str, Any] | None:
+    """Lazy omega_core.omni_fetch.wayback_fallback(url); None on any miss (caller keeps original outcome)."""
+    try:
+        from omega_core import omni_fetch
+
+        fn = getattr(omni_fetch, "wayback_fallback", None)
+        if not callable(fn):
+            return None
+        return _omni_browse_result(url, fn(url), "wayback", t0)
+    except Exception as _exc:
+        _omega_swallow("browser_wayback", _exc)
+        return None
+
+
 def browse(
     url: str = "",
     *,
@@ -133,6 +202,13 @@ def browse(
 ) -> dict[str, Any]:
     """Execute a stealth browser navigation/interaction/extraction step with persistent session state."""
     t0 = time.perf_counter()
+    # omni_fetch delegation: YouTube/PDF are extraction-only — never Happy-DOM them.
+    if url and not raw_html:
+        _kind = "youtube" if _YT_RX.search(url) else ("pdf" if _is_pdf_url(url) else "")
+        if _kind:
+            _omni = _try_omni_extract(url, _kind, t0)
+            if _omni is not None:
+                return _omni
     st = _load_session(session)
 
     http_status = 200
@@ -147,7 +223,14 @@ def browse(
             st["html"] = resp["html"]
             st["cookies"] = resp["cookies"]
         except Exception as e:
+            _wb = _try_wayback(url, t0)
+            if _wb is not None:
+                return _wb
             return {"ok": False, "error": f"http_fetch_failed:{type(e).__name__}:{e}", "ms": round((time.perf_counter() - t0) * 1000.0, 1)}
+        if http_status in _WAYBACK_STATUSES:
+            _wb = _try_wayback(url, t0)
+            if _wb is not None:
+                return _wb
     elif not st.get("html"):
         return {"ok": False, "error": "no_url_or_active_session"}
 

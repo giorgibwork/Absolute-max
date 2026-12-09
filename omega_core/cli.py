@@ -20,7 +20,7 @@ _VENV_PY = os.path.join(_VENV_DIR, "bin", "python3")
 _argv = sys.argv[1:]
 _cmd = _argv[0] if _argv else ""
 _needs_venv = (
-    (_cmd in ("feed", "yt", "doc"))
+    (_cmd in ("feed", "yt", "doc", "omni", "free"))
     or (_cmd == "crawl" and "--query-only" not in _argv)
     or (_cmd == "research" and "--offline" not in _argv)
     or (_cmd == "expert" and "--acquire" in _argv)
@@ -1426,7 +1426,7 @@ def build_parser() -> argparse.ArgumentParser:
     pfw_tl = pfw_sub.add_parser("timeline")
     pfw_tl.add_argument("--session", default="")
     pfw_tl.add_argument("--limit", type=int, default=40)
-    pfw_ls = pfw_sub.add_parser("sessions")
+    pfw_sub.add_parser("sessions")
     pfw_rst = pfw_sub.add_parser("reset-counts")
     pfw_rst.add_argument("package")
     pfw.set_defaults(func=cmd_frame_watch)
@@ -2095,6 +2095,32 @@ def build_parser() -> argparse.ArgumentParser:
     pcm_st.add_argument("--ts", action="store_true", help="Emit TypeScript interface stubs for OpenCode")
     pcm_sub.add_parser("bench", help="Run honest live CodeMode vs serialized multi-step benchmark")
     pcm.set_defaults(func=cmd_codemode)
+
+    # omni — omni_fetch 4-tier fetch/Reddit-Arctic/X lane (lazy import, <50ms startup)
+    pomni = sub.add_parser("omni", help="omni_fetch: 4-tier fetch/PDF/YT/Wayback/Reddit/X (fetch|reddit|x)")
+    pomni_sub = pomni.add_subparsers(dest="omni_cmd", required=True)
+    pomni_f = pomni_sub.add_parser("fetch", help="Fetch any URL (4-tier)")
+    pomni_f.add_argument("url")
+    pomni_r = pomni_sub.add_parser("reddit", help="Reddit via Arctic Shift (no 429 blindness)")
+    pomni_r.add_argument("--subs", default="", help="Comma-separated subreddits")
+    pomni_r.add_argument("--days", type=int, default=7)
+    pomni_r.add_argument("--max-items", type=int, default=20)
+    pomni_x = pomni_sub.add_parser("x", help="Search X/Twitter")
+    pomni_x.add_argument("query")
+    pomni_x.add_argument("--max-items", type=int, default=20)
+    pomni_x.add_argument("--since-days", type=int, default=7)
+    pomni.set_defaults(func=cmd_omni)
+
+    # free — free_compute 6-model bash failover/council/bench (lazy import, <50ms startup)
+    pfree = sub.add_parser("free", help="free_compute: 6-model failover coder/council/bench (run|council|bench)")
+    pfree_sub = pfree.add_subparsers(dest="free_cmd", required=True)
+    pfree_run = pfree_sub.add_parser("run", help="Run a prompt via free-model failover chain")
+    pfree_run.add_argument("prompt")
+    pfree_run.add_argument("--role", default="code")
+    pfree_c = pfree_sub.add_parser("council", help="Council vote on a question")
+    pfree_c.add_argument("question")
+    pfree_sub.add_parser("bench", help="Benchmark free-model chain")
+    pfree.set_defaults(func=cmd_free)
 
     # self-audit / self-heal / replay-gate — Closed-Loop Autonomous Self-Healing Engine
     psa = sub.add_parser("self-audit", help="Scan live transcripts, friction, parity & benign replay gate; auto-heal safe drift")
@@ -3057,6 +3083,73 @@ def cmd_quant_backtest(args) -> None:
 def cmd_biomech(args) -> None:
     from omega_core.biomechanics import analyze_biomechanics
     _jprint(analyze_biomechanics(args.video, sample_fps=args.fps, out_dir=args.out_dir, render_slowmo=not args.no_slowmo))
+
+
+def _flex_call(fn, *pos, **kw):
+    """Call fn with only the kwargs its signature accepts (mocks/unknown sigs fall back to pos/**kw)."""
+    import inspect
+
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return fn(*pos, **kw) if pos else fn(**kw)
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return fn(*pos, **kw)
+    fkw = {k: v for k, v in kw.items() if k in params}
+    if fkw or not pos:
+        return fn(*pos, **fkw) if pos and not fkw else fn(**fkw)
+    return fn(*pos)
+
+
+def _print_any(res) -> None:
+    _jprint(res if isinstance(res, (dict, list)) else {"ok": True, "result": res})
+
+
+def cmd_omni(args) -> None:
+    # Lazy imports only — CLI startup stays <50ms until this command actually runs.
+    try:
+        from omega_core import omni_fetch as _om
+    except Exception as _exc:
+        _jprint({"ok": False, "error": f"omni_fetch unavailable: {type(_exc).__name__}: {_exc}"})
+        sys.exit(1)
+    try:
+        if args.omni_cmd == "fetch":
+            _print_any(_flex_call(_om.fetch_any, args.url, url=args.url))
+        elif args.omni_cmd == "reddit":
+            _subs = [s.strip() for s in str(args.subs or "").split(",") if s.strip()]
+            _print_any(_flex_call(_om.search_reddit, subs=_subs, subreddits=_subs, days=args.days, max_items=args.max_items, limit=args.max_items))
+        elif args.omni_cmd == "x":
+            _print_any(_flex_call(_om.search_x, queries=[args.query], query=args.query, max_items=args.max_items, since_days=args.since_days))
+    except Exception as _exc:
+        _jprint({"ok": False, "error": f"{type(_exc).__name__}: {_exc}"})
+        sys.exit(1)
+
+
+def cmd_free(args) -> None:
+    # Lazy imports only — CLI startup stays <50ms until this command actually runs.
+    try:
+        from omega_core import free_compute as _fc
+    except Exception as _exc:
+        _jprint({"ok": False, "error": f"free_compute unavailable: {type(_exc).__name__}: {_exc}"})
+        sys.exit(1)
+    try:
+        if args.free_cmd == "run":
+            _fn = next((getattr(_fc, n) for n in ("run_free", "run", "code", "complete", "run_prompt", "code_and_verify") if callable(getattr(_fc, n, None))), None)
+            if _fn is None:
+                _jprint({"ok": False, "error": "free_compute has no run/code entrypoint"})
+                sys.exit(1)
+            _print_any(_flex_call(_fn, args.prompt, prompt=args.prompt, role=args.role))
+        elif args.free_cmd == "council":
+            _print_any(_flex_call(_fc.council_vote, args.question, question=args.question))
+        elif args.free_cmd == "bench":
+            _fn = next((getattr(_fc, n) for n in ("benchmark_free_models", "bench", "benchmark", "run_benchmark", "bench_models") if callable(getattr(_fc, n, None))), None)
+            if _fn is None:
+                _jprint({"ok": False, "error": "free_compute has no bench entrypoint"})
+                sys.exit(1)
+            _print_any(_flex_call(_fn))
+    except Exception as _exc:
+        _jprint({"ok": False, "error": f"{type(_exc).__name__}: {_exc}"})
+        sys.exit(1)
 
 
 def cmd_browse(args) -> None:

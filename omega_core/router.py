@@ -476,6 +476,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             "injected_keys": [],
             "injected_skills": [],
             "injected_intents": [],
+            "injected_crystals": [],
         }
         if os.path.exists(st_path):
             try:
@@ -491,6 +492,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             st["injected_keys"] = []
             st["injected_skills"] = []
             st["injected_intents"] = []
+            st["injected_crystals"] = []
             st["injected_hashes"] = []
             st["tools_injected"] = False
             st["profile_injected"] = False
@@ -556,6 +558,23 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                     parts.append(jit_txt)
                     st["injected_keys"] = list(dict.fromkeys(list(st.get("injected_keys") or []) + new_keys))[-40:]
                     st["injected_skills"] = list(dict.fromkeys(list(st.get("injected_skills") or []) + new_skills))[-20:]
+
+            # Executable procedural crystals: surface on trigger match (always, not only _verbose),
+            # de-duped per compaction window via st["injected_crystals"] (<2ms warm regex match).
+            try:
+                from .skill_crystal import match_crystals, render_crystal_injection
+
+                _seen_crystals = set(st.get("injected_crystals") or [])
+                _cm = match_crystals(user_input, limit=2, paths=p, exclude_keys=_seen_crystals)
+                if _cm:
+                    _ct = render_crystal_injection(user_input, limit=2, paths=p, exclude_keys=_seen_crystals)
+                    if _ct:
+                        parts.append(_ct)
+                        st["injected_crystals"] = list(
+                            dict.fromkeys(list(_seen_crystals) + [str(c["key"]) for c in _cm])
+                        )[-20:]
+            except Exception as _exc:
+                _omega_swallow("router_crystals", _exc, hot=True)
 
             # One-time user profile + shared OpenCode/AGY pinned_constraints digest (never repeated turns 2+)
             if not st.get("profile_injected"):

@@ -89,25 +89,26 @@ CODEMODE_TOOLS_SPEC: list[dict[str, str]] = [
     {"name": "h.write", "params": "path, content, overwrite=True", "returns": "{ok,bytes}", "desc": "Write"},
     {"name": "h.multi_edit", "params": "patches, atomic=True", "returns": "{ok,applied,rolled_back}", "desc": "Batch"},
     {"name": "h.transaction", "params": "", "returns": "ctxmgr", "desc": "Rollback"},
-    {"name": "h.try_patch", "params": "patches, verify, timeout=60", "returns": "{ok,rolled_back,verify}", "desc": "Zero-loss patch"},
-    {"name": "h.bench", "params": "target, runs=5, warmup=1", "returns": "{ok,median_ms,p95_ms,output_sha256}", "desc": "Bench+SHA"},
-    {"name": "h.kv", "params": "key, value=..., ttl=3600", "returns": "{ok,hit,value}", "desc": "<1ms WAL KV"},
-    {"name": "h.http", "params": "url, method='GET', cache_ttl=0", "returns": "{ok,status,cached,text,json}", "desc": "Cached HTTP"},
-    {"name": "h.decide", "params": "text, questions, cache_ttl=3600", "returns": "{ok,answers,usage}", "desc": "Decision-1 0-out"},
+    {"name": "h.try_patch", "params": "patches, verify, timeout=60", "returns": "{ok,rolled_back,verify}", "desc": "Patch"},
+    {"name": "h.bench", "params": "target, runs=5, warmup=1", "returns": "{ok,median_ms,p95_ms,sha}", "desc": "Bench"},
+    {"name": "h.kv", "params": "key, value=..., ttl=3600", "returns": "{ok,hit,value}", "desc": "KV"},
+    {"name": "h.http", "params": "url, method='GET'", "returns": "{ok,status,cached,text,json}", "desc": "HTTP"},
+    {"name": "h.decide", "params": "text, questions", "returns": "{ok,answers,usage}", "desc": "Decide"},
     {"name": "h.preflight", "params": "target=''", "returns": "{ok,errors}", "desc": "Lint"},
-    {"name": "h.test", "params": "target='tests', pattern='test_*.py'", "returns": "{ok,rc,ms,tail}", "desc": "Test"},
+    {"name": "h.test", "params": "target='tests'", "returns": "{ok,rc,ms,tail}", "desc": "Test"},
     {"name": "h.sh", "params": "cmd, timeout=30, max_lines=24", "returns": "{ok,rc,output}", "desc": "Shell"},
     {"name": "h.parallel", "params": "tasks, max_workers=6", "returns": "dict|list", "desc": "Parallel"},
     {"name": "h.mem_search", "params": "query, limit=6", "returns": "{ok,items}", "desc": "Memory"},
     {"name": "h.chat_recall", "params": "query, limit=6", "returns": "{ok,hits}", "desc": "Chats"},
     {"name": "h.episode_recall", "params": "query, limit=5", "returns": "{ok,episodes}", "desc": "Episodes"},
     {"name": "h.crawl_query", "params": "query, top_k=6", "returns": "{ok,hits}", "desc": "Corpus"},
-    {"name": "h.research", "params": "topic, mode='STANDARD'", "returns": "{ok,top_hits,indexes_count}", "desc": "33-idx"},
-    {"name": "h.verify_citations", "params": "report, offline=False", "returns": "{ok,citation_accuracy_pct}", "desc": "Citations"},
+    {"name": "h.research", "params": "topic, mode='STANDARD'", "returns": "{ok,top_hits,indexes}", "desc": "33-idx"},
+    {"name": "h.verify_citations", "params": "report, offline=False", "returns": "{ok,accuracy_pct}", "desc": "Citations"},
     {"name": "h.quant_sql", "params": "sql, db='polymarket'", "returns": "{ok,columns,rows}", "desc": "DuckDB"},
     {"name": "h.calc", "params": "expr, label='calc'", "returns": "{value,evidence_id}", "desc": "Math"},
     {"name": "h.bavar", "params": "action_class, uncertainty=0.2", "returns": "{tier,checks}", "desc": "Verify"},
     {"name": "h.muse", "params": "prompt", "returns": "{ok,rc,ms,stdout,stderr}", "desc": "Muse"},
+    {"name": "h.omni", "params": "action, **kwargs", "returns": "{ok,result}", "desc": "Omni"},
 ]
 
 # Strict allowlist for R0_READONLY / R1_SANDBOX AST sandboxes
@@ -1368,26 +1369,87 @@ class OmegaHarness:
         self._record_op("decide", f"{len(questions)}q", bool(res.get("ok")), (time.perf_counter() - t0) * 1000)
         return _redact_obj(res)
 
+    def _free_fallback(
+        self,
+        prompt: str,
+        *,
+        cwd: str,
+        timeout: int,
+        role: str,
+        model: str,
+        verify_cmd: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Lazy free_compute failover (`code_and_verify`/`run`); None whenever unavailable (caller keeps primary)."""
+        try:
+            import inspect
+
+            import omega_core.free_compute as _fc
+
+            _names = ("code_and_verify", "run_free", "run") if verify_cmd else ("run_free", "code_and_verify", "run")
+            _fn = next((getattr(_fc, _n) for _n in _names if callable(getattr(_fc, _n, None))), None)
+            if not callable(_fn):
+                return None
+            _cand: dict[str, Any] = {"prompt": prompt, "cwd": cwd, "timeout": timeout, "role": role, "model": model, "verify_cmd": verify_cmd or ""}
+            try:
+                _params = inspect.signature(_fn).parameters
+                _kw = {k: v for k, v in _cand.items() if k in _params}
+                if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _params.values()):
+                    _kw = dict(_cand)
+                res = _fn(**_kw) if _kw else _fn(prompt)
+            except (TypeError, ValueError):
+                res = _fn(prompt, **{k: v for k, v in _cand.items() if k != "prompt"})
+        except Exception:
+            return None
+        if isinstance(res, str):
+            return {"ok": True, "rc": 0, "model": model, "stdout": res, "stderr": "", "fallback": True}
+        if not isinstance(res, dict):
+            return None
+        _ok = bool(res.get("ok", res.get("rc", 1) == 0))
+        return {
+            "ok": _ok,
+            "rc": int(res.get("rc", 0 if _ok else 1)),
+            "model": str(res.get("model") or model),
+            "stdout": redact_secrets(str(res.get("stdout") or res.get("output") or res.get("text") or "")),
+            "stderr": redact_secrets(str(res.get("stderr") or res.get("error") or "")),
+            "fallback": True,
+        }
+
     def muse(
         self,
         prompt: str,
         *,
         cwd: str | None = None,
         timeout: int = 120,
-        model: str = "opencode/muse-ember-1.1-free",
+        model: str | None = None,
+        role: str = "code",
+        verify_cmd: str | None = None,
+        fallback: bool = True,
     ) -> dict[str, Any]:
-        """Delegate substantive coding to OpenCode Muse Ember via `opencode run` (Ring R2+)."""
+        """Delegate substantive coding to OpenCode Muse Ember via `opencode run` (Ring R2+).
+
+        Primary subprocess behavior is preserved exactly (explicit `model` and/or
+        `fallback=False`, and mocked-subprocess callers). When `verify_cmd` is
+        provided, delegate to `free_compute.code_and_verify()`; when the primary
+        fails and `fallback=True`, fail over via free_compute if available.
+        """
         t0 = time.perf_counter()
+        eff_model = model or "opencode/muse-ember-1.1-free"
         if self.caller_ring < R2_WORKSPACE:
             msg = f"Gate deny: h.muse() requires R2_WORKSPACE (caller is R{self.caller_ring})."
-            self._record_op("muse", model, False, (time.perf_counter() - t0) * 1000, msg)
+            self._record_op("muse", eff_model, False, (time.perf_counter() - t0) * 1000, msg)
             return {"ok": False, "rc": 126, "ms": round((time.perf_counter() - t0) * 1000, 2),
-                    "model": model, "stdout": "", "stderr": msg, "error": msg}
+                    "model": eff_model, "stdout": "", "stderr": msg, "error": msg}
         run_cwd = self._resolve(cwd) if cwd else (self.paths.repo_root if os.path.isdir(self.paths.repo_root) else self.cwd)
+        if verify_cmd:
+            fb = self._free_fallback(str(prompt), cwd=run_cwd, timeout=int(timeout), role=role, model=eff_model, verify_cmd=verify_cmd)
+            if fb is not None:
+                fb["ms"] = round((time.perf_counter() - t0) * 1000, 2)
+                self._record_op("muse", eff_model, bool(fb["ok"]), fb["ms"], f"rc={fb['rc']} verify_cmd")
+                return fb
         rc, stdout, stderr = 1, "", ""
         try:
             proc = subprocess.run(
-                ["opencode", "run", "-m", model, str(prompt)],
+                ["opencode", "run", "-m", eff_model, str(prompt)],
                 cwd=run_cwd, capture_output=True, text=True, timeout=int(timeout),
             )
             rc = int(proc.returncode)
@@ -1402,8 +1464,114 @@ class OmegaHarness:
         ms = round((time.perf_counter() - t0) * 1000, 2)
         stdout = redact_secrets(stdout)
         stderr = redact_secrets(stderr)
-        self._record_op("muse", model, rc == 0, ms, f"rc={rc}")
-        return {"ok": rc == 0, "rc": rc, "ms": ms, "model": model, "stdout": stdout, "stderr": stderr}
+        if rc != 0 and fallback and not verify_cmd:
+            fb2 = self._free_fallback(str(prompt), cwd=run_cwd, timeout=int(timeout), role=role, model=eff_model)
+            if fb2 is not None:
+                fb2["ms"] = round((time.perf_counter() - t0) * 1000, 2)
+                fb2["primary_rc"] = rc
+                self._record_op("muse", eff_model, bool(fb2["ok"]), fb2["ms"], f"rc={fb2['rc']} fallback(primary_rc={rc})")
+                return fb2
+        self._record_op("muse", eff_model, rc == 0, ms, f"rc={rc}")
+        return {"ok": rc == 0, "rc": rc, "ms": ms, "model": eff_model, "stdout": stdout, "stderr": stderr}
+
+    def omni(self, action: str, **kwargs: Any) -> dict[str, Any]:
+        """Dispatch omni_fetch/free_compute/prm_harness/context_fold/skill_crystal (Ring R2+).
+
+        Actions: fetch|pdf|youtube|wayback|reddit|x|hn|github|arxiv|apify|triage
+        (omni_fetch), council|parallel (free_compute), prm|best_of_n (prm_harness),
+        fold|unfold (context_fold), crystal|lint_crystals (skill_crystal). Dispatch
+        runs WITHOUT holding the harness lock; the op is recorded cleanly afterwards.
+        """
+        t0 = time.perf_counter()
+        if self.caller_ring < R2_WORKSPACE:
+            msg = f"Gate deny: h.omni() requires R2_WORKSPACE (caller is R{self.caller_ring})."
+            self._record_op("omni", str(action), False, (time.perf_counter() - t0) * 1000, msg)
+            return {"ok": False, "error": msg}
+        _map = {
+            "fetch": ("omni_fetch", "fetch_any"), "pdf": ("omni_fetch", "extract_pdf"),
+            "youtube": ("omni_fetch", "extract_youtube"), "wayback": ("omni_fetch", "wayback_fallback"),
+            "reddit": ("omni_fetch", "search_reddit"), "x": ("omni_fetch", "search_x"),
+            "hn": ("omni_fetch", "search_hn"), "github": ("omni_fetch", "search_github"),
+            "arxiv": ("omni_fetch", "search_arxiv"), "apify": ("omni_fetch", "run_apify_actor"),
+            "triage": ("omni_fetch", "triage_items"),
+            "council": ("free_compute", "council_vote"), "parallel": ("free_compute", "dispatch_parallel"),
+            "prm": ("prm_harness", "audit_diff_integrity"), "best_of_n": ("prm_harness", "best_of_n_patch"),
+            "fold": ("context_fold", "fold_trajectory"), "unfold": ("context_fold", "unfold_trajectory"),
+            "crystal": ("skill_crystal", "match_crystals"), "lint_crystals": ("skill_crystal", "check_antipatterns"),
+        }
+        _target = _map.get(str(action))
+        if _target is None:
+            msg = f"Unknown h.omni action {action!r}; expected one of {sorted(_map)}."
+            self._record_op("omni", str(action), False, (time.perf_counter() - t0) * 1000, msg)
+            return {"ok": False, "error": msg}
+        # Only outbound fetch/compute actions taint the session; prm/fold/crystal are local.
+        if _target[0] in ("omni_fetch", "free_compute"):
+            with self._lock:
+                self.tainted_web = True
+        _mod_name, _fn_name = _target
+        try:
+            import importlib
+            import inspect
+
+            _mod = importlib.import_module(f"omega_core.{_mod_name}")
+            _fn = getattr(_mod, _fn_name, None)
+            if not callable(_fn):
+                raise AttributeError(f"{_mod_name}.{_fn_name} unavailable")
+            try:
+                _params = inspect.signature(_fn).parameters
+                if "query" in kwargs and "queries" in _params and "query" not in _params:
+                    kwargs["queries"] = [kwargs.pop("query")]
+                if "subs" in kwargs and "subreddits" in _params and "subs" not in _params:
+                    _sv = kwargs.pop("subs")
+                    kwargs["subreddits"] = [s.strip() for s in str(_sv).split(",") if s.strip()] if isinstance(_sv, str) else _sv
+                # text/code_or_cmd aliases (crystal/lint_crystals called with query=/code=/...)
+                if "text" in _params and "text" not in kwargs and "queries" not in _params:
+                    for _alias in ("query", "code", "input", "code_or_cmd"):
+                        if _alias in kwargs:
+                            kwargs["text"] = kwargs.pop(_alias)
+                            break
+                if "code_or_cmd" in _params and "code_or_cmd" not in kwargs:
+                    for _alias in ("code", "cmd", "text", "query", "input"):
+                        if _alias in kwargs:
+                            kwargs["code_or_cmd"] = kwargs.pop(_alias)
+                            break
+                # Inject harness paths when the target accepts them (paths= wins over p= alias).
+                _extra_paths: dict[str, Any] = {}
+                if "paths" in _params and "paths" not in kwargs:
+                    _extra_paths["paths"] = self.paths
+                elif "p" in _params and "p" not in kwargs:
+                    _extra_paths["p"] = self.paths
+                if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _params.values()):
+                    res = _fn(**{**_extra_paths, **kwargs})
+                else:
+                    _kw = {k: v for k, v in kwargs.items() if k in _params}
+                    _pos_names = [p.name for p in _params.values() if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+                    if _kw:
+                        res = _fn(**{**_extra_paths, **_kw})
+                    elif kwargs and _pos_names:
+                        _n_pos = min(len(list(kwargs.values())), len(_pos_names))
+                        _extra_pos = {k: v for k, v in _extra_paths.items() if k not in _pos_names[:_n_pos]}
+                        res = _fn(*list(kwargs.values())[: len(_pos_names)], **_extra_pos)
+                    else:
+                        res = _fn(**_extra_paths) if _extra_paths else _fn()
+            except (TypeError, ValueError):
+                res = _fn(**kwargs)
+        except Exception as exc:
+            ms = (time.perf_counter() - t0) * 1000
+            self._record_op("omni", str(action), False, ms, str(exc))
+            return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        if isinstance(res, dict):
+            out = _redact_obj(dict(res))
+            if "ok" not in out:
+                out["ok"] = not bool(out.get("error"))
+        elif isinstance(res, list):
+            out = {"ok": True, "items": _redact_obj(res), "count": len(res)}
+        elif isinstance(res, str):
+            out = {"ok": True, "text": redact_secrets(res)}
+        else:
+            out = {"ok": True, "result": _redact_obj(res)}
+        self._record_op("omni", str(action), bool(out.get("ok")), (time.perf_counter() - t0) * 1000)
+        return out
 
 
 _PUBLIC_HARNESS_METHODS = frozenset({
@@ -1411,7 +1579,7 @@ _PUBLIC_HARNESS_METHODS = frozenset({
     "write", "edit", "multi_edit", "begin", "commit", "rollback", "transaction",
     "preflight", "test", "sh", "parallel", "mem_search", "chat_recall",
     "episode_recall", "crawl_query", "research", "verify_citations", "quant_sql", "calc", "bavar",
-    "try_patch", "bench", "kv", "http", "decide", "muse",
+    "try_patch", "bench", "kv", "http", "decide", "muse", "omni",
 })
 
 

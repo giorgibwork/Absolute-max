@@ -532,6 +532,135 @@ result = {{"r_fail": r_fail, "after_fail": after_fail, "r_ok": r_ok, "after_ok":
         finally:
             con.close()
 
+    def test_omni_ring_gating_and_dispatch_mocked(self) -> None:
+        import types
+        from unittest.mock import patch
+
+        from omega_core.codemode import OmegaHarness
+
+        calls: list = []
+        fake_omni = types.ModuleType("omega_core.omni_fetch")
+
+        def _fetch_any(url=None, **kw):
+            calls.append(("fetch", url))
+            return {"ok": True, "status": 200, "text": f"fetched:{url}"}
+
+        def _search_x(query=None, **kw):
+            calls.append(("x", query))
+            return [{"id": 1, "text": "tweet"}]
+
+        fake_omni.fetch_any = _fetch_any
+        fake_omni.search_x = _search_x
+        fake_free = types.ModuleType("omega_core.free_compute")
+
+        def _council(question=None, **kw):
+            calls.append(("council", question))
+            return {"ok": True, "winner": "yes", "question": question}
+
+        fake_free.council_vote = _council
+        mods = {"omega_core.omni_fetch": fake_omni, "omega_core.free_compute": fake_free}
+        with patch.dict(sys.modules, mods):
+            for ring in (R0_READONLY, R1_SANDBOX):
+                h = OmegaHarness(caller_ring=ring, paths=self.paths, cwd=self.work)
+                res = h.omni("fetch", url="https://example.com")
+                self.assertFalse(res["ok"], res)
+                self.assertIn("R2", res["error"])
+            self.assertEqual(calls, [])
+            h2 = OmegaHarness(caller_ring=R2_WORKSPACE, paths=self.paths, cwd=self.work)
+            res2 = h2.omni("fetch", url="https://example.com")
+            self.assertTrue(res2["ok"], res2)
+            self.assertEqual(res2["text"], "fetched:https://example.com")
+            res_x = h2.omni("x", query="omni")
+            self.assertTrue(res_x["ok"] and res_x["count"] == 1 and res_x["items"][0]["id"] == 1, res_x)
+            res_c = h2.omni("council", question="ship it?")
+            self.assertTrue(res_c["ok"] and res_c["winner"] == "yes", res_c)
+            self.assertFalse(h2.omni("nope")["ok"])
+            # CodeMode sandbox at R0 also blocked (method-level gate, not just direct calls)
+            res_r0 = run_codemode("result = h.omni('fetch', url='https://example.com')", caller_ring=R0_READONLY, paths=self.paths)
+            self.assertTrue(res_r0["ok"], res_r0)
+            self.assertFalse(res_r0["result"]["ok"], res_r0)
+        self.assertEqual([c[0] for c in calls], ["fetch", "x", "council"])
+
+    def test_render_stubs_under_2800_with_omni(self) -> None:
+        py_stubs = render_codemode_stubs(lang="python")
+        ts_stubs = render_codemode_stubs(lang="ts")
+        self.assertLess(len(py_stubs), 2800, f"py stubs bloated: {len(py_stubs)}")
+        self.assertLess(len(ts_stubs), 2800)
+        self.assertIn("h.omni", py_stubs)
+        self.assertIn("omni(", ts_stubs)
+
+    def test_muse_verify_cmd_and_fallback_mocked(self) -> None:
+        import types
+        from unittest.mock import patch
+
+        from omega_core.codemode import OmegaHarness
+
+        calls: list = []
+        fake_free = types.ModuleType("omega_core.free_compute")
+
+        def _cav(prompt=None, verify_cmd=None, **kw):
+            calls.append((prompt, verify_cmd))
+            return {"ok": True, "rc": 0, "stdout": "verified-ok", "model": "fake-free-1"}
+
+        fake_free.code_and_verify = _cav
+        fake_proc = subprocess.CompletedProcess(args=["opencode"], returncode=1, stdout="", stderr="primary boom")
+        h = OmegaHarness(caller_ring=R2_WORKSPACE, paths=self.paths, cwd=self.work)
+        with patch.dict(sys.modules, {"omega_core.free_compute": fake_free}):
+            # verify_cmd delegates to free_compute.code_and_verify (no primary subprocess)
+            with patch("omega_core.codemode.subprocess.run") as mock_run:
+                res_v = h.muse("do it", verify_cmd="python3 -m py_compile x.py")
+                self.assertTrue(res_v["ok"], res_v)
+                self.assertEqual(res_v["stdout"], "verified-ok")
+                self.assertTrue(res_v["fallback"])
+                mock_run.assert_not_called()
+            self.assertEqual(calls[-1], ("do it", "python3 -m py_compile x.py"))
+            # primary failure + fallback=True (default) fails over via free_compute
+            with patch("omega_core.codemode.subprocess.run", return_value=fake_proc):
+                res_f = h.muse("do it again")
+                self.assertTrue(res_f["ok"], res_f)
+                self.assertEqual(res_f["stdout"], "verified-ok")
+                self.assertEqual(res_f["primary_rc"], 1)
+            # fallback=False preserves primary behavior exactly (no failover call)
+            n_calls = len(calls)
+            with patch("omega_core.codemode.subprocess.run", return_value=fake_proc):
+                res_nf = h.muse("do it", fallback=False)
+                self.assertFalse(res_nf["ok"], res_nf)
+                self.assertEqual(res_nf["rc"], 1)
+            self.assertEqual(len(calls), n_calls)
+
+    def test_browser_youtube_pdf_and_wayback_routing(self) -> None:
+        import types
+        from unittest.mock import patch
+
+        import omega_core.browser_engine as _be
+
+        fake_omni = types.ModuleType("omega_core.omni_fetch")
+        fake_omni.extract_youtube = lambda url: {"title": "Vid", "transcript": "captions here"}
+        fake_omni.extract_pdf = lambda url: {"ok": True, "title": "Paper", "text": "pdf text"}
+        fake_omni.wayback_fallback = lambda url: {"ok": True, "title": "Archived", "text": "archived text", "url": "https://web.archive.org/x"}
+        with patch.dict(sys.modules, {"omega_core.omni_fetch": fake_omni}):
+            with patch.object(_be, "_stealth_request") as mock_st:
+                res_yt = _be.browse("https://www.youtube.com/watch?v=abc123", session="unit_omni_test")
+                self.assertTrue(res_yt["ok"], res_yt)
+                self.assertEqual(res_yt["status"], 200)
+                self.assertIn("captions here", res_yt["text"])
+                self.assertEqual(res_yt["source"], "youtube")
+                res_short = _be.browse("https://youtu.be/abc123", session="unit_omni_test")
+                self.assertTrue(res_short["ok"] and "captions here" in res_short["text"], res_short)
+                res_pdf = _be.browse("https://example.com/paper.pdf?dl=1", session="unit_omni_test")
+                self.assertTrue(res_pdf["ok"] and res_pdf["text"] == "pdf text" and res_pdf["source"] == "pdf", res_pdf)
+                mock_st.assert_not_called()
+            # Network/DNS failure -> Wayback fallback before returning failure
+            with patch.object(_be, "_stealth_request", side_effect=Exception("dns boom")):
+                res_wb = _be.browse("https://gone.example.com/page", session="unit_omni_test")
+                self.assertTrue(res_wb["ok"] and res_wb["text"] == "archived text" and res_wb["status"] == 200, res_wb)
+                self.assertEqual(res_wb["source"], "wayback")
+            # HTTP 503 -> Wayback fallback
+            mock_503 = {"status": 503, "url": "https://gone.example.com/page", "html": "err", "cookies": {}, "content_type": "text/html"}
+            with patch.object(_be, "_stealth_request", return_value=mock_503):
+                res_503 = _be.browse("https://gone.example.com/page", session="unit_omni_test")
+                self.assertTrue(res_503["ok"] and res_503["text"] == "archived text", res_503)
+
 
 if __name__ == "__main__":
     unittest.main()

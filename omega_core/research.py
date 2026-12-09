@@ -843,8 +843,132 @@ def _discover_crossref(query: str, limit: int = 3) -> list[dict[str, str]]:
     return out
 
 
+def _reddit_item(d: Any, source: str) -> dict[str, str] | None:
+    """Normalize any Reddit-ish post dict into the exact _discover_reddit_json item shape."""
+    if not isinstance(d, dict):
+        return None
+    perm = str(d.get("permalink") or d.get("url") or d.get("link") or "")
+    if perm.startswith("/"):
+        perm = f"https://www.reddit.com{perm}"
+    if not perm.startswith(("http://", "https://")):
+        return None
+    try:
+        score = int(d.get("score") or d.get("upvotes") or 0)
+    except (TypeError, ValueError):
+        score = 0
+    body = str(d.get("selftext") or d.get("snippet") or d.get("text") or d.get("body") or d.get("content") or "")
+    sub = str(d.get("subreddit") or d.get("sub") or "")
+    return {
+        "lane": "hostile",
+        "source": source,
+        "url": perm,
+        "title": str(d.get("title") or "")[:180],
+        "snippet": f"[r/{sub} score={score}] " + body[:320],
+        "leverage_hint": min(10, 3 + score // 30),
+    }
+
+
+def _discover_reddit_arctic(query: str, limit: int = 4) -> list[dict[str, str]]:
+    """Arctic Shift failover so Reddit JSON 429/empty never blinds research.
+
+    Tier 1: lazy `omega_core.omni_fetch.search_reddit`. Tier 2: direct Arctic
+    Shift recent posts per relevant sub WITHOUT a title= param (title search
+    starves recall), relevance-ranked client-side by query-token overlap.
+    """
+    _dom0 = _classify_query_domain(query)
+    if _dom0 == "sports_health":
+        _subs0 = ("armwrestling", "weightlifting", "Fitness", "bodyweightfitness")
+    elif _dom0 == "tech_code":
+        _subs0 = ("programming", "technology", "developers", "LocalLLaMA")
+    else:
+        _subs0 = ("technology", "programming", "AskReddit", "developers")
+    # Tier 1 — omni_fetch.search_reddit (lazy, signature-flexible)
+    try:
+        from omega_core import omni_fetch as _of
+
+        _fn = getattr(_of, "search_reddit", None)
+        if callable(_fn):
+            res: Any = None
+            try:
+                import inspect
+
+                _params = inspect.signature(_fn).parameters
+                _kw: dict[str, Any] = {}
+                for _alias in ("query", "q", "topic"):
+                    if _alias in _params:
+                        _kw[_alias] = query
+                        break
+                if "queries" in _params:
+                    _kw["queries"] = [query]
+                if "subreddits" in _params:
+                    _kw["subreddits"] = list(_subs0)
+                elif "subs" in _params:
+                    _kw["subs"] = list(_subs0)
+                for _alias in ("limit", "max_items", "max", "count", "n"):
+                    if _alias in _params:
+                        _kw[_alias] = limit
+                        break
+                if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _params.values()):
+                    _kw.setdefault("query", query)
+                    _kw.setdefault("limit", limit)
+                res = _fn(**_kw) if _kw else _fn(query)
+            except (TypeError, ValueError):
+                res = _fn(query)
+            if isinstance(res, dict):
+                for _k in ("items", "posts", "results", "data", "hits"):
+                    if isinstance(res.get(_k), list):
+                        res = res[_k]
+                        break
+            if isinstance(res, list):
+                out1 = [it for it in (_reddit_item(r, "reddit_arctic") for r in res) if it]
+                if out1:
+                    return out1[:limit]
+    except Exception as _exc:
+        _omega_swallow('research_reddit_arctic', _exc)
+    # Tier 2 — direct Arctic Shift recent posts (no title= param)
+    _dom = _classify_query_domain(query)
+    if _dom == "sports_health":
+        subs = ("armwrestling", "weightlifting", "Fitness", "bodyweightfitness")
+    elif _dom == "tech_code":
+        subs = ("programming", "technology", "developers", "LocalLLaMA")
+    else:
+        subs = ("technology", "programming", "AskReddit", "developers")
+    toks = {t.lower() for t in tokenize_multilingual(query, min_latin=3, max_tokens=8) if t.lower() not in STOPWORDS}
+    scored: list[tuple[int, int, dict[str, str]]] = []
+    _seen_urls: set[str] = set()
+    for sub in subs:
+        data = _http_get_json(
+            f"https://arctic-shift.photon-reddit.com/api/posts/search?subreddit={urllib.parse.quote(sub)}&limit=25&sort=desc",
+            timeout=7,
+        )
+        posts = data.get("data") if isinstance(data, dict) else data if isinstance(data, list) else []
+        if not isinstance(posts, list):
+            continue
+        for p in posts:
+            it = _reddit_item(p, "reddit_arctic")
+            if not it or it["url"] in _seen_urls:
+                continue
+            _seen_urls.add(it["url"])
+            hay = (it["title"] + " " + it["snippet"]).lower()
+            overlap = sum(1 for t in toks if t in hay)
+            try:
+                sc = int((p.get("score") if isinstance(p, dict) else 0) or 0)
+            except (TypeError, ValueError):
+                sc = 0
+            scored.append((overlap, sc, it))
+    if not scored:
+        return []
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return [it for _, _, it in scored[:limit]]
+
+
 def _discover_reddit_json(query: str, limit: int = 4) -> list[dict[str, str]]:
-    """Reddit JSON search — candid real-world practitioner failures & benchmarks."""
+    """Reddit JSON search — candid real-world practitioner failures & benchmarks.
+
+    On empty/429/error (Reddit JSON is routinely rate-limited), automatically
+    fall back to Arctic Shift via `_discover_reddit_arctic` so research NEVER
+    goes blind on Reddit 429s. Signature & return item shape unchanged.
+    """
     url = f"https://www.reddit.com/search.json?q={urllib.parse.quote(query)}&sort=relevance&limit={limit}"
     req = urllib.request.Request(
         url,
@@ -857,9 +981,9 @@ def _discover_reddit_json(query: str, limit: int = 4) -> list[dict[str, str]]:
         with urllib.request.urlopen(req, timeout=7) as r:
             data = json.loads(r.read(131072).decode("utf-8", "replace"))
     except Exception:
-        return []
+        return _discover_reddit_arctic(query, limit=limit)
     if not isinstance(data, dict):
-        return []
+        return _discover_reddit_arctic(query, limit=limit)
     out = []
     for ch in ((data.get("data") or {}).get("children") or [])[:limit]:
         d = ch.get("data") or {}
@@ -874,7 +998,7 @@ def _discover_reddit_json(query: str, limit: int = 4) -> list[dict[str, str]]:
                 "snippet": f"[r/{d.get('subreddit','')} score={score}] " + str(d.get("selftext") or "")[:320],
                 "leverage_hint": min(10, 3 + score // 30),
             })
-    return out
+    return out or _discover_reddit_arctic(query, limit=limit)
 
 
 def _discover_gitlab_repos(query: str, limit: int = 3) -> list[dict[str, str]]:
