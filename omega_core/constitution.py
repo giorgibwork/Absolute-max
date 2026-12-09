@@ -41,6 +41,8 @@ def path(paths: OmegaPaths | None = None) -> str:
 _IMMUTABLE_CONSTRAINTS: tuple[str, ...] = tuple(sorted(set(DEFAULT_CONSTRAINTS)))
 
 def load(paths: OmegaPaths | None = None) -> list[str]:
+    if paths is None:
+        return list(_IMMUTABLE_CONSTRAINTS)
     fp = path(paths)
     try:
         with open(fp, encoding="utf-8") as f:
