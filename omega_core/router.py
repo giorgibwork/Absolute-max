@@ -626,6 +626,20 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                         _omega_swallow("router_pinned", _exc, hot=True)
                 st["pinned_injected"] = True
 
+            # /goal 5-Gate contract: inject compact requirements + persist the full
+            # objective in conversation state so stop_verify can audit GOAL_COMPLETE.
+            if "/goal" in user_input.lower():
+                try:
+                    from .goal_drive import format_goal_contract_injection as _goal_inject
+
+                    _gi = _goal_inject(user_input)
+                    if _gi:
+                        parts.append(_gi)
+                    st["goal_active"] = True
+                    st["goal_req"] = user_input[:1200]
+                except Exception as _exc:
+                    _omega_swallow("router_goal_contract", _exc, hot=True)
+
             if _verbose:
                 if not st.get("thinking_allocated"):
                     _ta = thinking_allocator.thinking_directive(user_input)

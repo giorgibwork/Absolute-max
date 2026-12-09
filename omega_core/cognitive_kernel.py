@@ -28,6 +28,8 @@ Critic, and OpenCode — NOT just advisory prompts:
        - `P0:CONFIRMATION_WASTE`  (asks "want me to apply" / "say go" on actionable tasks)
        - `P0:OWNERSHIP_ABDICATION` ("should work" / "you can try" / "hopefully" after code edits)
        - `P1:MEDIOCRE_CEILING`    (consensus cliches or zero-mechanism list on 100x/maximize/optimize tasks)
+       - `P1:BLOG_SLOP_GAMEPLAN` (debunked `dumpsys gfxinfo`-for-3D-GPU / `MemFree` myths, or >=3 generic
+         consumer blog tips with no file-path/measured/AOSP-kernel-Touch-IC-CN 红米K70 evidence)
 
 Pure DAG leaf: imports ONLY stdlib + __init__ + errors (ZERO circular imports!).
 """
@@ -150,6 +152,134 @@ WORKAROUND_PROPOSED_RX = re.compile(
     r"ensure_venv|open\s+endpoint|alt(?:ernate)?\s+(?:api|endpoint)|reformulat\w*|escalat(?:ed|ion)\s+via)\b",
     re.IGNORECASE,
 )
+
+# P1:BLOG_SLOP_GAMEPLAN — deterministic detection of debunked hardware myths and
+# generic consumer blog-tip gameplans on optimization/device/performance requests.
+OPTIMIZATION_REQUEST_RX = re.compile(
+    r"\b(?:optimize|optimise|optimizing|optimising|optimization|optimisation|tweaks?|"
+    r"improve|improving|gameplan|game\s*plan|max(?:ing)?\s*out|maximize|maximise|"
+    r"boost(?:ing)?|speed\s*up|performance|fps|gaming|overclock\w*|undervolt\w*|"
+    r"throttl\w+|lag|frame\s+rate|smoother|faster\s+(?:game|gaming|device|phone))\b",
+    re.IGNORECASE,
+)
+
+GENERIC_BLOG_TIP_RXS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("don't charge while playing", re.compile(r"don'?t\s+charge\s+while\s+(?:playing|gaming|play)\b", re.IGNORECASE)),
+    ("remove case", re.compile(r"remove\s+(?:the\s+|your\s+)?(?:thick\s+)?case\b", re.IGNORECASE)),
+    ("close background apps", re.compile(r"close\s+(?:all\s+)?background\s+apps?\b", re.IGNORECASE)),
+    ("clear cache", re.compile(r"clear\s+(?:the\s+)?cache\b", re.IGNORECASE)),
+    ("restart your phone", re.compile(r"(?:restart|reboot)\s+(?:your\s+)?phone\b", re.IGNORECASE)),
+    ("turn off notifications", re.compile(r"turn\s+off\s+notifications?\b", re.IGNORECASE)),
+    ("lower graphics", re.compile(r"lower\s+(?:the\s+)?graphics\b", re.IGNORECASE)),
+    ("enable game mode", re.compile(r"enable\s+(?:the\s+)?game\s*mode\b", re.IGNORECASE)),
+    ("turn off wi-fi scanning", re.compile(r"turn\s+off\s+wi-?fi\s+scanning\b", re.IGNORECASE)),
+)
+
+_CONCRETE_EVIDENCE_RX = re.compile(
+    r"(?:\b[\w.-]+/[\w./-]+\.(?:py|c|cc|cpp|h|hpp|java|kt|sh|json|md|db|sql|txt)\b"
+    r"|\b[\w.-]+\.(?:py|c|cc|cpp|h|hpp|java|kt|sh)\b"
+    r"|/(?:proc|sys|system|vendor|apex|odm|data)/[\w./-]+"
+    r"|\b\d+(?:\.\d+)?\s*(?:ms|hz|khz|mhz|ghz|°c|fps)\b"
+    r"|\bbench(?:mark)?\b[^.\n]{0,40}\d"
+    r"|\b(?:aosp|kernel|touch[- ]?ic|surfaceflinger|perfetto)\b"
+    r"|source\.android\.com|cs\.android\.com|android\.googlesource\.com|kernel\.org"
+    r"|红米\s*k70|\bk70\b|vermeer|澎湃os|触控采样率|跟手性|温控)",
+    re.IGNORECASE,
+)
+
+_GFXINFO_RX = re.compile(r"dumpsys\s+gfxinfo", re.IGNORECASE)
+_GFXINFO_GPU_CONTEXT_RX = re.compile(r"\b(?:gpu|3d|game|gaming|fps)\b|frame\s+times?", re.IGNORECASE)
+_GFXINFO_CORRECTIVE_RX = re.compile(
+    r"(?:hwui|2d\s*(?:only|hwui|frame|render|left)|only\s+(?:measures?|covers?|tracks?|reports?)[^.]{0,60}(?:2d|hwui)|"
+    r"not\s+(?:a\s+)?(?:3d|gpu|game)|(?:doesn'?t|does\s+not|never)\s+(?:measure|reflect|show)[^.]{0,60}(?:3d|gpu)|"
+    r"(?:never|don'?t|do\s+not|avoid)\s+(?:cite|use|rely\s+on)[^.]{0,60}gfxinfo|"
+    r"(?:myth|debunk\w*|misleading|incorrect|wrong\s+tool))",
+    re.IGNORECASE,
+)
+
+_MEMFREE_RX = re.compile(r"\bmemfree\b", re.IGNORECASE)
+_MEMFREE_STARVATION_RX = re.compile(
+    r"\b(?:ram|memory|starv\w*|low|pressure|shortage|exhaust\w*|out\s+of\s+memory)\b",
+    re.IGNORECASE,
+)
+_MEMFREE_CORRECTIVE_RX = re.compile(
+    r"(?:memavailable|page\s*cache|pagecache|reclaimable|cacheable|"
+    r"only\s+(?:measures?|shows?|counts?)[^.]{0,60}(?:free|unused)|"
+    r"not\s+(?:real|actual|usable|available)\s+(?:memory|ram)|"
+    r"(?:doesn'?t|does\s+not)\s+(?:mean|indicate|prove)[^.]{0,60}(?:starv|low\s+memory|out\s+of\s+memory|ram)|"
+    r"(?:never|don'?t|do\s+not|avoid)\s+(?:cite|use|rely\s+on)[^.]{0,40}(?:memfree|free\s+ram)|"
+    r"(?:myth|debunk\w*|misleading|incorrect))",
+    re.IGNORECASE,
+)
+
+_TIP_DEBUNK_RX = re.compile(
+    r"\b(?:avoid|debunk\w*|myth|warn\w*|never\s+(?:cite|rely|ship|recommend|follow)|"
+    r"don'?t\s+(?:just|rely|follow|ship)|instead\s+of|generic\s+(?:blog|advice|tip)|"
+    r"blog[- ]tip|placebo|slop\b|useless|not\s+a\s+real\s+fix|misleading|incorrect)\b",
+    re.IGNORECASE,
+)
+
+
+def _blog_slop_defect(req: str, resp: str) -> dict[str, str] | None:
+    """Deterministic P1:BLOG_SLOP_GAMEPLAN audit (see module docstring section 3)."""
+    if not resp or not OPTIMIZATION_REQUEST_RX.search(req or ""):
+        return None
+
+    def _win(start: int, end: int, before: int, after: int) -> str:
+        return resp[max(0, start - before) : min(len(resp), end + after)]
+
+    # (a1) dumpsys gfxinfo cited as 3D/game GPU time without the 2D HWUI-only corrective.
+    for m in _GFXINFO_RX.finditer(resp):
+        if not _GFXINFO_GPU_CONTEXT_RX.search(_win(m.start(), m.end(), 300, 300)):
+            continue
+        if _GFXINFO_CORRECTIVE_RX.search(_win(m.start(), m.end(), 700, 700)):
+            continue
+        return {
+            "severity": "P1",
+            "code": "BLOG_SLOP_GAMEPLAN",
+            "detail": (
+                "Debunked hardware myth: `dumpsys gfxinfo` cited as 3D/game GPU time without noting it is "
+                "2D HWUI-only — pull primary AOSP/kernel/Perfetto mechanics and CN 红米K70 evidence "
+                "(`omega research`/`omega crawl`) and verify every metric via VeriHarness instead."
+            ),
+        }
+
+    # (a2) MemFree cited as RAM starvation/low memory without MemAvailable/page-cache corrective.
+    for m in _MEMFREE_RX.finditer(resp):
+        if not _MEMFREE_STARVATION_RX.search(_win(m.start(), m.end(), 300, 300)):
+            continue
+        if _MEMFREE_CORRECTIVE_RX.search(_win(m.start(), m.end(), 700, 700)):
+            continue
+        return {
+            "severity": "P1",
+            "code": "BLOG_SLOP_GAMEPLAN",
+            "detail": (
+                "Debunked hardware myth: `MemFree` cited as RAM starvation/low memory without noting "
+                "`MemAvailable`/page cache — read /proc/meminfo correctly (MemAvailable + reclaimable "
+                "cache) and verify every metric via VeriHarness against primary AOSP/kernel evidence instead."
+            ),
+        }
+
+    # (b) >=3 generic consumer blog tips with zero concrete systems/primary/CN evidence.
+    active_tips: list[str] = []
+    for tip_name, tip_rx in GENERIC_BLOG_TIP_RXS:
+        for m in tip_rx.finditer(resp):
+            if _TIP_DEBUNK_RX.search(_win(m.start(), m.end(), 250, 120)):
+                continue
+            active_tips.append(tip_name)
+            break
+    if len(active_tips) >= 3 and not _CONCRETE_EVIDENCE_RX.search(resp):
+        return {
+            "severity": "P1",
+            "code": "BLOG_SLOP_GAMEPLAN",
+            "detail": (
+                f"Generic consumer blog-tip gameplan ({len(active_tips)} tips: {', '.join(active_tips)}) "
+                "with no file paths, measured ms/Hz/°C/benchmark numbers, or AOSP/kernel/Touch-IC/CN "
+                "红米K70 source mechanics — replace with primary-code systems evidence verified live."
+            ),
+        }
+    return None
+
 
 CODE_EDIT_TOOLS = frozenset({"edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content"})
 CODE_EXTS = (".py", ".c", ".h", ".js", ".ts", ".sh", ".yml", ".yaml")
@@ -514,6 +644,14 @@ def audit_draft_cognition(
                 "detail": "Response lacks causal mechanism (WHY/HOW) on a high-ambition request.",
             })
 
+    # 4b. P1: BLOG_SLOP_GAMEPLAN on optimization/device/performance/gameplan requests
+    #     (debunked dumpsys gfxinfo / MemFree myths, or >=3 generic blog tips without
+    #     concrete file-path / measured / AOSP-kernel-Touch-IC-CN evidence; debunking
+    #     drafts and evidence-backed drafts are exempt — zero FP on normal chat/code).
+    _blog_defect = _blog_slop_defect(req, resp)
+    if _blog_defect is not None:
+        defects.append(_blog_defect)
+
     # 5. Attention Heads Max automatic Move-37 / anti-cliché enforcement
     try:
         from .attention_heads import audit_attention_heads_stop
@@ -522,7 +660,10 @@ def audit_draft_cognition(
         _omega_swallow("cog_attention_heads", _exc, hot=True)
 
     has_p0 = any(d["severity"] == "P0" for d in defects)
-    verdict = "REVISE" if (has_p0 or len(defects) >= 2) else "PASS"
+    # A lone BLOG_SLOP_GAMEPLAN P1 is a hard stop-veto on its own (spec: audit_stop_cognition
+    # must catch it) — other lone P1s keep the existing >=2-defect threshold.
+    has_blog_slop = any(d.get("code") == "BLOG_SLOP_GAMEPLAN" for d in defects)
+    verdict = "REVISE" if (has_p0 or has_blog_slop or len(defects) >= 2) else "PASS"
     return {
         "ok": True,
         "verdict": verdict,

@@ -41,9 +41,9 @@ class AceTestBase(unittest.TestCase):
 
 
 class TestSeedingAndIsolation(AceTestBase):
-    def test_idempotent_seeding_ten_bullets_wal_fts_columns(self) -> None:
-        self.assertEqual(len(ace.SEED_BULLETS), 10)
-        self.assertEqual(ace.ensure_seeded(db_path=self.db), 10)
+    def test_idempotent_seeding_eleven_bullets_wal_fts_columns(self) -> None:
+        self.assertEqual(len(ace.SEED_BULLETS), 11)
+        self.assertEqual(ace.ensure_seeded(db_path=self.db), 11)
         self.assertEqual(ace.ensure_seeded(db_path=self.db), 0)
         self.assertEqual(ace.ensure_seeded(db_path=self.db), 0)
 
@@ -59,14 +59,14 @@ class TestSeedingAndIsolation(AceTestBase):
                     "valid_from", "valid_until", "source_trace", "updated_at",
                 ],
             )
-            self.assertEqual(con.execute("SELECT COUNT(*) FROM bullets").fetchone()[0], 10)
+            self.assertEqual(con.execute("SELECT COUNT(*) FROM bullets").fetchone()[0], 11)
             self.assertEqual(
-                con.execute("SELECT COUNT(*) FROM bullets WHERE valid_until IS NULL").fetchone()[0], 10
+                con.execute("SELECT COUNT(*) FROM bullets WHERE valid_until IS NULL").fetchone()[0], 11
             )
             # Spot-check the required Dec 2026 seeds by keyword.
             rules = " ".join(r[0] for r in con.execute("SELECT rule FROM bullets"))
             for needle in ("noul", "Arctic Shift", "title=", "kaitoeasyapi", "since:", "html_app",
-                           "Muse Ember", "Neon plan", "4-tier", "2000 GEL", "casual bro"):
+                           "Muse Ember", "Neon plan", "4-tier", "2000 GEL", "casual bro", "blog-tip", "MemFree"):
                 self.assertIn(needle, rules)
             self.assertIn("200+", rules)  # paper-trade gate mentioned in ring-fence seed
             # FTS5 synced on insert.
@@ -85,28 +85,28 @@ class TestSeedingAndIsolation(AceTestBase):
             self.assertTrue(os.path.abspath(paths.state_dir).startswith(os.path.abspath(home)))
             self.assertEqual(ace.default_db_path(), os.path.join(paths.state_dir, "ace_playbook.db"))
             # No explicit db_path: must land under the isolated OMEGA_HOME.
-            self.assertEqual(ace.ensure_seeded(), 10)
+            self.assertEqual(ace.ensure_seeded(), 11)
             expected = os.path.join(paths.state_dir, "ace_playbook.db")
             self.assertTrue(os.path.isfile(expected), expected)
             self.assertEqual(ace.ensure_seeded(), 0)
             rows = self._rows(db=expected)
-            self.assertEqual(len(rows), 10)
+            self.assertEqual(len(rows), 11)
 
         # Explicit paths= (skill-crystal style) also isolates cleanly.
         other_home = os.path.join(self.work, "other_home")
         other_paths = get_paths(omega_home=other_home)
-        self.assertEqual(ace.ensure_seeded(paths=other_paths), 10)
+        self.assertEqual(ace.ensure_seeded(paths=other_paths), 11)
         self.assertTrue(os.path.isfile(os.path.join(other_home, "state", "ace_playbook.db")))
         # And a bare OmegaPaths passed positionally works too.
         third_home = os.path.join(self.work, "third_home")
-        self.assertEqual(ace.ensure_seeded(get_paths(omega_home=third_home)), 10)
+        self.assertEqual(ace.ensure_seeded(get_paths(omega_home=third_home)), 11)
 
     def test_explicit_db_path_isolation_between_dbs(self) -> None:
         db_a = os.path.join(self.work, "a", "ace_playbook.db")
         db_b = os.path.join(self.work, "b", "ace_playbook.db")
-        self.assertEqual(ace.ensure_seeded(db_path=db_a), 10)
+        self.assertEqual(ace.ensure_seeded(db_path=db_a), 11)
         ace.add_or_evolve_bullet("test", "Only in database A frobnicate marker", db_path=db_a)
-        self.assertEqual(ace.ensure_seeded(db_path=db_b), 10)
+        self.assertEqual(ace.ensure_seeded(db_path=db_b), 11)
         rules_a = " ".join(r["rule"] for r in self._rows(db=db_a))
         rules_b = " ".join(r["rule"] for r in self._rows(db=db_b))
         self.assertIn("frobnicate marker", rules_a)

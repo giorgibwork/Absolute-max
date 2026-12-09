@@ -615,10 +615,21 @@ def extract_claims(text: Any) -> list[dict[str, Any]]:
                 best_dist = abs(fs - entry["start"])
                 fpath = fp
         sym = None
+        sym_pos = None
         for ss, _se, sname in symbol_matches:
             if s <= ss < e:
-                sym = sname
-                break
+                # Only bind a symbol to this action if its nearest file in the sentence matches fpath
+                nearest_fp = None
+                nearest_d = None
+                for fs, _fe, fp in file_tokens:
+                    if s <= fs < e and (nearest_d is None or abs(fs - ss) < nearest_d):
+                        nearest_d = abs(fs - ss)
+                        nearest_fp = fp
+                if fpath is None or nearest_fp is None or nearest_fp == fpath:
+                    sym = sname
+                    sym_pos = ss
+                    break
+        _ = sym_pos
         claim = {
             "kind": "action",
             "type": "action",

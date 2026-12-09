@@ -78,8 +78,9 @@ def main() -> None:
                 cmd_preview=prev,
                 conv_id=str((payload or {}).get("conversationId") or "default") if isinstance(payload, dict) else "default",
             )
-        except Exception:
-            pass
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("pre_tool_friction", _exc, hot=True)
     print(json.dumps(dec.to_hook_json(), ensure_ascii=False))
 
 

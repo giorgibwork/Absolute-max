@@ -204,6 +204,14 @@ SEED_BULLETS: tuple[dict[str, str], ...] = (
         "triggers": "plain casual bro english style tone wording",
         "source_trace": "seed:dec2026-ace-gepa",
     },
+    {
+        "id": "seed_no_blog_slop_gameplans",
+        "domain": "omega",
+        "rule": "Never ship generic Android blog-tip gameplans or debunked dumpsys gfxinfo-for-3D-GPU / MemFree myths; verify every cited URL/file/metric via VeriHarness and pull native CN 红米K70 + 200-page `omega crawl` primary mechanisms instead.",
+        "anti_pattern": "generic blog-tip gameplans",
+        "triggers": "blog slop gameplan gaming optimize device performance dumpsys gfxinfo memfree gpu ram k70 crawl veriharness myth",
+        "source_trace": "seed:dec2026-ace-gepa",
+    },
 )
 
 
@@ -459,9 +467,9 @@ def _payload(row: dict[str, Any], **extra: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def ensure_seeded(db_path: Any = None, paths: Any = None) -> int:
-    """Create the playbook schema and idempotently seed the 10 Dec-2026 bullets.
+    """Create the playbook schema and idempotently seed the 11 Dec-2026 bullets.
 
-    Returns the number of newly inserted bullets (10 on a fresh DB, 0 after).
+    Returns the number of newly inserted bullets (11 on a fresh DB, 0 after).
     Expired/superseded history is never resurrected: a seed whose id or
     normalized rule already exists anywhere in the table is skipped.
     """

@@ -701,11 +701,29 @@ def cmd_goal(args) -> None:
         load_goal_state,
         update_goal_state,
     )
+    if getattr(args, "audit", None):
+        from omega_core.goal_drive import audit_goal_completion
+        _draft_raw = str(getattr(args, "draft", "") or "")
+        if _draft_raw.startswith("@") and os.path.isfile(_draft_raw[1:]):
+            with open(_draft_raw[1:], encoding="utf-8", errors="ignore") as _df:
+                _draft_raw = _df.read()
+        _jprint(audit_goal_completion(
+            str(args.audit),
+            _draft_raw,
+            use_llm=not bool(getattr(args, "offline", False)),
+        ))
+        return
     if getattr(args, "drive", None):
         if not getattr(args, "until", None):
             _jprint({"ok": False, "error": "--drive requires --until <acceptance command>"})
             sys.exit(2)
-        d = set_drive(args.drive, args.until, max_attempts=getattr(args, "max_attempts", 100), conv_id=getattr(args, "conv", "") or "")
+        d = set_drive(
+            args.drive,
+            args.until,
+            max_attempts=getattr(args, "max_attempts", 100),
+            conv_id=getattr(args, "conv", "") or "",
+            extra_checks=getattr(args, "extra_check", None),
+        )
         _jprint({"ok": True, "drive": d})
         return
     if getattr(args, "drive_stop", False):
@@ -1294,6 +1312,10 @@ def build_parser() -> argparse.ArgumentParser:
     pg.add_argument("--show", action="store_true")
     pg.add_argument("--drive", help="Activate goal drive with this objective")
     pg.add_argument("--until", help="Acceptance shell command; exit 0 means goal met")
+    pg.add_argument("--extra-check", action="append", default=None, help="Additional acceptance shell command(s) that must also exit 0")
+    pg.add_argument("--audit", help="Run 5-Gate /goal completion audit against this requirement prompt")
+    pg.add_argument("--draft", default="", help="Draft text or @filepath to audit with --audit")
+    pg.add_argument("--offline", action="store_true", help="Skip Decision-1 LLM gate during --audit")
     pg.add_argument("--drive-stop", action="store_true", help="Cancel active goal drive")
     pg.add_argument("--max-attempts", type=int, default=100)
     pg.add_argument("--conv", default="", help="Owning conversation id (drive is chat-scoped)")

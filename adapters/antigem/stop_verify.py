@@ -36,6 +36,8 @@ from omega_core import (
     locked_file_op,
 )
 
+from omega_core.errors import swallow as _omega_swallow
+
 MAX_STOP_CONTINUES = 2
 MAX_CRITIC_CONTINUES = 1
 VALID_STOP_REASONS = {"", "NO_TOOL_CALL", "EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL", "model_stop"}
@@ -109,8 +111,8 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
             state["stop_continues"] = 0
             try:
                 atomic_json_write(st_path, state)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
 
         if code_edited and not tests_passed:
             _syntax_msg = ""
@@ -132,19 +134,19 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                             conv_id,
                             f"unverified code_edited after {MAX_STOP_CONTINUES} retries.{_syntax_msg}",
                         )
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
                 return {"decision": "stop"}
             state["stop_continues"] = continues + 1
             try:
                 atomic_json_write(st_path, state)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
             try:
                 from omega_core.self_heal import record_friction
                 record_friction("stop_block", tool="stop_verify", decision="continue", reason="code_edited without tests_passed", conv_id=conv_id, paths=p)
-            except Exception:
-                pass
+            except Exception as _exc:
+                _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
             return {
                 "decision": "continue",
                 "reason": (
@@ -203,6 +205,53 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                     from omega_core.errors import swallow as _sw
                     _sw("stop_verify_ace_reflect", _exc, hot=True)
 
+            # 0. /goal 5-Gate Enforcement: physically reject premature GOAL_COMPLETE (bounded 3 retries).
+            try:
+                if "<!-- GOAL_COMPLETE -->" in draft and "<!-- GOAL_CANCELLED -->" not in draft:
+                    _goal_req = str(state.get("goal_req") or "")
+                    if not _goal_req:
+                        # Fall back to the router-persisted goal objective (later turns keep it).
+                        try:
+                            _router_st_path = os.path.join(p.state_dir, f"{conv_id}_router.json")
+                            if os.path.isfile(_router_st_path):
+                                with open(_router_st_path, encoding="utf-8") as _rsf:
+                                    _router_st = json.load(_rsf)
+                                if isinstance(_router_st, dict) and _router_st.get("goal_active"):
+                                    _goal_req = str(_router_st.get("goal_req") or "")
+                        except Exception as _exc:
+                            _omega_swallow("stop_verify_goal_router_state", _exc, hot=True)
+                    _goal_req = _goal_req or str(req or "")
+                    _goal_continues = int(state.get("goal_audit_continues") or 0) if state.get("last_goal_user_hash") == user_hash else 0
+                    if _goal_continues < 3:
+                        from omega_core.goal_drive import audit_goal_completion as _goal_audit
+                        _ga = _goal_audit(
+                            _goal_req, draft, workspace=p.repo_root, conv_id=conv_id,
+                            code_edited=code_edited, tests_passed=tests_passed,
+                            verification_ran=bool(turn["verification_ran"] or tests_passed),
+                            use_llm=not bool(os.environ.get("OMEGA_HOME")), paths=p,
+                        )
+                        if _ga.get("verdict") == "BLOCK":
+                            state["goal_audit_continues"] = _goal_continues + 1
+                            state["last_goal_user_hash"] = user_hash
+                            try:
+                                atomic_json_write(st_path, state)
+                            except Exception as _exc:
+                                _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
+                            _ga_reason = str(_ga.get("reason") or "goal audit blocked completion")[:450]
+                            _ace_reflect_veto("goal_audit: " + _ga_reason)
+                            return {
+                                "decision": "continue",
+                                "reason": "[OMEGA /goal 5-Gate Auditor -> REJECTED GOAL_COMPLETE] " + _ga_reason,
+                            }
+                        if _ga.get("verdict") == "PASS":
+                            state["goal_active"] = False
+                            try:
+                                atomic_json_write(st_path, state)
+                            except Exception as _exc:
+                                _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
+            except Exception as _exc:
+                _omega_swallow("stop_verify_goal_audit", _exc, hot=True)
+
             # 1a. Unified reasoning gate: one model-agnostic policy across all harnesses (bounded retries).
             try:
                 from omega_core.reasoning_gate import audit as _unified_audit
@@ -214,8 +263,8 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                         state["unified_continues"] = _u_cnt + 1
                         try:
                             atomic_json_write(st_path, state)
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
                         _u_reason = "Unified reasoning gate: " + str(_u.get("reason", ""))[:200]
                         _ace_reflect_veto(f"unified_gate: {_u_reason}")
                         return {"decision": "continue", "reason": _u_reason}
@@ -232,8 +281,8 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                             from omega_core.self_model import record_error
                             for _d in (_cog.get("audit") or {}).get("defects", [])[:2]:
                                 record_error(_d["code"].lower(), _d["detail"][:180], context="cognitive_stop_veto", p=p)
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
                         _ace_reflect_veto(f"cognitive_stop_veto: {_cog['reason']}")
                         return {"decision": "continue", "reason": _cog["reason"]}
                 except Exception as _exc:
@@ -249,8 +298,8 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                         state["last_veriharness_user_hash"] = user_hash
                         try:
                             atomic_json_write(st_path, state)
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
                         _ev_txt = "; ".join(
                             str(c.get("evidence") or c.get("text") or "")[:120]
                             for c in _refuted[:3]
@@ -280,8 +329,8 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                         state["last_prosecuted_user_hash"] = user_hash
                         try:
                             atomic_json_write(st_path, state)
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
                         if _pr.get("verdict") == "VETO":
                             _m37_reason = f"[OMEGA Move-37 Prosecutor v15.0 -> VETO ({_pr.get('code')})] {_pr.get('reason')}"
                             _ace_reflect_veto(f"move37_prosecutor: {_m37_reason}")
@@ -347,8 +396,8 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                     state["critic_continues"] = int(state.get("critic_continues") or 0) + 1
                     try:
                         atomic_json_write(st_path, state)
-                    except Exception:
-                        pass
+                    except Exception as _exc:
+                        _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
                     return {
                         "decision": "continue",
                         "reason": (
@@ -386,8 +435,8 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                                 from omega_core.self_model import record_best_trace
                                 _th = hashlib.sha256(_resp[:500].encode("utf-8")).hexdigest()[:16]
                                 record_best_trace("depth", _th, 0, 0, f"depth={_dg['depth_score']}", p=p)
-                            except Exception:
-                                pass
+                            except Exception as _exc:
+                                _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
                         # Depth history: make depth a measured trend, not a feeling.
                         try:
                             _hist = os.path.join(p.state_dir, "depth_history.jsonl")
@@ -404,13 +453,13 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                                     _lines = _hf.readlines()[-500:]
                                 with open(_hist, "w", encoding="utf-8") as _hf:
                                     _hf.writelines(_lines)
-                        except OSError:
-                            pass
+                        except OSError as _exc:
+                            _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
                         state["last_mined_user_hash"] = _uh
                         try:
                             atomic_json_write(st_path, state)
-                        except Exception:
-                            pass
+                        except Exception as _exc:
+                            _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
             except Exception as _exc:
                 from omega_core.errors import swallow as _sw
                 _sw("stop_verify_synthesis", _exc, hot=True)

@@ -1544,6 +1544,7 @@ class OmegaHarness:
             "rlm": ("rlm_engine", "rlm_analyze"),
             "rlm_grep": ("rlm_engine", "rlm_grep_map"),
             "verify": ("veriharness", "verify_output"),
+            "goal_audit": ("goal_drive", "audit_goal_completion"),
             "ace_check": ("ace_sidecar", "proactive_check"),
             "ace_reflect": ("ace_sidecar", "reflect_trace"),
         }
