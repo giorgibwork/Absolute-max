@@ -40,18 +40,23 @@ def path(paths: OmegaPaths | None = None) -> str:
 
 _IMMUTABLE_CONSTRAINTS: tuple[str, ...] = tuple(sorted(set(DEFAULT_CONSTRAINTS)))
 
-def load(paths: OmegaPaths | None = None) -> list[str]:
-    if paths is None:
-        return list(_IMMUTABLE_CONSTRAINTS)
-    fp = path(paths)
+from functools import lru_cache
+
+@lru_cache(maxsize=32)
+def _cached_load(fp: str) -> tuple[str, ...]:
     try:
         with open(fp, encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, list):
-            return sorted({str(x) for x in data if str(x).strip()})
+            return tuple(sorted({str(x) for x in data if str(x).strip()}))
     except Exception as _exc:
         _omega_swallow("constitution", _exc)
-    return list(_IMMUTABLE_CONSTRAINTS)
+    return _IMMUTABLE_CONSTRAINTS
+
+def load(paths: OmegaPaths | None = None) -> list[str]:
+    if paths is None:
+        return list(_IMMUTABLE_CONSTRAINTS)
+    return list(_cached_load(path(paths)))
 
 
 def seed(paths: OmegaPaths | None = None) -> int:
