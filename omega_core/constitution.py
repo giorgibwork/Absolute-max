@@ -39,6 +39,7 @@ def path(paths: OmegaPaths | None = None) -> str:
 
 
 _IMMUTABLE_CONSTRAINTS: tuple[str, ...] = tuple(sorted(set(DEFAULT_CONSTRAINTS)))
+_IMMUTABLE_CONSTRAINTS_LIST: list[str] = list(_IMMUTABLE_CONSTRAINTS)
 
 from functools import lru_cache
 
@@ -53,13 +54,10 @@ def _cached_load(fp: str) -> tuple[str, ...]:
         _omega_swallow("constitution", _exc)
     return _IMMUTABLE_CONSTRAINTS
 
-_IMMUTABLE_CONSTRAINTS_LIST: list[str] = list(_IMMUTABLE_CONSTRAINTS)
-
 def load(paths: OmegaPaths | None = None) -> list[str]:
     if paths is None:
         return _IMMUTABLE_CONSTRAINTS_LIST
-    p = paths
-    fp = path(p)
+    fp = path(paths)
     if fp == get_paths().pinned_constraints and not os.path.isfile(fp):
         return _IMMUTABLE_CONSTRAINTS_LIST
     return list(_cached_load(fp))
