@@ -74,10 +74,7 @@ def seed(paths: OmegaPaths | None = None) -> int:
 _IMMUTABLE_DIGEST: str = hashlib.sha256("\n".join(_IMMUTABLE_CONSTRAINTS).encode("utf-8")).hexdigest()[:16]
 
 def digest(paths: OmegaPaths | None = None) -> str:
-    if paths is None:
-        return _IMMUTABLE_DIGEST
-    fp = path(paths)
-    if fp == get_paths().pinned_constraints and not os.path.isfile(fp):
+    if paths is None or ((fp := path(paths)) == get_paths().pinned_constraints and not os.path.isfile(fp)):
         return _IMMUTABLE_DIGEST
     return hashlib.sha256("\n".join(load(paths)).encode("utf-8")).hexdigest()[:16]
 
