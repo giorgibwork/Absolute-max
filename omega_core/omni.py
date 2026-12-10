@@ -220,6 +220,8 @@ def discover_ddgs(query: str, max_results: int = 25) -> list[dict[str, str]]:
                     )
         if out:
             return out
+    except ImportError:
+        pass  # ddgs not installed: fallback lane below is the sanctioned path, not an error
     except Exception as _exc:
         _omega_swallow("omni", _exc)
 

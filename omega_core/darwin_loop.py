@@ -211,7 +211,7 @@ def _ask_darwin_patch(target_file: str, snippet: str, evidence: str, axis: str =
         return None
     cand = re.sub(r",\s*([}\]])", r"\1", m.group(0))
     try:
-        parsed = json.loads(cand)
+        parsed = json.loads(cand, strict=False)  # code snippets carry literal newlines/quotes
         return parsed if isinstance(parsed, dict) else None
     except Exception as _exc:
         _omega_swallow("darwin_parse", _exc)
