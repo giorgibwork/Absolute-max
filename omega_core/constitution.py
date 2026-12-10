@@ -75,12 +75,12 @@ _IMMUTABLE_DIGEST: str = hashlib.sha256("\n".join(_IMMUTABLE_CONSTRAINTS).encode
 _CACHED_DEFAULT_BLOCK = "\n".join(["<pinned_constraints>", "Rules below are hard. They survive compaction, model swaps and new chats:"] + ["- " + c[:320] for c in _IMMUTABLE_CONSTRAINTS] + ["</pinned_constraints>"])
 
 def digest(paths: OmegaPaths | None = None) -> str:
-    if paths is None or not os.path.isfile(path(paths)):
+    if paths is None:
         return _IMMUTABLE_DIGEST
     return hashlib.sha256("\n".join(load(paths)).encode("utf-8")).hexdigest()[:16]
 
 def block(paths: OmegaPaths | None = None, *, budget: int = 3900) -> str:
-    if paths is None or not os.path.isfile(path(paths)):
+    if paths is None:
         return _CACHED_DEFAULT_BLOCK
     return _block_impl(paths, budget=budget)
 
