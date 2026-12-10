@@ -59,7 +59,7 @@ def load(paths: OmegaPaths | None = None) -> list[str]:
     if paths is None:
         return _IMMUTABLE_CONSTRAINTS_LIST
     fp = path(paths)
-    return list(_cached_load(fp)) if os.path.isfile(fp) else _IMMUTABLE_CONSTRAINTS_LIST
+    return list(_cached_load(fp)) if os.path.exists(fp) else _IMMUTABLE_CONSTRAINTS_LIST
 
 
 def seed(paths: OmegaPaths | None = None) -> int:
