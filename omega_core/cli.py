@@ -726,6 +726,11 @@ def cmd_goal(args) -> None:
             use_llm=not bool(getattr(args, "offline", False)),
         ))
         return
+    if getattr(args, "drive_fullcheck", False):
+        from omega_core.goal_drive import check as _drive_check_full
+        _r = _drive_check_full(force=True)
+        _jprint(_r)
+        sys.exit(0 if _r.get("met") else 1)
     if getattr(args, "drive", None):
         if not getattr(args, "until", None):
             _jprint({"ok": False, "error": "--drive requires --until <acceptance command>"})
@@ -1337,6 +1342,7 @@ def build_parser() -> argparse.ArgumentParser:
     pg.add_argument("--draft", default="", help="Draft text or @filepath to audit with --audit")
     pg.add_argument("--offline", action="store_true", help="Skip Decision-1 LLM gate during --audit")
     pg.add_argument("--drive-stop", action="store_true", help="Cancel active goal drive")
+    pg.add_argument("--check", action="store_true", dest="drive_fullcheck", help="Run the full acceptance check now (no stop budget); exit 0 = met")
     pg.add_argument("--max-attempts", type=int, default=100)
     pg.add_argument("--conv", default="", help="Owning conversation id (drive is chat-scoped)")
     pg.set_defaults(func=cmd_goal)

@@ -2,11 +2,13 @@
 """Acceptance gate: one-shot prompts are enough only when all of this is true."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 REPO = os.path.expanduser("~/projects/Absolute-max")
@@ -86,6 +88,81 @@ def _check_tests():
     return {"tests_parallel": run([sys.executable, "tools/run_tests_parallel.py"], timeout=200).returncode == 0}
 
 
+# -- Tree-hash cache for the (slow) parallel test run ------------------------------
+# The gate previously re-ran the full 60-module suite (~18-46s on this phone)
+# on every invocation. The suite is deterministic given the source tree, so a
+# content hash of everything the tests can read makes repeat runs instant and
+# still honest: any source change invalidates the cache. --fresh (or
+# OMEGA_GATE_FRESH=1) always reruns; TTL caps staleness at 30 minutes.
+
+_CACHE_TTL_S = 1800
+_HASH_DIRS = ("omega_core", "tests", "adapters", "tools")
+_HASH_FILES = ("tools/one_shot_gate.py", "tools/run_tests_parallel.py")
+
+
+def _tree_hash() -> str:
+    h = hashlib.sha256()
+    paths: list[str] = []
+    for d in _HASH_DIRS:
+        base = os.path.join(REPO, d)
+        for root, dirs, files in os.walk(base):
+            dirs[:] = [x for x in dirs if x not in ("__pycache__", ".venv")]
+            for fn in sorted(files):
+                if fn.endswith(".py"):
+                    paths.append(os.path.join(root, fn))
+    for rel in _HASH_FILES:
+        p = os.path.join(REPO, rel)
+        if os.path.isfile(p):
+            paths.append(p)
+    for p in sorted(paths):
+        try:
+            with open(p, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        h.update(os.path.relpath(p, REPO).encode())
+        h.update(b"\0")
+        h.update(data)
+        h.update(b"\0")
+    # Native hook binaries affect hook tests; include them when present.
+    for p in (os.path.expanduser("~/.local/bin/omega-pre-tool"),
+              os.path.expanduser("~/tools/hooks/omega-pre-tool")):
+        if os.path.isfile(p):
+            try:
+                h.update(os.path.basename(p).encode())
+                h.update(b"\0")
+                with open(p, "rb") as f:
+                    h.update(f.read(1 << 20))
+            except OSError:
+                pass
+    return h.hexdigest()
+
+
+def _cache_path() -> str:
+    return os.path.join(HOME, ".antigem", "state", "one_shot_cache.json")
+
+
+def _cache_load() -> dict:
+    try:
+        with open(_cache_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _cache_store(tree_hash: str) -> None:
+    try:
+        p = _cache_path()
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"hash": tree_hash, "ts": time.time(), "ok": True}, f)
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
 CHECK_FUNCS = (
     _check_doctor,
     _check_recalls,
@@ -99,6 +176,16 @@ CHECK_FUNCS = (
 
 
 def main():
+    fresh = "--fresh" in sys.argv or os.environ.get("OMEGA_GATE_FRESH") == "1"
+    tree_hash = _tree_hash()
+    cached = _cache_load()
+    age = time.time() - float(cached.get("ts") or 0)
+    use_cache = (
+        not fresh
+        and cached.get("ok") is True
+        and cached.get("hash") == tree_hash
+        and 0 <= age < _CACHE_TTL_S
+    )
     results: dict = {}
     pool_funcs = [f for f in CHECK_FUNCS if f is not _check_tests]
     with ThreadPoolExecutor(max_workers=8) as ex:
@@ -106,7 +193,15 @@ def main():
             results.update(r)
     # Timing-sensitive suite runs last, alone: overlapping it with the other
     # checks oversubscribes the CPU and flakes latency gates (even medians spike).
-    results.update(_check_tests())
+    # An unchanged tree reuses the last green run instead (see _tree_hash).
+    if use_cache:
+        results["tests_parallel"] = True
+        print(f"[one_shot_gate] tests_parallel from cache (hash {tree_hash[:12]}, "
+              f"age {age:.0f}s); pass --fresh to rerun", file=sys.stderr)
+    else:
+        results.update(_check_tests())
+        if results.get("tests_parallel"):
+            _cache_store(tree_hash)
 
     fails = [k for k, v in results.items() if not v]
     print(json.dumps({"ok": not fails, "passed": len(results) - len(fails), "total": len(results), "failed": fails, "results": results}, indent=1))

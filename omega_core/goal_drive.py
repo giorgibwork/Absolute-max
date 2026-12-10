@@ -100,10 +100,10 @@ def _shell() -> str:
     return shutil.which("bash") or shutil.which("zsh") or os.environ.get("SHELL") or "sh"
 
 
-def _run_one_check(cmd: str, cwd: str) -> tuple[int, str]:
+def _run_one_check(cmd: str, cwd: str, timeout_s: float = 90) -> tuple[int, str]:
     try:
         r = subprocess.run([_shell(), "-c", str(cmd)],
-                           capture_output=True, text=True, timeout=90, cwd=cwd)
+                           capture_output=True, text=True, timeout=max(1.0, float(timeout_s)), cwd=cwd)
         return int(r.returncode), ((r.stdout or "") + (r.stderr or "")).strip()[-400:]
     except subprocess.TimeoutExpired:
         return 124, "acceptance command timed out"
@@ -112,11 +112,16 @@ def _run_one_check(cmd: str, cwd: str) -> tuple[int, str]:
         return 1, type(_exc).__name__
 
 
-def check(paths: OmegaPaths | None = None, *, force: bool = False) -> dict[str, Any]:
+def check(paths: OmegaPaths | None = None, *, force: bool = False,
+          budget_s: float | None = None) -> dict[str, Any]:
     """Run ALL acceptance checks (primary ``until`` + ``extra_checks``).
 
     The goal is met only when every check exits 0; any failure reports the
     exact failing check command and its captured output.
+
+    ``budget_s`` bounds total wall time (used by the 15s Stop hook): a check
+    that cannot finish inside the budget returns ``budget_exceeded=True``
+    without consuming an attempt — run ``omega goal --check`` for the full run.
     """
     d = load(paths)
     if not d.get("active"):
@@ -126,11 +131,37 @@ def check(paths: OmegaPaths | None = None, *, force: bool = False) -> dict[str, 
     if not force and now - float(d.get("last_checked") or 0) < 15:
         return {"active": True, "met": False, "reason": "recent check pending",
                 "objective": d.get("objective", ""), "until": d.get("until", ""),
-                "extra_checks": extra}
+                "extra_checks": extra,
+                "output": d.get("last_output", ""),
+                "attempts": int(d.get("attempts") or 0)}
     cmds = [str(d.get("until") or "false")] + extra
     cwd = (paths or get_paths()).repo_root
-    results = [{"cmd": c, "returncode": rc, "output": out}
-               for c in cmds for rc, out in [_run_one_check(c, cwd)]]
+    deadline = (now + float(budget_s)) if budget_s else None
+
+    def _budget_hit() -> dict[str, Any]:
+        msg = (f"acceptance check exceeds the {budget_s}s stop budget; "
+               "run `omega goal --check` for the full run")
+        d["last_checked"] = time.time()
+        d["last_output"] = msg
+        atomic_json_write(drive_path(paths), d, indent=1)
+        return {"active": True, "met": False, "budget_exceeded": True,
+                "reason": "acceptance check exceeds stop budget",
+                "objective": d.get("objective", ""), "until": d.get("until", ""),
+                "extra_checks": extra, "output": msg,
+                "attempts": int(d.get("attempts") or 0)}
+
+    results = []
+    for c in cmds:
+        if deadline is not None:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                return _budget_hit()
+            rc, out = _run_one_check(c, cwd, timeout_s=min(90.0, remaining))
+            if rc == 124:
+                return _budget_hit()
+        else:
+            rc, out = _run_one_check(c, cwd)
+        results.append({"cmd": c, "returncode": rc, "output": out})
     failures = [r for r in results if r["returncode"] != 0]
     if not failures:
         out = results[0]["output"] if results else ""

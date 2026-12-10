@@ -190,11 +190,21 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
             from omega_core.extreme_mode import state as _ext_state
             _dl = _drive_load(p)
             if _dl.get("conv_id") == conv_id and _dl.get("active"):
-                _g = _drive_check(paths=p, force=True)
+                # Budget-bounded: the Stop hook has a 15s ceiling, so a slow
+                # acceptance check must never hang it. Cached (<15s) results
+                # return instantly; stale ones get at most 10s here, and a
+                # budget hit does not consume an attempt (omega goal --check
+                # runs the full check outside the hook).
+                _g = _drive_check(paths=p, budget_s=10)
                 if _g.get("active") and not _g.get("met"):
-                    _msg = (f"[Build contract] Check not passing yet (attempt {_g.get('attempts')}/{_dl.get('max_attempts')}): "
-                            f"{_g.get('until','')[:160]} -> {str(_g.get('output',''))[-200:]}. Keep building until it exits 0, "
-                            "or name the exact external blocker and run `omega goal --drive-stop`.")
+                    if _g.get("budget_exceeded"):
+                        _msg = (f"[Build contract] Acceptance check exceeds the 10s stop budget: "
+                                f"{_g.get('until','')[:160]}. Run `omega goal --check` for the full run, "
+                                "or split the check into a fast gate.")
+                    else:
+                        _msg = (f"[Build contract] Check not passing yet (attempt {_g.get('attempts')}/{_dl.get('max_attempts')}): "
+                                f"{_g.get('until','')[:160]} -> {str(_g.get('output',''))[-200:]}. Keep building until it exits 0, "
+                                "or name the exact external blocker and run `omega goal --drive-stop`.")
                     return {"decision": "continue", "reason": _msg}
             elif _ext_state(p).get("latched") and _ext_state(p).get("conv_id") == conv_id \
                     and _dl.get("conv_id") != conv_id and int(state.get("contract_nags") or 0) < 1:

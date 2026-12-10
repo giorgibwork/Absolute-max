@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -79,6 +80,32 @@ class GoalDriveTests(unittest.TestCase):
         set_drive("x", "false", paths=self.paths)
         clear_drive(self.paths)
         self.assertFalse(load(self.paths)["active"])
+
+    # -- stop-budget behaviour (hook timeout is 15s; checks must not hang Stop) --
+    def test_check_budget_exceeded_does_not_count_attempt(self):
+        set_drive("slow check", "sleep 30", paths=self.paths, conv_id="chatA")
+        t0 = time.time()
+        r = check(self.paths, budget_s=1)
+        self.assertLess(time.time() - t0, 6.0)
+        self.assertTrue(r["active"])
+        self.assertFalse(r["met"])
+        self.assertTrue(r.get("budget_exceeded"))
+        self.assertIn("omega goal --check", str(r.get("output") or ""))
+        self.assertEqual(int(load(self.paths).get("attempts") or 0), 0)
+
+    def test_check_budget_allows_fast_pass(self):
+        set_drive("fast check", "true", paths=self.paths, conv_id="chatA")
+        r = check(self.paths, budget_s=5)
+        self.assertTrue(r["met"])
+
+    def test_recency_return_includes_last_output(self):
+        set_drive("x", "echo boom-output; exit 3", paths=self.paths, conv_id="chatA")
+        r1 = check(self.paths, force=True)
+        self.assertFalse(r1["met"])
+        r2 = check(self.paths)  # within the 15s recency window: no re-run
+        self.assertFalse(r2["met"])
+        self.assertIn("boom-output", str(r2.get("output") or ""))
+        self.assertIn("attempts", r2)
 
     # -- multi-check acceptance (primary until + extra_checks) --
     def test_multi_check_failing_extra_blocks(self):
