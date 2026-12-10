@@ -72,9 +72,11 @@ ALL_FREE_MODELS: tuple[str, ...] = (
     "opencode/subq-savant-1.4-free",
     "opencode/mimo-v2.6-flash-free",
     "opencode/deepseek-v4.1-flash-free",
-    "opencode/flint-40b-free",
 )
-# flint-40b-free is dead as of 2026-12-10 (rc=1, 0 output, 1237 ms) — not in the live chain.
+# flint-40b-free REMOVED from the live roster 2026-12-10: dead on two
+# independent live probes (rc=1, 0 output; 1237ms SubQ probe + 706ms local
+# benchmark). The roster above is live-verified only; audit chain ends at
+# deepseek-v4.1-flash-free (zero-retention provider).
 
 
 _DEFAULT_COUNCIL_MODELS: tuple[str, ...] = (

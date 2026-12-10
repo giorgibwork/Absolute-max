@@ -59,7 +59,14 @@ def _check_session_inject():
     _inj_env = {**os.environ, "OMEGA_VERBOSE_SESSION": "1"}
     inj, _ = jrun([sys.executable, "adapters/antigem/session_start.py"], inp="{}", timeout=60, env=_inj_env)
     txt = str(((inj.get("injectSteps") or [{}])[0].get("systemMessage") or {}).get("systemMessage") or "")
-    return {"session_inject": "<pinned_constraints>" in txt and ("<goal_drive ACTIVE>" in txt or len(txt) > 100), "tools_manifest": "omega" in txt}
+    # Determinism: the static prefix must be byte-identical across runs or the
+    # 98-99% KV-cache hit rate collapses. Two live probes, exact compare —
+    # folded into session_inject so the gate stays 12 checks.
+    inj2, _ = jrun([sys.executable, "adapters/antigem/session_start.py"], inp="{}", timeout=60, env=_inj_env)
+    txt2 = str(((inj2.get("injectSteps") or [{}])[0].get("systemMessage") or {}).get("systemMessage") or "")
+    deterministic = bool(txt) and txt == txt2
+    return {"session_inject": deterministic and "<pinned_constraints>" in txt and ("<goal_drive ACTIVE>" in txt or len(txt) > 100),
+            "tools_manifest": "omega" in txt}
 
 
 def _check_consensus_gate():

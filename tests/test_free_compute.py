@@ -45,7 +45,7 @@ class TestRosterAndCleaning(unittest.TestCase):
                 "audit": (SUBQ, MIMO, DEEPSEEK),
             },
         )
-        self.assertEqual(ALL_FREE_MODELS, (MUSE, NEMO, SUBQ, MIMO, DEEPSEEK, FLINT))
+        self.assertEqual(ALL_FREE_MODELS, (MUSE, NEMO, SUBQ, MIMO, DEEPSEEK))
         for chain in ROLE_CHAINS.values():
             self.assertEqual(len(chain), 3)
             for m in chain:
@@ -477,20 +477,20 @@ class TestCouncilVote(unittest.TestCase):
 
 
 class TestBenchmark(unittest.TestCase):
-    def test_benchmark_all_six_parallel_json_accuracy(self) -> None:
+    def test_benchmark_all_live_parallel_json_accuracy(self) -> None:
         def side(cmd, **kw):
             m = _model_of(cmd)
             prompt = cmd[4]
             self.assertIn("42", prompt)
-            if m == FLINT:
+            if m == FLINT:  # flint left the live roster; mock kept for banner-shape coverage
                 return _proc('> build \u00b7 opencode/deepseek-v4.1-flash-free\n{"answer": 42, "ok": true}')
             return _proc('{"answer": 42, "ok": true}')
 
         with patch("omega_core.free_compute.subprocess.run", side_effect=side):
             res = benchmark_free_models(timeout=5)
         self.assertTrue(res["ok"], res)
-        self.assertEqual(res["passed"], 6)
-        self.assertEqual(res["total"], 6)
+        self.assertEqual(res["passed"], 5)
+        self.assertEqual(res["total"], 5)
         self.assertEqual([r["model"] for r in res["results"]], list(ALL_FREE_MODELS))
         self.assertTrue(all(r["accuracy"] == 1.0 and r["json_ok"] and r["correct"] for r in res["results"]))
         self.assertIn(res["fastest_model"], ALL_FREE_MODELS)
@@ -505,7 +505,7 @@ class TestBenchmark(unittest.TestCase):
         with patch("omega_core.free_compute.subprocess.run", side_effect=side):
             res = benchmark_free_models()
         self.assertFalse(res["ok"], res)
-        self.assertEqual(res["passed"], 5)
+        self.assertEqual(res["passed"], 4)
         mimo = [r for r in res["results"] if r["model"] == MIMO][0]
         self.assertEqual(mimo["accuracy"], 0.0)
         self.assertTrue(mimo["json_ok"])
