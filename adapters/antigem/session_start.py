@@ -107,6 +107,24 @@ def main() -> None:
             blocks.append(tm)
     except Exception:
         pass
+    # Goal-tracking spine: static hardlines + fresh mission state injected at every chat start.
+    try:
+        import json as _json
+        _hpath = os.path.expanduser("~/projects/hardlines.json")
+        if os.path.isfile(_hpath):
+            _h = _json.load(open(_hpath))
+            _hl = "\n".join("- " + x["rule"] for x in _h.get("hardlines", [])[:10])
+            if _hl:
+                blocks.append("<os_hardlines>\n" + _hl + "\n</os_hardlines>")
+        _gpath = os.path.expanduser("~/projects/GOALS.md")
+        if os.path.isfile(_gpath):
+            _g = open(_gpath).read()
+            # keep ~1200 chars max so the prefix stays lean and KV-cache friendly
+            _g = _g.split("## Hard kill-switches")[0][:1200].strip()
+            if _g:
+                blocks.append("<os_mission>\n" + _g + "\n</os_mission>")
+    except Exception:
+        pass
     if not blocks:
         print("{}")
         return
