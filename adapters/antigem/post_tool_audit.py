@@ -105,6 +105,15 @@ def main() -> None:
         from omega_core.errors import swallow as _sw
         _sw("post_tool_cog", _exc, hot=True)
 
+    # 1c. Local Session Monitor activity + test-peak tracking + async $0 drift check
+    try:
+        from omega_core.session_monitor import record_tool_activity
+        _out_txt = str(payload.get("output") or payload.get("result") or payload.get("stdout") or "")
+        record_tool_activity(conv_id, tool, args, ok=not bool(err), err=err, output=_out_txt, paths=paths)
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("post_tool_monitor", _exc, hot=True)
+
     # 2. Flock-safe SHA-256 hash-chained audit log (rotates ONLY when >120KB, zero whole-file read per call)
     cmd_hash = hashlib.sha256(f"{tool}:{cmd}".encode()).hexdigest()[:16]
     rec = {

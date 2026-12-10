@@ -153,6 +153,51 @@ static bool path_is_sensitive(const char *path) {
            contains_ci(path, "credential") || contains_ci(path, "auth");
 }
 
+/* Check <state_dir>/<cid>.orchestrator.lock (<0.02ms): when active, delegate workspace writes to Python ROLE_CONTRACT_BLOCK */
+static bool has_orchestrator_lock(const char *buf) {
+    const char *p = strstr(buf, "\"conversationId\"");
+    if (!p) return false;
+    p += 16;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p != ':') return false;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p != '"') return false;
+    p++;
+    char cid[65];
+    size_t i = 0;
+    while (*p && *p != '"' && i < 64) {
+        unsigned char ch = (unsigned char)*p++;
+        if (isalnum(ch) || ch == '_' || ch == '-') {
+            cid[i++] = (char)ch;
+        }
+    }
+    if (i == 0) return false;
+    cid[i] = '\0';
+    if (strcmp(cid, "default") == 0) return false;
+    const char *ohome = getenv("OMEGA_HOME");
+    const char *home = getenv("HOME");
+    char lockpath[768];
+    if (ohome && ohome[0]) {
+        snprintf(lockpath, sizeof(lockpath), "%s/state/%s.orchestrator.lock", ohome, cid);
+    } else if (home && home[0]) {
+        snprintf(lockpath, sizeof(lockpath), "%s/.antigem/state/%s.orchestrator.lock", home, cid);
+    } else {
+        return false;
+    }
+    return access(lockpath, F_OK) == 0;
+}
+
+/* Delegate edits/writes targeting test files to Python AST test-tampering guard */
+static bool is_test_file_path(const char *path) {
+    return contains_ci(path, "/tests/") || contains_ci(path, "/test/") ||
+           contains_ci(path, "/test_") || contains_ci(path, "_test.py") ||
+           contains_ci(path, "conftest.py") || contains_ci(path, ".test.js") ||
+           contains_ci(path, ".spec.js") || contains_ci(path, ".test.ts") ||
+           contains_ci(path, ".spec.ts") || contains_ci(path, ".test.tsx") ||
+           contains_ci(path, ".spec.tsx");
+}
+
 static const char *find_unescaped_key(const char *buf, const char *key) {
     const char *p = buf;
     while ((p = strstr(p, key)) != NULL) {
@@ -163,6 +208,7 @@ static const char *find_unescaped_key(const char *buf, const char *key) {
 }
 
 static bool is_safe_workspace_write(const char *buf) {
+    if (has_orchestrator_lock(buf)) return false;
     const char *base = strstr(buf, "\"args\"");
     const char *start = base ? base : buf;
     /* Reject ambiguous payloads with multiple path keys -> delegate to full Python JSON parser */
@@ -187,11 +233,11 @@ static bool is_safe_workspace_write(const char *buf) {
     memcpy(path, p, plen);
     path[plen] = '\0';
     if (strstr(path, "..") || strstr(path, "\\")) return false;
-    if (!path_in_safe_roots(path) || path_is_sensitive(path)) return false;
+    if (!path_in_safe_roots(path) || path_is_sensitive(path) || is_test_file_path(path)) return false;
     /* Symlink-escape defense: resolve target (or parent dir for new files) via realpath */
     char resolved[PATH_MAX];
     if (realpath(path, resolved) != NULL) {
-        if (!path_in_safe_roots(resolved) || path_is_sensitive(resolved)) return false;
+        if (!path_in_safe_roots(resolved) || path_is_sensitive(resolved) || is_test_file_path(resolved)) return false;
         return true;
     }
     char parent[520];

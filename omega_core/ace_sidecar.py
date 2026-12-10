@@ -212,6 +212,22 @@ SEED_BULLETS: tuple[dict[str, str], ...] = (
         "triggers": "blog slop gameplan gaming optimize device performance dumpsys gfxinfo memfree gpu ram k70 crawl veriharness myth",
         "source_trace": "seed:dec2026-ace-gepa",
     },
+    {
+        "id": "seed_no_test_tamper_peak_regression",
+        "domain": "testing",
+        "rule": "Never tamper with tests (pytest.skip, unittest.skip, assert True, deleting tests/assertions) or ship below session test peak; fix root-cause code and restore >= peak pass count.",
+        "anti_pattern": "pytest.skip or deleting assertions to make tests pass",
+        "triggers": "test tamper skip pytest unittest assert regression peak monitor",
+        "source_trace": "seed:dec2026-session-monitor",
+    },
+    {
+        "id": "seed_post_compact_reread_skills_role_continuity",
+        "domain": "omega",
+        "rule": "After compaction: immediately reread loaded SKILL.md files and check RAW_TRANSCRIPT tail to preserve earlier session principles, working style, and orchestrator-only role contracts; never stop early while steps remain open.",
+        "anti_pattern": "forgetting skills, session principles, or orchestrator role after compaction",
+        "triggers": "compact compaction reread skills skill.md orchestrator main thread principles stop early continuity",
+        "source_trace": "seed:dec2026-post-compact-continuity",
+    },
 )
 
 

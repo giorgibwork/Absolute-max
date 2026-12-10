@@ -707,6 +707,14 @@ class OmegaHarness:
         self._record_op("capabilities", "radar", bool(res.get("ok")), (time.perf_counter() - t0) * 1000)
         return res
 
+    def monitor(self, conv_id: str = "default") -> dict[str, Any]:
+        t0 = time.perf_counter()
+        from .session_monitor import get_monitor_status
+
+        res = get_monitor_status(conv_id=conv_id, paths=self.paths)
+        self._record_op("monitor", conv_id, bool(res.get("ok")), (time.perf_counter() - t0) * 1000)
+        return res
+
     # ── MUTATIONS (RING-GATED + SYNTAX-CHECKED + ATOMIC TRANSACTIONAL) ────────
 
     def write(self, path: str, content: str, *, overwrite: bool = True, check_syntax: bool = True) -> dict[str, Any]:
@@ -1636,6 +1644,7 @@ _PUBLIC_HARNESS_METHODS = frozenset({
     "preflight", "test", "sh", "parallel", "mem_search", "chat_recall",
     "episode_recall", "crawl_query", "research", "verify_citations", "quant_sql", "calc", "bavar",
     "try_patch", "bench", "kv", "http", "decide", "muse", "omni",
+    "graph_analytics", "blast_radius", "call_path", "capabilities", "monitor",
 })
 
 

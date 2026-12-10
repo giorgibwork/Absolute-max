@@ -40,10 +40,36 @@ HANDLE_RX = re.compile(r"(?<![A-Za-z0-9_])@[A-Za-z0-9_]{2,32}\b")
 PATH_RX = re.compile(r"(?:~/|/sdcard/|/data/data/ai\.antigem/files/home/|/data/user/0/ai\.antigem/files/home/)[A-Za-z0-9._/@~-]{3,160}")
 SECRET_HINT_RX = re.compile(r"(?:token|apikey|api_key|secret|password|private_key|seed|bearer)[=:\s]", re.IGNORECASE)
 WRITE_TOOL_NAMES = {"write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content"}
+READ_TOOL_NAMES = {"read_file", "view_file", "get_file"}
 SHELL_WRITE_RX = re.compile(r"(?:>>?\s*|tee\s+)(?:~/|/sdcard/|/data/(?:data|user/0)/ai\.antigem/files/home/)\S+")
+SKILL_PATH_RX = re.compile(r"(?:/skills/[^\s\"']+/(?:SKILL\.md|references/[^\s\"']+\.md)$|/SKILL\.md$)", re.IGNORECASE)
+SKILL_SLASH_RX = re.compile(r"(?:^|\s)/([a-z0-9][a-z0-9_-]{2,40})\b", re.IGNORECASE)
+
+_PRINCIPLE_RX = re.compile(
+    r"\b(?:always|never|from\s+now\s+on|make\s+sure|remember\s+to|keep\s+(?:doing|working)|"
+    r"don'?t\b|do\s+not\b|rule:|principles?\b|workflow\b|continue\s+that\s+way|"
+    r"in\s+this\s+session|orchestrator|delegate|reread\s+skills?)\b",
+    re.IGNORECASE,
+)
+_ORCH_SET_RX = re.compile(
+    r"\b(?:act(?:ing)?\s+as\s+(?:the\s+|an?\s+)?orchestrator|"
+    r"you\s+are\s+(?:the\s+|an?\s+)?orchestrator|"
+    r"orchestrator[- ]only|only\s+orchestrate|"
+    r"(?:do\s+not|don'?t|never)\s+(?:undertake|do|perform)\s+work\s+in\s+(?:the\s+)?main\s+thread|"
+    r"never\s+(?:edit|modify|write)\s+(?:code|files?)\s+(?:directly|in\s+(?:the\s+)?main\s+thread)|"
+    r"delegate\s+all\s+(?:code|edits|work)\s+to\s+subagents?)\b",
+    re.IGNORECASE,
+)
+_ORCH_CLEAR_RX = re.compile(
+    r"(?<!not\s)(?<!never\s)\b(?:stop\s+orchestrating|exit\s+orchestrator|"
+    r"(?:you\s+can\s+|please\s+|just\s+)?edit\s+(?:files?\s+)?directly|"
+    r"do\s+it\s+yourself(?:\s+in\s+(?:the\s+)?main\s+thread)?|"
+    r"lift\s+(?:the\s+)?orchestrator)\b",
+    re.IGNORECASE,
+)
 
 MAX_ITEMS = 12
-MAX_INJECT_CHARS = 5200
+MAX_INJECT_CHARS = 5800
 
 
 def _safe_conv_id(raw_id: str | None) -> str:
@@ -68,6 +94,10 @@ def load_anchor(conv_id: str, paths: OmegaPaths | None = None) -> dict[str, Any]
         "verified_pass": [],
         "failed_cmds": [],
         "unverified_notes": [],
+        "skills_loaded": [],
+        "session_principles": [],
+        "role_contract": "",
+        "role_contract_note": "",
         "next_action": "",
         "updated_at": 0,
     }
@@ -119,6 +149,8 @@ def update_anchor_from_tool(
 
         # Track ONLY genuinely written/edited files (never pollute files_written with read_file/view_file!)
         fpath = str(args.get("Path") or args.get("TargetFile") or args.get("AbsolutePath") or args.get("file_path") or "").strip()
+        if fpath and tool in READ_TOOL_NAMES and SKILL_PATH_RX.search(fpath):
+            _dedup_push(anc.setdefault("skills_loaded", []), os.path.expanduser(fpath), limit=10)
         if fpath and tool in WRITE_TOOL_NAMES and "/.gemini/antigravity-cli/mcp/" not in fpath and not fpath.endswith(".bak"):
             _dedup_push(anc["files_written"], fpath)
 
@@ -153,6 +185,117 @@ def update_anchor_from_tool(
         return anc
 
     return locked_file_op(ap + ".lock", _op)
+
+
+def orchestrator_lock_path(conv_id: str, paths: OmegaPaths | None = None) -> str:
+    p = paths or get_paths()
+    ensure_dirs(p)
+    return os.path.join(p.state_dir, f"{_safe_conv_id(conv_id)}.orchestrator.lock")
+
+
+def _sync_orchestrator_lock(conv_id: str, active: bool, paths: OmegaPaths | None = None) -> None:
+    lp = orchestrator_lock_path(conv_id, paths)
+    try:
+        if active:
+            with open(lp, "w", encoding="utf-8") as f:
+                f.write("ORCHESTRATOR_ONLY\n")
+        elif os.path.exists(lp):
+            os.remove(lp)
+    except OSError as _exc:
+        _omega_swallow("compact_anchor_orch_lock", _exc, hot=True)
+
+
+def has_orchestrator_contract(conv_id: str, paths: OmegaPaths | None = None) -> tuple[bool, str]:
+    cid = _safe_conv_id(conv_id)
+    if cid == "default":
+        return False, ""
+    anc = load_anchor(cid, paths)
+    if str(anc.get("role_contract") or "") == "ORCHESTRATOR_ONLY":
+        return True, str(anc.get("role_contract_note") or "Active ORCHESTRATOR_ONLY session contract.")
+    return False, ""
+
+
+def record_user_principles(
+    conv_id: str,
+    user_input: str,
+    paths: OmegaPaths | None = None,
+) -> dict[str, Any]:
+    """Extract & persist session working principles, loaded slash-skills, and orchestrator role contract."""
+    cid = _safe_conv_id(conv_id)
+    txt = (user_input or "").strip()
+    if cid == "default" or not txt:
+        return load_anchor(cid, paths)
+
+    ap = anchor_path(cid, paths)
+
+    def _op() -> dict[str, Any]:
+        anc = load_anchor(cid, paths)
+        changed = False
+
+        # 1. Track explicitly invoked slash skills (e.g., /omega-unified-os) if installed on disk
+        for m in SKILL_SLASH_RX.finditer(txt):
+            sname = m.group(1).lower()
+            for base in (
+                os.path.expanduser("~/.gemini/config/skills"),
+                os.path.expanduser("~/.gemini/antigravity-cli/builtin/skills"),
+            ):
+                cand = os.path.join(base, sname, "SKILL.md")
+                if os.path.isfile(cand):
+                    _dedup_push(anc.setdefault("skills_loaded", []), cand, limit=10)
+                    changed = True
+                    break
+
+        # 2. Detect explicit ORCHESTRATOR_ONLY role contract (set or lift)
+        if _ORCH_SET_RX.search(txt):
+            anc["role_contract"] = "ORCHESTRATOR_ONLY"
+            anc["role_contract_note"] = " ".join(txt.split())[:220]
+            _sync_orchestrator_lock(cid, True, paths)
+            changed = True
+        elif _ORCH_CLEAR_RX.search(txt):
+            if anc.get("role_contract"):
+                anc["role_contract"] = ""
+                anc["role_contract_note"] = ""
+                _sync_orchestrator_lock(cid, False, paths)
+                changed = True
+
+        # 3. Extract verbatim session working principles (survive compaction beyond 5-turn tail!)
+        if _PRINCIPLE_RX.search(txt) and len(txt) >= 18:
+            clean = " ".join(txt.split())
+            if clean.lower() not in ("/compact", "compact"):
+                _dedup_push(anc.setdefault("session_principles", []), clean[:200], limit=10)
+                changed = True
+
+        if changed:
+            save_anchor(cid, anc, paths)
+        return anc
+
+    try:
+        return locked_file_op(ap + ".lock", _op)
+    except Exception as _exc:
+        _omega_swallow("compact_anchor_principles", _exc, hot=True)
+        return load_anchor(cid, paths)
+
+
+def _extract_skill_invariants(skill_path: str) -> str:
+    """Extract a compact <=320-char Top/Bottom invariant digest from a loaded SKILL.md."""
+    fp = os.path.expanduser(skill_path)
+    if not os.path.isfile(fp):
+        return ""
+    try:
+        with open(fp, "r", encoding="utf-8", errors="ignore") as _sf:
+            txt = _sf.read()
+    except OSError:
+        return ""
+    if txt.startswith("---"):
+        end = txt.find("---", 3)
+        if end != -1:
+            txt = txt[end + 3 :].strip()
+    bullets = [ln.strip() for ln in txt.splitlines() if re.match(r"^(?:\d+\.|-)\s+\*\*", ln.strip())]
+    if bullets:
+        joined = " | ".join(re.sub(r"\*\*", "", b)[:90] for b in bullets[:4])
+        return joined[:320]
+    flat = " ".join(txt.split())
+    return flat[:240]
 
 
 def pin_anchor_note(
@@ -295,16 +438,61 @@ def _recent_repo_commits(repo_root: str) -> list[str]:
     return []
 
 
-def format_anchor_block(anc: dict[str, Any], transcript_file: str, goal: dict[str, Any] | None = None) -> str:
+def format_anchor_block(
+    anc: dict[str, Any],
+    transcript_file: str,
+    goal: dict[str, Any] | None = None,
+    paths: OmegaPaths | None = None,
+) -> str:
     """Render high-density Lossless Post-Compact Restore (<= MAX_INJECT_CHARS).
 
-    Combines durable goal state + last 5 verbatim user turns + last 2 verbatim assistant outcomes
-    + recent git commits + exact edited files + verified/failed separation so /compact NEVER wipes momentum!
+    Pins role contract, session-discussed working principles, loaded skills (+ reread directive),
+    open commitments, durable goal state, verbatim user turns, outcomes, commits, files, and
+    RAW_TRANSCRIPT so /compact NEVER wipes skills, principles, role, or momentum!
     """
-    lines = ["[Omega Lossless Anchor — Post-Compact Exact Restore v12.5]"]
-    gblock = format_goal_block(goal or load_goal_state())
+    lines = ["[Omega Lossless Anchor — Post-Compact Exact Restore v13.0]"]
+    gblock = format_goal_block(goal or load_goal_state(paths))
     if gblock.strip():
         lines.append(gblock)
+
+    if anc.get("role_contract"):
+        lines.append(
+            f"ROLE_CONTRACT (HARD — SURVIVES COMPACTION): {anc['role_contract']} — "
+            f"{anc.get('role_contract_note') or 'Delegate code/execution work to subagents; do NOT undertake work in main thread.'}"
+        )
+
+    principles = list(anc.get("session_principles") or [])
+    if principles:
+        lines.append("SESSION_PRINCIPLES (verbatim rules from earlier in this session — MUST preserve):")
+        for idx, pr in enumerate(principles[-6:], 1):
+            lines.append(f"  P{idx}: {pr}")
+
+    skills = list(anc.get("skills_loaded") or [])
+    if skills:
+        lines.append("LOADED_SKILLS (MANDATORY POST-COMPACT REREAD via read_file): " + " | ".join(skills[-6:]))
+        digest = _extract_skill_invariants(skills[-1])
+        if digest:
+            lines.append(f"ACTIVE_SKILL_INVARIANTS ({os.path.basename(os.path.dirname(skills[-1]))}): {digest}")
+
+    lines.append(
+        "POST_COMPACT_PROTOCOL: (1) Reread loaded SKILL.md file(s) above before acting; "
+        "(2) Read the tail of RAW_TRANSCRIPT if any style/workflow nuance is unclear and continue the exact same way; "
+        "(3) Never stop early while open commitments or goal steps remain."
+    )
+
+    try:
+        _cid = str(anc.get("conv_id") or "")
+        if _cid and _cid != "default":
+            _p_cog = paths or get_paths()
+            _cog_fp = os.path.join(_p_cog.state_dir, f"{_safe_conv_id(_cid)}.cognitive.json")
+            if os.path.isfile(_cog_fp):
+                with open(_cog_fp, "r", encoding="utf-8") as _cf:
+                    _cog_data = json.load(_cf)
+                _oc = list((_cog_data if isinstance(_cog_data, dict) else {}).get("open_commitments") or [])
+                if _oc:
+                    lines.append("OPEN_COMMITMENTS (do NOT drop or stop early): " + " ; ".join(_oc[:4]))
+    except Exception as _exc:
+        _omega_swallow("compact_anchor_commitments", _exc, hot=True)
 
     tail = _extract_verbatim_tail(transcript_file)
     if tail["user_turns"]:
@@ -376,7 +564,15 @@ def _post_compact_locked(cid: str, *, anc_path: str, tfile: str, paths) -> str |
 
     latest_ckpt = _latest_checkpoint_step(tfile)
     prev_ckpt = int(anc.get("last_seen_checkpoint_step") or 0)
-    has_session_activity = bool(anc.get("files_written") or anc.get("verified_pass") or anc.get("urls") or anc.get("next_action"))
+    has_session_activity = bool(
+        anc.get("files_written")
+        or anc.get("verified_pass")
+        or anc.get("urls")
+        or anc.get("next_action")
+        or anc.get("skills_loaded")
+        or anc.get("session_principles")
+        or anc.get("role_contract")
+    )
 
     # Only skip on an already-compacted legacy session (>1h old, zero recorded activity).
     # Any active session compacting now ALWAYS triggers full restore (goal + tools + profile + self_model)!
@@ -390,7 +586,7 @@ def _post_compact_locked(cid: str, *, anc_path: str, tfile: str, paths) -> str |
         anc["last_seen_checkpoint_step"] = latest_ckpt
         anc["transcript_mtime"] = mtime
         save_anchor(cid, anc, paths)
-        return format_anchor_block(anc, tfile, load_goal_state(paths))
+        return format_anchor_block(anc, tfile, load_goal_state(paths), paths=paths)
 
     if mtime != anc.get("transcript_mtime"):
         anc["transcript_mtime"] = mtime

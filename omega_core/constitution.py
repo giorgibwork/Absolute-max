@@ -31,6 +31,7 @@ DEFAULT_CONSTRAINTS = [
     "Non-pessimistic default: treat soft walls as falsifiable; exhaust >=3 sanctioned vectors (.venv, open APIs/curl_cffi, reformulation) first. Hard safety/CAPTCHA/auth/2k GEL walls stay inviolable.",
     "Device hardware truth: POCO F6 Pro = Redmi K70 (红米K70 / vermeer). Always expand device/tech searches into native Chinese (红米K70, 澎湃OS, 触控采样率, 跟手性, 温控) & Russian practitioner terms via omega research first.",
     "Anti-obvious-search: never spam generic English search_web (e.g. 'POCO F6 Pro', site:source.android.com). Run omega research first; cap search_web <=2 gap-fills.",
+    "Post-compact continuity: immediately reread loaded SKILL.md files and check RAW_TRANSCRIPT tail to preserve session principles, workflow style, and orchestrator role contracts; never stop early.",
 ]
 
 
@@ -83,12 +84,12 @@ def digest(paths: OmegaPaths | None = None) -> str:
 
 _CACHED_DEFAULT_BLOCK = "\n".join(["<pinned_constraints>", "Rules below are hard. They survive compaction, model swaps and new chats:"] + ["- " + c[:320] for c in _IMMUTABLE_CONSTRAINTS] + ["</pinned_constraints>"])
 
-def block(paths: OmegaPaths | None = None, *, budget: int = 3400) -> str:
+def block(paths: OmegaPaths | None = None, *, budget: int = 3900) -> str:
     if paths is None:
         return _CACHED_DEFAULT_BLOCK
     return _block_impl(paths, budget=budget)
 
-def _block_impl(paths: OmegaPaths | None = None, *, budget: int = 3400) -> str:
+def _block_impl(paths: OmegaPaths | None = None, *, budget: int = 3900) -> str:
     lines = ["<pinned_constraints>", "Rules below are hard. They survive compaction, model swaps and new chats:"]
     used = sum(len(x) + 3 for x in lines)
     for c in load(paths):

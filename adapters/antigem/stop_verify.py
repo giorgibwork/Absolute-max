@@ -156,6 +156,33 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                 ),
             }
 
+        # 1a0. Suite-Scoped Post-Peak Test Regression Ratchet (always on, max 1 retry per user turn)
+        try:
+            from omega_core.session_monitor import check_peak_regression as _peak_chk
+            _peak_uh = hashlib.sha256((last_user or conv_id).encode("utf-8")).hexdigest()[:16]
+            if state.get("last_peak_user_hash") != _peak_uh:
+                _peak = _peak_chk(conv_id, transcript_path=tpath, paths=p)
+                if not _peak.get("ok"):
+                    state["last_peak_user_hash"] = _peak_uh
+                    try:
+                        atomic_json_write(st_path, state)
+                    except Exception as _exc:
+                        _omega_swallow("stop_verify_peak_state", _exc, hot=True)
+                    try:
+                        from omega_core.ace_sidecar import reflect_trace as _peak_reflect
+                        _peak_reflect(
+                            f"peak_regression: {_peak.get('reason', '')}",
+                            outcome="failure",
+                            domain="testing",
+                            use_llm=False,
+                            paths=p,
+                        )
+                    except Exception as _exc:
+                        _omega_swallow("stop_verify_peak_ace", _exc, hot=True)
+                    return {"decision": "continue", "reason": str(_peak.get("reason") or "Post-peak test regression detected.")}
+        except Exception as _exc:
+            _omega_swallow("stop_verify_peak_check", _exc, hot=True)
+
         # 1c. Build contract (always on, chat-scoped): a "100x"/goal chat cannot stop until its own
         #     acceptance check passes; if it never declared one, it is pushed to declare it first.
         try:

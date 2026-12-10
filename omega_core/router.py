@@ -503,9 +503,11 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             st["injected_skills"] = []
             st["injected_intents"] = []
             st["injected_crystals"] = []
+            st["injected_ace_bullets"] = []
             st["injected_hashes"] = []
             st["tools_injected"] = False
             st["profile_injected"] = False
+            st["pinned_injected"] = False
             st["self_model_injected"] = False
             st["thinking_allocated"] = False
             st["depth_injected"] = False
@@ -537,8 +539,42 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                     parts.append(_bl)
             except Exception as _exc:
                 _omega_swallow("router_bypass_ladder", _exc, hot=True)
+            # Mid-turn compaction recovery: re-inject profile + open commitments even when lastUserInput is unchanged!
+            if compacted_now:
+                if not st.get("profile_injected"):
+                    parts.append(user_profile.inject_directive()["directive"])
+                    st["profile_injected"] = True
+                try:
+                    from .cognitive_kernel import render_open_commitments
+                    _oc_mid = render_open_commitments(conv_id, paths=p)
+                    if _oc_mid:
+                        parts.append(_oc_mid)
+                except Exception as _exc:
+                    _omega_swallow("router_compact_commitments", _exc, hot=True)
+        # Deliver pending background semantic intent-drift steer even mid-turn (one-shot, 0ms cost)
+        try:
+            from .session_monitor import consume_drift_alert as _consume_drift
+
+            _drift_msg = _consume_drift(conv_id, paths=p)
+            if _drift_msg:
+                parts.append(_drift_msg)
+        except Exception as _exc:
+            _omega_swallow("router_drift_alert", _exc, hot=True)
+
         if is_new_user_msg:
             st["last_msg_hash"] = msg_hash
+            try:
+                from .compact_anchor import record_user_principles as _rec_principles
+
+                _rec_principles(conv_id, user_input, paths=p)
+            except Exception as _exc:
+                _omega_swallow("router_principles", _exc, hot=True)
+            try:
+                from .session_monitor import update_turn_goal as _mon_goal
+
+                _mon_goal(conv_id, user_input, turn_hash=msg_hash, paths=p)
+            except Exception as _exc:
+                _omega_swallow("router_monitor_goal", _exc, hot=True)
             try:
                 from .cognitive_kernel import (
                     render_open_commitments,
@@ -713,7 +749,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         filtered: list[str] = []
         budget = 2800
         for part in parts:
-            is_anchor = "[Omega Lossless Anchor" in part or "[Omega Goal State" in part or "<omega_tools" in part
+            is_anchor = "[Omega Lossless Anchor" in part or "[Omega Goal State" in part or "<omega_tools" in part or "<omega_drift_monitor" in part
             hsh = _hl.sha1(part.encode("utf-8", errors="ignore")).hexdigest()[:12]
             if not is_anchor and hsh in seen_hashes:
                 continue

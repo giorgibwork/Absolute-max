@@ -533,6 +533,19 @@ def cmd_capabilities(args) -> None:
     _jprint(scan_capabilities(repo_root=args.repo or None))
 
 
+def cmd_monitor(args) -> None:
+    from omega_core.session_monitor import check_peak_regression, get_monitor_status, run_drift_check
+
+    act = args.action
+    cid = args.conv or "default"
+    if act == "status":
+        _jprint(get_monitor_status(conv_id=cid))
+    elif act == "check":
+        _jprint(run_drift_check(cid, use_llm=not bool(args.offline)))
+    elif act == "peaks":
+        _jprint(check_peak_regression(cid))
+
+
 def cmd_dream(args) -> None:
     from omega_core.dream import DreamEngine
 
@@ -1220,6 +1233,13 @@ def build_parser() -> argparse.ArgumentParser:
     pcap = sub.add_parser("capabilities", help="Live .venv/dormant-lib, binary & swallowed-error radar (<100ms)")
     pcap.add_argument("--repo", default="")
     pcap.set_defaults(func=cmd_capabilities)
+
+    # monitor (Local $0 Session Monitor: test-tamper, peak-regression, semantic drift)
+    pmon = sub.add_parser("monitor", help="Local $0 session monitor status, drift check & test-peak ratchet")
+    pmon.add_argument("action", choices=["status", "check", "peaks"], nargs="?", default="status")
+    pmon.add_argument("--conv", default="default")
+    pmon.add_argument("--offline", action="store_true")
+    pmon.set_defaults(func=cmd_monitor)
 
     # dream
     pdrm = sub.add_parser("dream", help="Offline Dreaming consolidation & failure-signature clustering")

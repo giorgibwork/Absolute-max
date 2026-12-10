@@ -125,6 +125,14 @@ OWNERSHIP_ABDICATION_RX = re.compile(
     re.IGNORECASE,
 )
 
+EARLY_STOP_ABANDON_RX = re.compile(
+    r"\b(?:i'?ll\s+pause\s+here|stopping\s+here\s+for\s+now|to\s+be\s+continued|"
+    r"leaving\s+the\s+rest\s+(?:for|to)\s+you|you\s+can\s+finish\s+the\s+remaining|"
+    r"next\s+steps\s+for\s+you\s+to\s+(?:run|do|complete|finish|implement)|"
+    r"i'?ll\s+leave\s+the\s+remaining\b[^.\n]{0,40}\bto\s+you)\b",
+    re.IGNORECASE,
+)
+
 AMBITIOUS_REQ_RX = re.compile(
     r"(?:/be-delusional|/boost|/goal|\b100x\b|\b1000x\b|\bmaximize\b|"
     r"\bfind\s+a\s+way\b|\bgrandest\b|\barchitect\b|\boptimize\b|\bmake\s+it\s+perfect\b)",
@@ -405,6 +413,32 @@ def check_pre_tool_cognition(
                 "触控采样率/跟手性/温控 across 32 indexes) or query with native Chinese `红米K70` practitioner terms.",
             )
 
+    # Rule B3: Deterministic AST Test-Tampering Guard (stateless + override-aware, <5ms)
+    try:
+        from .session_monitor import check_test_tampering as _check_tm
+
+        _ok_tm, _tm_code, _tm_reason = _check_tm(cid, tool, args, paths=paths)
+        if not _ok_tm:
+            return False, _tm_code, _tm_reason
+    except Exception as _exc:
+        _omega_swallow("cog_test_tamper", _exc, hot=True)
+
+    # Rule B4: Orchestrator-Only Role Contract Guard (survives compaction; zero FP when not in orchestrator mode)
+    if cid != "default" and tool in CODE_EDIT_TOOLS and fpath and fpath.endswith(CODE_EXTS) and "/.gemini/antigravity-cli/brain/" not in fpath:
+        try:
+            from .compact_anchor import has_orchestrator_contract as _has_orch
+
+            _is_orch, _orch_note = _has_orch(cid, paths=paths)
+            if _is_orch:
+                return (
+                    False,
+                    "ROLE_CONTRACT_BLOCK",
+                    f"[OMEGA Monitor DENY: ROLE_CONTRACT_BLOCK] Active ORCHESTRATOR_ONLY contract for this session ({_orch_note[:120]}). "
+                    "Delegate code edits to a subagent/worker instead of undertaking work in the main thread (user can say 'edit directly' to lift).",
+                )
+        except Exception as _exc:
+            _omega_swallow("cog_role_contract", _exc, hot=True)
+
     # Stateful per-turn enforcement (only on real tracked conversations so stateless replay tests stay 0 FP!)
     if cid == "default":
         return True, "OK", ""
@@ -586,6 +620,7 @@ def audit_draft_cognition(
     code_edited: bool = False,
     open_walls: int = 0,
     bypass_rungs_tried: int = 0,
+    open_commitments_count: int = 0,
 ) -> dict[str, Any]:
     """Pure deterministic (<2ms) cognitive audit shared by Stop hook, Critic, and OpenCode."""
     req = (user_request or "").strip()
@@ -626,6 +661,18 @@ def audit_draft_cognition(
                 "severity": "P0",
                 "code": "OWNERSHIP_ABDICATION",
                 "detail": f"Unverified guesswork ('{oa_m.group(0)}') after code edits — verify live end-to-end and report measured results.",
+            })
+
+    # 3b. P0: EARLY_STOP_ABANDON — stopping early & handing unfinished work back while commitments or ambitious goal remain
+    es_m = EARLY_STOP_ABANDON_RX.search(unquoted)
+    if es_m and (open_commitments_count > 0 or AMBITIOUS_REQ_RX.search(req)):
+        lo = max(0, es_m.start() - 350)
+        hi = min(len(unquoted), es_m.end() + 350)
+        if not HARD_SAFETY_EXEMPT_RX.search(unquoted[lo:hi]):
+            defects.append({
+                "severity": "P0",
+                "code": "EARLY_STOP_ABANDON",
+                "detail": f"Early-stop handback ('{es_m.group(0)}') while work remains open — finish and verify all remaining in-scope steps before stopping.",
             })
 
     # 4. P1: MEDIOCRE_CEILING on ambitious/delusional/optimize requests
@@ -687,12 +734,14 @@ def audit_stop_cognition(
     open_walls = sum(1 for w in (st.get("wall_events") or []) if not w.get("resolved"))
     rungs_n = len(st.get("bypass_rungs") or [])
 
+    open_commits_n = len(st.get("open_commitments") or [])
     audit = audit_draft_cognition(
         user_request,
         draft_response,
         code_edited=code_edited,
         open_walls=open_walls,
         bypass_rungs_tried=rungs_n,
+        open_commitments_count=open_commits_n,
     )
     if audit["verdict"] != "REVISE":
         return {"block": False, "audit": audit}

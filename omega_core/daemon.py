@@ -157,6 +157,13 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
     except Exception as _exc:
         _omega_swallow("daemon_post_cog", _exc, hot=True)
 
+    try:
+        from omega_core.session_monitor import record_tool_activity
+        _out_txt = str(payload.get("output") or payload.get("result") or payload.get("stdout") or "")
+        record_tool_activity(conv_id, tool, args, ok=not bool(err), err=err, output=_out_txt, paths=paths)
+    except Exception as _exc:
+        _omega_swallow("daemon_post_monitor", _exc, hot=True)
+
     cmd_hash = hashlib.sha256(f"{tool}:{cmd}".encode()).hexdigest()[:16]
     rec = {
         "ts": int(time.time()),
@@ -312,7 +319,7 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
                     paths=paths,
                 )
                 _strict_cage = os.environ.get("OMEGA_STRICT_COG_CAGE") == "1"
-                if not _ok_cog and (_strict_cage or _cog_code in ("USER_VETO_BLOCK", "KV_CACHE_SHIELD", "LAZY_SEARCH_BLOCK", "LAZY_SEARCH_SPAM")):
+                if not _ok_cog and (_strict_cage or _cog_code in ("USER_VETO_BLOCK", "KV_CACHE_SHIELD", "LAZY_SEARCH_BLOCK", "LAZY_SEARCH_SPAM", "TEST_TAMPER_BLOCK", "ROLE_CONTRACT_BLOCK")):
                     from omega_core.kernel import GateDecision
                     dec = GateDecision("deny", _cog_code, _cog_reason, ring)
             except Exception as _exc:
@@ -345,7 +352,7 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
     if event == "session_start":
         cid = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"
         kf = KnowledgeFabric(paths)
-        compiled = kf.compile_context(task_family="global", mission_id=None, caller_ring=R2_WORKSPACE, budget_chars=2200, telegraphic=True, conv_id=cid)
+        compiled = kf.compile_context(task_family="global", mission_id=None, caller_ring=R2_WORKSPACE, budget_chars=4000, telegraphic=True, conv_id=cid)
         ctx = compiled["context"].strip()
         if not ctx:
             return 0, "{}\n"

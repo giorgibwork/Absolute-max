@@ -35,6 +35,9 @@ def _fast_skip_possible(payload: dict) -> bool:
     st_path = os.path.join(state_dir, f"{conv_id}_router.json")
     if not os.path.isfile(st_path):
         return False
+    # Never fast-skip when a background semantic drift steer is waiting for delivery
+    if os.path.isfile(os.path.join(state_dir, f"drift_alert_{conv_id}.json")):
+        return False
 
     try:
         with open(st_path, "r", encoding="utf-8") as f:
