@@ -81,6 +81,9 @@ def anchor_block(paths: OmegaPaths | None = None, *, budget: int = 700, conv_id:
         f"Stages remaining: {', '.join(todo)}\n"
         "Kill the obvious answer. Non-consensus, 10x-100x, live proof. "
         "Stopping below target requires a verified ceiling with causal proof.\n"
+        "Self-arm before building: run omega goal --drive '<deliverable>' "
+        "--until '<fast pass/fail shell check>' --conv <this chat>. "
+        "You cannot finish until that check exits 0; the user never writes checks.\n"
         "</extreme_mode latched>"
     )
     return txt[:budget]

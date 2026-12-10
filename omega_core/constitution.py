@@ -32,6 +32,7 @@ DEFAULT_CONSTRAINTS = [
     "Device hardware truth: POCO F6 Pro = Redmi K70 (红米K70 / vermeer). Always expand device/tech searches into native Chinese (红米K70, 澎湃OS, 触控采样率, 跟手性, 温控) & Russian practitioner terms via omega research first.",
     "Anti-obvious-search: never spam generic English search_web (e.g. 'POCO F6 Pro', site:source.android.com). Run omega research first; cap search_web <=2 gap-fills.",
     "Post-compact continuity: immediately reread loaded SKILL.md files and check RAW_TRANSCRIPT tail to preserve session principles, workflow style, and orchestrator role contracts; never stop early.",
+    "Self-arming contract: on any max-effort ask, convert the goal into your own fast pass/fail shell check (omega goal --drive '<deliverable>' --until '<check>' --conv <conv>) BEFORE building; you cannot finish until it exits 0. The user never writes checks and never babysits.",
 ]
 
 
