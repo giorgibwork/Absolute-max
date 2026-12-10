@@ -39,7 +39,7 @@ def path(paths: OmegaPaths | None = None) -> str:
     return (paths or get_paths()).pinned_constraints
 
 
-_IMMUTABLE_CONSTRAINTS: tuple[str, ...] = tuple(sorted(set(DEFAULT_CONSTRAINTS)))
+_IMMUTABLE_CONSTRAINTS: tuple[str, ...] = tuple(DEFAULT_CONSTRAINTS)
 _IMMUTABLE_CONSTRAINTS_LIST: list[str] = list(_IMMUTABLE_CONSTRAINTS)
 
 from functools import lru_cache
