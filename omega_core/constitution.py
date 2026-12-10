@@ -87,6 +87,9 @@ _CACHED_DEFAULT_BLOCK = "\n".join(["<pinned_constraints>", "Rules below are hard
 def block(paths: OmegaPaths | None = None, *, budget: int = 3900) -> str:
     if paths is None:
         return _CACHED_DEFAULT_BLOCK
+    fp = path(paths)
+    if fp == get_paths().pinned_constraints and not os.path.isfile(fp):
+        return _CACHED_DEFAULT_BLOCK
     return _block_impl(paths, budget=budget)
 
 def _block_impl(paths: OmegaPaths | None = None, *, budget: int = 3900) -> str:
