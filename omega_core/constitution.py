@@ -56,7 +56,11 @@ def _cached_load(fp: str) -> tuple[str, ...]:
 def load(paths: OmegaPaths | None = None) -> list[str]:
     if paths is None:
         return list(_IMMUTABLE_CONSTRAINTS)
-    return list(_cached_load(path(paths)))
+    p = paths or get_paths()
+    fp = path(p)
+    if fp == get_paths().pinned_constraints and not os.path.isfile(fp):
+        return list(_IMMUTABLE_CONSTRAINTS)
+    return list(_cached_load(fp))
 
 
 def seed(paths: OmegaPaths | None = None) -> int:
