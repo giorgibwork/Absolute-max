@@ -79,7 +79,10 @@ _IMMUTABLE_DIGEST: str = hashlib.sha256("\n".join(_IMMUTABLE_CONSTRAINTS).encode
 def digest(paths: OmegaPaths | None = None) -> str:
     if paths is None:
         return _IMMUTABLE_DIGEST
-    return hashlib.sha256("\n".join(load(paths)).encode("utf-8")).hexdigest()[:16]
+    p = paths or get_paths()
+    if p.pinned_constraints == get_paths().pinned_constraints and not os.path.isfile(p.pinned_constraints):
+        return _IMMUTABLE_DIGEST
+    return hashlib.sha256("\n".join(load(p)).encode("utf-8")).hexdigest()[:16]
 
 
 _CACHED_DEFAULT_BLOCK = "\n".join(["<pinned_constraints>", "Rules below are hard. They survive compaction, model swaps and new chats:"] + ["- " + c[:320] for c in _IMMUTABLE_CONSTRAINTS] + ["</pinned_constraints>"])
