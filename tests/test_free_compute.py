@@ -42,7 +42,7 @@ class TestRosterAndCleaning(unittest.TestCase):
                 "code": (MUSE, NEMO, DEEPSEEK),
                 "reason": (SUBQ, DEEPSEEK, MUSE),
                 "fast": (NEMO, MUSE, MIMO),
-                "audit": (SUBQ, MIMO, FLINT),
+                "audit": (SUBQ, MIMO, DEEPSEEK),
             },
         )
         self.assertEqual(ALL_FREE_MODELS, (MUSE, NEMO, SUBQ, MIMO, DEEPSEEK, FLINT))
@@ -483,7 +483,7 @@ class TestBenchmark(unittest.TestCase):
             prompt = cmd[4]
             self.assertIn("42", prompt)
             if m == FLINT:
-                return _proc('> build \u00b7 opencode/flint-40b-free\n{"answer": 42, "ok": true}')
+                return _proc('> build \u00b7 opencode/deepseek-v4.1-flash-free\n{"answer": 42, "ok": true}')
             return _proc('{"answer": 42, "ok": true}')
 
         with patch("omega_core.free_compute.subprocess.run", side_effect=side):
