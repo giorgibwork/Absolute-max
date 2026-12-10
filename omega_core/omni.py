@@ -406,8 +406,7 @@ def bulk_crawl(
         ("lobsters", "hostile", _discover_lobsters, (topic, 15)),
         ("stackoverflow", "general", _discover_stackexchange, (anchor, 20)),
     ]
-    ex = concurrent.futures.ThreadPoolExecutor(max_workers=12)
-    try:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
         fut_map = {ex.submit(fn, *args): (ename, dlane) for ename, dlane, fn, args in seed_jobs}
         try:
             for f in concurrent.futures.as_completed(fut_map, timeout=22):
@@ -444,8 +443,6 @@ def bulk_crawl(
                     f.cancel()
                     engines_empty.append(ename)
                     engine_errors[ename] = "TimeoutError: exceeded 22s seed budget"
-    finally:
-        ex.shutdown(wait=False, cancel_futures=True)
 
     # 2. Threaded full-page fetch with shared HTTP/2 connection pool + 1-hop BFS expansion
     seen_urls: set[str] = set()
