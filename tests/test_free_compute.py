@@ -6,6 +6,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+from tests._isolation import IsolatedOmegaTest
+
 from omega_core import free_compute as fc
 from omega_core.free_compute import (
     ALL_FREE_MODELS,
@@ -34,7 +36,7 @@ def _model_of(cmd: list) -> str:
     return cmd[3]
 
 
-class TestRosterAndCleaning(unittest.TestCase):
+class TestRosterAndCleaning(IsolatedOmegaTest):
     def test_role_chains_and_all_models_exact(self) -> None:
         self.assertEqual(
             ROLE_CHAINS,
@@ -68,7 +70,7 @@ class TestRosterAndCleaning(unittest.TestCase):
         self.assertEqual(_clean_opencode_output("\x1b[36m> build \u00b7 x\x1b[0m\n"), "")
 
 
-class TestRunFree(unittest.TestCase):
+class TestRunFree(IsolatedOmegaTest):
     def test_success_first_try_args_kwargs_and_cleaned_text(self) -> None:
         banner = "\x1b[36m> build \u00b7 opencode/muse-ember-1.1-free\x1b[0m\npatched!"
         with patch("omega_core.free_compute.subprocess.run", return_value=_proc(banner)) as mock_run:
@@ -194,7 +196,7 @@ class TestRunFree(unittest.TestCase):
         self.assertEqual(mock_run.call_args[0][0][3], MUSE)
 
 
-class TestDispatchParallel(unittest.TestCase):
+class TestDispatchParallel(IsolatedOmegaTest):
     def test_order_preserved_despite_completion_order(self) -> None:
         def side(cmd, **kw):
             prompt = cmd[4]
@@ -261,7 +263,7 @@ def _cv_side_factory(verify_rc_sequence: list[int], verify_stderr: str = "Assert
     return side
 
 
-class TestCodeAndVerify(unittest.TestCase):
+class TestCodeAndVerify(IsolatedOmegaTest):
     def test_first_try_pass(self) -> None:
         record: list = []
         with patch(
@@ -387,7 +389,7 @@ def _council_opencode_side(texts_by_model: dict[str, str]):
     return side
 
 
-class TestCouncilVote(unittest.TestCase):
+class TestCouncilVote(IsolatedOmegaTest):
     def test_noul_first_adjudication_picks_highest_ev(self) -> None:
         texts = {
             MUSE: "Mechanism: cache stampede lock. Falsifier: p99 unchanged under load test.",
@@ -513,7 +515,7 @@ class TestCouncilVote(unittest.TestCase):
         self.assertEqual(len(args[1]), 3)  # 3 dims for the single survivor
 
 
-class TestBenchmark(unittest.TestCase):
+class TestBenchmark(IsolatedOmegaTest):
     def test_benchmark_all_live_parallel_json_accuracy(self) -> None:
         def side(cmd, **kw):
             m = _model_of(cmd)
@@ -549,7 +551,7 @@ class TestBenchmark(unittest.TestCase):
         self.assertFalse(mimo["correct"])
 
 
-class TestDecisionValueHelper(unittest.TestCase):
+class TestDecisionValueHelper(IsolatedOmegaTest):
     def test_noul_wins_over_confidence(self) -> None:
         self.assertEqual(fc._decision_value({"noul": 0.2, "confidence": 0.99}), 0.2)
         self.assertEqual(fc._decision_value({"confidence": 0.7}), 0.7)
