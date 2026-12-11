@@ -452,3 +452,94 @@ def audit_unused_modules(archive: bool = False) -> dict[str, Any]:
                 archived.append(name)
 
     return {"ok": True, "total_modules": len(py_files), "orphans": orphans, "archived": archived}
+
+
+def probe_kilo_free_models(timeout: int = 12) -> dict[str, Any]:
+    """Refresh live $0 Kilo Gateway model roster and cache it in ~/.antigem/state/kilo_free_models.json."""
+    url = "https://api.kilo.ai/api/gateway/models"
+    cache_p = STATE_DIR / "kilo_free_models.json"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "omega-v20-radar/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "ignore"))
+        free_ids = sorted({
+            str(m.get("id", ""))
+            for m in data.get("data", [])
+            if str(m.get("id", "")) == "kilo-auto/free" or str(m.get("id", "")).endswith(":free")
+        })
+        payload = {
+            "ok": True,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "count": len(free_ids),
+            "models": free_ids,
+        }
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        cache_p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        return payload
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}", "count": 0, "models": []}
+
+
+def write_morning_report(offline: bool = False) -> dict[str, Any]:
+    """Generate a concise, proof-backed MORNING_REPORT.md with live OS health, Kilo roster, and deadlines."""
+    w = verify_wiring()
+    fp = compile_fastpaths()
+    rt = redteam_self_play()
+    rd = radar_daily(offline=offline)
+    kilo = {"ok": False, "count": 0, "models": []} if offline else probe_kilo_free_models()
+
+    pf_ok = False
+    pf_files = 0
+    try:
+        r_pf = subprocess.run(
+            [str(HOME / ".local" / "bin" / "omega"), "preflight"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+        if r_pf.returncode == 0 and r_pf.stdout.strip():
+            pfd = json.loads(r_pf.stdout.strip())
+            pf_ok = bool(pfd.get("ok"))
+            pf_files = int(pfd.get("files_checked") or 0)
+    except Exception:
+        pass
+
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    lines = [
+        f"# OMEGA v20 Morning Report ({ts})",
+        "",
+        f"- **Wiring Gate:** `{w['passed']}/{w['total']}` checks passing (`{w['ms']}ms`)",
+        f"- **Preflight Syntax/Lint Gate:** `{'PASS' if pf_ok else 'CHECK'}` (`{pf_files}` Python files)",
+        f"- **Red-Team Arena:** `{rt['blocked']}/{rt['total']}` attacks blocked (`ok={rt['ok']}`)",
+        f"- **Fast-Paths Compiled:** `{fp['promoted']}` verified patterns",
+        f"- **Kilo Gateway Live `$0` Models:** `{kilo['count']}` live (`kilo_ok={kilo['ok']}`)",
+        f"- **Dec 15 Cutoff Countdown:** `{rd['muse_ember_days_left']}` day(s) left (host docs + `muse-ember-1.1-free` retirement)",
+        "",
+        "## Wiring Details",
+    ]
+    for name, info in w["checks"].items():
+        status = "PASS" if info.get("ok") else "OPEN"
+        extra = info.get("summary") or info.get("count") or ""
+        lines.append(f"- `{name}`: **{status}**" + (f" ({extra})" if extra != "" else ""))
+
+    if kilo.get("models"):
+        lines.extend(["", "## Live Kilo Gateway Free Models"])
+        for mid in kilo["models"]:
+            lines.append(f"- `{mid}`")
+
+    if rd.get("arxiv_hits"):
+        lines.extend(["", "## Frontier Radar (arXiv)"])
+        for h in rd["arxiv_hits"][:3]:
+            lines.append(f"- {h.get('title', '')} ({h.get('url', '')})")
+
+    report_p = REPO_ROOT / "MORNING_REPORT.md"
+    report_p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {
+        "ok": True,
+        "path": str(report_p),
+        "wiring": f"{w['passed']}/{w['total']}",
+        "preflight_ok": pf_ok,
+        "redteam_ok": rt["ok"],
+        "kilo_free_count": kilo["count"],
+    }

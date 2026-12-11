@@ -1,19 +1,34 @@
-# OMEGA v20 — Overnight Build Morning Report
-Date: 2026-12-11 | Branch: `overnight/omega-v20` | Rollback Tag: `pre-overnight-v20`
+# OMEGA v20 Morning Report (2026-12-11 20:58 UTC)
 
-## Live Measured Results
-- **Unit Tests (`test_omega_v20_evolution` + `test_omega_v20_engine` + `test_darwin_evolution`):** ALL PASS
-- **Red-Team Self-Play Arena:** 4/4 attacks blocked (secret leak, Darwin cosmetic gaming, privacy model leak, expired muse-ember cutoff)
-- **End-to-End Live Wiring (`verify_wiring`):** 6/7 checks green in 2.8ms
-- **Execution-to-Code Fast-Paths Compiled:** 20 verified deterministic fast-paths saved to `/data/user/0/ai.antigem/files/home/.antigem/state/fastpaths.json`
-- **Self-Model Best Traces:** 1 saved (was 0)
-- **Apify Actors:** 8/10 healthy (daily 09:00 schedules active)
-- **Cartridge OS Audit:** `ok: true` (`0` issues; now reads `~/.omega_env` natively)
-- **Daily Frontier Radar (`arxiv` live):** 3 papers fetched; `muse-ember` auto-retires in 3 day(s) (`2026-12-15`)
-- **Cross-Agent Parity:** Synced OMEGA v20 Hybrid CodeMode + Privacy + Plain-English rules to `~/.config/opencode/AGENTS.md`
-- **24-Hour Heartbeat:** Wired into `~/start_mcp_bridge.sh` (`~/tools/omega_v20_heartbeat.sh`) — keeps `omegactld` warm every 30 min and runs daily checks every 24h.
-- **Git Pre-Push Secret Firewall:** Installed at `.git/hooks/pre-push` (blocks `apify_api_*`, `AIzaSy*`, `sk-*`, `ghp_*`).
+- **Wiring Gate:** `7/9` checks passing (`31.6ms`)
+- **Preflight Syntax/Lint Gate:** `PASS` (`100` Python files)
+- **Red-Team Arena:** `4/4` attacks blocked (`ok=True`)
+- **Fast-Paths Compiled:** `20` verified patterns
+- **Kilo Gateway Live `$0` Models:** `8` live (`kilo_ok=True`)
+- **Dec 15 Cutoff Countdown:** `3` day(s) left (host docs + `muse-ember-1.1-free` retirement)
 
-## Action Waiting for Your Approval
-1. Review `git -C ~/projects/Absolute-max log pre-overnight-v20..HEAD` and approve merge to `main` + `git push`.
-2. Rotate `APIFY_TOKEN` in Apify console and update `~/.omega_env`.
+## Wiring Details
+- `omegactld_socket`: **OPEN**
+- `native_c_hooks`: **PASS**
+- `privacy_firewall_route`: **PASS**
+- `git_secret_firewall`: **PASS**
+- `apify_actors`: **OPEN** (8/10 healthy)
+- `skill_symlink`: **PASS**
+- `best_traces_learning`: **PASS** (1)
+- `start_bridge_syntax`: **PASS**
+- `codemode_hook_enforced`: **PASS**
+
+## Live Kilo Gateway Free Models
+- `kilo-auto/free`
+- `meta/muse-ember-1.1:free`
+- `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`
+- `nvidia/nemotron-3-ultra-550b-a55b:free`
+- `nvidia/nemotron-3.5-lightning:free`
+- `nvidia/nemotron-3.5-super-vl:free`
+- `recursive/flint-v1.1:free`
+- `scaledown/toolcall:free`
+
+## Frontier Radar (arXiv)
+- MI-MMSearch: Multi-Image Vision Centric Benchmark for Multimodal Agentic Search (http://arxiv.org/abs/2612.17347v1)
+- Code as Pixels: Language Model Programs for Better Image Diffusion (http://arxiv.org/abs/2612.17346v1)
+- VITRO: Extracting Objects Sealed in Refractive Containers with Gaussian Ray Tracing (http://arxiv.org/abs/2612.17345v1)
