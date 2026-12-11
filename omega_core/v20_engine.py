@@ -310,3 +310,126 @@ def radar_daily(offline: bool = False) -> dict[str, Any]:
         "active_code_chain": active_role_chain("code"),
         "arxiv_hits": items,
     }
+
+
+def undo_last_turn(apply: bool = False) -> dict[str, Any]:
+    """1-second Turn Time-Machine: inspect or restore to `omega-undo-latest`."""
+    tag = "omega-undo-latest"
+    chk = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", tag], capture_output=True, text=True, timeout=10)
+    if chk.returncode != 0:
+        return {"ok": False, "error": "no_checkpoint_tag"}
+    sha = chk.stdout.strip()[:12]
+    if not apply:
+        return {"ok": True, "mode": "dry_run", "tag": tag, "target_sha": sha}
+    r = subprocess.run(["git", "-C", str(REPO_ROOT), "checkout", tag, "--", "."], capture_output=True, text=True, timeout=15)
+    return {"ok": r.returncode == 0, "mode": "applied", "tag": tag, "target_sha": sha, "stderr": r.stderr[:200]}
+
+
+def race_worktrees(cmd_a: str, cmd_b: str, verify_cmd: str = "") -> dict[str, Any]:
+    """Shadow-Worktree Parallel Racing: run 2 candidate approaches in isolated git worktrees, keep winner."""
+    import concurrent.futures
+    import shutil
+    import uuid
+
+    tmp_root = Path(os.environ.get("TMPDIR") or (HOME / ".antigem" / "vfs"))
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    rid = uuid.uuid4().hex[:8]
+
+    def _run_one(label: str, cmd: str) -> dict[str, Any]:
+        wt = tmp_root / f"omega_race_{rid}_{label}"
+        t0 = time.perf_counter()
+        try:
+            add = subprocess.run(["git", "-C", str(REPO_ROOT), "worktree", "add", "--detach", str(wt), "HEAD"], capture_output=True, text=True, timeout=20)
+            if add.returncode != 0:
+                return {"label": label, "ok": False, "error": add.stderr[:160], "ms": 0.0}
+            r1 = subprocess.run(cmd, shell=True, cwd=str(wt), capture_output=True, text=True, timeout=30)
+            ok = r1.returncode == 0
+            v_rc = 0
+            if ok and verify_cmd:
+                r2 = subprocess.run(verify_cmd, shell=True, cwd=str(wt), capture_output=True, text=True, timeout=30)
+                ok = r2.returncode == 0
+                v_rc = r2.returncode
+            return {
+                "label": label,
+                "ok": ok,
+                "rc": r1.returncode,
+                "verify_rc": v_rc,
+                "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "out": (r1.stdout or r1.stderr)[:200].strip(),
+            }
+        finally:
+            subprocess.run(["git", "-C", str(REPO_ROOT), "worktree", "remove", "--force", str(wt)], capture_output=True, timeout=15)
+            shutil.rmtree(wt, ignore_errors=True)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+        fa = ex.submit(_run_one, "A", cmd_a)
+        fb = ex.submit(_run_one, "B", cmd_b)
+        ra, rb = fa.result(), fb.result()
+
+    passing = [r for r in (ra, rb) if r["ok"]]
+    winner = min(passing, key=lambda x: x["ms"])["label"] if passing else "NONE"
+    return {"ok": bool(passing), "winner": winner, "results": [ra, rb]}
+
+
+def append_sft_example(bad_attempt: str, verified_fix: str, tag: str = "v20_win") -> dict[str, Any]:
+    """Co-evolution dataset hook: append redacted (mistake -> fix) to sft_train.jsonl + Obsidian V20-Wins.md."""
+    if scan_for_secrets(bad_attempt) or scan_for_secrets(verified_fix):
+        return {"ok": False, "error": "blocked_secret_in_sft"}
+    sft_p = HOME / "tools" / "fireworks_free_sft" / "sft_train.jsonl"
+    sft_p.parent.mkdir(parents=True, exist_ok=True)
+    rec = {
+        "messages": [
+            {"role": "system", "content": "OMEGA v20 verified evolution rule (plain English, proof-gated)."},
+            {"role": "user", "content": f"[{tag}] Fix failure: {bad_attempt[:400]}"},
+            {"role": "assistant", "content": verified_fix[:800]},
+        ]
+    }
+    with sft_p.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+    obs_p = HOME / "omega_vault" / "obsidian_graph" / "V20-Wins.md"
+    obs_p.parent.mkdir(parents=True, exist_ok=True)
+    if not obs_p.exists():
+        obs_p.write_text("# OMEGA v20 Verified Wins\nLinked: [[OMEGA-HUB]] [[Corrections]]\n\n", encoding="utf-8")
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    with obs_p.open("a", encoding="utf-8") as f:
+        f.write(f"- **{ts} [{tag}]**: {bad_attempt[:120]} -> {verified_fix[:160]}\n")
+    return {"ok": True, "sft_path": str(sft_p), "obsidian_path": str(obs_p)}
+
+
+def audit_unused_modules(archive: bool = False) -> dict[str, Any]:
+    """Scan omega_core/*.py for zero-reference orphan modules; optionally archive safely."""
+    core_dir = REPO_ROOT / "omega_core"
+    py_files = sorted(p for p in core_dir.glob("*.py") if p.name != "__init__.py")
+    search_roots = [core_dir, REPO_ROOT / "adapters", REPO_ROOT / "tests", HOME / "tools"]
+    parts = []
+    for root in search_roots:
+        if not root.exists():
+            continue
+        for f in root.glob("*.py"):
+            try:
+                parts.append(f.read_text(encoding="utf-8", errors="ignore"))
+            except OSError:
+                continue
+    corpus = "\n".join(parts)
+
+    orphans: list[str] = []
+    for p in py_files:
+        mod = p.stem
+        # Count references outside its own file
+        own_txt = p.read_text(encoding="utf-8", errors="ignore")
+        refs = len(re.findall(rf"\b{re.escape(mod)}\b", corpus)) - len(re.findall(rf"\b{re.escape(mod)}\b", own_txt))
+        if refs <= 0:
+            orphans.append(p.name)
+
+    archived: list[str] = []
+    if archive and orphans:
+        arch_dir = core_dir / "legacy_archive"
+        arch_dir.mkdir(exist_ok=True)
+        for name in orphans:
+            src = core_dir / name
+            if src.exists():
+                src.rename(arch_dir / name)
+                archived.append(name)
+
+    return {"ok": True, "total_modules": len(py_files), "orphans": orphans, "archived": archived}

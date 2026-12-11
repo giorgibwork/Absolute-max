@@ -1,10 +1,14 @@
 import unittest
 from omega_core.v20_engine import (
+    append_sft_example,
+    audit_unused_modules,
     compile_fastpaths,
+    race_worktrees,
     radar_daily,
     redteam_self_play,
     route_branch,
     scan_for_secrets,
+    undo_last_turn,
     verify_wiring,
 )
 
@@ -47,6 +51,24 @@ class TestOmegaV20Engine(unittest.TestCase):
         r = verify_wiring()
         self.assertIn("checks", r)
         self.assertGreaterEqual(r["passed"], 4)
+
+    def test_undo_dry_run_and_sft_secret_block(self):
+        u = undo_last_turn(apply=False)
+        self.assertTrue(u["ok"], u)
+        self.assertEqual(u["mode"], "dry_run")
+        blocked = append_sft_example("leak " + "apify_api_" + "TEST99999999", "fix")
+        self.assertFalse(blocked["ok"])
+        self.assertEqual(blocked["error"], "blocked_secret_in_sft")
+
+    def test_prune_audit_runs_safely(self):
+        r = audit_unused_modules(archive=False)
+        self.assertTrue(r["ok"])
+        self.assertGreater(r["total_modules"], 50)
+
+    def test_race_worktrees_picks_passing_winner(self):
+        r = race_worktrees("echo win_a", "exit 1")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["winner"], "A")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import time
+from pathlib import Path
 
 _REPO = os.path.expanduser("~/projects/Absolute-max")
 if _REPO not in sys.path:
@@ -30,6 +31,20 @@ from omega_core import (
 from omega_core.compact_anchor import update_anchor_from_tool
 
 MAX_AUDIT_LINES = 500
+
+def _v20_spill_large_output(tool_name: str, payload: dict) -> None:
+    """V20_VFS_SPILL: Save >4KB tool outputs to ~/.antigem/vfs so live chat stays cache-clean."""
+    try:
+        out = str(payload.get("output") or payload.get("tool_output") or "")
+        if len(out) <= 4096:
+            return
+        vfs = Path.home() / ".antigem" / "vfs"
+        vfs.mkdir(parents=True, exist_ok=True)
+        h = hashlib.sha256(out.encode("utf-8", errors="ignore")).hexdigest()[:12]
+        (vfs / f"spill_{tool_name}_{h}.txt").write_text(out, encoding="utf-8", errors="ignore")
+    except Exception:
+        pass
+
 WEB_RX = re.compile(
     r"\b(?:web_gather\.py|deep_crawl\.py|search_web|read_url_content|omega\s+(?:crawl|research|feed|expert\b[^\n]*--acquire)|curl|browser_)",
     re.IGNORECASE,

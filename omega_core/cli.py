@@ -2353,6 +2353,29 @@ def build_parser() -> argparse.ArgumentParser:
     pvc.add_argument("--max", dest="max_citations", type=int, default=30)
     pvc.set_defaults(func=cmd_verify_citations)
 
+    # OMEGA v20 unified evolution commands
+    pvw = sub.add_parser("verify-wiring", help="End-to-end live probe of all OMEGA v20 hooks, models, and guards")
+    pvw.set_defaults(func=cmd_v20_verify_wiring)
+    prt = sub.add_parser("redteam", help="Run adversarial Red-Team self-play arena against OMEGA gates")
+    prt.set_defaults(func=cmd_v20_redteam)
+    pfp = sub.add_parser("fastpaths", help="Compile repeated winning tool patterns into deterministic fast-paths")
+    pfp.add_argument("--min-repeats", type=int, default=2)
+    pfp.set_defaults(func=cmd_v20_fastpaths)
+    prd = sub.add_parser("radar", help="Daily $0 Frontier Radar (arXiv harness papers + model cutoff check)")
+    prd.add_argument("--offline", action="store_true")
+    prd.set_defaults(func=cmd_v20_radar)
+    prc = sub.add_parser("race", help="Shadow-Worktree Parallel Racing across 2 candidate commands")
+    prc.add_argument("--cmd-a", required=True)
+    prc.add_argument("--cmd-b", required=True)
+    prc.add_argument("--verify", default="")
+    prc.set_defaults(func=cmd_v20_race)
+    pun = sub.add_parser("undo", help="1-second Turn Time-Machine (dry-run by default; --apply restores)")
+    pun.add_argument("--apply", action="store_true")
+    pun.set_defaults(func=cmd_v20_undo)
+    ppa = sub.add_parser("prune-audit", help="Scan omega_core for zero-reference orphan modules")
+    ppa.add_argument("--archive", action="store_true")
+    ppa.set_defaults(func=cmd_v20_prune_audit)
+
     return p
 
 
@@ -3827,6 +3850,47 @@ def cmd_verify_citations(args) -> None:
     _jprint(res)
     if not res.get("ok"):
         sys.exit(1)
+
+
+def cmd_v20_verify_wiring(args) -> None:
+    from omega_core.v20_engine import verify_wiring
+    _jprint(verify_wiring())
+
+
+def cmd_v20_redteam(args) -> None:
+    from omega_core.v20_engine import redteam_self_play
+    res = redteam_self_play()
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
+def cmd_v20_fastpaths(args) -> None:
+    from omega_core.v20_engine import compile_fastpaths
+    _jprint(compile_fastpaths(min_repeats=args.min_repeats))
+
+
+def cmd_v20_radar(args) -> None:
+    from omega_core.v20_engine import radar_daily
+    _jprint(radar_daily(offline=bool(args.offline)))
+
+
+def cmd_v20_race(args) -> None:
+    from omega_core.v20_engine import race_worktrees
+    res = race_worktrees(args.cmd_a, args.cmd_b, verify_cmd=args.verify)
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
+def cmd_v20_undo(args) -> None:
+    from omega_core.v20_engine import undo_last_turn
+    _jprint(undo_last_turn(apply=bool(args.apply)))
+
+
+def cmd_v20_prune_audit(args) -> None:
+    from omega_core.v20_engine import audit_unused_modules
+    _jprint(audit_unused_modules(archive=bool(args.archive)))
 
 
 def main() -> None:
