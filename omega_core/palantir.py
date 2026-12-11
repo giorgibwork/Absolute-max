@@ -247,6 +247,14 @@ def sync_palantir(*, include_obsidian: bool = True, paths: OmegaPaths | None = N
         # 3. evolution.db
         if os.path.isfile(p.evolution_db):
             try:
+                # Heal old-schema DBs first (adds missing columns like `domain`);
+                # without this the SELECT below dies on restored legacy databases.
+                try:
+                    from .episodes import _connect_episodes
+
+                    _connect_episodes(p).close()
+                except Exception as _exc:
+                    _omega_swallow("palantir_evo_ensure", _exc)
                 ec = sqlite3.connect(f"file:{p.evolution_db}?mode=ro", uri=True, timeout=8.0)
                 ec.row_factory = sqlite3.Row
                 for r in ec.execute("SELECT ep_id, domain, goal, strategy, outcome, lesson FROM episodic_bank ORDER BY ts DESC LIMIT 250").fetchall():

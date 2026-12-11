@@ -1,8 +1,9 @@
+import os
 import unittest
 from unittest import mock
 
 from omega_core import get_paths
-from omega_core.darwin_loop import _ask_darwin_patch, _goldfish_approved, _ruff_proposals, _salvage_patch_json
+from omega_core.darwin_loop import _ask_darwin_patch, _goldfish_approved, _ruff_proposals, _salvage_patch_json, _tree_compiles
 
 
 class DarwinEvolutionTests(unittest.TestCase):
@@ -63,6 +64,22 @@ class DarwinPatchSalvageTests(unittest.TestCase):
             out = _ask_darwin_patch("omega_core/x.py", "d = cache.get('k')\n", "evidence")
         self.assertIsNotNone(out)
         self.assertEqual(out["old"], 'd = cache.get("key", default)')
+
+    def test_tree_compiles_detects_broken_file(self):
+        import tempfile
+        from dataclasses import replace
+
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR") or os.path.expanduser("~")) as td:
+            # repo_root is derived from the real checkout; point it at the temp tree.
+            paths = replace(get_paths(td), repo_root=td)
+            core = os.path.join(td, "omega_core")
+            os.makedirs(core)
+            with open(os.path.join(core, "good.py"), "w", encoding="utf-8") as f:
+                f.write("x = 1\n")
+            self.assertTrue(_tree_compiles(paths))
+            with open(os.path.join(core, "bad.py"), "w", encoding="utf-8") as f:
+                f.write("def broken(:\n")
+            self.assertFalse(_tree_compiles(paths))
 
 
 if __name__ == "__main__":

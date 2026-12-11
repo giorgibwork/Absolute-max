@@ -73,6 +73,13 @@ def _connect_episodes(paths: OmegaPaths | None = None) -> sqlite3.Connection:
         );
         """
     )
+    # Legacy-DB migration: CREATE IF NOT EXISTS never adds columns to an old
+    # table, so pre-domain databases broke every downstream SELECT (palantir).
+    have = {r[1] for r in con.execute("PRAGMA table_info(episodic_bank)")}
+    for _col in ("domain", "goal", "strategy", "tools_used", "outcome", "leverage_metric", "lesson"):
+        if _col not in have:
+            con.execute(f"ALTER TABLE episodic_bank ADD COLUMN {_col} TEXT NOT NULL DEFAULT ''")
+    con.commit()
     return con
 
 

@@ -874,6 +874,26 @@ def run_darwin_nightly(*, max_targets: int = 3, candidates: int = 2, paths: Omeg
     }
 
 
+def _tree_compiles(paths: OmegaPaths | None = None) -> bool:
+    """True when every .py under omega_core/ + adapters/ compiles clean."""
+    p = paths or get_paths()
+    for base_name in ("omega_core", "adapters"):
+        base = os.path.join(p.repo_root, base_name)
+        if not os.path.isdir(base):
+            continue
+        for root, dirs, files in os.walk(base):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            for fn in files:
+                if fn.endswith(".py"):
+                    fp = os.path.join(root, fn)
+                    try:
+                        with open(fp, encoding="utf-8", errors="ignore") as fh:
+                            compile(fh.read(), fp, "exec")
+                    except Exception:
+                        return False
+    return True
+
+
 def run_darwin_autopilot(*, cycles: int = 3, max_targets: int = 3, candidates: int = 2,
                          paths: OmegaPaths | None = None) -> dict[str, Any]:
     """Closed loop RIGHT NOW: sweep -> verify -> apply -> commit -> repeat.
@@ -887,6 +907,11 @@ def run_darwin_autopilot(*, cycles: int = 3, max_targets: int = 3, candidates: i
         st = subprocess.run(["git", "-C", p.repo_root, "status", "--porcelain"],
                             capture_output=True, text=True, timeout=15)
         if (st.stdout or "").strip():
+            if not _tree_compiles(p):
+                # Never blanket-commit a broken tree (would sweep up syntax-
+                # broken WIP from any other writer in the same checkout).
+                results.append({"cycle": n + 1, "skipped": "pre-cycle tree does not compile; refusing blanket commit"})
+                break
             subprocess.run(["git", "-C", p.repo_root, "add", "-A"],
                            check=True, capture_output=True, timeout=30)
             subprocess.run(["git", "-C", p.repo_root, "commit", "-m", f"darwin autopilot: pre-cycle {n + 1}"],

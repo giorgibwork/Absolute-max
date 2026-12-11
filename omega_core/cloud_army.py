@@ -120,9 +120,9 @@ def _ingest_synced_artifacts(run_dir: str, paths: OmegaPaths) -> dict[str, Any]:
             rdata = json.loads(rf.read_text(encoding="utf-8"))
             items = rdata.get("items") or []
             if items:
-                from .corpus_store import corpus_connect
+                from .corpus_store import _corpus_conn
                 cdb = os.path.join(os.path.dirname(paths.vault_db), "omega_corpus.db")
-                con = corpus_connect(cdb)
+                con = _corpus_conn(cdb)
                 now = int(time.time())
                 seen_n = 0
                 inserted_n = 0
