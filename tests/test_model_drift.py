@@ -8,6 +8,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from omega_core import drift_state as ds
 from omega_core import free_compute as fc
 from omega_core import model_drift as md
 
@@ -118,10 +119,10 @@ class TestDemotions(_TmpHome):
         self.assertTrue(entry2["hard_fail"])
         # expired demotion disappears
         past = int(time.time()) - 10
-        with open(md.demotions_path(), "r", encoding="utf-8") as f:
+        with open(ds.demotions_path(), "r", encoding="utf-8") as f:
             state = json.load(f)
         state["demotions"][MUSE]["until"] = past
-        with open(md.demotions_path(), "w", encoding="utf-8") as f:
+        with open(ds.demotions_path(), "w", encoding="utf-8") as f:
             json.dump(state, f)
         self.assertEqual(md.active_demotions(), {})
         # re-demote then clear
@@ -132,8 +133,8 @@ class TestDemotions(_TmpHome):
         self.assertFalse(md.clear_demotion(MUSE))
 
     def test_corrupt_state_file_is_empty(self) -> None:
-        os.makedirs(os.path.dirname(md.demotions_path()), exist_ok=True)
-        with open(md.demotions_path(), "w", encoding="utf-8") as f:
+        os.makedirs(os.path.dirname(ds.demotions_path()), exist_ok=True)
+        with open(ds.demotions_path(), "w", encoding="utf-8") as f:
             f.write("{not json")
         self.assertEqual(md.active_demotions(), {})
 
