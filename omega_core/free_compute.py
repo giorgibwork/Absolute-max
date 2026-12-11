@@ -165,7 +165,9 @@ def _active_drift_demotions() -> set[str]:
     Fail-closed: any error here means NO demotions, never a broken router.
     """
     try:
-        from .drift_state import active_demotions  # leaf module: no cycle with model_drift
+        from .drift_state import (
+            active_demotions,  # leaf module: no cycle with model_drift
+        )
 
         return set(active_demotions())
     except Exception:
