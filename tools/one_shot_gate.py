@@ -92,7 +92,13 @@ def _check_suite():
 
 
 def _check_tests():
-    return {"tests_parallel": run([sys.executable, "tools/run_tests_parallel.py"], timeout=200).returncode == 0}
+    r = run([sys.executable, "tools/run_tests_parallel.py"], timeout=200)
+    if r.returncode != 0:
+        # Name the failing module(s): a bare False here hides load-flakes vs
+        # real failures. Diagnostics go to stderr; JSON shape stays 12 keys.
+        tail = ((r.stderr or "") + "\n" + (r.stdout or "")).strip().splitlines()[-25:]
+        print("[one_shot_gate] tests_parallel FAILED:\n" + "\n".join(tail), file=sys.stderr)
+    return {"tests_parallel": r.returncode == 0}
 
 
 # -- Tree-hash cache for the (slow) parallel test run ------------------------------
