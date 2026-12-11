@@ -333,15 +333,15 @@ def quant_backtest(db_path: Path = MEME_DB) -> dict[str, Any]:
         for max_rug in (100, 10, 5, 1, 0):
             for min_liq in (0, 20_000, 50_000, 100_000):
                 for sl_cap in (-100.0, -35.0, -25.0, -15.0):
-                    def _sim(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                    def _sim(rows: list[dict[str, Any]], _min_sc: float = min_sc, _max_rug: float = max_rug, _min_liq: float = min_liq, _sl_cap: float = sl_cap) -> list[dict[str, Any]]:
                         out_rows = []
                         for r in rows:
-                            if r["entry_score"] < min_sc or r["entry_rug"] > max_rug or r["entry_liq"] < min_liq:
+                            if r["entry_score"] < _min_sc or r["entry_rug"] > _max_rug or r["entry_liq"] < _min_liq:
                                 continue
                             sz = float(r.get("usd_size") or 0.0)
                             ret = float(r.get("ret_pct") or 0.0)
-                            capped_ret = max(ret, sl_cap)
-                            sim_pnl = (sz * capped_ret / 100.0) if (sz > 0 and ret < sl_cap) else float(r.get("pnl_usd") or 0.0)
+                            capped_ret = max(ret, _sl_cap)
+                            sim_pnl = (sz * capped_ret / 100.0) if (sz > 0 and ret < _sl_cap) else float(r.get("pnl_usd") or 0.0)
                             out_rows.append({**r, "pnl_usd": sim_pnl})
                         return out_rows
 

@@ -190,31 +190,37 @@ def _salvage_patch_json(text: str) -> dict[str, Any] | None:
 
     The model is asked for strict JSON but emits verbatim code in ``old``/``new``;
     literal quotes break ``json.loads`` at a fixed structural spot (the repeated
-    darwin_parse JSONDecodeErrors). This tolerant scanner anchors each string
-    value on the *next key* instead of the next quote. Best-effort only: callers
-    verify ``old`` verbatim against the file before applying, so a bad salvage
-    fails safe downstream.
+    darwin_parse JSONDecodeErrors), and models also reorder keys or truncate
+    trailing fields. This scanner locates each key independently and anchors
+    each string value on the *next key in document order* (or predicted_delta /
+    end-of-object), never on the next quote. Best-effort only: callers verify
+    ``old`` verbatim against the file before applying, so a bad salvage fails
+    safe downstream.
     """
     keys = ("rationale", "old", "new")
+    found: dict[str, re.Match[str]] = {}
+    for k in keys:
+        m = re.search(r'"' + k + r'"\s*:', text)
+        if m:
+            found[k] = m
+    if len(found) < len(keys):
+        return None
+    ordered = sorted(found.items(), key=lambda kv: kv[1].start())
     out: dict[str, Any] = {}
-    pos = 0
-    for i, key in enumerate(keys):
-        m = re.search(r'"' + key + r'"\s*:', text[pos:])
-        if not m:
+    for i, (key, m) in enumerate(ordered):
+        q = text.find('"', m.end())
+        if q < 0 or text[m.end():q].strip():
             return None
-        vstart = pos + m.end()
-        q = text.find('"', vstart)
-        if q < 0 or text[vstart:q].strip():
-            return None
-        if i + 1 < len(keys):
-            anchor = r'"\s*,\s*"' + keys[i + 1] + r'"\s*:'
+        if i + 1 < len(ordered):
+            anchor = r'"\s*,\s*"' + ordered[i + 1][0] + r'"\s*:'
+            end_m = re.search(anchor, text[q + 1:])
         else:
-            anchor = r'"\s*,\s*"predicted_delta"\s*:'
-        end_m = re.search(anchor, text[q + 1:])
+            end_m = re.search(r'"\s*,\s*"predicted_delta"\s*:', text[q + 1:]) or re.search(
+                r'"\s*\}?\s*$', text[q + 1:]
+            )
         if not end_m:
             return None
         out[key] = text[q + 1: q + 1 + end_m.start()].replace('\\"', '"')
-        pos = q + 1 + end_m.start()  # land on this value's closing quote; next key follows
     dm = re.search(r'"predicted_delta"\s*:\s*(-?[0-9]+(?:\.[0-9]*)?)', text)
     am = re.search(r'"ambition_score"\s*:\s*(-?[0-9]+)', text)
     out["predicted_delta"] = float(dm.group(1)) if dm else 0.0

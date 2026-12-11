@@ -52,6 +52,18 @@ class DarwinPatchSalvageTests(unittest.TestCase):
         self.assertAlmostEqual(out["predicted_delta"], 0.42)
         self.assertEqual(out["ambition_score"], 7)
 
+    def test_salvage_handles_reordered_keys(self):
+        reordered = (
+            '{"old": "x = f("a")", "new": "x = g("a")", '
+            '"rationale": "swap f for g", "predicted_delta": 0.3, "ambition_score": 6}'
+        )
+        out = _salvage_patch_json(reordered)
+        self.assertIsNotNone(out)
+        self.assertEqual(out["old"], 'x = f("a")')
+        self.assertEqual(out["new"], 'x = g("a")')
+        self.assertEqual(out["rationale"], "swap f for g")
+        self.assertEqual(out["ambition_score"], 6)
+
     def test_salvage_rejects_garbage_and_missing_keys(self):
         self.assertIsNone(_salvage_patch_json("not json at all"))
         self.assertIsNone(_salvage_patch_json('{"rationale": "x"}'))

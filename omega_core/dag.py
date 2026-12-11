@@ -203,10 +203,10 @@ class MissionDAG:
             waves += 1
             completed_map = {t["task_id"]: t["result"] for t in self.list_tasks() if t["state"] == "COMPLETED"}
 
-            def _run_one(node: dict[str, Any]) -> tuple[str, bool, int, Any, str]:
+            def _run_one(node: dict[str, Any], _completed: dict[str, Any] = completed_map) -> tuple[str, bool, int, Any, str]:
                 tid = node["task_id"]
                 max_tries = max(1, int(node.get("max_retries", 2)) + 1)
-                dep_results = {d: completed_map.get(d, {}) for d in node["depends_on"]}
+                dep_results = {d: _completed.get(d, {}) for d in node["depends_on"]}
                 last_err = ""
                 for attempt in range(int(node.get("attempts", 0)) + 1, max_tries + 1):
                     try:
