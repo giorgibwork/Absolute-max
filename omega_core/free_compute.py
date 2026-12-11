@@ -245,7 +245,7 @@ def run_free(
         except FileNotFoundError:
             rc = 127
             stderr_raw = "opencode binary not found"
-        except Exception as exc:  # noqa: BLE001 - surfaced in result, triggers failover
+        except Exception as exc:
             rc = 1
             stderr_raw = f"{type(exc).__name__}: {exc}"
         cleaned = _clean_opencode_output(stdout_raw)
