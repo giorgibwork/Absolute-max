@@ -30,14 +30,15 @@ import json
 import os
 import statistics
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Callable
+from typing import Any
 
 from omega_core.drift_state import (  # leaf module (stdlib-only) — keeps import graph acyclic
     active_demotions,
-    restore_model as _clear_demotions_int,
-    demote_model as _demote_model_state,
     demotions_path,
+    demote_model as _demote_model_state,
+    restore_model as _clear_demotions_int,
 )
 from omega_core.errors import swallow as _omega_swallow
 
