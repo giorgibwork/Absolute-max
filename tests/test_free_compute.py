@@ -6,9 +6,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from tests._isolation import IsolatedOmegaTest
-
 from omega_core import free_compute as fc
+from tests._isolation import IsolatedOmegaTest
 from omega_core.free_compute import (
     ALL_FREE_MODELS,
     ROLE_CHAINS,

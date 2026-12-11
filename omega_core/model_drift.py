@@ -36,7 +36,6 @@ from typing import Any
 
 from omega_core.drift_state import (  # leaf module (stdlib-only) — keeps import graph acyclic
     active_demotions,
-    demotions_path,
     demote_model as _demote_model_state,
     restore_model as _clear_demotions_int,
 )
