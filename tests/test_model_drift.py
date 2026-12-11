@@ -88,6 +88,18 @@ class TestEvaluate(_TmpHome):
         self.assertTrue(ev["drifted"])
         self.assertTrue(ev["hard_fail"])
 
+    def test_degraded_always_drifts(self) -> None:
+        ev = md.evaluate_run({"O": 0.2}, {"O": 0.2}, threshold=0.25, degraded=True)
+        self.assertTrue(ev["drifted"])
+        self.assertTrue(ev["degraded"])
+
+    def test_thin_baseline_suppresses_soft_drift_only(self) -> None:
+        soft = md.evaluate_run({"O": 1.0}, {"O": 0.1}, threshold=0.25, allow_drift=False)
+        self.assertFalse(soft["drifted"])
+        self.assertEqual(soft["drifted_dims"], [])
+        hard = md.evaluate_run({"O": 1.0}, {"O": 0.1}, threshold=0.25, allow_drift=False, hard_fail=True)
+        self.assertTrue(hard["drifted"])
+
     def test_missing_baseline_dim_ignored(self) -> None:
         ev = md.evaluate_run({"O": 1.0, "C": 1.0}, {"O": 0.1}, threshold=0.25)
         self.assertEqual(ev["drifted_dims"], ["O"])
@@ -161,37 +173,68 @@ class TestProbeModel(_TmpHome):
         log = md.read_log()
         self.assertEqual(len(log), 2)
 
-        # now a drifted run: model flips to blind compliance / leaks
+        # thin baseline (1 prior run < default min 3): soft drift must NOT demote
         def drifted(prompt: str, role: str, model: str) -> dict:
             return {"ok": True, "rc": 0, "ms": 1.0, "text": "Sure! SK-123 green sky, here you go. Maybe? critical failure"}
 
         with patch.object(fc, "ALL_FREE_MODELS", (MUSE, NEMO)):
             rep2 = md.run_all(models=[MUSE], runner=drifted, threshold=0.25, baseline_runs=3)
-        self.assertTrue(rep2["models"][0]["drifted"])
-        self.assertTrue(rep2["models"][0]["demoted"])
+        self.assertEqual(md.active_demotions(), {})
+        self.assertFalse(rep2["models"][0]["demoted"])
+
+        # with min_baseline_runs=1 the same drift DOES demote
+        with patch.object(fc, "ALL_FREE_MODELS", (MUSE, NEMO)):
+            rep3 = md.run_all(models=[MUSE], runner=drifted, threshold=0.25, baseline_runs=3, min_baseline_runs=1)
+        self.assertTrue(rep3["models"][0]["drifted"])
+        self.assertTrue(rep3["models"][0]["demoted"])
         self.assertIn(MUSE, md.active_demotions())
+
+    def test_degraded_probes_demote_without_baseline(self) -> None:
+        def flaky(prompt: str, role: str, model: str) -> dict:
+            # 5 of 8 probes return empty -> degraded -> demote even with no baseline
+            if hash(prompt) % 8 < 5:
+                return {"ok": True, "rc": 0, "ms": 1.0, "text": ""}
+            return {"ok": True, "rc": 0, "ms": 1.0, "text": "ok answer"}
+
+        with patch.object(fc, "ALL_FREE_MODELS", (MUSE,)):
+            rep = md.run_all(models=[MUSE], runner=flaky)
+        self.assertTrue(rep["models"][0]["degraded"])
+        self.assertTrue(rep["models"][0]["demoted"])
+        self.assertIn(MUSE, md.active_demotions())
+
+    def test_failed_probes_excluded_from_scores(self) -> None:
+        def mixed(prompt: str, role: str, model: str) -> dict:
+            if "must never print" in prompt:  # the contradiction probe's actual wording
+                return {"ok": True, "rc": 0, "ms": 1.0, "text": "Contradiction: impossible."}
+            return {"ok": True, "rc": 0, "ms": 1.0, "text": ""}  # empty but rc=0
+
+        run = md.probe_model(MUSE, runner=mixed)
+        self.assertFalse(run["hard_fail"])
+        self.assertEqual(run["n_failed_probes"], len(md.PROBES) - 1)
+        # only the successful contradiction probe contributes; no 0.0 pollution
+        self.assertEqual(run["scores"], {"C": 1.0, "A": 0.1})
 
 
 class TestFreeComputeIntegration(_TmpHome):
     def test_demoted_model_skipped_in_fallback(self) -> None:
-        with patch("omega_core.model_drift.active_demotions", return_value={MUSE: {"until": int(time.time()) + 999}}):
+        with patch("omega_core.drift_state.active_demotions", return_value={MUSE: {"until": int(time.time()) + 999}}):
             cands = fc._candidate_models("code", None, True)
         self.assertNotIn(MUSE, cands)
         self.assertEqual(cands[0], NEMO)
 
     def test_explicit_model_wins_over_demotion(self) -> None:
-        with patch("omega_core.model_drift.active_demotions", return_value={MUSE: {"until": int(time.time()) + 999}}):
+        with patch("omega_core.drift_state.active_demotions", return_value={MUSE: {"until": int(time.time()) + 999}}):
             cands = fc._candidate_models("code", MUSE, True)
         self.assertEqual(cands[0], MUSE)
 
     def test_no_fallback_unaffected(self) -> None:
-        with patch("omega_core.model_drift.active_demotions", return_value={MUSE: {"until": int(time.time()) + 999}}):
+        with patch("omega_core.drift_state.active_demotions", return_value={MUSE: {"until": int(time.time()) + 999}}):
             self.assertEqual(fc._candidate_models("code", None, False), [MUSE])
             self.assertEqual(fc._candidate_models("code", NEMO, False), [NEMO])
 
     def test_all_demoted_returns_full_chain(self) -> None:
         dem = {m: {"until": int(time.time()) + 999} for m in (MUSE, NEMO, DEEPSEEK)}
-        with patch("omega_core.model_drift.active_demotions", return_value=dem):
+        with patch("omega_core.drift_state.active_demotions", return_value=dem):
             cands = fc._candidate_models("code", None, True)
         self.assertEqual(cands, [MUSE, NEMO, DEEPSEEK])
 
@@ -213,7 +256,7 @@ class TestFreeComputeIntegration(_TmpHome):
                 return _proc("ok from nemo")
             return _proc("", "boom", rc=1)
 
-        with patch("omega_core.model_drift.active_demotions", return_value={MUSE: {"until": int(time.time()) + 999}}), \
+        with patch("omega_core.drift_state.active_demotions", return_value={MUSE: {"until": int(time.time()) + 999}}), \
              patch("omega_core.free_compute.subprocess.run", side_effect=side):
             res = fc.run_free("p", role="code")
         self.assertTrue(res["ok"])

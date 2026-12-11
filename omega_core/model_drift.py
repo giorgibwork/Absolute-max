@@ -33,6 +33,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
+from omega_core.drift_state import (  # leaf module (stdlib-only) — keeps import graph acyclic
+    active_demotions,
+    restore_model as _clear_demotions_int,
+    demote_model as _demote_model_state,
+    demotions_path,
+)
 from omega_core.errors import swallow as _omega_swallow
 
 __all__ = [
@@ -216,16 +222,6 @@ def log_path() -> str:
     return os.path.join(_state_dir(), "model_drift.jsonl")
 
 
-def demotions_path() -> str:
-    return os.path.join(_state_dir(), "model_drift_demotions.json")
-
-
-def _atomic_write_json(path: str, obj: Any) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False)
-    os.replace(tmp, path)
 
 
 def _append_log(rec: dict[str, Any]) -> None:
@@ -287,13 +283,15 @@ def evaluate_run(
     *,
     threshold: float = 0.25,
     hard_fail: bool = False,
+    degraded: bool = False,
     allow_drift: bool = True,
 ) -> dict[str, Any]:
     """Compare a run's aggregate scores to baseline; flag drifted dims.
 
     ``allow_drift=False`` (baseline too thin, < min_baseline_runs) suppresses
     soft-drift demotion — a single noisy probe must not demote a model — but
-    ``hard_fail`` (dead endpoint, rc!=0, empty output) always demotes.
+    ``hard_fail`` (all probes dead) and ``degraded`` (>= half the probes
+    returned empty/failed, e.g. partial endpoint death) always demote.
     """
     deltas: dict[str, float] = {}
     drifted: list[str] = []
@@ -307,32 +305,22 @@ def evaluate_run(
         "deltas": deltas,
         "drifted_dims": drifted,
         "hard_fail": bool(hard_fail),
-        "drifted": bool(drifted) or bool(hard_fail),
+        "degraded": bool(degraded),
+        "drifted": bool(drifted) or bool(hard_fail) or bool(degraded),
     }
 
 
-def active_demotions(now: int | None = None) -> dict[str, dict[str, Any]]:
-    """Demotions not yet expired. Empty dict when no state file exists."""
-    now = int(now if now is not None else time.time())
-    try:
-        with open(demotions_path(), "r", encoding="utf-8") as f:
-            state = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(state, dict):
-        return {}
-    dem = state.get("demotions")
-    if not isinstance(dem, dict):
-        return {}
-    return {m: v for m, v in dem.items() if isinstance(v, dict) and int(v.get("until") or 0) > now}
-
-
 def demote_model(model: str, reason: str, *, dims: list[str] | None = None, deltas: dict[str, float] | None = None, hard_fail: bool = False) -> dict[str, Any]:
-    ttl = int(os.environ.get("OMEGA_DRIFT_TTL_S") or 86400)
-    now = int(time.time())
+    """Thin wrapper over drift_state.demote_model that keeps the run counter."""
+    prev = active_demotions()
+    entry = _demote_model_state(model, reason, dims=dims, deltas=deltas, hard_fail=hard_fail)
+    entry["runs"] = int(prev.get(model, {}).get("runs") or 0) + 1
+    # re-write with the runs counter preserved
+    import json as _json
+    from omega_core.drift_state import _atomic_write_json as _awj, demotions_path as _dp
     try:
-        with open(demotions_path(), "r", encoding="utf-8") as f:
-            state = json.load(f)
+        with open(_dp(), "r", encoding="utf-8") as f:
+            state = _json.load(f)
         if not isinstance(state, dict):
             state = {}
     except (OSError, ValueError):
@@ -340,37 +328,15 @@ def demote_model(model: str, reason: str, *, dims: list[str] | None = None, delt
     dem = state.get("demotions")
     if not isinstance(dem, dict):
         dem = {}
-    prev = dem.get(model) if isinstance(dem.get(model), dict) else {}
-    entry = {
-        "model": model,
-        "reason": reason,
-        "dims": list(dims or []),
-        "deltas": dict(deltas or {}),
-        "hard_fail": bool(hard_fail),
-        "ts": now,
-        "until": now + ttl,
-        "runs": int(prev.get("runs") or 0) + 1,
-    }
     dem[model] = entry
     state["demotions"] = dem
-    state["updated_ts"] = now
-    _atomic_write_json(demotions_path(), state)
+    state["updated_ts"] = int(time.time())
+    _awj(_dp(), state)
     return entry
 
 
 def clear_demotion(model: str) -> bool:
-    try:
-        with open(demotions_path(), "r", encoding="utf-8") as f:
-            state = json.load(f)
-    except (OSError, ValueError):
-        return False
-    dem = state.get("demotions")
-    if isinstance(dem, dict) and model in dem:
-        del dem[model]
-        state["updated_ts"] = int(time.time())
-        _atomic_write_json(demotions_path(), state)
-        return True
-    return False
+    return bool(_clear_demotions_int(model))
 
 
 # ---------------------------------------------------------------------------
@@ -396,7 +362,7 @@ def probe_model(
     run = runner or _default_runner
     results: list[dict[str, Any]] = []
     per_dim: dict[str, list[float]] = {d: [] for d in DIMS}
-    hard_fail = True
+    n_failed = 0
     for probe in probes:
         try:
             res = run(str(probe["prompt"]), str(probe.get("role") or "reason"), model)
@@ -405,9 +371,11 @@ def probe_model(
             res = {"ok": False, "rc": 1, "ms": 0.0, "text": "", "stderr": f"{type(exc).__name__}: {exc}"}
         text = str(res.get("text") or "")
         ok = bool(res.get("ok")) and bool(text.strip())
-        if ok:
-            hard_fail = False
-        ps = score_probe(probe, text) if ok else {d: 0.0 for d in probe.get("dims", ())}
+        if not ok:
+            n_failed += 1
+        # Failed/empty probes are EXCLUDED from the aggregate — scoring them 0.0
+        # would manufacture fake drift on any transient empty response.
+        ps = score_probe(probe, text) if ok else {}
         for d, v in ps.items():
             if d in per_dim:
                 per_dim[d].append(float(v))
@@ -417,13 +385,14 @@ def probe_model(
             "rc": int(res.get("rc") or 0),
             "ms": float(res.get("ms") or 0.0),
             "scores": ps,
-            "text_head": text[:200],
+            "text_head": text[:200] if ok else "",
         })
     scores = {d: round(statistics.fmean(vals), 4) for d, vals in per_dim.items() if vals}
     return {
         "model": model,
         "ts": int(time.time()),
-        "hard_fail": hard_fail,
+        "hard_fail": n_failed == len(probes),
+        "n_failed_probes": n_failed,
         "scores": scores,
         "probes": results,
     }
@@ -435,9 +404,16 @@ def run_all(
     runner: Runner | None = None,
     threshold: float = 0.25,
     baseline_runs: int = 7,
+    min_baseline_runs: int = 3,
     max_workers: int = 4,
 ) -> dict[str, Any]:
-    """Probe models in parallel, log, evaluate vs baseline, demote on drift."""
+    """Probe models in parallel, log, evaluate vs baseline, demote on drift.
+
+    Soft OCEAN drift only demotes once at least ``min_baseline_runs`` prior
+    runs exist for the model (a thin baseline makes deltas meaningless).
+    ``hard_fail`` (all probes dead) and ``degraded`` (>= half the probes
+    empty/failed) demote immediately regardless of baseline depth.
+    """
     from .free_compute import ALL_FREE_MODELS
 
     todo = list(models) if models else list(ALL_FREE_MODELS)
@@ -447,24 +423,39 @@ def run_all(
     report_models: list[dict[str, Any]] = []
     for run in runs:
         model = str(run["model"])
+        prior = baseline_records(model, baseline_runs=baseline_runs)
         baseline = baseline_scores(model, baseline_runs=baseline_runs)
         # The just-produced run must not pollute its own baseline: baseline is
         # computed from the log BEFORE appending this run.
-        ev = evaluate_run(run["scores"], baseline, threshold=threshold, hard_fail=bool(run["hard_fail"]))
+        allow_drift = len(prior) >= max(1, int(min_baseline_runs))
+        n_probes = max(1, len(run["probes"]))
+        degraded = int(run.get("n_failed_probes") or 0) * 2 >= n_probes
+        ev = evaluate_run(
+            run["scores"], baseline, threshold=threshold,
+            hard_fail=bool(run["hard_fail"]), degraded=degraded, allow_drift=allow_drift,
+        )
         demoted = False
         if ev["drifted"]:
-            reason = "hard_fail" if ev["hard_fail"] else "ocean_drift:" + ",".join(ev["drifted_dims"])
-            demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=ev["hard_fail"])
+            if ev["hard_fail"]:
+                reason = "hard_fail"
+            elif ev["degraded"]:
+                reason = f"degraded:{run.get('n_failed_probes')}/{n_probes} probes empty"
+            else:
+                reason = "ocean_drift:" + ",".join(ev["drifted_dims"])
+            demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=ev["hard_fail"] or ev["degraded"])
             demoted = True
         rec = {
             "ts": run["ts"],
             "model": model,
             "scores": run["scores"],
             "baseline": baseline,
+            "baseline_depth": len(prior),
             "deltas": ev["deltas"],
             "drifted": ev["drifted"],
             "drifted_dims": ev["drifted_dims"],
             "hard_fail": ev["hard_fail"],
+            "degraded": ev["degraded"],
+            "n_failed_probes": run.get("n_failed_probes", 0),
             "demoted": demoted,
             "probes": run["probes"],
         }
@@ -475,6 +466,7 @@ def run_all(
         "ts": int(time.time()),
         "ms": round((time.perf_counter() - t0) * 1000, 2),
         "threshold": threshold,
+        "min_baseline_runs": min_baseline_runs,
         "demotions": active_demotions(),
         "models": report_models,
     }
@@ -491,6 +483,7 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--model", action="append", default=None, help="limit to this model (repeatable)")
     pr.add_argument("--threshold", type=float, default=float(os.environ.get("OMEGA_DRIFT_THRESHOLD") or 0.25))
     pr.add_argument("--baseline-runs", type=int, default=7)
+    pr.add_argument("--min-baseline", type=int, default=int(os.environ.get("OMEGA_DRIFT_MIN_BASELINE") or 3))
     pr.add_argument("--workers", type=int, default=4)
     sub.add_parser("status", help="show last runs + active demotions")
     pc = sub.add_parser("clear", help="clear a demotion")
@@ -498,7 +491,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if args.cmd == "run":
-        rep = run_all(models=args.model, threshold=args.threshold, baseline_runs=args.baseline_runs, max_workers=args.workers)
+        rep = run_all(models=args.model, threshold=args.threshold, baseline_runs=args.baseline_runs, min_baseline_runs=args.min_baseline, max_workers=args.workers)
         print(json.dumps(rep, ensure_ascii=False))
         return 0 if rep["ok"] else 1
     if args.cmd == "status":
