@@ -1555,6 +1555,12 @@ class OmegaHarness:
             "goal_audit": ("goal_drive", "audit_goal_completion"),
             "ace_check": ("ace_sidecar", "proactive_check"),
             "ace_reflect": ("ace_sidecar", "reflect_trace"),
+            "compress": ("antirot", "compress_output"),
+            "workers": ("antirot", "run_parallel_workers"),
+            "state": ("antirot", "write_state_checkpoint"),
+            "probe": ("reality_tools", "run_probe"),
+            "ab": ("reality_tools", "run_ab_bench"),
+            "diffstat": ("reality_tools", "run_diffstat"),
         }
         _target = _map.get(str(action))
         if _target is None:
