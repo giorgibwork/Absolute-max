@@ -573,7 +573,7 @@ def council_vote(
     scores: list[dict[str, Any]] | None = None
     try:
         dec = _run_decide(input_text, questions)
-    except Exception:  # noqa: BLE001 - clean offline fallback below
+    except Exception:
         dec = {"ok": False, "error": "decide_exception"}
     ans = dec.get("answers") if isinstance(dec, dict) else None
     if dec.get("ok") is False and not isinstance(ans, dict):
