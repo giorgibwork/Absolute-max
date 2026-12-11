@@ -281,8 +281,13 @@ def baseline_scores(model: str, baseline_runs: int = 7) -> dict[str, float]:
 
 
 def baseline_records(model: str, baseline_runs: int = 7) -> list[dict[str, Any]]:
-    """The raw logged runs that form a model's baseline (most recent last)."""
-    return [r for r in read_log() if r.get("model") == model][-max(1, baseline_runs):]
+    """The raw logged runs that form a model's baseline (most recent last).
+
+    Runs with empty scores (hard-fail/quota runs where no probe answered) are
+    excluded — they carry no behavioral signal and would drag the baseline to 0.
+    """
+    recs = [r for r in read_log() if r.get("model") == model and r.get("scores")]
+    return recs[-max(1, baseline_runs):]
 
 
 def evaluate_run(

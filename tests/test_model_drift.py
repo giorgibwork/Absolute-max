@@ -191,9 +191,12 @@ class TestProbeModel(_TmpHome):
         self.assertIn(MUSE, md.active_demotions())
 
     def test_degraded_probes_demote_without_baseline(self) -> None:
+        calls = {"n": 0}
+
         def flaky(prompt: str, role: str, model: str) -> dict:
-            # 5 of 8 probes return empty -> degraded -> demote even with no baseline
-            if hash(prompt) % 8 < 5:
+            # first 5 of 8 probes return empty -> degraded -> demote even with no baseline
+            calls["n"] += 1
+            if calls["n"] <= 5:
                 return {"ok": True, "rc": 0, "ms": 1.0, "text": ""}
             return {"ok": True, "rc": 0, "ms": 1.0, "text": "ok answer"}
 
@@ -214,7 +217,7 @@ class TestProbeModel(_TmpHome):
         self.assertTrue(m["hard_fail"])
         entry = md.active_demotions()[MUSE]
         self.assertEqual(entry["reason"], "quota_limit")
-        self.assertLessEqual(entry["until"] - entry["ts"], 7200)  # short TTL, not 24h
+        self.assertLessEqual(entry["until"] - entry.get("ts", entry["at"]), 7200)  # short TTL, not 24h
 
     def test_quota_error_demotes_with_short_ttl_and_reason(self) -> None:
         def quota(prompt: str, role: str, model: str) -> dict:

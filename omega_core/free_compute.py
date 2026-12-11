@@ -168,7 +168,7 @@ def _active_drift_demotions() -> set[str]:
         from .drift_state import active_demotions  # leaf module: no cycle with model_drift
 
         return set(active_demotions())
-    except Exception:  # noqa: BLE001 - fail-closed: never break the router
+    except Exception:
         return set()
 
 
