@@ -678,7 +678,7 @@ def benchmark_free_models(*, timeout: int = 20) -> dict[str, Any]:
             "text": text,
         }
 
-    with ThreadPoolExecutor(max_workers=max(1, len(ALL_FREE_MODELS))) as ex:
+    with ThreadPoolExecutor(max_workers=len(ALL_FREE_MODELS)) as ex:
         futures = [ex.submit(_bench_one, m) for m in ALL_FREE_MODELS]
         results = [fut.result() for fut in futures]
     passed = sum(1 for r in results if r.get("correct"))
