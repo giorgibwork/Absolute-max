@@ -9,6 +9,15 @@ Measured live on this device (2026-12-09) via ``opencode run -m <model>``:
   zero-output-token ``omega_core.decisions.decide()`` call.
 - ``benchmark_free_models``: live parallel JSON accuracy/latency benchmark.
 
+Kilo Gateway free tier (live-verified 2026-12-11):
+
+- ``run_kilo_free``: one prompt on ``kilo-auto/free`` or any live free model.
+- ``discover_kilo_free_models``: live ``GET /api/gateway/models`` free catalog
+  discovery (60s cache).
+- ``kilo_gateway_allowed``: strict privacy kill-switch — private prompts stay
+  on OpenCode DeepSeek V4.1 Flash Free / Z.ai / Groq and never touch Kilo
+  Gateway; ``run_free(..., gateway="kilo")`` enforces it.
+
 All subprocess traffic goes through ``subprocess.run`` so unit tests can mock
 it fully offline; no network is touched at import time.
 """
@@ -40,6 +49,17 @@ __all__ = [
     "council_vote",
     "dispatch_parallel",
     "run_free",
+    # Kilo Gateway free tier (2026-12-11)
+    "KILO_BASE_URL",
+    "KILO_MODELS_URL",
+    "KILO_CHAT_URL",
+    "KILO_AUTO_FREE",
+    "PROTECTED_PRIVATE_PROVIDERS",
+    "KILO_PRIVACY_KILL_SWITCH_REASON",
+    "discover_kilo_free_models",
+    "kilo_gateway_allowed",
+    "run_kilo_free",
+    "reset_kilo_models_cache",
 ]
 
 # Verified live OpenCode free model roster (measured 2026-12-09).
@@ -214,13 +234,27 @@ def run_free(
     cwd: str | None = None,
     timeout: int = 120,
     fallback: bool = True,
+    gateway: str = "opencode",
+    private: bool = False,
 ) -> dict[str, Any]:
     """Run one prompt on the free roster, failing over across the role chain.
 
     Candidates are ``[model] + rest of ROLE_CHAINS[role]`` when ``fallback``
     is true, else just ``[model or ROLE_CHAINS[role][0]]``. Failover happens
     on non-zero exit, timeout, spawn failure, or empty (post-clean) output.
+
+    ``gateway="kilo"`` routes the prompt through the Kilo Gateway free tier
+    (``kilo-auto/free`` or any live free model) instead of the OpenCode roster.
+    Strict privacy kill-switch: if ``role == "private"`` or ``private=True``,
+    the prompt is NEVER sent to Kilo Gateway — it falls back to the protected
+    private lane (OpenCode DeepSeek V4.1 Flash Free / Z.ai / Groq) and the
+    result carries ``privacy_kill_switch: True``.
     """
+    if gateway == "kilo":
+        return _run_kilo_gateway(
+            prompt, role=role, model=model, cwd=cwd, timeout=timeout,
+            fallback=fallback, private=private,
+        )
     t0 = time.perf_counter()
     candidates = _candidate_models(role, model, fallback)
     models_tried: list[str] = []
@@ -694,3 +728,317 @@ def benchmark_free_models(*, timeout: int = 20) -> dict[str, Any]:
         "results": results,
         "fastest_model": fastest_model,
     }
+
+
+# ---- Kilo Gateway ─────────────────────────────────────────────────────
+# Live-verified 2026-12-11: GET https://api.kilo.ai/api/gateway/models (no auth)
+# returns {"data": [...]} with isFree flags (11 free models; all mayTrainOnYourPrompts)
+# and POST https://api.kilo.ai/api/gateway/chat/completions (anonymous, free-only,
+# 200 req/hour/IP) returns OpenAI-style responses (choices[0].message.content).
+# kilo-auto/free resolved server-side to reflection/beam-contributor on 2026-12-11.
+
+KILO_BASE_URL = "https://api.kilo.ai/api/gateway"
+KILO_MODELS_URL = "https://api.kilo.ai/api/gateway/models"
+KILO_CHAT_URL = "https://api.kilo.ai/api/gateway/chat/completions"
+KILO_AUTO_FREE = "kilo-auto/free"
+KILO_FREE_CATALOG_TTL = 60  # seconds
+# Lanes permitted for private prompts (strict privacy kill-switch). Z.ai and
+# Groq are allow-listed but not yet wired in this module (no API keys present);
+# the live executable lane is opencode/deepseek-v4.1-flash-free (zero-retention).
+PROTECTED_PRIVATE_PROVIDERS = (
+    "opencode/deepseek-v4.1-flash-free",
+    "z.ai",
+    "groq",
+)
+KILO_PRIVACY_KILL_SWITCH_REASON = (
+    "privacy_kill_switch: private prompts stay on OpenCode DeepSeek V4.1 Flash Free / Z.ai / Groq "
+    "lanes; they are never sent to Kilo Gateway (free models may log prompts and train on them)."
+)
+_KILO_MODELS_CACHE: dict[str, Any] = {"at": 0.0, "data": None}
+_KILO_STATUS_MARKER = "\n__STATUS__"
+
+
+def reset_kilo_models_cache() -> None:
+    """Clear the live-catalog cache (tests + fresh discovery)."""
+    _KILO_MODELS_CACHE["at"] = 0.0
+    _KILO_MODELS_CACHE["data"] = None
+
+
+def _split_kilo_stdout(raw: str) -> tuple[str, str]:
+    """Split curl output into (body, http_status) using the ``__STATUS__`` marker."""
+    idx = raw.rfind(_KILO_STATUS_MARKER)
+    if idx < 0:
+        return raw, ""
+    return raw[:idx], raw[idx + len(_KILO_STATUS_MARKER):].strip()
+
+
+def _kilo_get(url: str, timeout: int) -> tuple[int, str, str, str]:
+    """GET ``url`` via curl; returns (rc, status, body, stderr). Never raises."""
+    cmd = ["curl", "-sS", "-m", str(int(timeout)), "-w", "\n__STATUS__%{http_code}", url]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=int(timeout))
+        rc = int(proc.returncode)
+        raw = _coerce_text(proc.stdout)
+        stderr_raw = _coerce_text(proc.stderr)
+    except subprocess.TimeoutExpired as exc:
+        rc = 124
+        raw = _coerce_text(getattr(exc, "stdout", ""))
+        stderr_raw = _coerce_text(getattr(exc, "stderr", "")) or f"timed out after {timeout}s"
+    except FileNotFoundError:
+        return 127, "", "", "curl binary not found"
+    except Exception as exc:
+        return 1, "", "", f"{type(exc).__name__}: {exc}"
+    body, status = _split_kilo_stdout(raw)
+    return rc, status, body, stderr_raw
+
+
+def _kilo_post(url: str, payload: dict, timeout: int) -> tuple[int, str, str, str]:
+    """POST ``payload`` (JSON) via curl; returns (rc, status, body, stderr). Never raises."""
+    cmd = [
+        "curl", "-sS", "-m", str(int(timeout)),
+        "-X", "POST", "-H", "Content-Type: application/json",
+        "-d", "@-", "-w", "\n__STATUS__%{http_code}", url,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd, input=json.dumps(payload), capture_output=True, text=True,
+            timeout=int(timeout),
+        )
+        rc = int(proc.returncode)
+        raw = _coerce_text(proc.stdout)
+        stderr_raw = _coerce_text(proc.stderr)
+    except subprocess.TimeoutExpired as exc:
+        rc = 124
+        raw = _coerce_text(getattr(exc, "stdout", ""))
+        stderr_raw = _coerce_text(getattr(exc, "stderr", "")) or f"timed out after {timeout}s"
+    except FileNotFoundError:
+        return 127, "", "", "curl binary not found"
+    except Exception as exc:
+        return 1, "", "", f"{type(exc).__name__}: {exc}"
+    body, status = _split_kilo_stdout(raw)
+    return rc, status, body, stderr_raw
+
+
+def discover_kilo_free_models(
+    *,
+    timeout: int = 15,
+    cache_ttl: int = KILO_FREE_CATALOG_TTL,
+    use_cache: bool = True,
+) -> dict[str, Any]:
+    """Live GET ``/api/gateway/models``; return the current free catalog.
+
+    Result: ``{ok, total, free, free_count, cached, error?, ms}``. Free entries
+    are filtered by the gateway's own ``isFree`` marker (with ``kilo-auto/free``
+    and ``*:free`` ids accepted as free even if the marker is missing). Fail-closed:
+    any transport/parse error yields ``ok=False`` with an empty catalog, never a
+    broken caller. 60s in-process cache; call ``reset_kilo_models_cache()`` to force a refetch.
+    """
+    if use_cache and _KILO_MODELS_CACHE["data"] is not None and (time.time() - _KILO_MODELS_CACHE["at"]) < int(cache_ttl):
+        cached = dict(_KILO_MODELS_CACHE["data"])
+        cached["cached"] = True
+        return cached
+    t0 = time.perf_counter()
+    rc, status, body, stderr = _kilo_get(KILO_MODELS_URL, timeout)
+    if rc == 127:
+        return {"ok": False, "error": "curl_missing", "total": 0, "free": [], "free_count": 0, "cached": False, "ms": 0.0}
+    if rc != 0 or status != "200":
+        return {
+            "ok": False,
+            "error": f"discovery_failed rc={rc} http={status or 'none'}",
+            "stderr": stderr,
+            "total": 0,
+            "free": [],
+            "free_count": 0,
+            "cached": False,
+            "ms": round((time.perf_counter() - t0) * 1000, 2),
+        }
+    parsed = _extract_json_object(body)
+    models_raw = parsed.get("data") if isinstance(parsed, dict) else None
+    if not isinstance(models_raw, list):
+        return {
+            "ok": False,
+            "error": "discovery_bad_shape",
+            "total": 0,
+            "free": [],
+            "free_count": 0,
+            "cached": False,
+            "ms": round((time.perf_counter() - t0) * 1000, 2),
+        }
+    free: list[dict[str, Any]] = []
+    for m in models_raw:
+        if not isinstance(m, dict):
+            continue
+        mid = str(m.get("id") or "").strip()
+        if not mid:
+            continue
+        is_free = bool(m.get("isFree"))
+        if not is_free and (mid == KILO_AUTO_FREE or mid.endswith(":free")):
+            is_free = True
+        if not is_free:
+            continue
+        free.append({
+            "id": mid,
+            "name": str(m.get("name") or mid),
+            "context_length": m.get("context_length"),
+            "mayTrainOnYourPrompts": bool(m.get("mayTrainOnYourPrompts")),
+        })
+    result = {
+        "ok": True,
+        "total": len(models_raw),
+        "free": free,
+        "free_count": len(free),
+        "cached": False,
+        "ms": round((time.perf_counter() - t0) * 1000, 2),
+    }
+    _KILO_MODELS_CACHE["at"] = time.time()
+    _KILO_MODELS_CACHE["data"] = dict(result)
+    return result
+
+
+def kilo_gateway_allowed(
+    role: str = "code",
+    *,
+    private: bool = False,
+    model: str | None = None,
+) -> tuple[bool, str]:
+    """Strict privacy kill-switch for Kilo Gateway. Returns ``(allowed, reason)``.
+
+    Private prompts NEVER reach Kilo Gateway: they stay on the protected
+    zero-retention lanes — OpenCode DeepSeek V4.1 Flash Free / Z.ai / Groq
+    (see ``PROTECTED_PRIVATE_PROVIDERS``). Every live free model may log prompts
+    and train on them (``isFree`` + ``mayTrainOnYourPrompts``), so the gate is
+    enforced before any bytes leave the device.
+    """
+    if private or role == "private":
+        return False, KILO_PRIVACY_KILL_SWITCH_REASON
+    return True, "ok"
+
+
+def run_kilo_free(
+    prompt: str,
+    *,
+    model: str = KILO_AUTO_FREE,
+    timeout: int = 120,
+    private: bool = False,
+    cwd: str | None = None,
+) -> dict[str, Any]:
+    """Run one prompt on the Kilo Gateway free tier (``kilo-auto/free`` or any live free model).
+
+    Strict privacy kill-switch: if ``private`` is true the call refuses to touch
+    Kilo Gateway entirely — no network call is made — and returns
+    ``{ok: False, privacy_kill_switch: True, gate: <reason>}``.
+    Public anonymous access: 200 req/hour/IP; kilo-auto/free resolves server-side
+    (2026-12-11: ``reflection/beam-contributor``).
+    """
+    t0 = time.perf_counter()
+    allowed, reason = kilo_gateway_allowed(role="code", private=private, model=model)
+    if not allowed:
+        return {
+            "ok": False,
+            "model_used": "",
+            "role": "kilo",
+            "attempts": 0,
+            "rc": 1,
+            "ms": 0.0,
+            "text": "",
+            "stdout": "",
+            "stderr": reason,
+            "privacy_kill_switch": True,
+            "gate": reason,
+        }
+    payload = {
+        "model": str(model),
+        "messages": [{"role": "user", "content": str(prompt)}],
+        "stream": False,
+    }
+    rc, status, body, stderr = _kilo_post(KILO_CHAT_URL, payload, timeout)
+    text = ""
+    model_used = str(model)
+    if rc == 0 and status == "200":
+        parsed = _extract_json_object(body)
+        if isinstance(parsed, dict):
+            choices = parsed.get("choices")
+            if isinstance(choices, list) and choices:
+                first = choices[0]
+                if isinstance(first, dict):
+                    msg_obj = first.get("message")
+                    if isinstance(msg_obj, dict):
+                        text = _coerce_text(msg_obj.get("content"))
+            model_used = str(parsed.get("model") or model)
+            if not text:
+                stderr = stderr or "kilo gateway: empty content"
+    ok = rc == 0 and status == "200" and bool(text)
+    return {
+        "ok": ok,
+        "model_used": model_used if ok else str(model),
+        "role": "kilo",
+        "attempts": 1,
+        "rc": rc,
+        "status": status,
+        "ms": round((time.perf_counter() - t0) * 1000, 2),
+        "text": text,
+        "stdout": body,
+        "stderr": stderr,
+    }
+
+
+def _run_kilo_gateway(
+    prompt: str,
+    *,
+    role: str = "code",
+    model: str | None = None,
+    cwd: str | None = None,
+    timeout: int = 120,
+    fallback: bool = True,
+    private: bool = False,
+) -> dict[str, Any]:
+    """Kilo Gateway dispatch inside ``run_free(gateway="kilo")``.
+
+    Strict privacy kill-switch: if the prompt is private (``role == "private"``
+    or ``private=True``), never touch Kilo Gateway — fall back to the protected
+    private lane (OpenCode DeepSeek V4.1 Flash Free / Z.ai / Groq — zero-retention
+    or trust-safe lanes) via the opencode ``private`` role chain and return the
+    result with ``privacy_kill_switch: True``.
+    """
+    t0 = time.perf_counter()
+    allowed, reason = kilo_gateway_allowed(role=role, private=private, model=model)
+    if not allowed:
+        res = run_free(
+            prompt, role="private", timeout=timeout, cwd=cwd,
+            fallback=fallback, gateway="opencode",
+        )
+        res["gateway"] = "kilo"
+        res["privacy_kill_switch"] = True
+        res["kill_switch_reason"] = reason
+        res["ms"] = round((time.perf_counter() - t0) * 1000, 2)
+        return res
+    candidates = [model or KILO_AUTO_FREE]
+    if fallback:
+        # Live failover across the current free catalog (excluding the failed candidate).
+        # discover_kilo_free_models never raises (fail-closed, ok=False on error).
+        disc = discover_kilo_free_models(timeout=min(int(timeout), 15))
+        if disc.get("ok"):
+            for m in disc.get("free", []):
+                mid = str(m.get("id") or "")
+                if mid and mid not in candidates:
+                    candidates.append(mid)
+                    if len(candidates) >= 4:
+                        break
+    models_tried: list[str] = []
+    last: dict[str, Any] | None = None
+    for cand in candidates:
+        models_tried.append(cand)
+        res = run_kilo_free(prompt, model=cand, timeout=timeout)
+        last = res
+        if res.get("ok"):
+            break
+    result = last or {
+        "ok": False, "model_used": "", "role": "kilo", "attempts": 0, "rc": 1,
+        "ms": 0.0, "text": "", "stdout": "", "stderr": "no candidate models",
+    }
+    result["attempts"] = len(models_tried)
+    result["models_tried"] = models_tried
+    result["gateway"] = "kilo"
+    result["role"] = role if role and role != "kilo" else "kilo"
+    result["ms"] = round((time.perf_counter() - t0) * 1000, 2)
+    return result

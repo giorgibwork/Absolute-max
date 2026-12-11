@@ -1,6 +1,7 @@
 """Offline unit tests for omega_core/free_compute.py (mocked subprocess + decide, <0.2s)."""
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 import unittest
@@ -10,13 +11,18 @@ from omega_core import free_compute as fc
 from tests._isolation import IsolatedOmegaTest
 from omega_core.free_compute import (
     ALL_FREE_MODELS,
+    KILO_AUTO_FREE,
     ROLE_CHAINS,
     _clean_opencode_output,
     benchmark_free_models,
     code_and_verify,
     council_vote,
     dispatch_parallel,
+    discover_kilo_free_models,
+    kilo_gateway_allowed,
+    reset_kilo_models_cache,
     run_free,
+    run_kilo_free,
 )
 
 MUSE = "opencode/muse-ember-1.1-free"
@@ -44,11 +50,13 @@ class TestRosterAndCleaning(IsolatedOmegaTest):
                 "reason": (SUBQ, DEEPSEEK, MUSE),
                 "fast": (NEMO, MUSE, MIMO),
                 "audit": (SUBQ, MIMO, DEEPSEEK),
+                "private": (DEEPSEEK,),
             },
         )
         self.assertEqual(ALL_FREE_MODELS, (MUSE, NEMO, SUBQ, MIMO, DEEPSEEK))
-        for chain in ROLE_CHAINS.values():
-            self.assertEqual(len(chain), 3)
+        for role, chain in ROLE_CHAINS.items():
+            expected_len = 1 if role == "private" else 3
+            self.assertEqual(len(chain), expected_len)
             for m in chain:
                 self.assertIn(m, ALL_FREE_MODELS)
 
@@ -557,6 +565,154 @@ class TestDecisionValueHelper(IsolatedOmegaTest):
         self.assertEqual(fc._decision_value({"noul": 0.0, "confidence": 0.99}), 0.0)
         self.assertEqual(fc._decision_value(None), 0.5)
         self.assertEqual(fc._decision_value(0.3), 0.3)
+
+
+class TestKiloGateway(IsolatedOmegaTest):
+    """Offline Kilo Gateway tests: live-catalog discovery + strict privacy kill-switch."""
+
+    def setUp(self) -> None:
+        reset_kilo_models_cache()
+
+    def tearDown(self) -> None:
+        reset_kilo_models_cache()
+
+    @staticmethod
+    def _status_body(body: str, status: str = "200") -> str:
+        return f"{body}\n__STATUS__{status}"
+
+    def test_discovery_filters_free_models(self) -> None:
+        body = json.dumps({"data": [
+            {"id": KILO_AUTO_FREE, "name": "Auto Free", "context_length": 256000, "isFree": True, "mayTrainOnYourPrompts": True},
+            {"id": "anthropic/claude-sonnet-4.5", "name": "Paid", "context_length": 1000000, "isFree": False, "mayTrainOnYourPrompts": False},
+            {"id": "nvidia/nemotron-3.5-lightning:free", "name": "Nemotron", "context_length": 1000000, "isFree": True, "mayTrainOnYourPrompts": True},
+        ]})
+        with patch("omega_core.free_compute.subprocess.run", return_value=_proc(self._status_body(body))) as m:
+            disc = discover_kilo_free_models()
+        self.assertTrue(disc["ok"], disc)
+        self.assertEqual(disc["total"], 3)
+        free_ids = [x["id"] for x in disc["free"]]
+        self.assertEqual(free_ids, [KILO_AUTO_FREE, "nvidia/nemotron-3.5-lightning:free"])
+        self.assertEqual(disc["free_count"], 2)
+        args, kwargs = m.call_args
+        self.assertIn("https://api.kilo.ai/api/gateway/models", args[0])
+
+    def test_discovery_accepts_free_suffix_even_without_marker(self) -> None:
+        body = json.dumps({"data": [
+            {"id": "some/model:free", "name": "x", "context_length": 100, "isFree": False},
+            {"id": "paid/model", "name": "y", "context_length": 100, "isFree": False},
+        ]})
+        with patch("omega_core.free_compute.subprocess.run", return_value=_proc(self._status_body(body))):
+            disc = discover_kilo_free_models()
+        self.assertTrue(disc["ok"], disc)
+        self.assertEqual([x["id"] for x in disc["free"]], ["some/model:free"])
+
+    def test_discovery_caches(self) -> None:
+        body = json.dumps({"data": [{"id": KILO_AUTO_FREE, "name": "Auto Free", "context_length": 256000, "isFree": True}]})
+        with patch("omega_core.free_compute.subprocess.run", return_value=_proc(self._status_body(body))) as m:
+            disc1 = discover_kilo_free_models()
+            disc2 = discover_kilo_free_models()
+        self.assertEqual(m.call_count, 1)
+        self.assertFalse(disc1["cached"])
+        self.assertTrue(disc2["cached"])
+
+    def test_discovery_failure_not_free(self) -> None:
+        with patch("omega_core.free_compute.subprocess.run", return_value=_proc("boom", "boom", rc=1)):
+            disc = discover_kilo_free_models()
+        self.assertFalse(disc["ok"])
+        self.assertEqual(disc["free"], [])
+        self.assertIn("rc=1", disc["error"])
+
+    def test_discovery_bad_shape_not_free(self) -> None:
+        with patch("omega_core.free_compute.subprocess.run", return_value=_proc(self._status_body("not json at all"))):
+            disc = discover_kilo_free_models()
+        self.assertFalse(disc["ok"])
+        self.assertEqual(disc["error"], "discovery_bad_shape")
+
+    def test_run_kilo_free_success_parses_content(self) -> None:
+        body = json.dumps({"model": "reflection/beam-contributor", "choices": [{"index": 0, "message": {"role": "assistant", "content": "KILO_OK"}}]})
+        with patch("omega_core.free_compute.subprocess.run", return_value=_proc(self._status_body(body))) as m:
+            res = run_kilo_free("hi")
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["text"], "KILO_OK")
+        self.assertEqual(res["model_used"], "reflection/beam-contributor")
+        self.assertEqual(res["role"], "kilo")
+        self.assertEqual(res["status"], "200")
+        args, kwargs = m.call_args
+        self.assertIn("https://api.kilo.ai/api/gateway/chat/completions", args[0])
+        payload = json.loads(kwargs["input"])
+        self.assertEqual(payload["model"], KILO_AUTO_FREE)
+        self.assertEqual(payload["messages"], [{"role": "user", "content": "hi"}])
+
+    def test_run_kilo_free_kill_switch_blocks_private_without_network(self) -> None:
+        with patch("omega_core.free_compute.subprocess.run") as m:
+            res = run_kilo_free("secret prompt", private=True)
+        self.assertFalse(res["ok"], res)
+        self.assertTrue(res["privacy_kill_switch"])
+        self.assertIn("privacy_kill_switch", res["gate"])
+        m.assert_not_called()
+
+    def test_run_kilo_free_non200_and_bad_json(self) -> None:
+        with patch("omega_core.free_compute.subprocess.run", return_value=_proc("rate limited", "", rc=0, args=None)):
+            res = run_kilo_free("hi")
+        self.assertFalse(res["ok"], res)
+        with patch("omega_core.free_compute.subprocess.run", return_value=_proc(self._status_body("garbage", "200"))):
+            res = run_kilo_free("hi")
+        self.assertFalse(res["ok"], res)
+
+    def test_run_free_gateway_kilo_routes_and_returns(self) -> None:
+        body = json.dumps({"model": "reflection/beam-contributor", "choices": [{"index": 0, "message": {"role": "assistant", "content": "ROUTED_KILO"}}]})
+        with patch("omega_core.free_compute.subprocess.run", return_value=_proc(self._status_body(body))) as m:
+            res = run_free("p", gateway="kilo", role="code")
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["gateway"], "kilo")
+        self.assertEqual(res["text"], "ROUTED_KILO")
+        self.assertEqual(res["attempts"], 1)
+        self.assertIn("https://api.kilo.ai", m.call_args[0][0][-1])
+
+    def test_run_free_gateway_kilo_private_routes_to_opencode_private(self) -> None:
+        def side(cmd, **kw):
+            if any("kilo.ai" in str(a) for a in cmd):
+                raise AssertionError("private prompt must never reach Kilo Gateway")
+            return _proc("private-ok")
+
+        with patch("omega_core.free_compute.subprocess.run", side_effect=side) as m:
+            res = run_free("secret", gateway="kilo", role="private")
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(res["privacy_kill_switch"])
+        self.assertIn("privacy_kill_switch", res["kill_switch_reason"])
+        self.assertEqual(res["model_used"], DEEPSEEK)
+        self.assertEqual(res["role"], "private")
+        self.assertEqual(res["gateway"], "kilo")
+
+    def test_run_free_gateway_kilo_dead_auto_free_fails_over_to_live_catalog(self) -> None:
+        calls = []
+
+        def side(cmd, **kw):
+            calls.append(list(cmd))
+            arg0 = str(cmd[-1])
+            if "/api/gateway/models" in arg0:
+                body = json.dumps({"data": [
+                    {"id": KILO_AUTO_FREE, "name": "Auto Free", "context_length": 256000, "isFree": True},
+                    {"id": "nvidia/nemotron-3.5-lightning:free", "name": "Nemotron", "context_length": 1000000, "isFree": True},
+                ]})
+                return _proc(self._status_body(body))
+            # first chat attempt (kilo-auto/free): fail; second (nemotron): succeed
+            payload = json.loads(kw.get("input") or "{}")
+            if payload.get("model") == KILO_AUTO_FREE:
+                return _proc(self._status_body("rate limited", "429"))
+            return _proc(self._status_body(json.dumps({"model": "nvidia/nemotron-3.5-lightning:free", "choices": [{"index": 0, "message": {"role": "assistant", "content": "FAILED_OVER"}}]}), "200"))
+
+        with patch("omega_core.free_compute.subprocess.run", side_effect=side):
+            res = run_free("p", gateway="kilo", role="code")
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["model_used"], "nvidia/nemotron-3.5-lightning:free")
+        self.assertEqual(res["attempts"], 2)
+        self.assertEqual(res["models_tried"], [KILO_AUTO_FREE, "nvidia/nemotron-3.5-lightning:free"])
+
+    def test_kilo_gateway_allowed_gate(self) -> None:
+        self.assertEqual(kilo_gateway_allowed("code"), (True, "ok"))
+        self.assertEqual(kilo_gateway_allowed("private"), (False, fc.KILO_PRIVACY_KILL_SWITCH_REASON))
+        self.assertEqual(kilo_gateway_allowed("code", private=True), (False, fc.KILO_PRIVACY_KILL_SWITCH_REASON))
 
 
 if __name__ == "__main__":
