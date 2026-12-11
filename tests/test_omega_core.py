@@ -847,6 +847,45 @@ class OmegaCoreTests(unittest.TestCase):
             self.assertEqual(rf.returncode, 0)
             self.assertEqual(json.loads(rf.stdout)["decision"], "deny")
 
+    def test_cache_audit_telemetry_skip_and_fail_gate(self):
+        """find_latest_transcript must skip empty transcripts; fail-below gate must exit 1."""
+        import subprocess
+        from omega_core.cache_audit import find_latest_transcript, _has_token_telemetry
+
+        brain = os.path.join(self.tmpdir, "brain")
+        # Empty session transcript (5 lines, no PLANNER_RESPONSE with tokens)
+        empty_dir = os.path.join(brain, "empty-conv", ".system_generated", "logs")
+        os.makedirs(empty_dir)
+        empty_t = os.path.join(empty_dir, "transcript.jsonl")
+        with open(empty_t, "w") as f:
+            f.write(json.dumps({"step_index": 1, "type": "CHECKPOINT"}) + "\n")
+        # Substantive transcript (older mtime, real telemetry)
+        full_dir = os.path.join(brain, "real-conv", ".system_generated", "logs")
+        os.makedirs(full_dir)
+        full_t = os.path.join(full_dir, "transcript.jsonl")
+        with open(full_t, "w") as f:
+            f.write(json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 100, "cache_read_tokens": 9000}) + "\n")
+        os.utime(empty_t, (os.path.getmtime(full_t) + 100, os.path.getmtime(full_t) + 100))
+        # Empty file is NEWER but must be skipped
+        self.assertFalse(_has_token_telemetry(empty_t))
+        self.assertTrue(_has_token_telemetry(full_t))
+        self.assertEqual(find_latest_transcript(brain), full_t)
+        # require_telemetry=False keeps legacy raw-latest behavior
+        self.assertEqual(find_latest_transcript(brain, require_telemetry=False), empty_t)
+
+        # fail-below gate: steady-state < threshold -> exit 1 via python cli
+        root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        env = dict(os.environ)
+        env["OMEGA_HOME"] = self.tmpdir
+        env["OMEGA_SOCK"] = os.path.join(self.tmpdir, "nonexistent.sock")
+        env["OMEGA_NO_DAEMON"] = "1"
+        r = subprocess.run(
+            ["python3", "-S", os.path.join(root, "omega_core", "cli.py"), "cache-audit", "--transcript", full_t, "--fail-below", "99"],
+            capture_output=True, text=True, timeout=60, env=env, cwd=root,
+        )
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('"verdict": "FAIL"', r.stdout)
+
     def test_critic_token_bypass_and_score_guard(self):
         """Unverified victory claim must flag even when 'unverified' appears in the draft."""
         from omega_core.critic import _safe_score, deterministic_critique

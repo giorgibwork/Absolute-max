@@ -29,7 +29,35 @@ def _to_int(v: Any) -> int:
         return 0
 
 
-def find_latest_transcript(brain_root: str | None = None) -> str | None:
+def _has_token_telemetry(path: str) -> bool:
+    """True only if the transcript carries at least one PLANNER_RESPONSE with input or cached tokens."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                if not ln.strip():
+                    continue
+                try:
+                    obj = json.loads(ln)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                if str(obj.get("type") or "") != "PLANNER_RESPONSE":
+                    continue
+                if _to_int(obj.get("input_tokens")) or _to_int(obj.get("cache_read_tokens")):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def find_latest_transcript(brain_root: str | None = None, *, require_telemetry: bool = True) -> str | None:
+    """Return the most recent transcript that carries real token telemetry.
+
+    A fresh, unstarted session has an empty transcript with zero PLANNER_RESPONSE steps;
+    grading it as NEEDS_OPTIMIZATION is a lie (0/0). Skip those by default; pass
+    require_telemetry=False to get the raw latest (legacy behavior).
+    """
     root = brain_root or _default_brain_root()
     # Recursive: brain/<id>/epoch/.system_generated/logs/transcript.jsonl and deeper.
     candidates = glob.glob(
@@ -40,7 +68,13 @@ def find_latest_transcript(brain_root: str | None = None) -> str | None:
         return None
     # A candidate may vanish/become a broken symlink between glob and stat.
     candidates.sort(key=lambda p: (os.path.getmtime(p) if os.path.isfile(p) else 0), reverse=True)
-    return candidates[0]
+    if not require_telemetry:
+        return candidates[0]
+    for p in candidates:
+        if _has_token_telemetry(p):
+            return p
+    # Nothing substantive exists; say so honestly rather than grading an empty file.
+    return None
 
 
 def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> dict[str, Any]:

@@ -914,10 +914,24 @@ def cmd_expert(args) -> None:
 
 
 def cmd_cache_audit(args) -> None:
+    import sys as _sys
+
     from omega_core.cache_audit import audit_transcript, find_latest_transcript
 
     tp = args.transcript or find_latest_transcript() or ""
-    _jprint(audit_transcript(tp, threshold_pct=args.threshold))
+    if not tp:
+        # No substantive transcript found (fresh/empty install): say so honestly, no fake grade.
+        _jprint({"ok": False, "error": "no_transcript_with_telemetry", "hint": "run a substantive chat first, or pass --transcript <path>"})
+        _sys.exit(2)
+    res = audit_transcript(tp, threshold_pct=args.threshold)
+    _jprint(res)
+    fail_below = getattr(args, "fail_below", None)
+    if fail_below is not None:
+        steady = res.get("steady_state_cache_hit_pct", 0.0) if res.get("ok") else 0.0
+        verdict = "PASS" if steady >= fail_below else "FAIL"
+        _jprint({"gate": "steady_state_cache_hit_pct", "threshold": fail_below, "measured": steady, "verdict": verdict})
+        if steady < fail_below or not res.get("ok"):
+            _sys.exit(1)
 
 
 def cmd_daemon(args) -> None:
@@ -1390,8 +1404,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # cache-audit (98-99%+ Implicit KV-Cache Monitor)
     pca = sub.add_parser("cache-audit", help="Measure real KV-cache hit rate and Neon implicit cache savings from transcript.jsonl")
-    pca.add_argument("--transcript", default="", help="Path to transcript.jsonl (defaults to latest active session)")
+    pca.add_argument("--transcript", default="", help="Path to transcript.jsonl (defaults to latest transcript with real token telemetry)")
     pca.add_argument("--threshold", type=float, default=97.0, help="Flag any turn dipping below this cache hit percent")
+    pca.add_argument("--fail-below", type=float, default=None, metavar="PCT", help="Exit 1 if steady-state hit rate is below PCT (hard gate)")
     pca.set_defaults(func=cmd_cache_audit)
 
     # daemon (Warm Resident Unix-Domain Socket Daemon for <3ms C hooks & CLI)

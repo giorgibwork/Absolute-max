@@ -516,7 +516,15 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
             tp = _flag_val("--transcript", "") or find_latest_transcript() or ""
             tp = _resolve(tp) if tp else tp
             thr = float(_flag_val("--threshold", "97.0"))
-            return 0, _j(audit_transcript(tp, threshold_pct=thr))
+            if not tp:
+                return 2, _j({"ok": False, "error": "no_transcript_with_telemetry"})
+            res = audit_transcript(tp, threshold_pct=thr)
+            fail_below = _flag_val("--fail-below", "")
+            if fail_below:
+                steady = res.get("steady_state_cache_hit_pct", 0.0) if res.get("ok") else 0.0
+                if steady < float(fail_below) or not res.get("ok"):
+                    return 1, _j({**res, "gate": "steady_state_cache_hit_pct", "threshold": float(fail_below), "verdict": "FAIL"})
+            return 0, _j(res)
 
         if cmd == "critic":
             req = _flag_val("--request", "")
