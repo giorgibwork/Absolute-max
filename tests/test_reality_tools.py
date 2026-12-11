@@ -25,9 +25,9 @@ class RealityToolsTests(unittest.TestCase):
         self.assertFalse(r_forbid["ok"])
 
     def test_ab_bench_picks_faster_winner(self) -> None:
-        slow = f'{sys.executable} -c "import time; time.sleep(0.06)"'
+        slow = f'{sys.executable} -c "import time; time.sleep(0.15)"'
         fast = f'{sys.executable} -c "pass"'
-        r = run_ab_bench(slow, fast, runs=2)
+        r = run_ab_bench(slow, fast, runs=3)
         self.assertTrue(r["ok"])
         self.assertEqual(r["winner"], "B")
         self.assertIn("WINNER: B", r["text"])

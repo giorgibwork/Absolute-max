@@ -85,21 +85,27 @@ def run_ab_bench(
     """Benchmark baseline (A) vs. contrarian alternative (B) on real device wall time."""
     n = max(1, runs)
 
-    def _measure(cmd: str) -> tuple[list[float], int]:
-        times: list[float] = []
-        last_rc = 0
-        for _ in range(n):
-            t0 = time.perf_counter()
-            try:
-                p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=timeout)
-                last_rc = p.returncode
-            except subprocess.TimeoutExpired:
-                last_rc = 124
-            times.append((time.perf_counter() - t0) * 1000.0)
-        return times, last_rc
-
-    times_a, rc_a = _measure(cmd_a)
-    times_b, rc_b = _measure(cmd_b)
+    # Interleaved pairs (A,B,A,B,...): sequential blocks let load drift during
+    # one side's block unfairly decide the winner on a saturated device.
+    times_a: list[float] = []
+    times_b: list[float] = []
+    rc_a = 0
+    rc_b = 0
+    for _ in range(n):
+        t0 = time.perf_counter()
+        try:
+            p = subprocess.run(cmd_a, shell=True, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+            rc_a = p.returncode
+        except subprocess.TimeoutExpired:
+            rc_a = 124
+        times_a.append((time.perf_counter() - t0) * 1000.0)
+        t0 = time.perf_counter()
+        try:
+            p = subprocess.run(cmd_b, shell=True, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+            rc_b = p.returncode
+        except subprocess.TimeoutExpired:
+            rc_b = 124
+        times_b.append((time.perf_counter() - t0) * 1000.0)
     med_a = round(statistics.median(times_a), 2)
     med_b = round(statistics.median(times_b), 2)
 
