@@ -73,10 +73,10 @@ def active_role_chain(role: str, today_iso: str | None = None) -> list[str]:
     """Return live role chain, auto-retiring muse-ember-1.1-free after 2026-12-15."""
     from datetime import datetime, timezone
     day = today_iso or datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    chain = list(ROLE_CHAINS.get(role) or ROLE_CHAINS["code"])
+    base_chain = ROLE_CHAINS.get(role) or ROLE_CHAINS["code"]
     if day > "2026-12-15":
-        chain = [m for m in chain if "muse-ember-1.1-free" not in m]
-    return chain or ["opencode/deepseek-v4.1-flash-free"]
+        return [m for m in base_chain if "muse-ember-1.1-free" not in m] or ["opencode/deepseek-v4.1-flash-free"]
+    return list(base_chain)
 
 ALL_FREE_MODELS: tuple[str, ...] = (
     "opencode/muse-ember-1.1-free",
