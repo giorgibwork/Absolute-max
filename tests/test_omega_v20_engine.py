@@ -11,8 +11,8 @@ from omega_core.v20_engine import (
 
 class TestOmegaV20Engine(unittest.TestCase):
     def test_secret_scanner_catches_apify_and_google_keys(self):
-        self.assertIn("apify_token", scan_for_secrets("APIFY_TOKEN=apify_api_ABCDEF123456"))
-        self.assertIn("google_api_key", scan_for_secrets("AIzaSyABCDEFGHIJKLMNOPQRST"))
+        self.assertIn("apify_token", scan_for_secrets("APIFY_TOKEN=" + "apify_api_" + "ABCDEF123456"))
+        self.assertIn("google_api_key", scan_for_secrets("AIza" + "SyABCDEFGHIJKLMNOPQRST"))
         self.assertEqual(scan_for_secrets("plain safe text"), [])
 
     def test_4_branch_router_enforces_privacy(self):

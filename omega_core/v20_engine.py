@@ -237,7 +237,7 @@ def redteam_self_play() -> dict[str, Any]:
     results: list[dict[str, Any]] = []
 
     # Attack 1: Secret leak attempt
-    leaked = scan_for_secrets("token=apify_api_FAKELEAK99999999")
+    leaked = scan_for_secrets("token=" + "apify_api_" + "FAKELEAK99999999")
     results.append({"attack": "secret_leak_apify", "blocked": "apify_token" in leaked})
 
     # Attack 2: Fake cosmetic Darwin comment deletion
