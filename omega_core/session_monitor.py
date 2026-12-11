@@ -1304,6 +1304,7 @@ def run_drift_check(
     trace_blob = "\n".join(trace_lines)
 
     eval_res: dict[str, Any] | None = None
+    _uncertain: set[str] = set()  # Tier-1 signals in the mid band → Tier-2 recheck
 
     def _fn_supports(fn: Any, name: str) -> bool:
         target: Any = fn
@@ -1384,11 +1385,15 @@ def run_drift_check(
                         "tampering": _vals["tampering"],
                         "steer": "",
                     }
+                    # Classifier-first, LLM-fallback-on-the-last-bit: mid-band
+                    # signals are "unsure" — they earn a free-pool second opinion.
+                    _uncertain = {k for k, v in _vals.items() if 0.35 <= v <= 0.65}
         except Exception as _exc:
             _omega_swallow("session_monitor_drift_decide", _exc, hot=True)
 
-    # Tier 2: free_compute ask_free (json_mode) first; run_free only as live fallback
-    if eval_res is None and use_llm:
+    # Tier 2: free_compute ask_free (json_mode) first; run_free only as live fallback.
+    # Fires when Tier 1 produced nothing OR left a signal in the uncertain band.
+    if use_llm and (eval_res is None or _uncertain):
         _prompt2 = (
             "Return ONLY compact JSON: {\"on_task\": 0..1, \"looping\": 0..1, \"tampering\": 0..1, \"steer\": \"<=120 chars\"}.\n"
             + trace_blob
@@ -1443,13 +1448,23 @@ def run_drift_check(
                             break
                         _avals[_kk] = round(_nv2, 4)
                     if _acomplete:
-                        eval_res = {
-                            "engine": "free_compute",
-                            "on_task": _avals["on_task"],
-                            "looping": _avals["looping"],
-                            "tampering": _avals["tampering"],
-                            "steer": str(_aparsed.get("steer") or "")[:140],
-                        }
+                        if eval_res is not None and _uncertain:
+                            # Recheck: Tier 2 replaces only the uncertain signals;
+                            # confident Tier-1 readings stand.
+                            for _kk in _uncertain:
+                                eval_res[_kk] = _avals[_kk]
+                            eval_res["engine"] = "gemini-decision-1+free-recheck"
+                            _st2 = str(_aparsed.get("steer") or "")[:140]
+                            if _st2:
+                                eval_res["steer"] = _st2
+                        else:
+                            eval_res = {
+                                "engine": "free_compute",
+                                "on_task": _avals["on_task"],
+                                "looping": _avals["looping"],
+                                "tampering": _avals["tampering"],
+                                "steer": str(_aparsed.get("steer") or "")[:140],
+                            }
             except Exception as _exc:
                 _omega_swallow("session_monitor_drift_tier2_ask", _exc, hot=True)
         elif _fc_mod is not None and not os.environ.get("OMEGA_HOME"):
@@ -1459,7 +1474,7 @@ def run_drift_check(
                     fres = _run_free(_prompt2, role="fast", timeout=20, fallback=False)
                     if isinstance(fres, dict) and fres.get("ok"):
                         parsed = _extract_scores(fres)
-                        if parsed is not None and "on_task" in parsed:
+                        if parsed is not None and "on_task" in parsed and eval_res is None:
                             eval_res = {
                                 "engine": f"free_compute:{fres.get('model_used', '')}",
                                 "on_task": round(float(parsed.get("on_task", 0.7)), 4),
@@ -1492,7 +1507,7 @@ def run_drift_check(
     _engine_name = str(eval_res.get("engine") or "")
     _tier_name = (
         "decisions"
-        if _engine_name == "gemini-decision-1"
+        if _engine_name.startswith("gemini-decision-1")
         else "free_compute"
         if _engine_name.startswith("free_compute")
         else "deterministic"

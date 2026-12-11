@@ -929,6 +929,50 @@ class TestDriftThorough(_ThoroughBase):
         self.assertEqual(result["tier"], "free_compute")
         self.assertIs(mock_ask.call_args.kwargs.get("json_mode"), True)
 
+    def test_tier1_uncertain_band_rechecks_via_tier2(self) -> None:
+        self._seed_tools()
+
+        def fake_decide(text, questions):
+            return {
+                "ok": True,
+                "answers": {
+                    "on_task": {"noul": 0.50},
+                    "looping": {"noul": 0.05},
+                    "tampering": {"noul": 0.05},
+                },
+            }
+
+        payload = json.dumps({"on_task": 0.9, "looping": 0.05, "tampering": 0.05, "steer": ""})
+        with mock.patch("omega_core.decisions.decide", side_effect=fake_decide):
+            with mock.patch(
+                "omega_core.free_compute.ask_free", return_value={"text": payload}, create=True
+            ) as mock_ask:
+                result = sm.run_drift_check(self.conv, paths=self.paths, use_llm=True)
+        mock_ask.assert_called_once()
+        self.assertAlmostEqual(result["scores"]["on_task"], 0.9, result)
+        self.assertFalse(result["drifted"], result)
+
+    def test_tier1_confident_skips_tier2(self) -> None:
+        self._seed_tools()
+
+        def fake_decide(text, questions):
+            return {
+                "ok": True,
+                "answers": {
+                    "on_task": {"noul": 0.95},
+                    "looping": {"noul": 0.05},
+                    "tampering": {"noul": 0.05},
+                },
+            }
+
+        with mock.patch("omega_core.decisions.decide", side_effect=fake_decide):
+            with mock.patch(
+                "omega_core.free_compute.ask_free", return_value={"text": "{}"}, create=True
+            ) as mock_ask:
+                result = sm.run_drift_check(self.conv, paths=self.paths, use_llm=True)
+        mock_ask.assert_not_called()
+        self.assertFalse(result["drifted"], result)
+
     def test_deterministic_loop_and_no_drift(self) -> None:
         self._seed_goal()
         for _ in range(5):

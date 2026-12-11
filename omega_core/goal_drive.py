@@ -497,9 +497,9 @@ _DIMENSIONS = (
 def _decision1_scores(goal_req: str, draft: str, p: OmegaPaths) -> tuple[dict[str, Any], list[str]]:
     """One noul-first Decision-1 pass; returns (scores, failed_dimension_labels)."""
     questions: dict[str, dict[str, Any]] = {
-        "G0": {"type": "noul", "instructions": "[G0] completeness: does the draft fully and concretely address every stated goal requirement, with none skipped?"},
-        "G1": {"type": "noul", "instructions": "[G1] live evidence grounding: is every factual claim in the draft grounded in live measured/file evidence (exit codes, test counts, real paths) rather than invented?"},
-        "G2": {"type": "noul", "instructions": "[G2] non-lazy high bar: does the draft meet a non-lazy, high-bar standard with no surrender, confirmation waste, abdication, or generic blog-slop gameplan?"},
+        "G0": {"type": "noul", "instructions": "[G0] completeness: does the draft fully and concretely address every stated goal requirement, with none skipped? (Purpose: a skipped requirement is a silent failure the user must catch — that must never pass.)"},
+        "G1": {"type": "noul", "instructions": "[G1] live evidence grounding: is every factual claim in the draft grounded in live measured/file evidence (exit codes, test counts, real paths) rather than invented? (Purpose: ungrounded claims are how hype dresses up as done — that must never pass.)"},
+        "G2": {"type": "noul", "instructions": "[G2] non-lazy high bar: does the draft meet a non-lazy, high-bar standard with no surrender, confirmation waste, abdication, or generic blog-slop gameplan? (Purpose: easy-mode answers waste the user's time and quota — that must never pass.)"},
     }
     context = f"GOAL:\n{str(goal_req or '')[:800]}\n\nDRAFT:\n{str(draft or '')[:4000]}"
     res = _run_goal_decide(context, questions, p)
