@@ -173,6 +173,25 @@ def verify_wiring() -> dict[str, Any]:
             best_count = -1
     checks["best_traces_learning"] = {"ok": best_count > 0, "count": best_count}
 
+    # 8. start_mcp_bridge.sh valid syntax + heartbeat wired
+    bridge_p = HOME / "start_mcp_bridge.sh"
+    bridge_ok = False
+    if bridge_p.exists():
+        b_res = subprocess.run(["bash", "-n", str(bridge_p)], capture_output=True, text=True, timeout=5)
+        bridge_ok = b_res.returncode == 0 and "omega_v20_heartbeat.sh" in bridge_p.read_text(encoding="utf-8", errors="ignore")
+    checks["start_bridge_syntax"] = {"ok": bridge_ok}
+
+    # 9. post_tool_audit.py enforces CodeMode streak + calls VFS spill
+    pta_p = REPO_ROOT / "adapters" / "antigem" / "post_tool_audit.py"
+    pta_ok = False
+    if pta_p.exists():
+        pt = pta_p.read_text(encoding="utf-8", errors="ignore")
+        pta_ok = (
+            "_v20_spill_large_output(tool, payload)" in pt
+            and "OMEGA CodeMode Enforcer" in pt
+        )
+    checks["codemode_hook_enforced"] = {"ok": pta_ok}
+
     passed = sum(1 for v in checks.values() if v.get("ok"))
     return {
         "ok": passed == len(checks),

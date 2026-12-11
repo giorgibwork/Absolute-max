@@ -60,3 +60,9 @@ You are running on **POCO F6 Pro (`vermeer`, Android 16 / Termux aarch64)** with
 
 ## 6. Shared Skills (`/be-delusional`, `domain-expert`, `absolute-max`)
 All skills live in `~/.config/opencode/skills/` (symlinked to `~/.gemini/config/skills/`). On every substantial optimization, engineering, or mastery task, apply **`be-delusional/SKILL.md`** and **`domain-expert/SKILL.md`** automatically.
+
+## 7. OMEGA v20 Mechanical Parity & Goal OS Gates (Synced 2026-12-11)
+- **Plain English First:** Short, normal everyday words; explain any unavoidable tech term in the same sentence.
+- **Hybrid CodeMode (Hook-Enforced):** Keep 1-file reads native. For ANY 2+ edits or chained search->edit->test, use ONE `omega codemode run -` or single Python script (`post_tool_audit.py` flags >=3 sequential bash calls).
+- **4-Branch Routing + Privacy Firewall + Kilo:** Non-private tasks can use Kilo Gateway (`kilo-auto/free` + live `/api/gateway/models` discovery). Personal/visa/bank/token tasks route strictly to zero-retention `opencode/deepseek-v4.1-flash-free` only.
+- **Goal OS Mechanical Anti-Laziness:** Never enforce a rule only in markdown when a hook or test can enforce it; never use raw `sed` on code/shell scripts (patch with Python + run `bash -n` / `py_compile`); verify the real consumer entry point before claiming done.

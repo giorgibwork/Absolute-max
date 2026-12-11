@@ -71,5 +71,31 @@ class TestOmegaV20Engine(unittest.TestCase):
         self.assertEqual(r["winner"], "A")
 
 
+
+    def test_post_tool_audit_codemode_streak_enforcer(self) -> None:
+        import json, subprocess, sys, uuid
+        from pathlib import Path
+        conv = f"test_cm_{uuid.uuid4().hex[:8]}"
+        hook = str(Path.home() / "projects" / "Absolute-max" / "adapters" / "antigem" / "post_tool_audit.py")
+        def run_hook(tool_name: str, cmd: str) -> dict:
+            payload = {"conversationId": conv, "toolCall": {"name": tool_name, "args": {"command": cmd}}}
+            p = subprocess.run([sys.executable, hook], input=json.dumps(payload), text=True, capture_output=True, timeout=15)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return json.loads(p.stdout.strip() or "{}")
+        try:
+            self.assertEqual(run_hook("bash", "ls -la"), {})
+            self.assertEqual(run_hook("bash", "sed -n 1,5p foo.py"), {})
+            r3 = run_hook("bash", "python3 -c 'print(1)'")
+            self.assertIn("OMEGA CodeMode Enforcer", r3.get("additionalContext", ""))
+            # CodeMode call resets streak cleanly
+            r4 = run_hook("bash", "omega codemode run -")
+            self.assertEqual(r4, {})
+        finally:
+            st = Path.home() / ".antigem" / "state" / f"{conv}.json"
+            for p in (st, Path(str(st) + ".lock")):
+                if p.exists():
+                    p.unlink()
+
+
 if __name__ == "__main__":
     unittest.main()

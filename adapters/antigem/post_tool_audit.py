@@ -105,6 +105,7 @@ def main() -> None:
     )
     conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"
     err = str(payload.get("error") or "")
+    _v20_spill_large_output(tool, payload)
 
     # 1. Flock-safe lossless post-compact anchor update (<3ms, 0 LLM tokens)
     try:
@@ -180,6 +181,7 @@ def main() -> None:
             "tainted_web": False,
             "last_fail_hash": "",
             "fail_streak": 0,
+            "bash_streak": 0,
             "code_edited": False,
             "tests_passed": False,
             "stop_continues": 0,
@@ -219,14 +221,33 @@ def main() -> None:
             state["last_fail_hash"] = ""
             state["fail_streak"] = 0
 
-        atomic_json_write(st_path, state)
+        # Hybrid CodeMode streak enforcer: catch >=3 sequential non-codemode bash micro-calls
+        _is_bash = tool in ("run_command", "bash")
+        _is_codemode = "codemode" in cmd.lower()
+        _is_test = bool(TEST_EXEC_RX.search(cmd) and not NON_TEST_PREFIX_RX.match(cmd))
+        if _is_bash and not _is_codemode and not _is_test:
+            state["bash_streak"] = int(state.get("bash_streak", 0)) + 1
+        else:
+            state["bash_streak"] = 0
 
+        atomic_json_write(st_path, state)
+        return int(state.get("bash_streak", 0))
+
+    bash_streak = 0
     try:
-        locked_file_op(st_path + ".lock", _update_state)
+        bash_streak = int(locked_file_op(st_path + ".lock", _update_state) or 0)
     except Exception as e:
         sys.stderr.write(f"[omega post_tool_audit state_err] {type(e).__name__}: {e}\n")
 
-    print("{}")
+    if bash_streak >= 3:
+        nudge = (
+            f"[OMEGA CodeMode Enforcer] {bash_streak} sequential bash calls in a row detected. "
+            "Batch remaining reads, patches, and tests into ONE `omega codemode run -` or single Python script."
+        )
+        sys.stderr.write(nudge + "\n")
+        print(json.dumps({"additionalContext": nudge}))
+    else:
+        print("{}")
 
 
 if __name__ == "__main__":
