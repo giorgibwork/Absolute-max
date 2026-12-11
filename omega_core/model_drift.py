@@ -482,12 +482,15 @@ def run_all(
             if bool(run.get("quota_limited")):
                 reason = "quota_limit"
                 demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=True, ttl=quota_ttl)
+                demoted = True
             elif bool(run.get("transient_infra")):
                 reason = "transient_infra"
                 demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=True, ttl=quota_ttl)
+                demoted = True
             elif ev["hard_fail"]:
                 reason = "hard_fail"
                 demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=True)
+                demoted = True
             elif ev["degraded"]:
                 if _is_protected(model):
                     reason = f"degraded-protected:{run.get('n_failed_probes')}/{n_probes}"

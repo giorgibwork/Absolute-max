@@ -291,7 +291,7 @@ def _run_one_task(index: int, task: Any) -> dict[str, Any]:
             cwd=task.get("cwd"),
             timeout=timeout_int,
         )
-    except Exception as exc:  # noqa: BLE001 - one bad task must not sink the batch
+    except Exception as exc:
         res = {
             "ok": False, "model_used": "", "role": str(task.get("role") or "code"),
             "attempts": 0, "rc": 1, "ms": 0.0, "text": "", "stdout": "",
