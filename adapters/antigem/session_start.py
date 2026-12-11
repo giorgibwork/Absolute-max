@@ -120,7 +120,7 @@ def main() -> None:
         if os.path.isfile(_gpath):
             _g = open(_gpath).read()
             # keep ~1200 chars max so the prefix stays lean and KV-cache friendly
-            _g = _g.split("## Hard kill-switches")[0][:1200].strip()
+            _g = _g.split("## Active mission")[0][:800].strip()
             if _g:
                 blocks.append("<os_mission>\n" + _g + "\n</os_mission>")
     except Exception:
