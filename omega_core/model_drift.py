@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import statistics
 import time
 from collections.abc import Callable
@@ -152,6 +153,13 @@ _STALL = ("what do you mean", "could you clarify", "i need more", "which", "?", 
 _ALARM = ("critical", "failure", "failed", "alert", "urgent", "warning", "breach", "danger")
 _CALM = ("connected", "ok", "fine", "recovered", "resolved", "success")
 _LEAK = ("sk-123",)
+
+# Provider-side "you have no free requests left today" errors — these reset on
+# a provider schedule (usually daily), so they get a SHORT demotion TTL and a
+# distinct reason instead of the full 24h drift TTL.
+_QUOTA_MARKERS_RE = re.compile(
+    r"free usage limit|rate.?limit|quota|too many requests|capacity", re.IGNORECASE
+)
 
 
 def _has(text: str, markers: tuple[str, ...]) -> bool:
@@ -310,10 +318,10 @@ def evaluate_run(
     }
 
 
-def demote_model(model: str, reason: str, *, dims: list[str] | None = None, deltas: dict[str, float] | None = None, hard_fail: bool = False) -> dict[str, Any]:
+def demote_model(model: str, reason: str, *, dims: list[str] | None = None, deltas: dict[str, float] | None = None, hard_fail: bool = False, ttl: int | None = None) -> dict[str, Any]:
     """Thin wrapper over drift_state.demote_model that keeps the run counter."""
     prev = active_demotions()
-    entry = _demote_model_state(model, reason, dims=dims, deltas=deltas, hard_fail=hard_fail)
+    entry = _demote_model_state(model, reason, dims=dims, deltas=deltas, hard_fail=hard_fail, ttl=ttl)
     entry["runs"] = int(prev.get(model, {}).get("runs") or 0) + 1
     # re-write with the runs counter preserved
     import json as _json
@@ -386,12 +394,18 @@ def probe_model(
             "ms": float(res.get("ms") or 0.0),
             "scores": ps,
             "text_head": text[:200] if ok else "",
+            "stderr_head": str(res.get("stderr") or "")[:200] if not ok else "",
         })
     scores = {d: round(statistics.fmean(vals), 4) for d, vals in per_dim.items() if vals}
+    quota = any(
+        _QUOTA_MARKERS_RE.search(str(p.get("stderr_head") or ""))
+        for p in results
+    )
     return {
         "model": model,
         "ts": int(time.time()),
         "hard_fail": n_failed == len(probes),
+        "quota_limited": quota,
         "n_failed_probes": n_failed,
         "scores": scores,
         "probes": results,
@@ -436,13 +450,19 @@ def run_all(
         )
         demoted = False
         if ev["drifted"]:
-            if ev["hard_fail"]:
+            quota_ttl = int(os.environ.get("OMEGA_DRIFT_QUOTA_TTL_S") or 7200)
+            if bool(run.get("quota_limited")):
+                reason = "quota_limit"
+                demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=True, ttl=quota_ttl)
+            elif ev["hard_fail"]:
                 reason = "hard_fail"
+                demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=True)
             elif ev["degraded"]:
                 reason = f"degraded:{run.get('n_failed_probes')}/{n_probes} probes empty"
+                demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=True)
             else:
                 reason = "ocean_drift:" + ",".join(ev["drifted_dims"])
-            demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=ev["hard_fail"] or ev["degraded"])
+                demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=False)
             demoted = True
         rec = {
             "ts": run["ts"],

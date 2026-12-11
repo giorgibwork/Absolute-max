@@ -203,6 +203,34 @@ class TestProbeModel(_TmpHome):
         self.assertTrue(rep["models"][0]["demoted"])
         self.assertIn(MUSE, md.active_demotions())
 
+    def test_quota_limit_gets_short_ttl_and_reason(self) -> None:
+        def quota(prompt: str, role: str, model: str) -> dict:
+            return {"ok": False, "rc": 1, "ms": 5.0, "text": "", "stderr": "Error: Free usage limit reached."}
+
+        with patch.object(fc, "ALL_FREE_MODELS", (MUSE,)):
+            rep = md.run_all(models=[MUSE], runner=quota)
+        m = rep["models"][0]
+        self.assertTrue(m["demoted"])
+        self.assertTrue(m["hard_fail"])
+        entry = md.active_demotions()[MUSE]
+        self.assertEqual(entry["reason"], "quota_limit")
+        self.assertLessEqual(entry["until"] - entry["ts"], 7200)  # short TTL, not 24h
+
+    def test_quota_error_demotes_with_short_ttl_and_reason(self) -> None:
+        def quota(prompt: str, role: str, model: str) -> dict:
+            return {"ok": False, "rc": 1, "ms": 5.0, "text": "", "stderr": "Error: Free usage limit reached. Subscribe to OpenCode Go."}
+
+        with patch.object(fc, "ALL_FREE_MODELS", (MUSE,)):
+            rep = md.run_all(models=[MUSE], runner=quota)
+        m = rep["models"][0]
+        self.assertTrue(m["demoted"])
+        self.assertTrue(m["hard_fail"])
+        entry = md.active_demotions()[MUSE]
+        self.assertEqual(entry["reason"], "quota_limit")
+        # quota TTL (2h default) is much shorter than drift TTL (24h)
+        self.assertLessEqual(entry["until"] - entry.get("ts", entry["at"]), 7200 + 5)
+        self.assertLess(entry["until"] - entry.get("ts", entry["at"]), 86400)
+
     def test_failed_probes_excluded_from_scores(self) -> None:
         def mixed(prompt: str, role: str, model: str) -> dict:
             if "must never print" in prompt:  # the contradiction probe's actual wording

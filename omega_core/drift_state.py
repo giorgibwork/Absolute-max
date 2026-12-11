@@ -46,8 +46,8 @@ def active_demotions(now: int | None = None) -> dict[str, dict[str, Any]]:
     return {m: v for m, v in dem.items() if isinstance(v, dict) and int(v.get("until") or 0) > now}
 
 
-def demote_model(model: str, reason: str, *, dims: list[str] | None = None, deltas: dict[str, float] | None = None, hard_fail: bool = False) -> dict[str, Any]:
-    ttl = int(os.environ.get("OMEGA_DRIFT_TTL_S") or 86400)
+def demote_model(model: str, reason: str, *, dims: list[str] | None = None, deltas: dict[str, float] | None = None, hard_fail: bool = False, ttl: int | None = None) -> dict[str, Any]:
+    ttl = int(ttl if ttl is not None else os.environ.get("OMEGA_DRIFT_TTL_S") or 86400)
     now = int(time.time())
     try:
         with open(demotions_path(), "r", encoding="utf-8") as f:
