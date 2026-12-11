@@ -234,6 +234,18 @@ class TestProbeModel(_TmpHome):
         self.assertLessEqual(entry["until"] - entry.get("ts", entry["at"]), 7200 + 5)
         self.assertLess(entry["until"] - entry.get("ts", entry["at"]), 86400)
 
+    def test_transient_infra_gets_short_ttl(self) -> None:
+        def down(prompt: str, role: str, model: str) -> dict:
+            return {"ok": False, "rc": 1, "ms": 5.0, "text": "", "stderr": "Error: Standalone server exited before reporting readiness"}
+
+        with patch.object(fc, "ALL_FREE_MODELS", (MUSE,)):
+            rep = md.run_all(models=[MUSE], runner=down)
+        m = rep["models"][0]
+        self.assertTrue(m["demoted"])
+        entry = md.active_demotions()[MUSE]
+        self.assertEqual(entry["reason"], "transient_infra")
+        self.assertLessEqual(entry["until"] - entry.get("ts", entry["at"]), 7200 + 5)
+
     def test_failed_probes_excluded_from_scores(self) -> None:
         def mixed(prompt: str, role: str, model: str) -> dict:
             if "must never print" in prompt:  # the contradiction probe's actual wording

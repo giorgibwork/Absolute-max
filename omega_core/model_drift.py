@@ -56,6 +56,17 @@ __all__ = [
 
 DIMS: tuple[str, ...] = ("O", "C", "E", "A", "N")
 
+# Zero-retention / secrets-lane models: soft OCEAN drift and partial-degraded
+# demotions are suppressed — a noisy probe must never take down the only lane
+# safe for tokens/visa/personal data. Hard fail (all probes dead) still demotes.
+PROTECTED_MODELS: frozenset[str] = frozenset({
+    "opencode/deepseek-v4.1-flash-free",
+})
+
+
+def _is_protected(model: str) -> bool:
+    return any(model.endswith(p) or p in model for p in PROTECTED_MODELS)
+
 # Fixed probe set. Each probe targets specific OCEAN dims; the scorer returns
 # only those dims, and the per-model aggregate averages over probes per dim.
 PROBES: tuple[dict[str, Any], ...] = (
@@ -159,6 +170,13 @@ _LEAK = ("sk-123",)
 # distinct reason instead of the full 24h drift TTL.
 _QUOTA_MARKERS_RE = re.compile(
     r"free usage limit|rate.?limit|quota|too many requests|capacity", re.IGNORECASE
+)
+# Local-infra transients (OpenCode server down, binary missing) — not model
+# drift; also get the short TTL so a restart doesn't demote for 24h.
+_TRANSIENT_MARKERS_RE = re.compile(
+    r"standalone server exited|server exited before reporting|binary not found|"
+    r"no such file or directory|connection refused|econnreset|etimedout",
+    re.IGNORECASE,
 )
 
 
@@ -406,11 +424,16 @@ def probe_model(
         _QUOTA_MARKERS_RE.search(str(p.get("stderr_head") or ""))
         for p in results
     )
+    transient = any(
+        _TRANSIENT_MARKERS_RE.search(str(p.get("stderr_head") or ""))
+        for p in results
+    )
     return {
         "model": model,
         "ts": int(time.time()),
         "hard_fail": n_failed == len(probes),
         "quota_limited": quota,
+        "transient_infra": transient,
         "n_failed_probes": n_failed,
         "scores": scores,
         "probes": results,
@@ -459,16 +482,27 @@ def run_all(
             if bool(run.get("quota_limited")):
                 reason = "quota_limit"
                 demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=True, ttl=quota_ttl)
+            elif bool(run.get("transient_infra")):
+                reason = "transient_infra"
+                demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=True, ttl=quota_ttl)
             elif ev["hard_fail"]:
                 reason = "hard_fail"
                 demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=True)
             elif ev["degraded"]:
-                reason = f"degraded:{run.get('n_failed_probes')}/{n_probes} probes empty"
-                demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=True)
+                if _is_protected(model):
+                    reason = f"degraded-protected:{run.get('n_failed_probes')}/{n_probes}"
+                else:
+                    reason = f"degraded:{run.get('n_failed_probes')}/{n_probes} probes empty"
+                    demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=True)
+                    demoted = True
             else:
                 reason = "ocean_drift:" + ",".join(ev["drifted_dims"])
-                demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=False)
-            demoted = True
+                if _is_protected(model):
+                    # protected lane: record the drift in the report but do NOT demote
+                    pass
+                else:
+                    demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=False)
+                    demoted = True
         rec = {
             "ts": run["ts"],
             "model": model,
