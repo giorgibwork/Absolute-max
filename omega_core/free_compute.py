@@ -64,7 +64,19 @@ ROLE_CHAINS: dict[str, tuple[str, ...]] = {
         "opencode/mimo-v2.6-flash-free",
         "opencode/deepseek-v4.1-flash-free",
     ),
+    "private": (
+        "opencode/deepseek-v4.1-flash-free",
+    ),
 }
+
+def active_role_chain(role: str, today_iso: str | None = None) -> list[str]:
+    """Return live role chain, auto-retiring muse-ember-1.1-free after 2026-12-15."""
+    from datetime import datetime, timezone
+    day = today_iso or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    chain = list(ROLE_CHAINS.get(role) or ROLE_CHAINS["code"])
+    if day > "2026-12-15":
+        chain = [m for m in chain if "muse-ember-1.1-free" not in m]
+    return chain or ["opencode/deepseek-v4.1-flash-free"]
 
 ALL_FREE_MODELS: tuple[str, ...] = (
     "opencode/muse-ember-1.1-free",
@@ -175,7 +187,7 @@ def _active_drift_demotions() -> set[str]:
 
 
 def _candidate_models(role: str, model: str | None, fallback: bool) -> list[str]:
-    chain = list(ROLE_CHAINS.get(role) or ROLE_CHAINS["code"])
+    chain = active_role_chain(role)
     if not fallback:
         return [model] if model else [chain[0]]
     candidates: list[str] = []

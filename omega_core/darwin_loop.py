@@ -632,6 +632,29 @@ def _bench_module_import_ms(wt_dir: str, rel_file: str) -> float:
     return round(times[len(times) // 2], 2)
 
 
+
+def _strip_comments_and_ws(code: str) -> str:
+    out = []
+    for ln in code.splitlines():
+        s = re.sub(r"#.*$", "", ln).strip()
+        if s:
+            out.append(s)
+    return "\n".join(out)
+
+
+def _is_cosmetic_only_diff(old_s: str, new_s: str) -> bool:
+    """Block pure comment/whitespace/import-order churn from passing as evolution."""
+    a = _strip_comments_and_ws(old_s)
+    b = _strip_comments_and_ws(new_s)
+    if a == b:
+        return True
+    la = sorted(x for x in a.splitlines() if x.startswith(("import ", "from ")))
+    lb = sorted(x for x in b.splitlines() if x.startswith(("import ", "from ")))
+    if la and la == lb and len(a.splitlines()) == len(la) and len(b.splitlines()) == len(lb):
+        return True
+    return False
+
+
 def _evaluate_candidate(
     p: OmegaPaths,
     rel: str,
@@ -657,6 +680,8 @@ def _evaluate_candidate(
         return {"id": cid, "axis": axis, "verdict": "KILLED_BAD_ANCHOR"}
     if re.search(r"except\s+Exception\s*:\s*pass\b", new_s):
         return {"id": cid, "axis": axis, "verdict": "KILLED_BARE_EXCEPT"}
+    if _is_cosmetic_only_diff(old_s, new_s):
+        return {"id": cid, "axis": axis, "verdict": "REJECTED_COSMETIC_ONLY"}
 
     try:
         wt_r = subprocess.run(
@@ -714,6 +739,16 @@ def _evaluate_candidate(
             return {"id": cid, "axis": axis, "verdict": "KILLED_GOLDFISH", "goldfish": gf}
 
         loc_delta = len(old_s.splitlines()) - len(new_s.splitlines())
+        evidence_str = str(chosen.get("evidence") or "")
+        fixes_real_error = any(k in evidence_str.lower() for k in ("error", "fail", "broken", "exception", "timeout", "stale"))
+        if delta_ms < 0.5 and loc_delta < 5 and not fixes_real_error:
+            return {
+                "id": cid,
+                "axis": axis,
+                "verdict": "REJECTED_NO_METRIC_GAIN",
+                "import_delta_ms": delta_ms,
+                "loc_delta": loc_delta,
+            }
         fitness = round(1.0 + max(-0.2, min(0.5, delta_ms * 0.02)) + max(-0.1, min(0.3, loc_delta * 0.01)) + min(0.3, float(proposal.get("predicted_delta") or 0.0)), 3)
         return {
             "id": cid,
@@ -791,18 +826,7 @@ def run_darwin_cycle(
         candidates: list[dict[str, Any]] = []
         if prop and prop.get("rationale") != "NOOP" and prop.get("old"):
             candidates.append(prop)
-        candidates.extend(_ruff_proposals(rel, orig_txt, p, limit=2))
-        candidates.extend(_ble001_fixer(rel, orig_txt, p, limit=2))
-        candidates.extend(_plw1510_fixer(rel, orig_txt, p, limit=2))
-        candidates.extend(_i001_fixer(rel, orig_txt, p, limit=2))
-        candidates.extend(_plr1730_fixer(rel, orig_txt, p, limit=2))
-        candidates.extend(_up017_fixer(rel, orig_txt, p, limit=2))
-        candidates.extend(_furbfix(rel, orig_txt, p, limit=2))
-        candidates.extend(_f541fix(rel, orig_txt, p, limit=2))
-        candidates.extend(_ruf100fix(rel, orig_txt, p, limit=2))
-        candidates.extend(_sim102fix(rel, orig_txt, p, limit=2))
-        candidates.extend(_s112fix(rel, orig_txt, p, limit=2))
-        candidates.extend(_isc004fix(rel, orig_txt, p, limit=2))
+        # Cosmetic Ruff/linter fallbacks permanently removed (OMEGA v20 Anti-Theater Gate).
         if not candidates:
             trials.append({"axis": axis, "verdict": "NO_PROPOSAL" if not prop else prop.get("rationale", "NOOP")})
             continue
