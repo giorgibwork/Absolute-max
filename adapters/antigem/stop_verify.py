@@ -189,7 +189,15 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
             from omega_core.goal_drive import check as _drive_check, load as _drive_load
             from omega_core.extreme_mode import state as _ext_state
             _dl = _drive_load(p)
-            if _dl.get("conv_id") == conv_id and _dl.get("active"):
+            _ext = _ext_state(p)
+            _ext_here = bool(_ext.get("latched")) and _ext.get("conv_id") == conv_id
+            # Empty-conv drives (armed from a bare shell where OMEGA_CONV_ID is
+            # unset) bind to the latched chat that owns extreme mode — so
+            # babysit-free arming enforces without cross-chat bleed.
+            _drive_here = bool(_dl.get("active")) and (
+                _dl.get("conv_id") == conv_id or (_ext_here and not _dl.get("conv_id"))
+            )
+            if _drive_here:
                 # Budget-bounded: the Stop hook has a 15s ceiling, so a slow
                 # acceptance check must never hang it. Cached (<15s) results
                 # return instantly; stale ones get at most 10s here, and a
@@ -206,8 +214,7 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                                 f"{_g.get('until','')[:160]} -> {str(_g.get('output',''))[-200:]}. Keep building until it exits 0, "
                                 "or name the exact external blocker and run `omega goal --drive-stop`.")
                     return {"decision": "continue", "reason": _msg}
-            elif _ext_state(p).get("latched") and _ext_state(p).get("conv_id") == conv_id \
-                    and _dl.get("conv_id") != conv_id and int(state.get("contract_nags") or 0) < 1:
+            elif _ext_here and _dl.get("conv_id") != conv_id and int(state.get("contract_nags") or 0) < 1:
                 state["contract_nags"] = int(state.get("contract_nags") or 0) + 1
                 atomic_json_write(st_path, state)
                 return {"decision": "continue", "reason": (

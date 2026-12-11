@@ -267,7 +267,6 @@ class TestStopVerifyTranscriptReplay(_IsolatedPathsTest):
             "transcriptPath": tp,
             "lastUserInput": req,
         }
-
     def test_veriharness_blocks_fake_path_and_ace_reflects_veto(self) -> None:
         pad = (
             "The repair was applied in the workspace and the surrounding behavior "
@@ -322,6 +321,54 @@ class TestStopVerifyTranscriptReplay(_IsolatedPathsTest):
         with open(state_path, encoding="utf-8") as f:
             state = json.load(f)
         self.assertEqual(int(state.get("unified_continues") or 0), 2)
+
+
+class TestStopDriveConvBinding(_IsolatedPathsTest):
+    """Empty-conv goal drives (armed from a bare shell) bind to the latched
+    owner chat only — babysit-free arming enforces without cross-chat bleed."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self._saved_env = dict(os.environ)
+        os.environ["OMEGA_HOME"] = self._td.name
+        os.environ.pop("OMEGA_PROSE_STOP_HOOK", None)
+        os.environ["OMEGA_LIVE_CRITIC"] = "off"
+        self.sv = _load_stop_verify()
+        from omega_core import extreme_mode, goal_drive
+
+        self._extreme = extreme_mode
+        self._drive = goal_drive
+
+    def tearDown(self) -> None:
+        os.environ.clear()
+        os.environ.update(self._saved_env)
+        super().tearDown()
+
+    def _stop(self, conv: str) -> dict:
+        payload = {
+            "conversationId": conv,
+            "fullyIdle": True,
+            "terminationReason": "NO_TOOL_CALL",
+            "transcriptPath": "",
+            "lastUserInput": "make it perfect",
+        }
+        return self.sv.evaluate_stop(payload, paths=self.paths)
+
+    def test_empty_conv_drive_blocks_latched_owner_only(self) -> None:
+        self._extreme.latch("make it perfect", paths=self.paths, conv_id="chatA")
+        self._drive.set_drive("ship it", "false", paths=self.paths, conv_id="")
+        out_a = self._stop("chatA")
+        self.assertEqual(out_a["decision"], "continue", out_a)
+        self.assertIn("Build contract", out_a.get("reason", ""))
+        out_b = self._stop("chatB")
+        self.assertNotEqual(out_b.get("reason", "")[:14], "[Build contract", out_b)
+        self.assertEqual(out_b["decision"], "stop", out_b)
+
+    def test_conv_matched_drive_still_blocks_owner(self) -> None:
+        self._drive.set_drive("ship it", "false", paths=self.paths, conv_id="chatA")
+        out_a = self._stop("chatA")
+        self.assertEqual(out_a["decision"], "continue", out_a)
+        self.assertIn("Build contract", out_a.get("reason", ""))
 
 
 if __name__ == "__main__":
