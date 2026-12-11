@@ -40,7 +40,7 @@ def _run_module(mod_name: str) -> tuple[str, int, float, str]:
 def main() -> int:
     t0 = time.perf_counter()
     mods = sorted(p.stem for p in (REPO / "tests").glob("test_*.py"))
-    workers = min(len(mods), max(2, (os.cpu_count() or 4)))
+    workers = min(len(mods), 4)
     failed = []
     with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as ex:
         for mod, rc, ms, out in ex.map(_run_module, mods):
