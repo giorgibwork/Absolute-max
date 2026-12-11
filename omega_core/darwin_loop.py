@@ -185,6 +185,43 @@ def diagnose_targets(paths: OmegaPaths | None = None) -> dict[str, Any]:
     }
 
 
+def _salvage_patch_json(text: str) -> dict[str, Any] | None:
+    """Rescue a darwin patch whose string fields carry unescaped quotes.
+
+    The model is asked for strict JSON but emits verbatim code in ``old``/``new``;
+    literal quotes break ``json.loads`` at a fixed structural spot (the repeated
+    darwin_parse JSONDecodeErrors). This tolerant scanner anchors each string
+    value on the *next key* instead of the next quote. Best-effort only: callers
+    verify ``old`` verbatim against the file before applying, so a bad salvage
+    fails safe downstream.
+    """
+    keys = ("rationale", "old", "new")
+    out: dict[str, Any] = {}
+    pos = 0
+    for i, key in enumerate(keys):
+        m = re.search(r'"' + key + r'"\s*:', text[pos:])
+        if not m:
+            return None
+        vstart = pos + m.end()
+        q = text.find('"', vstart)
+        if q < 0 or text[vstart:q].strip():
+            return None
+        if i + 1 < len(keys):
+            anchor = r'"\s*,\s*"' + keys[i + 1] + r'"\s*:'
+        else:
+            anchor = r'"\s*,\s*"predicted_delta"\s*:'
+        end_m = re.search(anchor, text[q + 1:])
+        if not end_m:
+            return None
+        out[key] = text[q + 1: q + 1 + end_m.start()].replace('\\"', '"')
+        pos = q + 1 + end_m.start()  # land on this value's closing quote; next key follows
+    dm = re.search(r'"predicted_delta"\s*:\s*(-?[0-9]+(?:\.[0-9]*)?)', text)
+    am = re.search(r'"ambition_score"\s*:\s*(-?[0-9]+)', text)
+    out["predicted_delta"] = float(dm.group(1)) if dm else 0.0
+    out["ambition_score"] = int(am.group(1)) if am else 0
+    return out
+
+
 def _ask_darwin_patch(target_file: str, snippet: str, evidence: str, axis: str = "latency_and_io_efficiency") -> dict[str, Any] | None:
     """Ask $0 Gemini 3 REST for ONE surgical, strictly-scoped improvement patch along a specific axis."""
     from .critic import call_gemini_rest
@@ -214,6 +251,9 @@ def _ask_darwin_patch(target_file: str, snippet: str, evidence: str, axis: str =
         parsed = json.loads(cand, strict=False)  # code snippets carry literal newlines/quotes
         return parsed if isinstance(parsed, dict) else None
     except Exception as _exc:
+        salvaged = _salvage_patch_json(cand)
+        if salvaged is not None:
+            return salvaged
         _omega_swallow("darwin_parse", _exc)
         return None
 
