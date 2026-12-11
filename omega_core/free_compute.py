@@ -347,6 +347,9 @@ def code_and_verify(
     On verify success returns immediately. On verify failure (while retries
     remain) the next ``run_free`` call gets a tight repair prompt carrying
     the exact failing command and the last 1600 chars of its output.
+    A verify *timeout* (rc=124) is ambiguous — the write may have landed —
+    so it is re-verified once (doubled budget) before any repair is issued
+    (verify-before-retry, arXiv:2608.02645).
     """
     t0 = time.perf_counter()
     budget = max(1, int(max_retries) + 1)
@@ -362,10 +365,22 @@ def code_and_verify(
         n_tried = int(last_res.get("attempts") or 1)
         models_tried.extend(tried[:n_tried])
         verify_rc, verify_combined = _run_verify(verify_cmd, cwd=cwd, timeout=verify_timeout)
+        _reverified = False
+        if verify_rc == 124 and attempt < budget:
+            # AMBIGUOUS (timeout-after-dispatch): the model's write may have
+            # landed while verification itself timed out. Re-verify once with
+            # a doubled budget before any repair — per Mansoor et al. 2026
+            # (arXiv:2608.02645), only a confirmed-absent postcondition may
+            # trigger a retry; a blind repair duplicates landed work.
+            _rc2, _comb2 = _run_verify(verify_cmd, cwd=cwd, timeout=max(verify_timeout * 2, verify_timeout))
+            if _rc2 == 0:
+                _reverified = True
+            verify_rc, verify_combined = _rc2, _comb2
         if verify_rc == 0:
             return {
                 "ok": True,
                 "verified": True,
+                "reverified": _reverified,
                 "attempts": attempt,
                 "model_used": str(last_res.get("model_used") or ""),
                 "models_tried": models_tried,

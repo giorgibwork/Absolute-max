@@ -68,6 +68,34 @@ class DarwinPatchSalvageTests(unittest.TestCase):
         self.assertIsNone(_salvage_patch_json("not json at all"))
         self.assertIsNone(_salvage_patch_json('{"rationale": "x"}'))
 
+    def test_salvage_never_raises_on_mutated_json(self):
+        # Ephyra-style property fuzz (deterministic seed): mutations of a valid
+        # patch must never raise; a result is None or a well-shaped dict.
+        import random
+
+        rng = random.Random(42)
+        base = (
+            '{"rationale": "r", "old": "x = f(1)", "new": "x = g(2)", '
+            '"predicted_delta": 0.5, "ambition_score": 7}'
+        )
+        alphabet = '",:{}[]\\ \nabcxyz0189'
+        for _ in range(300):
+            s = list(base)
+            for _m in range(rng.randint(1, 4)):
+                op = rng.random()
+                i = rng.randrange(len(s))
+                if op < 0.4:
+                    s[i] = rng.choice(alphabet)
+                elif op < 0.7 and len(s) > 10:
+                    del s[i]
+                else:
+                    s.insert(i, rng.choice(alphabet))
+            out = _salvage_patch_json("".join(s))
+            if out is not None:
+                self.assertTrue({"rationale", "old", "new"} <= set(out), out)
+                self.assertIsInstance(out["predicted_delta"], float)
+                self.assertIsInstance(out["ambition_score"], int)
+
     def test_ask_darwin_patch_falls_back_to_salvage(self):
         def fake_rest(prompt, **kw):
             return {"ok": True, "text": self._MALFORMED}

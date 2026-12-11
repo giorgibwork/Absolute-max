@@ -282,6 +282,39 @@ class TestCodeAndVerify(unittest.TestCase):
         self.assertEqual(record[1][1]["cwd"], "/work")
         self.assertEqual(record[1][1]["timeout"], 7)
 
+    def test_verify_timeout_reverified_without_repair(self) -> None:
+        # arXiv:2608.02645 verify-before-retry: a verify timeout is AMBIGUOUS
+        # (the write may have landed) — re-verify before repairing; a landed
+        # write must never be re-applied blind.
+        with patch(
+            "omega_core.free_compute.run_free",
+            return_value={"ok": True, "rc": 0, "attempts": 1, "model_used": MUSE, "text": "wrote"},
+        ) as mock_run:
+            with patch(
+                "omega_core.free_compute._run_verify",
+                side_effect=[(124, "verify timed out"), (0, "PASS")],
+            ):
+                res = code_and_verify("write code", "pytest -q", max_retries=2)
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(res["reverified"], res)
+        self.assertEqual(res["attempts"], 1)
+        mock_run.assert_called_once()
+
+    def test_verify_timeout_then_fail_still_repairs(self) -> None:
+        with patch(
+            "omega_core.free_compute.run_free",
+            return_value={"ok": True, "rc": 0, "attempts": 1, "model_used": MUSE, "text": "x"},
+        ) as mock_run:
+            with patch(
+                "omega_core.free_compute._run_verify",
+                side_effect=[(124, "timeout"), (1, "FAIL-tail"), (0, "PASS")],
+            ):
+                res = code_and_verify("write code", "pytest -q", max_retries=2)
+        self.assertTrue(res["verified"], res)
+        self.assertFalse(res["reverified"], res)
+        self.assertEqual(res["attempts"], 2)
+        self.assertEqual(mock_run.call_count, 2)
+
     def test_second_try_self_heal_repair_prompt_has_exact_cmd_and_1600_tail(self) -> None:
         record: list = []
         failing = ("A" * 500) + ("B" * 1500) + "\nAssertionError: tail-marker\n"
@@ -319,7 +352,10 @@ class TestCodeAndVerify(unittest.TestCase):
         self.assertEqual(sum(1 for c, _ in record if c[0] == "opencode"), 3)
         self.assertEqual(sum(1 for c, _ in record if c[0] == "bash"), 3)
 
-    def test_verify_timeout_triggers_repair_then_pass(self) -> None:
+    def test_verify_timeout_reverified_then_pass_no_repair(self) -> None:
+        # Verify-before-retry (arXiv:2608.02645): a verify timeout is ambiguous,
+        # so the loop re-verifies once instead of blindly repairing. The second
+        # bash call passes -> done in 1 attempt, model called exactly once.
         state = {"bash": 0, "opencode": 0}
 
         def side(cmd, **kw):
@@ -334,8 +370,9 @@ class TestCodeAndVerify(unittest.TestCase):
         with patch("omega_core.free_compute.subprocess.run", side_effect=side):
             res = code_and_verify("fix it", "slow-verify", max_retries=1, verify_timeout=5)
         self.assertTrue(res["verified"], res)
-        self.assertEqual(res["attempts"], 2)
-        self.assertEqual(state["opencode"], 2)
+        self.assertTrue(res["reverified"], res)
+        self.assertEqual(res["attempts"], 1)
+        self.assertEqual(state["opencode"], 1)
 
 
 def _council_opencode_side(texts_by_model: dict[str, str]):
