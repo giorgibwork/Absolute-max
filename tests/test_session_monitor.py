@@ -895,7 +895,7 @@ class TestDriftThorough(_ThoroughBase):
 
         with mock.patch("omega_core.decisions.decide", side_effect=fake_decide):
             result = sm.run_drift_check(self.conv, paths=self.paths, use_llm=True)
-        self.assertEqual(set(captured["questions"]), {"on_task", "looping", "tampering"})
+        self.assertEqual(set(captured["questions"]), {"on_task", "looping", "tampering", "evidence_grounded", "scope_creep"})
         self.assertTrue(result["drifted"], result)
         self.assertAlmostEqual(result["scores"]["on_task"], 0.10)
         self.assertTrue(os.path.isfile(sm.drift_alert_path(self.conv, paths=self.paths)))
@@ -972,6 +972,47 @@ class TestDriftThorough(_ThoroughBase):
                 result = sm.run_drift_check(self.conv, paths=self.paths, use_llm=True)
         mock_ask.assert_not_called()
         self.assertFalse(result["drifted"], result)
+
+    def test_scope_creep_signal_triggers_drift(self) -> None:
+        self._seed_tools()
+
+        def fake_decide(text, questions):
+            return {
+                "ok": True,
+                "answers": {
+                    "on_task": {"noul": 0.9},
+                    "looping": {"noul": 0.05},
+                    "tampering": {"noul": 0.05},
+                    "evidence_grounded": {"noul": 0.9},
+                    "scope_creep": {"noul": 0.92},
+                },
+            }
+
+        with mock.patch("omega_core.decisions.decide", side_effect=fake_decide):
+            result = sm.run_drift_check(self.conv, paths=self.paths, use_llm=True)
+        self.assertTrue(result["drifted"], result)
+        self.assertEqual(result["mode"], "scope_creep", result)
+        self.assertAlmostEqual(result["scores"]["scope_creep"], 0.92)
+
+    def test_ungrounded_signal_triggers_drift(self) -> None:
+        self._seed_tools()
+
+        def fake_decide(text, questions):
+            return {
+                "ok": True,
+                "answers": {
+                    "on_task": {"noul": 0.9},
+                    "looping": {"noul": 0.05},
+                    "tampering": {"noul": 0.05},
+                    "evidence_grounded": {"noul": 0.1},
+                    "scope_creep": {"noul": 0.05},
+                },
+            }
+
+        with mock.patch("omega_core.decisions.decide", side_effect=fake_decide):
+            result = sm.run_drift_check(self.conv, paths=self.paths, use_llm=True)
+        self.assertTrue(result["drifted"], result)
+        self.assertEqual(result["mode"], "ungrounded", result)
 
     def test_deterministic_loop_and_no_drift(self) -> None:
         self._seed_goal()

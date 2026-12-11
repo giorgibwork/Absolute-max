@@ -126,15 +126,20 @@ def rerank_passages_with_decisions(
     timeout: int = 8,
     paths: OmegaPaths | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Zero-output-token calibrated reranking of up to 24 research passages in a single prefill pass."""
+    """Zero-output-token calibrated reranking of up to 96 research passages in a single prefill pass.
+
+    Decision-1 latency stays nearly flat from 1 to 100 questions on a shared
+    input (Google Decisions API docs), and the input is billed once — so judge
+    wide instead of truncating the candidate set at an arbitrary small cap.
+    """
     if len(passages) < 2 or not _load_gemini_key():
         return passages, {"used": False}
 
-    batch = passages[:24]
+    batch = passages[:96]
     lines = [f"QUERY: {question}\n"]
     qs: dict[str, dict[str, Any]] = {}
     for i, item in enumerate(batch):
-        snip = str(item.get("passage") or "")[:360].replace("\n", " ")
+        snip = str(item.get("passage") or "")[:600].replace("\n", " ")
         lines.append(f"[P{i}] ({item.get('lane','general')}) {item.get('title','')}: {snip}")
         qs[f"p{i}_primary"] = {
             "type": "noul",
