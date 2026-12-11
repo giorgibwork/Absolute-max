@@ -158,6 +158,20 @@ def _coerce_text(value: Any) -> str:
     return str(value)
 
 
+def _active_drift_demotions() -> set[str]:
+    """Models demoted by omega_core.model_drift (soft OCEAN drift / hard fail).
+
+    Lazy import avoids a module cycle (model_drift imports run_free lazily too).
+    Fail-closed: any error here means NO demotions, never a broken router.
+    """
+    try:
+        from .model_drift import active_demotions
+
+        return set(active_demotions())
+    except Exception:  # noqa: BLE001 - fail-closed: never break the router
+        return set()
+
+
 def _candidate_models(role: str, model: str | None, fallback: bool) -> list[str]:
     chain = list(ROLE_CHAINS.get(role) or ROLE_CHAINS["code"])
     if not fallback:
@@ -168,6 +182,13 @@ def _candidate_models(role: str, model: str | None, fallback: bool) -> list[str]
     for entry in chain:
         if entry not in candidates:
             candidates.append(entry)
+    # Drift-demoted models are skipped during failover, but an explicit
+    # ``model=`` request always wins, and we never return an empty list.
+    demoted = _active_drift_demotions()
+    if demoted:
+        kept = [c for c in candidates if c == model or c not in demoted]
+        if kept:
+            candidates = kept
     return candidates or [chain[0]]
 
 
