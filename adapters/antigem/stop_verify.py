@@ -474,7 +474,7 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                                 p=p,
                             )
                         # Record what WORKS too, not only failures (best-trace bank).
-                        if _dg["verdict"] == "PASS" and _dg["depth_score"] >= 0.6:
+                        if _dg["verdict"] == "PASS" and _dg["depth_score"] >= 0.35:
                             try:
                                 from omega_core.self_model import record_best_trace
                                 _th = hashlib.sha256(_resp[:500].encode("utf-8")).hexdigest()[:16]
