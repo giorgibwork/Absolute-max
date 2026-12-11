@@ -97,5 +97,31 @@ class TestOmegaV20Engine(unittest.TestCase):
                     p.unlink()
 
 
+
+    def test_live_c_omega_post_tool_codemode_enforcer(self) -> None:
+        import json, subprocess, uuid
+        from pathlib import Path
+        c_bin = Path.home() / ".local" / "bin" / "omega-post-tool"
+        if not c_bin.exists():
+            self.skipTest("omega-post-tool C binary not installed")
+        conv = f"test_c_cm_{uuid.uuid4().hex[:8]}"
+        def run_c(cmd: str) -> dict:
+            payload = {"conversationId": conv, "toolCall": {"name": "bash", "args": {"command": cmd}}}
+            p = subprocess.run([str(c_bin)], input=json.dumps(payload), text=True, capture_output=True, timeout=15)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return json.loads(p.stdout.strip() or "{}")
+        try:
+            self.assertEqual(run_c("ls -la"), {})
+            self.assertEqual(run_c("sed -n 1,5p foo.py"), {})
+            r3 = run_c("python3 -c 'print(1)'")
+            self.assertIn("OMEGA CodeMode Enforcer", r3.get("additionalContext", ""))
+            self.assertEqual(run_c("omega codemode run -"), {})
+        finally:
+            st = Path.home() / ".antigem" / "state" / f"{conv}.json"
+            for p in (st, Path(str(st) + ".lock")):
+                if p.exists():
+                    p.unlink()
+
+
 if __name__ == "__main__":
     unittest.main()

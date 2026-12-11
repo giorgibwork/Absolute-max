@@ -22,6 +22,7 @@ import hashlib
 import importlib.util
 import json
 import os
+from pathlib import Path
 import re
 import signal
 import socket
@@ -125,6 +126,20 @@ def _last_audit_hash(audit_path: str) -> str:
     return "0" * 64
 
 
+def _v20_spill_large_output(tool_name: str, payload: dict[str, Any]) -> None:
+    """V20_VFS_SPILL: Save >4KB tool outputs to ~/.antigem/vfs so live chat stays cache-clean."""
+    try:
+        out = str(payload.get("output") or payload.get("tool_output") or payload.get("stdout") or "")
+        if len(out) <= 4096:
+            return
+        vfs = Path.home() / ".antigem" / "vfs"
+        vfs.mkdir(parents=True, exist_ok=True)
+        h = hashlib.sha256(out.encode("utf-8", errors="ignore")).hexdigest()[:12]
+        (vfs / f"spill_{tool_name}_{h}.txt").write_text(out, encoding="utf-8", errors="ignore")
+    except Exception:
+        pass
+
+
 def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, Any]:
     t0_post = time.perf_counter()
     ensure_dirs(paths)
@@ -145,6 +160,7 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
     )
     conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"
     err = str(payload.get("error") or "")
+    _v20_spill_large_output(tool, payload)
 
     try:
         update_anchor_from_tool(conv_id, tool, args, ok=not bool(err), err=err, paths=paths)
@@ -213,6 +229,7 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
             "tainted_web": False,
             "last_fail_hash": "",
             "fail_streak": 0,
+            "bash_streak": 0,
             "code_edited": False,
             "tests_passed": False,
             "stop_continues": 0,
@@ -252,10 +269,22 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
         else:
             state["last_fail_hash"] = ""
             state["fail_streak"] = 0
-        atomic_json_write(st_path, state)
 
+        # Hybrid CodeMode streak enforcer on live hot path
+        _is_bash = tool in ("run_command", "bash")
+        _is_codemode = "codemode" in cmd.lower()
+        _is_test = bool(_TEST_EXEC_RX.search(cmd) and not _NON_TEST_PREFIX_RX.match(cmd))
+        if _is_bash and not _is_codemode and not _is_test:
+            state["bash_streak"] = int(state.get("bash_streak", 0)) + 1
+        else:
+            state["bash_streak"] = 0
+
+        atomic_json_write(st_path, state)
+        return int(state.get("bash_streak", 0))
+
+    bash_streak = 0
     try:
-        locked_file_op(st_path + ".lock", _update_state)
+        bash_streak = int(locked_file_op(st_path + ".lock", _update_state) or 0)
     except Exception as e:
         print(f"[DAEMON] state update failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 
@@ -287,6 +316,12 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
             )
         except Exception as _exc:
             _omega_swallow("daemon", _exc, hot=True)
+    if bash_streak >= 3:
+        nudge = (
+            f"[OMEGA CodeMode Enforcer] {bash_streak} sequential bash calls in a row detected. "
+            "Batch remaining reads, patches, and tests into ONE `omega codemode run -` or single Python script."
+        )
+        return {"additionalContext": nudge}
     return {}
 
 

@@ -181,14 +181,18 @@ def verify_wiring() -> dict[str, Any]:
         bridge_ok = b_res.returncode == 0 and "omega_v20_heartbeat.sh" in bridge_p.read_text(encoding="utf-8", errors="ignore")
     checks["start_bridge_syntax"] = {"ok": bridge_ok}
 
-    # 9. post_tool_audit.py enforces CodeMode streak + calls VFS spill
+    # 9. BOTH post_tool_audit.py AND live daemon.py enforce CodeMode streak + call VFS spill
     pta_p = REPO_ROOT / "adapters" / "antigem" / "post_tool_audit.py"
+    dm_p = REPO_ROOT / "omega_core" / "daemon.py"
     pta_ok = False
-    if pta_p.exists():
+    if pta_p.exists() and dm_p.exists():
         pt = pta_p.read_text(encoding="utf-8", errors="ignore")
+        dt = dm_p.read_text(encoding="utf-8", errors="ignore")
         pta_ok = (
             "_v20_spill_large_output(tool, payload)" in pt
             and "OMEGA CodeMode Enforcer" in pt
+            and "_v20_spill_large_output(tool, payload)" in dt
+            and "OMEGA CodeMode Enforcer" in dt
         )
     checks["codemode_hook_enforced"] = {"ok": pta_ok}
 
