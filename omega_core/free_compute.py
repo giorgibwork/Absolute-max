@@ -347,7 +347,7 @@ def _run_verify(verify_cmd: str, *, cwd: str | None, timeout: int) -> tuple[int,
         stderr_raw = _coerce_text(getattr(exc, "stderr", "")) or f"verify timed out after {timeout}s"
     except FileNotFoundError:
         return 127, "bash binary not found"
-    except Exception as exc:  # noqa: BLE001 - surfaced as verify tail
+    except Exception as exc:
         return 1, f"{type(exc).__name__}: {exc}"
     parts = [p for p in (stdout_raw, stderr_raw) if p]
     combined = "\n".join(parts)
