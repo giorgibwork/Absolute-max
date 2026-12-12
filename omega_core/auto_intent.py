@@ -17,6 +17,8 @@ import re
 import time
 from typing import Any
 
+from .errors import swallow as _omega_swallow
+
 HOME = Path.home()
 DEFAULT_STATE_DIR = HOME / ".antigem" / "state"
 
@@ -93,8 +95,8 @@ def _load_hard_user_constraints(prompt: str) -> str:
             if isinstance(data, list) and data:
                 lines = [str(x.get("rule") or x.get("text") or x)[:140] for x in data[:6]]
                 chunks.append("PINNED CONSTRAINTS:\n" + "\n".join(f"- {ln}" for ln in lines if ln))
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow('auto_intent', _exc)
 
     # 3. Urgent DSH prospective deadlines + Obsidian Action Queue
     try:
@@ -102,15 +104,15 @@ def _load_hard_user_constraints(prompt: str) -> str:
         pi = format_prospective_injection(window_days=14)
         if pi:
             chunks.append(pi)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow('auto_intent', _exc)
     try:
         from .obsidian import format_action_queue_injection
         oq = format_action_queue_injection()
         if oq:
             chunks.append(oq)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow('auto_intent', _exc)
 
     if not chunks:
         return ""
@@ -132,8 +134,8 @@ def _run_primary_discovery_bounded(prompt: str, timeout_sec: float = 12.0) -> di
             if u:
                 local_urls.append(u)
                 local_snip_parts.append(f"{t} {u}")
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow('auto_intent', _exc)
 
     local_snip = "\n".join(local_snip_parts)
     local_gate = audit_primary_research_depth(local_snip)
