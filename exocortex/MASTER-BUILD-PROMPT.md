@@ -1,7 +1,7 @@
 # MASTER-BUILD-PROMPT.md — paste this into agy / OpenCode on the phone
 
 > Context: the exocortex core (6 stdlib-only modules) was built and self-tested off-device
-> (19/19 checks). Your job is DEVICE WIRING ONLY — no new features, no redesigns.
+> (all-green self-test). Your job is DEVICE WIRING ONLY — no new features, no redesigns.
 
 ---
 
@@ -17,8 +17,8 @@ the diagnosis to `~/Inbox/ACTION_QUEUE.md` — do not improvise.
 ## Steps
 
 1. **Install.** Copy `exocortex/*.py` into `omega_core/` of the Absolute-max repo. Run
-   `python3 -I omega_core/selftest.py` — it must print `19/19` (or report every delta).
-   Record the receipt.
+   `TMPDIR=$HOME python3 -I omega_core/selftest.py` — it must print an all-green
+   `SUMMARY: N/N checks passed` (or report every delta). Record the receipt.
 
 2. **Config.** Write `~/.antigem/omega/exocortex.json`:
    ```json

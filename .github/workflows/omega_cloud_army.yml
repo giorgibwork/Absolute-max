@@ -1,8 +1,6 @@
 name: OMEGA Cloud Compute Army ($0 Free Matrix)
 
 on:
-  schedule:
-    - cron: "0 */6 * * *"
   workflow_dispatch:
     inputs:
       job:

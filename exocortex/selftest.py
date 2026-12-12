@@ -12,6 +12,9 @@ import subprocess
 import sys
 import tempfile
 
+# Some hosts (e.g. AntiGem on Android) have a read-only /tmp — fall back to $HOME.
+os.environ.setdefault("TMPDIR", os.path.expanduser("~"))
+
 TMP = tempfile.mkdtemp(prefix="exo-selftest-")
 os.environ["OMEGA_LEDGER"] = os.path.join(TMP, "ledger", "claims.jsonl")
 os.environ["OMEGA_QUEUE"] = os.path.join(TMP, "queue", "missions.json")
@@ -96,6 +99,20 @@ def main() -> int:
     check("mutation_runner suite catches", res.get("ok") is True, json.dumps(res)[:200])
     with open(target) as f:
         check("mutation_runner restores tree", "MUTATED" not in f.read())
+
+    # every DEFAULT mutation must resolve to a real file + real string (regression
+    # guard for the omega_core/ vs exocortex/ path bug)
+    pkg_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    defaults_ok, bad = True, []
+    for mut in mutation_runner.DEFAULT_MUTATIONS:
+        tgt = mutation_runner.resolve_target(pkg_root, mut["path"])
+        if tgt is None:
+            defaults_ok, _ = False, bad.append(f"{mut['name']}: missing {mut['path']}")
+            continue
+        with open(tgt, encoding="utf-8") as f:
+            if mut["find"] not in f.read():
+                defaults_ok, _ = False, bad.append(f"{mut['name']}: find-string absent")
+    check("mutation defaults resolve to real targets", defaults_ok, "; ".join(bad))
 
     # --- orchestrator end-to-end (wired to trivial commands = still real) ---
     with open(os.environ["OMEGA_EXOCORTEX_CONFIG"], "w") as f:

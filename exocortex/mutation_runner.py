@@ -26,18 +26,34 @@ STATE = os.environ.get(
 )
 
 # Default hidden mutations: small, real breakages a test suite should notice.
+# Paths are relative to the repo tree and resolved tolerant of install layout
+# (package lives at exocortex/ here, omega_core/ after install).
 DEFAULT_MUTATIONS = [
-    {"name": "off-by-one", "path": "omega_core/mission_queue.py",
-     "find": "status = ", "replace": "status = 'delivered'  # MUTATED "},
-    {"name": "wrong-exit", "path": "omega_core/claim_ledger.py",
-     "find": "return 0 if entry.get(\"ok\") else 1",
-     "replace": "return 0  # MUTATED: failures now report success"},
-    {"name": "empty-verify", "path": "omega_core/claim_ledger.py",
+    {"name": "failures-pass", "path": "exocortex/claim_ledger.py",
+     "find": "ok = code == 0",
+     "replace": "ok = True  # MUTATED: failures now report success"},
+    {"name": "verify-always-pass", "path": "exocortex/claim_ledger.py",
      "find": 'ok = proc.returncode == entry.get("exit_code") == 0',
      "replace": "ok = True  # MUTATED: verify always passes"},
-    {"name": "budget-off", "path": "omega_core/orchestrator.py",
-     "find": "budget_exceeded", "replace": "budget_never_exceeded  # MUTATED"},
+    {"name": "tier-gate-off", "path": "exocortex/mission_queue.py",
+     "find": 'if m["status"] == "queued" and m["tier"] <= tier_max:',
+     "replace": 'if m["tier"] <= tier_max:  # MUTATED: tier gate off'},
+    {"name": "budget-off", "path": "exocortex/orchestrator.py",
+     "find": "return (time.time() - started) > limit",
+     "replace": "return False  # MUTATED: budget never trips"},
 ]
+
+
+def resolve_target(tree: str, rel_path: str) -> str | None:
+    """Find a mutation target regardless of exocortex/ vs omega_core/ layout."""
+    candidates = [rel_path,
+                  rel_path.replace("exocortex/", "omega_core/"),
+                  rel_path.replace("omega_core/", "exocortex/")]
+    for cand in candidates:
+        target = os.path.join(tree, cand)
+        if os.path.exists(target):
+            return target
+    return None
 
 
 def _load_mutations(tree: str) -> list:
@@ -49,11 +65,13 @@ def _load_mutations(tree: str) -> list:
 
 
 def _apply(tree: str, mut: dict):
-    target = os.path.join(tree, mut["path"])
+    target = resolve_target(tree, mut["path"])
+    if target is None:
+        return None, None, f"mutation target file not found: {mut['path']}"
     with open(target, encoding="utf-8") as f:
         src = f.read()
     if mut["find"] not in src:
-        return None, None, f"mutation target string not found in {mut['path']}"
+        return None, None, f"mutation target string not found in {mut['path']}: {mut['find'][:60]!r}"
     backup = src
     with open(target, "w", encoding="utf-8") as f:
         f.write(src.replace(mut["find"], mut["replace"], 1))
