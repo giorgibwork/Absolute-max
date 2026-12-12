@@ -346,6 +346,14 @@ class TestOmegaV21Apex(unittest.TestCase):
         self.assertEqual(ranked[0]["url"], "https://doi.org/10.1109/aw2026")
         self.assertGreater(ranked[0]["final_score"], ranked[1]["final_score"] + 10.0)
 
+    def test_singularity_deep_research_defaults(self):
+        import inspect
+        from omega_core.research import ResearchEngine, MODE_CAPS
+        sig = inspect.signature(ResearchEngine.run)
+        self.assertEqual(sig.parameters["mode"].default, "DEEP")
+        self.assertIs(sig.parameters["web_ground"].default, True)
+        self.assertGreaterEqual(MODE_CAPS["DEEP"]["max_urls"], 80)
+
 
     def test_shared_sqlite_helper_zero_leaks(self):
         import tempfile
