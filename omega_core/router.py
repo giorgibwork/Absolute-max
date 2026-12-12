@@ -644,6 +644,24 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             except Exception as _exc:
                 _omega_swallow("router_ace_sidecar", _exc, hot=True)
 
+            # DSH v5.23 Prospective Deadline Radar + Obsidian Two-Way Action Queue (once per session)
+            if not st.get("dsh_prospective_injected"):
+                try:
+                    from .dsh_contracts import format_prospective_injection as _dsh_prosp
+                    _pi = _dsh_prosp(window_days=14)
+                    if _pi:
+                        parts.append(_pi)
+                except Exception as _exc:
+                    _omega_swallow("router_dsh_prospective", _exc, hot=True)
+                try:
+                    from .obsidian import format_action_queue_injection as _obs_q
+                    _oq = _obs_q()
+                    if _oq:
+                        parts.append(_oq)
+                except Exception as _exc:
+                    _omega_swallow("router_obsidian_queue", _exc, hot=True)
+                st["dsh_prospective_injected"] = True
+
             # One-time user profile + shared OpenCode/AGY pinned_constraints digest (never repeated turns 2+)
             if not st.get("profile_injected"):
                 parts.append(user_profile.inject_directive()["directive"])

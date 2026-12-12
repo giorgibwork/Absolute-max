@@ -2323,8 +2323,6 @@ def deep_harvest(
     import sqlite3
     from collections import deque
 
-    from .stealth import stealth_fetch
-
     t0 = time.monotonic()
     p = paths or get_paths()
     discovered, indexes_hit = live_discover_multi_index(topic, date_sensitive=is_date_sensitive(topic), deep_indexes=True)
@@ -2360,13 +2358,14 @@ def deep_harvest(
     con.execute("PRAGMA synchronous=NORMAL")
     con.execute("PRAGMA busy_timeout=10000")
     try:
-        return _deep_harvest_run(con, corpus_db, topic, discovered, indexes_hit, topic_toks, seen, queue, max_pages, max_depth, max_workers, t0)
+        return _deep_harvest_run(con, p, corpus_db, topic, discovered, indexes_hit, topic_toks, seen, queue, max_pages, max_depth, max_workers, t0)
     finally:
         with contextlib.suppress(Exception):
             con.close()
 
 
-def _deep_harvest_run(con, corpus_db, topic, discovered, indexes_hit, topic_toks, seen, queue, max_pages, max_depth, max_workers, t0):
+def _deep_harvest_run(con, p, corpus_db, topic, discovered, indexes_hit, topic_toks, seen, queue, max_pages, max_depth, max_workers, t0):
+    from .stealth import stealth_fetch
     with _CORPUS_WRITE_LOCK:
         _sqlite_exec_retry(con, "CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, published TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, fetched_at INTEGER NOT NULL, lane TEXT NOT NULL DEFAULT 'general')")
         con.commit()

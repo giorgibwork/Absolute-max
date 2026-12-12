@@ -14,13 +14,13 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import time
+from datetime import datetime
 from typing import Any
 
 from omega_core.errors import swallow as _omega_swallow
 
-from . import R1_SANDBOX, VERSION, OmegaPaths, get_paths, tune_sqlite
+from . import R1_SANDBOX, VERSION, OmegaPaths, get_paths
 from .fabric import IntelligenceFabric
 from .memory import KnowledgeFabric, connect_vault
 from .mission import MissionKernel
@@ -497,12 +497,11 @@ class ObsidianSync:
             bounty_nodes: list[str] = []
             if os.path.isfile(bounties_db):
                 try:
-                    bc = sqlite3.connect(bounties_db, timeout=3.0)
-                    tune_sqlite(bc)
-                    brows = bc.execute(
-                        "SELECT url, repo, number, title, payout_raw, comments, labels, score, substr(body_snippet, 1, 400) FROM bounties ORDER BY score DESC LIMIT 50"
-                    ).fetchall()
-                    bc.close()
+                    from .db import open_sqlite
+                    with open_sqlite(bounties_db, read_only=True, timeout=3.0) as bc:
+                        brows = bc.execute(
+                            "SELECT url, repo, number, title, payout_raw, comments, labels, score, substr(body_snippet, 1, 400) FROM bounties ORDER BY score DESC LIMIT 50"
+                        ).fetchall()
                     for url, repo, num, title, pay, cmts, labels, score, snip in brows:
                         bname = f"Bounty-{_slug(repo.split('/')[-1])}-{num}"
                         bounty_nodes.append(bname)
@@ -592,35 +591,34 @@ class ObsidianSync:
                 if not os.path.exists(db_path):
                     continue
                 try:
-                    cc = sqlite3.connect(db_path, timeout=3.0)
-                    tune_sqlite(cc)
-                    cnt = cc.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
-                    # Pick diverse high-signal docs (skip 0-point HN noise!)
-                    rows = cc.execute(
-                        """
-                        SELECT id, title, url, source, substr(text, 1, 500)
-                        FROM docs
-                        WHERE length(text) > 220 AND source != 'hn(pts=0)'
-                        GROUP BY source
-                        ORDER BY length(text) DESC
-                        LIMIT ?
-                        """,
-                        (limit_n,),
-                    ).fetchall()
-                    if len(rows) < limit_n:
-                        extra = cc.execute(
+                    from .db import open_sqlite
+                    with open_sqlite(db_path, read_only=True, timeout=3.0) as cc:
+                        cnt = cc.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+                        # Pick diverse high-signal docs (skip 0-point HN noise!)
+                        rows = cc.execute(
                             """
                             SELECT id, title, url, source, substr(text, 1, 500)
                             FROM docs
-                            WHERE length(text) > 260 AND source != 'hn(pts=0)'
-                            ORDER BY id DESC
+                            WHERE length(text) > 220 AND source != 'hn(pts=0)'
+                            GROUP BY source
+                            ORDER BY length(text) DESC
                             LIMIT ?
                             """,
-                            (limit_n - len(rows),),
+                            (limit_n,),
                         ).fetchall()
-                        seen_ids = {r[0] for r in rows}
-                        rows.extend(r for r in extra if r[0] not in seen_ids)
-                    cc.close()
+                        if len(rows) < limit_n:
+                            extra = cc.execute(
+                                """
+                                SELECT id, title, url, source, substr(text, 1, 500)
+                                FROM docs
+                                WHERE length(text) > 260 AND source != 'hn(pts=0)'
+                                ORDER BY id DESC
+                                LIMIT ?
+                                """,
+                                (limit_n - len(rows),),
+                            ).fetchall()
+                            seen_ids = {r[0] for r in rows}
+                            rows.extend(r for r in extra if r[0] not in seen_ids)
                 except Exception:
                     continue
 
@@ -717,23 +715,23 @@ class ObsidianSync:
         # 8c. Project Darwin/Mendel Gödel Machine RSI Archive + Failure Signatures -> Hub-RSI-Evolution (#rsi)
         if os.path.isfile(self.paths.evolution_db):
             try:
-                ec = sqlite3.connect(self.paths.evolution_db, timeout=3.0)
-                ec.row_factory = sqlite3.Row
-                tables = {r[0] for r in ec.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-                if "dgm_archive" in tables:
-                    for row in ec.execute("SELECT * FROM dgm_archive ORDER BY fitness DESC LIMIT 25").fetchall():
-                        nname = f"RSI-{_slug(row['variant_id'])}"
-                        hubs["Hub-RSI-Evolution"][1].append(nname)
-                        hubs["Hub-OMEGA-OS"][1].append(nname)
-                        write_node(
-                            nname,
-                            "rsi",
-                            f"# DGM Champion: {row['title']}\n\n"
-                            f"- **Hubs:** [[Hub-RSI-Evolution]] · [[Hub-OMEGA-OS]] · [[OMEGA-APEX]]\n"
-                            f"- **Axis:** `{row['axis']}` · **Fitness:** `{row['fitness']}` · **Latency Δ:** `{row['latency_delta_ms']} ms` · **Cache Δ:** `{row['cache_delta_pct']}%`\n"
-                            f"- **Evidence:** {row['evidence']}\n",
-                        )
-                ec.close()
+                import sqlite3 as _sq
+                from .db import open_sqlite
+                with open_sqlite(self.paths.evolution_db, read_only=True, timeout=3.0, row_factory=_sq.Row) as ec:
+                    tables = {r[0] for r in ec.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    if "dgm_archive" in tables:
+                        for row in ec.execute("SELECT * FROM dgm_archive ORDER BY fitness DESC LIMIT 25").fetchall():
+                            nname = f"RSI-{_slug(row['variant_id'])}"
+                            hubs["Hub-RSI-Evolution"][1].append(nname)
+                            hubs["Hub-OMEGA-OS"][1].append(nname)
+                            write_node(
+                                nname,
+                                "rsi",
+                                f"# DGM Champion: {row['title']}\n\n"
+                                f"- **Hubs:** [[Hub-RSI-Evolution]] · [[Hub-OMEGA-OS]] · [[OMEGA-APEX]]\n"
+                                f"- **Axis:** `{row['axis']}` · **Fitness:** `{row['fitness']}` · **Latency Δ:** `{row['latency_delta_ms']} ms` · **Cache Δ:** `{row['cache_delta_pct']}%`\n"
+                                f"- **Evidence:** {row['evidence']}\n",
+                            )
             except Exception as _exc:
                 _omega_swallow("obsidian", _exc)
 
@@ -833,9 +831,11 @@ class ObsidianSync:
             f"- **Local Corpus Indexed:** `{corpus_total}` docs\n"
         )
         _write_text(os.path.join(self.vault_dir, "OMEGA-APEX.md"), center_doc)
-        nodes_written += 2
+        today_path = build_live_today_dashboard(self.vault_dir, self.paths)
+        nodes_written += 3
 
         return {
+            "today_dashboard": today_path,
             "vault_dir": self.vault_dir,
             "nodes_written": nodes_written,
             "memories_exported": len(mems),
@@ -845,3 +845,164 @@ class ObsidianSync:
             "corpus_docs_linked": corpus_total,
             "ingest": ingest_res,
         }
+
+
+# ---------------------------------------------------------------------------
+# Living Bi-Directional Obsidian Cockpit (Today.md + Inbox/ACTION_QUEUE.md)
+# ---------------------------------------------------------------------------
+_TRAINING_SPLIT: dict[int, tuple[str, str]] = {
+    0: ("Day 1 — Heavy Hook & Wrist Flexion (50% Strength / 50% Hypertrophy)", "Heavy cup/supination singles-triples (3-5 reps) + hypertrophy wrist curls, pronation, and riser work (3x10-12)."),
+    1: ("Day 2 — Backpressure, Hammer & Upper Pull", "Heavy neutral-grip backpressure / hammer curls (4x5) + lats/biceps/brachioradialis hypertrophy (3x10-12)."),
+    2: ("Active Recovery — Tendon Blood-Flow & Mobility", "Light band pronation/supination pump, finger extensions, shoulder mobility, daily step target."),
+    3: ("Day 3 — Hook Containment & Side Pressure", "Heavy static hook holds + cable side-pressure (4x4-6) + forearm/wrist hypertrophy volume (3x12)."),
+    4: ("Day 4 — Pronation, Riser & Full Upper Hypertrophy", "Heavy belt pronation + riser lifts (4x5) + full upper-body hypertrophy accessories (3x10-12)."),
+    5: ("Recovery / Optional Grip & Core", "Light forearm blood-flow or full rest; let elbows and medial epicondyles recover."),
+    6: ("Full Recovery & Weekly Review", "Full rest day. Review Inbox/ACTION_QUEUE.md and upcoming GOALS.md deadlines."),
+}
+
+
+def ensure_action_queue(vault_dir: str = DEFAULT_VAULT_DIR) -> str:
+    """Ensure Inbox/ACTION_QUEUE.md exists for two-way task handoff from Obsidian -> OMEGA."""
+    inbox_dir = os.path.join(os.path.abspath(os.path.expanduser(vault_dir)), "Inbox")
+    os.makedirs(inbox_dir, exist_ok=True)
+    qpath = os.path.join(inbox_dir, "ACTION_QUEUE.md")
+    if not os.path.isfile(qpath):
+        template = (
+            "---\ntags: [config, dashboard]\n---\n\n"
+            "# OMEGA Two-Way Action Queue\n\n"
+            "Hub: [[Today]] · [[OMEGA-APEX]]\n\n"
+            "Any unchecked `- [ ]` item below is automatically injected into OMEGA (agy + opencode) on Turn 1.\n"
+            "Check items off `- [x]` when finished.\n\n"
+            "- [ ] Confirm 4 UK host documents with David & Kimberley by Dec 15\n"
+            "- [ ] Pay & submit UK Visit #1 application when 1,200 GEL lands Dec 22\n"
+            "- [ ] Enable Apify PAY_PER_EVENT pricing & rotate API token\n"
+        )
+        _write_text(qpath, template)
+    return qpath
+
+
+def read_action_queue(vault_dir: str = DEFAULT_VAULT_DIR, *, limit: int = 8) -> list[str]:
+    """Read unchecked `- [ ]` tasks from Inbox/ACTION_QUEUE.md (0 LLM tokens, <2ms)."""
+    qpath = os.path.join(os.path.abspath(os.path.expanduser(vault_dir)), "Inbox", "ACTION_QUEUE.md")
+    if not os.path.isfile(qpath):
+        return []
+    tasks: list[str] = []
+    try:
+        with open(qpath, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = re.match(r"^\s*-\s*\[\s\]\s+(.+)$", line)
+                if m:
+                    item = m.group(1).strip()
+                    if item:
+                        tasks.append(item[:160])
+                        if len(tasks) >= limit:
+                            break
+    except OSError:
+        return []
+    return tasks
+
+
+def format_action_queue_injection(vault_dir: str = DEFAULT_VAULT_DIR) -> str:
+    """Format unchecked Obsidian tasks as <omega_obsidian_actions> for router.py."""
+    tasks = read_action_queue(vault_dir=vault_dir, limit=6)
+    if not tasks:
+        return ""
+    lines = [f'<omega_obsidian_actions count="{len(tasks)}" source="Inbox/ACTION_QUEUE.md">']
+    for t in tasks:
+        lines.append(f"- [ ] {t}")
+    lines.append("</omega_obsidian_actions>")
+    return "\n".join(lines)
+
+
+def build_live_today_dashboard(vault_dir: str = DEFAULT_VAULT_DIR, paths: OmegaPaths | None = None) -> str:
+    """Build a live, zero-stale daily Operational Cockpit at <vault_dir>/Today.md."""
+    vdir = os.path.abspath(os.path.expanduser(vault_dir))
+    os.makedirs(vdir, exist_ok=True)
+    ensure_action_queue(vdir)
+
+    now = datetime.now()
+    today_iso = now.strftime("%Y-%m-%d")
+    day_name = now.strftime("%A")
+    updated_str = now.strftime("%Y-%m-%d %H:%M")
+
+    # 1. Live DSH Prospective Deadlines from GOALS.md
+    milestone_lines: list[str] = []
+    try:
+        from .dsh_contracts import check_prospective_triggers
+        pt = check_prospective_triggers(window_days=14)
+        for item in (pt.get("upcoming") or [])[:8]:
+            d_left = item["days_left"]
+            tag = f"**{d_left}d left**" if d_left >= 0 else f"**OVERDUE {abs(d_left)}d**"
+            badge = item["urgency"]
+            milestone_lines.append(f"- `[{badge}]` **{item['date']}** ({tag}) — {item['label']}")
+    except Exception as _exc:
+        _omega_swallow("obsidian_today_prospective", _exc)
+    if not milestone_lines:
+        milestone_lines.append("- No dated milestones found in `~/projects/GOALS.md`.")
+
+    # 2. Live Two-Way Action Queue
+    open_tasks = read_action_queue(vdir, limit=8)
+    queue_md = "\n".join(f"- [ ] {t}" for t in open_tasks) if open_tasks else "- All clear! Add `- [ ]` items in [[ACTION_QUEUE]]."
+
+    # 3. Live System Health (Bug Sweep + Auto-Intent Errors + Gate C Rules)
+    bug_status = "unknown"
+    try:
+        from .bug_sweep import run_bug_sweep
+        bs = run_bug_sweep()
+        bug_status = (
+            f"`{'PASS' if bs.get('ok') else 'FAIL'}` "
+            f"({bs.get('files_scanned', 0)} files, "
+            f"{len(bs.get('unguarded_sqlite_funcs') or [])} unguarded SQLite, "
+            f"{len(bs.get('ruff_fb_errors') or [])} ruff)"
+        )
+    except Exception as _exc:
+        _omega_swallow("obsidian_today_sweep", _exc)
+
+    state_dir = os.path.expanduser("~/.antigem/state")
+    err_count = 0
+    err_file = os.path.join(state_dir, "auto_intent_errors.jsonl")
+    if os.path.isfile(err_file):
+        try:
+            with open(err_file, "r", encoding="utf-8", errors="replace") as f:
+                err_count = sum(1 for ln in f if ln.strip())
+        except OSError:
+            pass
+
+    evolve_count = 0
+    evolve_file = os.path.join(state_dir, "self_evolve.jsonl")
+    if os.path.isfile(evolve_file):
+        try:
+            with open(evolve_file, "r", encoding="utf-8", errors="replace") as f:
+                evolve_count = sum(1 for ln in f if ln.strip())
+        except OSError:
+            pass
+
+    # 4. Weekday-Aware Armwrestling 50/50 Hook Split (zero unsolicited diet advice)
+    train_title, train_desc = _TRAINING_SPLIT.get(now.weekday(), _TRAINING_SPLIT[6])
+
+    doc = (
+        "---\n"
+        f"date: {today_iso}\n"
+        f"updated: \"{updated_str}\"\n"
+        "omega_exported: true\n"
+        "tags: [dashboard]\n"
+        "---\n\n"
+        f"# OMEGA Live Cockpit — {today_iso} ({day_name})\n\n"
+        "Hubs: [[OMEGA-APEX]] · [[ACTION_QUEUE]] · [[Hub-OMEGA-OS]] · [[Hub-Life-Training]] · [[Hub-Finance-Markets]]\n\n"
+        "## 1. Live Deadlines & Prospective Alerts (`GOALS.md`)\n"
+        + "\n".join(milestone_lines) + "\n\n"
+        "## 2. Two-Way Action Queue (Edit in [[ACTION_QUEUE]])\n"
+        + queue_md + "\n\n"
+        "## 3. Today's Armwrestling Block\n"
+        f"- **{train_title}**\n"
+        f"- {train_desc}\n\n"
+        "## 4. Live OMEGA v21 System Health\n"
+        f"- **Multi-Angle Bug Sweep:** {bug_status}\n"
+        f"- **Auto-Intent Failures Logged:** `{err_count}` (`~/.antigem/state/auto_intent_errors.jsonl`)\n"
+        f"- **Gate C Distilled Rules:** `{evolve_count}` (`~/.antigem/state/self_evolve.jsonl`)\n"
+        "- **DSH v5.23 Active Contracts:** `COREMEM-PROSPECTIVE` · `REVERSIBILITY-CLASSES (R0-R4)` · `PRECEDENCE-AND-CHALLENGE`\n"
+        f"- **Synced:** `{updated_str}`\n"
+    )
+    out_path = os.path.join(vdir, "Today.md")
+    _write_text(out_path, doc)
+    return out_path

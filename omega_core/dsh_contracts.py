@@ -129,10 +129,18 @@ def check_prospective_triggers(
             except ValueError:
                 continue
 
-            delta = (d - ref_day).days
-            # Skip historical dates older than 30 days (like past birthdates or old logs)
-            if delta < -7:
+            # Skip status-log / metadata timestamps (e.g. "Updated 2026-12-10", "Status 2026-12-11", "verified live 2026-12-11")
+            prefix_ctx = line[max(0, m.start() - 28):m.start()].lower()
+            if re.search(r"(?:updated|status|verified\s+live|attempted|primary-source\s+verified|synced|done\s+on)\s*[:(]?\s*$", prefix_ctx):
                 continue
+            if re.match(r"^-\s*202\d-\d{2}-\d{2}\s*:", line):
+                continue
+
+            delta = (d - ref_day).days
+            # Past dates only trigger OVERDUE if the line explicitly marks an open due/refund/deadline item (within 14d)
+            if delta < 0:
+                if delta < -14 or not re.search(r"\b(?:due|deadline|open\s+item|refund|overdue)\b", line, re.I):
+                    continue
             clean_label = re.sub(r"[#*_`]+", "", line).strip()[:140]
             k = (d.isoformat(), clean_label[:50])
             if k in seen_keys:
