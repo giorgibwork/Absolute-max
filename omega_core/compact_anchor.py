@@ -251,12 +251,11 @@ def record_user_principles(
             anc["role_contract_note"] = " ".join(txt.split())[:220]
             _sync_orchestrator_lock(cid, True, paths)
             changed = True
-        elif _ORCH_CLEAR_RX.search(txt):
-            if anc.get("role_contract"):
-                anc["role_contract"] = ""
-                anc["role_contract_note"] = ""
-                _sync_orchestrator_lock(cid, False, paths)
-                changed = True
+        elif _ORCH_CLEAR_RX.search(txt) and anc.get("role_contract"):
+            anc["role_contract"] = ""
+            anc["role_contract_note"] = ""
+            _sync_orchestrator_lock(cid, False, paths)
+            changed = True
 
         # 3. Extract verbatim session working principles (survive compaction beyond 5-turn tail!)
         if _PRINCIPLE_RX.search(txt) and len(txt) >= 18:

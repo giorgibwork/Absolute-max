@@ -24,6 +24,7 @@ from . import R1_SANDBOX, VERSION, OmegaPaths, get_paths
 from .fabric import IntelligenceFabric
 from .memory import KnowledgeFabric, connect_vault
 from .mission import MissionKernel
+import contextlib
 
 DEFAULT_VAULT_DIR = "/sdcard/Documents/OmegaVault"
 
@@ -186,10 +187,8 @@ class ObsidianSync:
                 shutil.rmtree(lp, ignore_errors=True)
         for f in os.listdir(self.vault_dir):
             if f.endswith(".canvas"):
-                try:
+                with contextlib.suppress(OSError):
                     os.remove(os.path.join(self.vault_dir, f))
-                except OSError:
-                    pass
 
     def ingest_user_notes(self) -> dict[str, Any]:
         """Ingest user-authored Markdown files from Inbox/ into omega_vault.db."""

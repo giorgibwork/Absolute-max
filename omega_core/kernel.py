@@ -511,14 +511,13 @@ def evaluate_tool_call(
                 reason=f"Weakest-Agent gate: caller ring {RING_NAMES.get(caller_ring, caller_ring)} cannot invoke {tool}.",
                 ring_required=R2_WORKSPACE,
             )
-        if caller_ring == R1_SANDBOX:
-            if not (_is_within_root(target_path, p.tmpdir) or _is_within_root(target_path, p.omega_home)):
-                return GateDecision(
-                    decision="deny",
-                    action_class="WORKSPACE_MUTATION",
-                    reason=f"Sandbox ring R1_SANDBOX blocked write outside sandbox/tmpdir: {target_path}",
-                    ring_required=R2_WORKSPACE,
-                )
+        if caller_ring == R1_SANDBOX and not (_is_within_root(target_path, p.tmpdir) or _is_within_root(target_path, p.omega_home)):
+            return GateDecision(
+                decision="deny",
+                action_class="WORKSPACE_MUTATION",
+                reason=f"Sandbox ring R1_SANDBOX blocked write outside sandbox/tmpdir: {target_path}",
+                ring_required=R2_WORKSPACE,
+            )
         leaves: list[str] = []
         _collect_string_leaves(args, leaves)
         full_payload_text = "\n".join(leaves)

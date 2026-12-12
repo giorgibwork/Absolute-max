@@ -27,6 +27,7 @@ from typing import Any
 from omega_core.errors import swallow as _omega_swallow
 
 from . import OmegaPaths, get_paths
+import contextlib
 
 ANSI_RX = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 HOME = os.path.expanduser("~")
@@ -107,10 +108,8 @@ def config_stage(action: str, target_path: str = "", source_file: str = "") -> d
                 os.makedirs(os.path.dirname(tgt), exist_ok=True)
                 shutil.copy2(staged_copy, tgt)
                 applied.append(tgt)
-                try:
+                with contextlib.suppress(OSError):
                     os.remove(staged_copy)
-                except OSError:
-                    pass
         manifest.clear()
         with open(idx_path, "w", encoding="utf-8") as f:
             json.dump(manifest, f, indent=2)

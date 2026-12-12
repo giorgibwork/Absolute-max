@@ -1158,10 +1158,7 @@ def challenge_consensus(
     """
     t0 = time.perf_counter()
     text_str = "" if text is None else str(text)
-    if claims is None:
-        claim_list = extract_claims(text_str)
-    else:
-        claim_list = [_normalize_claim(c) for c in (claims or [])]
+    claim_list = extract_claims(text_str) if claims is None else [_normalize_claim(c) for c in claims or []]
 
     has_evidence = bool(_STRONG_EVIDENCE_RE.search(text_str))
     challenges: list[dict[str, Any]] = []
@@ -1327,27 +1324,26 @@ def challenge_consensus(
                             probe_status=None,
                             falsification_probe="Attach the covering test/command output for this claim",
                         )
-            if rf_patched or not decide_patched:
-                if scores is None or (decide_patched and rf_patched):
-                    prompt = (
-                        "You are a hostile adversarial critic (VeriHarness Lane 2). "
-                        "For each claim below, state whether it is unverified/unbacked and "
-                        "give one concrete falsification probe (exact command or file check). "
-                        "Be specific; no praise.\n\n" + context
-                    )
-                    llm_text = _call_run_free(prompt, role="critic")
-                    if llm_text:
-                        mode_parts.append("free_compute_critic")
-                        llm_probe_text = llm_text[:800]
-                        if _CRITIC_NEGATIVE_RE.search(llm_text):
-                            _add(
-                                "llm_critic_probe",
-                                "medium",
-                                targets[0],
-                                f"adversarial critic flagged ungrounded claims: {llm_text[:300]}",
-                                evidence=llm_text[:400],
-                                falsification_probe=llm_text[:400],
-                            )
+            if (rf_patched or not decide_patched) and (scores is None or (decide_patched and rf_patched)):
+                prompt = (
+                    "You are a hostile adversarial critic (VeriHarness Lane 2). "
+                    "For each claim below, state whether it is unverified/unbacked and "
+                    "give one concrete falsification probe (exact command or file check). "
+                    "Be specific; no praise.\n\n" + context
+                )
+                llm_text = _call_run_free(prompt, role="critic")
+                if llm_text:
+                    mode_parts.append("free_compute_critic")
+                    llm_probe_text = llm_text[:800]
+                    if _CRITIC_NEGATIVE_RE.search(llm_text):
+                        _add(
+                            "llm_critic_probe",
+                            "medium",
+                            targets[0],
+                            f"adversarial critic flagged ungrounded claims: {llm_text[:300]}",
+                            evidence=llm_text[:400],
+                            falsification_probe=llm_text[:400],
+                        )
 
     return {
         "ok": True,
@@ -1583,10 +1579,7 @@ def verify_output(
     consensus_challenges = challenge_result["challenges"]
 
     total_checked = len(claims) + len(math_verification.get("refuted") or [])
-    if total_checked:
-        grounding_score = round(len(verified_claims) / total_checked, 4)
-    else:
-        grounding_score = 1.0
+    grounding_score = round(len(verified_claims) / total_checked, 4) if total_checked else 1.0
 
     unresolved_disagreements = [r for r in disagreement_resolutions if r.get("status") != "RESOLVED"]
     if refuted_claims:

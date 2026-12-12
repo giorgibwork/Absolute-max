@@ -138,9 +138,8 @@ def check_prospective_triggers(
 
             delta = (d - ref_day).days
             # Past dates only trigger OVERDUE if the line explicitly marks an open due/refund/deadline item (within 14d)
-            if delta < 0:
-                if delta < -14 or not re.search(r"\b(?:due|deadline|open\s+item|refund|overdue)\b", line, re.I):
-                    continue
+            if delta < 0 and (delta < -14 or not re.search(r"\b(?:due|deadline|open\s+item|refund|overdue)\b", line, re.I)):
+                continue
             clean_label = re.sub(r"[#*_`]+", "", line).strip()[:140]
             k = (d.isoformat(), clean_label[:50])
             if k in seen_keys:

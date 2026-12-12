@@ -46,21 +46,12 @@ from omega_core import (
     get_paths,
     locked_file_op,
 )
-from omega_core.bavar import allocate_verification
-from omega_core.cache_audit import audit_transcript, find_latest_transcript
-from omega_core.codegraph import CodeGraph
 from omega_core.compact_anchor import update_anchor_from_tool
-from omega_core.critic import critique_response, extract_last_turn_from_transcript
 from omega_core.errors import swallow as _omega_swallow
-from omega_core.evo import EvolutionLab
-from omega_core.expert import build_expert_brief
-from omega_core.fabric import IntelligenceFabric
-from omega_core.forge import SkillForge
 from omega_core.kernel import evaluate_tool_call
 from omega_core.memory import KnowledgeFabric
-from omega_core.mission import MissionKernel
-from omega_core.omni import query_local_corpus
 from omega_core.router import route_invocation
+import contextlib
 
 MAX_FRAME = 4 * 1024 * 1024
 
@@ -411,325 +402,29 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
 
 
 def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tuple[int, str]:
-    """Execute fast local CLI subcommands directly in-process (<2ms!)."""
+    """Execute CLI subcommands in-process via omega_core.cli (single source of truth)."""
+    import contextlib
+    import io
+    from omega_core.cli import main as _cli_main
+
     if not argv:
         return 1, "omega requires a subcommand\n"
-    cmd = argv[0]
-    rest = argv[1:]
-
-    def _j(obj: Any) -> str:
-        return json.dumps(obj, indent=2, ensure_ascii=False) + "\n"
-
-    def _resolve(p: str) -> str:
-        """Resolve caller-relative paths against the invoking directory, not daemon CWD."""
-        if not p:
-            return p
-        p = os.path.expanduser(p)
-        if os.path.isabs(p):
-            return p
-        return os.path.normpath(os.path.join(cwd or os.getcwd(), p))
-
-    def _flag_val(flag: str, default: str = "") -> str:
-        eq = flag + "="
-        for i, tok in enumerate(rest):
-            if tok == flag and i + 1 < len(rest):
-                return rest[i + 1]
-            if tok.startswith(eq):
-                return tok[len(eq):]
-        return default
-
-    def _flag_present(flag: str) -> bool:
-        eq = flag + "="
-        return any(tok == flag or tok.startswith(eq) for tok in rest)
-
-    def _pos_args(val_flags: set[str]) -> list[str]:
-        out = []
-        i = 0
-        while i < len(rest):
-            tok = rest[i]
-            if any(tok == f or tok.startswith(f + "=") for f in val_flags):
-                i += 2 if tok in val_flags else 1
-                continue
-            if tok.startswith("-"):
-                i += 1
-                continue
-            out.append(tok)
-            i += 1
-        return out
-
+    buf = io.StringIO()
+    old_cwd = os.getcwd()
     try:
-        if cmd == "status":
-            mk = MissionKernel(paths)
-            fab = IntelligenceFabric(paths)
-            lab = EvolutionLab(paths)
-            active = mk.list_missions(state="ACTIVE", limit=10)
-            pending_apr = mk.list_approvals(status="PENDING")
-            models = fab.list_models()
-            base_models = fab.list_base_models()
-            qualified_base = [m["base_model"] for m in base_models if m["qualification_state"] == "QUALIFIED"]
-            return 0, _j({
-                "version": VERSION,
-                "daemon": "omegactld_warm",
-                "primary_model": "gemini-4-neon-xhigh",
-                "critic_model": "gemini-4-carbon-high",
-                "omega_home": paths.omega_home,
-                "active_missions": len(active),
-                "pending_approvals": len(pending_apr),
-                "base_models_total": len(base_models),
-                "base_models_qualified": len(qualified_base),
-                "effort_endpoints_total": len(models),
-                "qualified_base_models": qualified_base,
-                "experiments_recorded": len(lab.list_experiments(limit=50)),
-                "event_chain": mk.verify_event_chain(),
-                "host_resources": fab.host_resources(),
-            })
-
-        if cmd == "code" and rest:
-            cg = CodeGraph(paths)
-            act = rest[0]
-            pos = _pos_args({"--limit", "--hops"})[1:]
-            if act == "find" and pos:
-                return 0, _j(cg.find_symbol(pos[0], limit=int(_flag_val("--limit", "12"))))
-            if act == "callers" and pos:
-                return 0, _j(cg.trace_callers(pos[0], max_hops=int(_flag_val("--hops", "2")), limit=int(_flag_val("--limit", "25"))))
-            if act == "outline" and pos:
-                return 0, _j(cg.file_outline(_resolve(pos[0])))
-
-        if cmd == "crawl" and _flag_present("--query-only"):
-            pos = _pos_args({"--pages", "--bfs", "--workers", "--top"})
-            if pos:
-                return 0, _j(query_local_corpus(pos[0], top_k=int(_flag_val("--top", "8"))))
-
-        if cmd == "expert" and _flag_present("--fast"):
-            pos = _pos_args({"--pages", "--top"})
-            if pos:
-                res = build_expert_brief(
-                    pos[0],
-                    acquire=False,
-                    auto_acquire_if_cold=False,
-                    top_k=int(_flag_val("--top", "10")),
-                    save_skill=(not _flag_present("--no-save")),
-                    export_obsidian=_flag_present("--obsidian"),
-                    paths=paths,
-                )
-                return 0, (res["brief_markdown"] + "\n") if _flag_present("--markdown") else _j(res)
-
-        if cmd == "mem" and rest:
-            kf = KnowledgeFabric(paths)
-            act = rest[0]
-            pos = _pos_args({"--family", "--ring", "--limit", "--budget", "--hops", "--mission-id"})[1:]
-            fam = _flag_val("--family", "") or None
-            ring = int(_flag_val("--ring", str(R2_WORKSPACE)))
-            lim = int(_flag_val("--limit", "8"))
-            if act == "search" and pos:
-                return 0, _j(kf.search_memory(pos[0], task_family=fam, caller_ring=ring, include_global=(not _flag_present("--strict-family")), limit=lim))
-            if act == "graph" and pos:
-                return 0, _j(kf.graph_search(pos[0], task_family=fam, caller_ring=ring, hops=int(_flag_val("--hops", "2")), limit=lim))
-            if act == "context":
-                return 0, _j(kf.compile_context(task_family=fam or "general", mission_id=_flag_val("--mission-id", "") or None, caller_ring=ring, budget_chars=int(_flag_val("--budget", "5600"))))
-            if act == "grep" and pos:
-                return 0, _j(kf.grep_history(pos[0], task_family=fam, mission_id=_flag_val("--mission-id", "") or None, limit=int(_flag_val("--limit", "25"))))
-
-        if cmd == "models" and rest:
-            fab = IntelligenceFabric(paths)
-            if rest[0] == "list":
-                return 0, _j(fab.list_models() if _flag_present("--variants") else fab.list_base_models())
-            if rest[0] == "route" and len(rest) >= 2:
-                return 0, _j(fab.select_chain(rest[1]))
-
-        if cmd == "forge" and len(rest) >= 2 and rest[0] == "match":
-            sf = SkillForge(paths)
-            pos = _pos_args({"--family", "--limit"})[1:]
-            if pos:
-                return 0, _j(sf.match_skills(pos[0], task_family=_flag_val("--family", "") or None, limit=int(_flag_val("--limit", "5"))))
-
-        if cmd == "gate":
-            pos = _pos_args({"--ring"})
-            if pos:
-                d = evaluate_tool_call({"toolCall": {"name": "run_command", "args": {"CommandLine": pos[0]}}}, caller_ring=int(_flag_val("--ring", str(R2_WORKSPACE))), paths=paths)
-                return 0, _j(d.to_dict())
-
-        if cmd == "cache-audit":
-            tp = _flag_val("--transcript", "") or find_latest_transcript() or ""
-            tp = _resolve(tp) if tp else tp
-            thr = float(_flag_val("--threshold", "97.0"))
-            if not tp:
-                return 2, _j({"ok": False, "error": "no_transcript_with_telemetry"})
-            res = audit_transcript(tp, threshold_pct=thr)
-            fail_below = _flag_val("--fail-below", "")
-            if fail_below:
-                steady = res.get("steady_state_cache_hit_pct", 0.0) if res.get("ok") else 0.0
-                if steady < float(fail_below) or not res.get("ok"):
-                    return 1, _j({**res, "gate": "steady_state_cache_hit_pct", "threshold": float(fail_below), "verdict": "FAIL"})
-            return 0, _j(res)
-
-        if cmd == "critic":
-            req = _flag_val("--request", "")
-            draft = _flag_val("--draft", "")
-            tpath = _resolve(_flag_val("--transcript", ""))
-            dfile = _resolve(_flag_val("--draft-file", ""))
-            tool_events, failed_tools, ver_ran = [], [], False
-            if tpath:
-                turn = extract_last_turn_from_transcript(tpath)
-                req = req or turn["user_request"]
-                draft = draft or turn["assistant_response"]
-                tool_events = turn["tool_events"]
-                failed_tools = turn["failed_tools"]
-                ver_ran = bool(turn["verification_ran"])
-            if dfile and os.path.isfile(os.path.expanduser(dfile)):
-                with open(os.path.expanduser(dfile), encoding="utf-8", errors="replace") as f:
-                    draft = f.read()
-            res = critique_response(req, draft, tool_events=tool_events, failed_tools=failed_tools, verification_ran=ver_ran, use_llm=False, paths=paths)
-            return (0 if res.get("verdict") == "PASS" else 2), _j(res)
-
-        if cmd == "bavar":
-            pos = _pos_args({"--uncertainty", "--budget"})
-            if pos:
-                return 0, _j(allocate_verification(pos[0], uncertainty=float(_flag_val("--uncertainty", "0.2")), irreversible=_flag_present("--irreversible"), budget_remaining=float(_flag_val("--budget", "1.0"))))
-
-        if cmd == "ledger":
-            lp = os.path.join(paths.repo_root, "ledger", "status.json")
-            with open(lp, encoding="utf-8") as f:
-                return 0, f.read()
-
-        if cmd == "dashboard":
-            from omega_core.cli import render_dashboard
-            return 0, render_dashboard(paths)
-
-        if cmd == "codemode" and rest and rest[0] == "stubs":
-            from omega_core.codemode import render_codemode_stubs
-            lang = "ts" if _flag_present("--ts") else "python"
-            return 0, render_codemode_stubs(lang=lang)
-
-        if cmd == "recall":
-            from omega_core.power_tools import unified_recall
-            pos = _pos_args({"--limit", "-n"})
-            q = " ".join(pos).strip()
-            if not q:
-                return 1, "Usage: omega recall <query> [--limit N]\n"
-            lim = int(_flag_val("--limit", _flag_val("-n", "10")) or 10)
-            return 0, _j(unified_recall(q, limit=lim, paths=paths))
-
-        if cmd == "chat-recall":
-            import contextlib
-            import io
-            from types import SimpleNamespace
-
-            from omega_core.cli import cmd_chat_recall
-            pos = _pos_args({"--limit", "-n"})
-            q = " ".join(pos).strip()
-            if not q:
-                return 1, "Usage: omega chat-recall <query> [--limit N]\n"
-            lim = int(_flag_val("--limit", _flag_val("-n", "8")) or 8)
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                cmd_chat_recall(SimpleNamespace(query=q, limit=lim))
-            return 0, buf.getvalue()
-
-        if cmd == "episode" and rest and rest[0] == "recall":
-            from omega_core.power_tools import episode_recall
-            pos = _pos_args({"--limit", "-n"})
-            q = " ".join(pos[1:]).strip()
-            lim = int(_flag_val("--limit", _flag_val("-n", "5")) or 5)
-            return 0, _j(episode_recall(q, limit=lim))
-
-        if cmd == "tools":
-            from omega_core.tool_manifest import (
-                get_live_tool_manifest,
-                get_live_tool_summary,
-            )
-            force = _flag_present("--refresh")
-            if _flag_present("--json"):
-                return 0, _j(get_live_tool_summary(paths, force=force))
-            return 0, get_live_tool_manifest(paths, force=force) + "\n"
-
-        if cmd == "doctor":
-            from omega_core.power_tools import omega_doctor
-            return 0, _j(omega_doctor(auto_heal=not _flag_present("--no-heal")))
-
-        if cmd == "code-metrics":
-            from omega_core.oss_arsenal import code_metrics
-            pos = _pos_args(set())
-            target = _resolve(pos[0]) if pos else cwd
-            return 0, _j(code_metrics(target))
-
-        if cmd == "ast-search":
-            from omega_core.oss_arsenal import ast_search
-            pos = _pos_args({"--name", "--limit", "-n"})
-            if not pos:
-                return 1, "Usage: omega ast-search <kind> [dir] [--name RX] [--limit N]\n"
-            kind = pos[0]
-            target = _resolve(pos[1]) if len(pos) > 1 else cwd
-            lim = int(_flag_val("--limit", _flag_val("-n", "40")) or 40)
-            return 0, _j(ast_search(kind, target, name_rx=_flag_val("--name", ""), limit=lim))
-
-        if cmd == "thinking-allocate":
-            from omega_core.thinking_allocator import allocate_thinking
-            pos = _pos_args(set())
-            return 0, _j(allocate_thinking(" ".join(pos)))
-
-        if cmd == "vault" and rest and rest[0] == "recall":
-            from omega_core.memory import search_past_fixes
-            pos = _pos_args({"--limit", "-n"})
-            q = " ".join(pos[1:]).strip()
-            lim = int(_flag_val("--limit", _flag_val("-n", "6")) or 6)
-            return 0, _j({"ok": True, "hits": search_past_fixes(q, limit=lim, paths=paths)})
-
-        if cmd == "voice" and rest and rest[0] in ("status", "search"):
-            from omega_core.voice_transcribe import (
-                search_voice_transcripts,
-                voice_status,
-            )
-            if rest[0] == "status":
-                return 0, _j(voice_status(paths))
-            pos = _pos_args({"--limit", "-n"})
-            q = " ".join(pos[1:]).strip()
-            lim = int(_flag_val("--limit", _flag_val("-n", "6")) or 6)
-            return 0, _j({"ok": True, "hits": search_voice_transcripts(q, limit=lim, paths=paths)})
-
-        if cmd == "palantir" and rest and rest[0] in ("check", "brief"):
-            from omega_core.palantir import palantir_brief, palantir_check
-            pos = _pos_args({"--limit", "-n"})
-            q = " ".join(pos[1:]).strip()
-            if rest[0] == "brief":
-                return 0, _j(palantir_brief(q, use_llm=False, paths=paths))
-            lim = int(_flag_val("--limit", _flag_val("-n", "6")) or 6)
-            return 0, _j(palantir_check(q, limit=lim, paths=paths))
-
-        if cmd == "hive" and rest and rest[0] == "status":
-            from omega_core.hive_mind import hive_status
-            return 0, _j(hive_status(paths))
-
-        if cmd == "darwin" and rest and rest[0] == "queue":
-            from omega_core.darwin_loop import load_queue
-            q = load_queue(paths)
-            return 0, _j({"ok": True, "count": len(q), "winners": q})
-
-        if cmd == "cognitive" and rest and rest[0] == "status":
-            from omega_core.cognitive_kernel import load_cognitive_state
-            cid = _flag_val("--conv", "default")
-            return 0, _j({"ok": True, "state": load_cognitive_state(cid, paths=paths)})
-
-        if cmd == "ship" and rest and rest[0] in ("workspace", "deploy-check"):
-            from omega_core.project_ship import deploy_readiness, workspace_board
-            if rest[0] == "deploy-check":
-                return 0, _j(deploy_readiness())
-            return 0, _j(workspace_board(root=_flag_val("--root", "~/projects")))
-
-        if cmd == "repomap":
-            from omega_core.power_tools import repo_map
-            pos = _pos_args({"--max-files"})
-            target = _resolve(pos[0]) if pos else (cwd or os.getcwd())
-            mf = int(_flag_val("--max-files", "80") or 80)
-            return 0, _j(repo_map(target, max_files=mf))
-
-
-
-    except Exception as e:
-        return 1, json.dumps({"error": f"{type(e).__name__}: {e}"}) + "\n"
-
-    return 1, json.dumps({"error": f"unsupported_fast_cli:{argv}"}) + "\n"
-
+        if cwd and os.path.isdir(cwd):
+            os.chdir(cwd)
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            _cli_main(argv)
+        return 0, buf.getvalue()
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        return code, buf.getvalue()
+    except Exception as exc:
+        return 1, f"{buf.getvalue()}omega daemon error: {type(exc).__name__}: {exc}\n"
+    finally:
+        if cwd and os.path.isdir(old_cwd):
+            os.chdir(old_cwd)
 
 def _recv_exact(conn: socket.socket, n: int) -> bytes | None:
     chunks = bytearray()
@@ -771,10 +466,8 @@ def serve(sock_path: str | None = None) -> None:
         finally:
             probe.close()
         if stale:
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(sp)
-            except OSError:
-                pass
 
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(sp)
@@ -958,10 +651,8 @@ def serve(sock_path: str | None = None) -> None:
         except Exception as _exc:
             _omega_swallow("daemon", _exc, hot=True)
         if os.path.exists(sp):
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(sp)
-            except OSError:
-                pass
         try:
             fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
             lock_fd.close()
@@ -1005,10 +696,8 @@ def daemon_status() -> dict[str, Any]:
 def stop_daemon() -> dict[str, Any]:
     st = daemon_status()
     if st["running"] and st["pid"] > 0:
-        try:
+        with contextlib.suppress(OSError):
             os.kill(st["pid"], signal.SIGTERM)
-        except OSError:
-            pass
         # Poll until the socket is actually gone (fast now that SIGTERM closes srv).
         for _ in range(40):
             time.sleep(0.05)

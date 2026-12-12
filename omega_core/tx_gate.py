@@ -202,7 +202,7 @@ def audit_research_lanes(
         lanes.add(lane)
         survivors.append({**item, "lane": lane})
 
-    real_lanes = sorted(l for l in lanes if l != "other")
+    real_lanes = sorted(lane for lane in lanes if lane != "other")
     ok = len(real_lanes) >= min_lanes and len(survivors) >= min_lanes
     return {
         "ok": ok,
@@ -225,10 +225,7 @@ def benchmark_receipt(
     tests_passed: bool = False,
 ) -> dict[str, Any]:
     """Emit a machine-checked Before/After + Radical Subtraction receipt."""
-    if baseline <= 0 or after <= 0:
-        ratio = 0.0
-    else:
-        ratio = round((baseline / after) if lower_is_better else (after / baseline), 3)
+    ratio = 0.0 if baseline <= 0 or after <= 0 else round(baseline / after if lower_is_better else after / baseline, 3)
     improved = (after < baseline) if lower_is_better else (after > baseline)
     radical_subtraction = net_loc < 0 and tests_passed and (improved or abs(after - baseline) <= baseline * 0.02)
     return {

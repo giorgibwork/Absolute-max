@@ -106,7 +106,7 @@ def fetch_public_page(url: str, timeout: int = 7, client: Any | None = None, imp
     # Only when no explicit pooled client was handed in, so callers keep their choice.
     if impersonate and client is None:
         try:
-            from .stealth import stealth_fetch
+            from .omni_fetch import stealth_fetch
 
             _sr = stealth_fetch(url, timeout=timeout, paths=None)
             if _sr.ok and _sr.text:

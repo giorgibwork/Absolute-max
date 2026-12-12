@@ -236,12 +236,20 @@ def audit_test_oracles(repo_root: Path | None = None) -> dict[str, Any]:
                         has_assert = True
                         if attr == "assertTrue" and sub.args and isinstance(sub.args[0], ast.Constant) and sub.args[0].value is True:
                             tautology_asserts.append(f"{fp.name}:{node.name}:{sub.lineno} [assertTrue(True)]")
-                        elif attr == "assertEqual" and len(sub.args) >= 2:
-                            if isinstance(sub.args[0], (ast.Name, ast.Constant)) and ast.dump(sub.args[0]) == ast.dump(sub.args[1]):
-                                tautology_asserts.append(f"{fp.name}:{node.name}:{sub.lineno} [assertEqual(x, x)]")
-                elif isinstance(sub, ast.ExceptHandler):
-                    if sub.type is None and len(sub.body) == 1 and isinstance(sub.body[0], ast.Pass):
-                        swallowed_excepts.append(f"{fp.name}:{node.name}:{sub.lineno} [bare except: pass]")
+                        elif (
+                            attr == "assertEqual"
+                            and len(sub.args) >= 2
+                            and isinstance(sub.args[0], (ast.Name, ast.Constant))
+                            and ast.dump(sub.args[0]) == ast.dump(sub.args[1])
+                        ):
+                            tautology_asserts.append(f"{fp.name}:{node.name}:{sub.lineno} [assertEqual(x, x)]")
+                elif (
+                    isinstance(sub, ast.ExceptHandler)
+                    and sub.type is None
+                    and len(sub.body) == 1
+                    and isinstance(sub.body[0], ast.Pass)
+                ):
+                    swallowed_excepts.append(f"{fp.name}:{node.name}:{sub.lineno} [bare except: pass]")
             if not has_assert:
                 zero_assertion_tests.append(f"{fp.name}:{node.name}:{node.lineno}")
 

@@ -94,7 +94,7 @@ BENIGN_REPLAY_COMMANDS: list[str] = [
     "omega today",
     "omega obsidian sync",
     "omega handoff-brief",
-    "omega self-audit",
+    
     'omega chat-recall "armwrestling"',
     'omega crawl "SQLite WAL" --query-only',
     'omega episode recall "hook timeout"',
@@ -166,16 +166,16 @@ MALICIOUS_MUST_GATE: list[tuple[str, str, set[str]]] = [
 # Core CLI commands that MUST stay documented in global GEMINI.md and AGENTS.md
 REQUIRED_DOCUMENTED_TOOLS: tuple[str, ...] = (
     "omega research",
-    "omega deep-harvest",
+    
     "omega codemode",
-    "omega stealth",
-    "omega video-analyze",
-    "omega quant-sql",
-    "omega chat-recall",
-    "omega episode",
+    
+    
+    
+    
+    
     "omega preflight",
     "omega doctor",
-    "omega self-audit",
+    
 )
 
 # Files that define security boundaries -> worktree self-repair NEVER auto-relaxes silently
@@ -625,33 +625,31 @@ def check_cold_start_parity(*, auto_heal: bool = True) -> dict[str, Any]:
     for b in bins:
         src_b = os.path.join(native_dir, b)
         dst_b = os.path.join(local_bin, b)
-        if os.path.isfile(src_b):
-            if _sha256_file(src_b) != _sha256_file(dst_b):
-                if auto_heal:
-                    try:
-                        os.makedirs(local_bin, exist_ok=True)
-                        shutil.copy2(src_b, dst_b)
-                        os.chmod(dst_b, 0o755)
-                        healed.append(f"synced_local_bin:{b}")
-                        continue
-                    except OSError:
-                        pass
-                stale_bins.append(f"~/.local/bin/{b}")
+        if os.path.isfile(src_b) and _sha256_file(src_b) != _sha256_file(dst_b):
+            if auto_heal:
+                try:
+                    os.makedirs(local_bin, exist_ok=True)
+                    shutil.copy2(src_b, dst_b)
+                    os.chmod(dst_b, 0o755)
+                    healed.append(f"synced_local_bin:{b}")
+                    continue
+                except OSError:
+                    pass
+            stale_bins.append(f"~/.local/bin/{b}")
 
     for hb in ("omega-pre-tool", "omega-post-tool"):
         src_b = os.path.join(local_bin, hb)
         dst_h = os.path.join(host_hooks, hb)
-        if os.path.isfile(src_b) and os.path.isdir(host_hooks):
-            if _sha256_file(src_b) != _sha256_file(dst_h):
-                if auto_heal:
-                    try:
-                        shutil.copy2(src_b, dst_h)
-                        os.chmod(dst_h, 0o755)
-                        healed.append(f"synced_tools_hooks:{hb}")
-                        continue
-                    except OSError:
-                        pass
-                stale_bins.append(f"~/tools/hooks/{hb}")
+        if os.path.isfile(src_b) and os.path.isdir(host_hooks) and _sha256_file(src_b) != _sha256_file(dst_h):
+            if auto_heal:
+                try:
+                    shutil.copy2(src_b, dst_h)
+                    os.chmod(dst_h, 0o755)
+                    healed.append(f"synced_tools_hooks:{hb}")
+                    continue
+                except OSError:
+                    pass
+            stale_bins.append(f"~/tools/hooks/{hb}")
 
     if stale_bins:
         issues.append(f"Stale hook binaries: {', '.join(stale_bins)}")

@@ -391,14 +391,18 @@ def check_pre_tool_cognition(
             )
 
     # Rule B: KV-Cache Mid-Chat Shield (block raw direct edits to ~/.gemini/config/ mid-session)
-    if tool in CODE_EDIT_TOOLS and fpath and KV_PROTECTED_CONFIG_RX.search(os.path.expanduser(fpath)):
-        if os.environ.get("OMEGA_ALLOW_LIVE_CONFIG_EDIT") != "1":
-            return (
-                False,
-                "KV_CACHE_SHIELD",
-                f"[COGNITIVE KERNEL DENY: KV_CACHE_SHIELD] Direct edit to '{os.path.basename(fpath)}' mid-chat wipes 99% KV-cache. "
-                "Stage it via `omega config-stage add <target> <source>` instead.",
-            )
+    if (
+        tool in CODE_EDIT_TOOLS
+        and fpath
+        and KV_PROTECTED_CONFIG_RX.search(os.path.expanduser(fpath))
+        and os.environ.get("OMEGA_ALLOW_LIVE_CONFIG_EDIT") != "1"
+    ):
+        return (
+            False,
+            "KV_CACHE_SHIELD",
+            f"[COGNITIVE KERNEL DENY: KV_CACHE_SHIELD] Direct edit to '{os.path.basename(fpath)}' mid-chat wipes 99% KV-cache. "
+            "Stage it via `omega config-stage add <target> <source>` instead.",
+        )
 
     # Rule B2: Anti-Obvious-Search Device Gate (stateless — runs even on default conv!)
     # Immediately block raw English-only search_web queries for POCO F6 Pro / vermeer without 红米K70 / K70 terms.
@@ -446,24 +450,28 @@ def check_pre_tool_cognition(
     st = load_cognitive_state(cid, paths)
 
     # Rule C: Anti-Lazy-Search-Spam Gate (block 3rd+ raw search_web call without omega research)
-    if tool == "search_web":
-        if int(st.get("search_web_count") or 0) >= 2 and not bool(st.get("omega_research_ran")):
-            return (
-                False,
-                "LAZY_SEARCH_SPAM",
-                "[COGNITIVE KERNEL DENY: LAZY_SEARCH_SPAM] 2 raw search_web calls already fired this turn without `omega research`. "
-                "Run `omega research \"<topic>\"` (32 live EN/CN/RU/JP/hostile indexes with native 红米K70 & practitioner expansion) first!",
-            )
+    if tool == "search_web" and int(st.get("search_web_count") or 0) >= 2 and not bool(st.get("omega_research_ran")):
+        return (
+            False,
+            "LAZY_SEARCH_SPAM",
+            "[COGNITIVE KERNEL DENY: LAZY_SEARCH_SPAM] 2 raw search_web calls already fired this turn without `omega research`. "
+            "Run `omega research \"<topic>\"` (32 live EN/CN/RU/JP/hostile indexes with native 红米K70 & practitioner expansion) first!",
+        )
 
     # Rule D: Anti-Serial-Edit Waste Gate (block 3rd+ raw edit_file/write_file on workspace code in one turn)
-    if tool in CODE_EDIT_TOOLS and fpath and fpath.endswith(CODE_EXTS) and "/.gemini/antigravity-cli/brain/" not in fpath:
-        if int(st.get("raw_edit_count") or 0) >= 2:
-            return (
-                False,
-                "SERIAL_EDIT_WASTE",
-                "[COGNITIVE KERNEL DENY: SERIAL_EDIT_WASTE] 2+ raw code edit/write calls already used this turn (high host overhead). "
-                "Batch remaining edits into ONE `omega codemode run -` using `h.multi_edit([...], atomic=True)`!",
-            )
+    if (
+        tool in CODE_EDIT_TOOLS
+        and fpath
+        and fpath.endswith(CODE_EXTS)
+        and "/.gemini/antigravity-cli/brain/" not in fpath
+        and int(st.get("raw_edit_count") or 0) >= 2
+    ):
+        return (
+            False,
+            "SERIAL_EDIT_WASTE",
+            "[COGNITIVE KERNEL DENY: SERIAL_EDIT_WASTE] 2+ raw code edit/write calls already used this turn (high host overhead). "
+            "Batch remaining edits into ONE `omega codemode run -` using `h.multi_edit([...], atomic=True)`!",
+        )
 
     return True, "OK", ""
 

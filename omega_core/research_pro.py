@@ -356,10 +356,7 @@ def hop2_citation_expand(
 
     def _expand_one(kind: str, ident: str) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
-        if kind == "arxiv":
-            s2_id = f"ARXIV:{ident}"
-        else:
-            s2_id = f"DOI:{ident}"
+        s2_id = f"ARXIV:{ident}" if kind == "arxiv" else f"DOI:{ident}"
         url = (
             f"https://api.semanticscholar.org/graph/v1/paper/{urllib.parse.quote(s2_id, safe=':')}"
             f"/citations?fields=title,url,year,citationCount,abstract&limit={per_seed_limit}"
@@ -537,7 +534,7 @@ def verify_report_citations(
 
         live_err = "unreachable"
         try:
-            from .stealth import stealth_fetch
+            from .omni_fetch import stealth_fetch
 
             res = stealth_fetch(u, timeout=timeout_s, paths=p, max_attempts=1).to_dict()
             if res.get("ok"):

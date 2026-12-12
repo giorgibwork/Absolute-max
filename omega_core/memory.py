@@ -35,6 +35,7 @@ from . import (
 )
 from .kernel import screen_memory_write
 from .mission import MissionKernel
+import contextlib
 
 VALID_AUTHORITIES = ("user_explicit", "verified_log", "web_source", "inferred")
 VALID_SUPPORT_TYPES = ("supports", "refutes", "contextualizes", "neutral")
@@ -944,13 +945,11 @@ def _seed_past_fixes_from_git(conn: sqlite3.Connection, repo_root: str, limit: i
             (symptom, root_cause, verified_fix, "", "git-log://omega-repo", h, sha, "git-log", int(ct) if ct.isdigit() else now),
         )
         rid = int(cur.lastrowid or 0)
-        try:
+        with contextlib.suppress(sqlite3.OperationalError):
             conn.execute(
                 "INSERT INTO past_fixes_fts (rowid, symptom, root_cause, verified_fix, provenance_uri, source_commit, content_sha256, verified_by) VALUES (?,?,?,?,?,?,?,?)",
                 (rid, symptom, root_cause, verified_fix, "git-log://omega-repo", h, sha, "git-log"),
             )
-        except sqlite3.OperationalError:
-            pass
         existing.add(h)
         inserted += 1
     conn.commit()

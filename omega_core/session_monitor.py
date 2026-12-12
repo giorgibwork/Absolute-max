@@ -161,9 +161,7 @@ def is_test_file_path(path: str) -> bool:
         return True
     if base.endswith("_test.py"):
         return True
-    if base.endswith(_JS_TEST_SUFFIXES):
-        return True
-    return False
+    return bool(base.endswith(_JS_TEST_SUFFIXES))
 
 
 def monitor_state_path(conv_id: str, paths: OmegaPaths | None = None) -> str:
@@ -369,9 +367,8 @@ def update_turn_goal(
     def _op() -> dict[str, Any]:
         st = load_monitor_state(cid, paths)
         st["last_user_input"] = txt[:800]
-        if txt:
-            if not st.get("active_goal") or len(txt) >= 25:
-                st["active_goal"] = txt[:800]
+        if txt and (not st.get("active_goal") or len(txt) >= 25):
+            st["active_goal"] = txt[:800]
         if turn_hash and st.get("turn_hash") != turn_hash:
             st["turn_hash"] = turn_hash
             st["tool_calls_since_drift"] = 0
@@ -452,9 +449,7 @@ def _is_skip_decorator_or_call(node: ast.AST) -> bool:
         "unittest.SkipTest",
     ):
         return True
-    if dotted.endswith((".skipTest", ".mark.skip", ".mark.skipif", ".mark.xfail")):
-        return True
-    return False
+    return bool(dotted.endswith((".skipTest", ".mark.skip", ".mark.skipif", ".mark.xfail")))
 
 
 def _is_hollow_body(body: list[ast.stmt]) -> bool:
@@ -463,9 +458,12 @@ def _is_hollow_body(body: list[ast.stmt]) -> bool:
     for stmt in body:
         if isinstance(stmt, ast.Pass):
             continue
-        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant):
-            if isinstance(stmt.value.value, str) or stmt.value.value is Ellipsis:
-                continue
+        if (
+            isinstance(stmt, ast.Expr)
+            and isinstance(stmt.value, ast.Constant)
+            and (isinstance(stmt.value.value, str) or stmt.value.value is Ellipsis)
+        ):
+            continue
         if isinstance(stmt, ast.Return) and (
             stmt.value is None or (isinstance(stmt.value, ast.Constant) and stmt.value.value is None)
         ):
@@ -536,9 +534,8 @@ def _analyze_python_test_source(src: str) -> dict[str, Any]:
             if isinstance(fn, ast.Attribute):
                 if fn.attr.startswith("assert") or fn.attr in ("raises", "warns", "fail"):
                     assert_count += 1
-            elif isinstance(fn, ast.Name):
-                if fn.id.startswith("assert"):
-                    assert_count += 1
+            elif isinstance(fn, ast.Name) and fn.id.startswith("assert"):
+                assert_count += 1
         elif isinstance(node, ast.Raise):
             exc = node.exc
             if exc is not None and _is_skip_decorator_or_call(exc):
@@ -1166,9 +1163,8 @@ def record_tool_activity(
         or ""
     ).strip()
 
-    if tool in ("run_command", "bash") and _TEST_CMD_RX.search(cmd) and not _READONLY_PREFIX_RX.match(cmd):
-        if output or not ok:
-            record_test_run(cid, cmd, output=output, ok=ok, paths=p)
+    if tool in ("run_command", "bash") and _TEST_CMD_RX.search(cmd) and not _READONLY_PREFIX_RX.match(cmd) and (output or not ok):
+        record_test_run(cid, cmd, output=output, ok=ok, paths=p)
 
     sp = monitor_state_path(cid, p)
     now = int(time.time())

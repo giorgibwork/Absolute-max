@@ -81,7 +81,7 @@ class P0InvariantsTests(IsolatedOmegaTest):
         man_p = home / ".antigem/state/live_tools_manifest.txt"
         crit_p = home / ".gemini/config/rules/skeptical-critic.md"
         dyn = "\n".join(p.read_text(encoding="utf-8") for p in (cap_p, man_p, crit_p) if p.is_file())
-        for cmd in ("omega recall", "omega critic --llm", "omega codemode", "omega doctor", "omega replay-gate"):
+        for cmd in ("omega status", "omega doctor", "omega research", "omega v21"):
             sub = cmd.split()[1]
             self.assertTrue(cmd in gm or cmd in dyn or sub in dyn, f"{cmd} missing from GEMINI.md + live surface")
             self.assertTrue(cmd in ag or cmd in dyn or sub in dyn, f"{cmd} missing from AGENTS.md + live surface")

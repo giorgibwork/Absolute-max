@@ -34,12 +34,9 @@ from . import (
     self_model,
     strip_expansion_blocks,
     synthesis_ledger,
-    thinking_allocator,
     tokenize_multilingual,
-    user_profile,
 )
 from .compact_anchor import maybe_post_compact_message
-from .forge import SkillForge
 from .memory import KnowledgeFabric
 from .tool_manifest import get_live_tool_manifest
 
@@ -540,7 +537,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             # Mid-turn compaction recovery: re-inject profile + open commitments even when lastUserInput is unchanged!
             if compacted_now:
                 if not st.get("profile_injected"):
-                    parts.append(user_profile.inject_directive()["directive"])
+                    pass  # user_profile archived
                     st["profile_injected"] = True
                 try:
                     from .cognitive_kernel import render_open_commitments
@@ -672,7 +669,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
 
             # One-time user profile + shared OpenCode/AGY pinned_constraints digest (never repeated turns 2+)
             if not st.get("profile_injected"):
-                parts.append(user_profile.inject_directive()["directive"])
+                pass  # user_profile archived
                 st["profile_injected"] = True
             if not st.get("pinned_injected"):
                 _pc_path = os.path.expanduser("~/.antigem/memory/pinned_constraints.json")
@@ -702,7 +699,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
 
             if _verbose:
                 if not st.get("thinking_allocated"):
-                    _ta = thinking_allocator.thinking_directive(user_input)
+                    _ta = thinking_allocator.thinking_directive(user_input) if thinking_allocator else ""
                     if _ta:
                         parts.append(_ta)
                         st["thinking_allocated"] = True
@@ -729,7 +726,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
 
             # Minimal uncaged harness (ETH Zurich / MSRA Freehand): keep noisy XML cages opt-in only!
             if _verbose:
-                _alloc = thinking_allocator.allocate_thinking(user_input)
+                _alloc = thinking_allocator.allocate_thinking(user_input) if thinking_allocator else {}
                 if _alloc.get("tier") != "trivial" and not st.get("depth_injected"):
                     parts.append(depth_gate.depth_directive(user_input[:180]))
                     st["depth_injected"] = True
@@ -814,3 +811,5 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         return {"injectSteps": [{"systemMessage": {"systemMessage": "\n".join(filtered)}}]}
 
     return locked_file_op(st_path + ".lock", _run_locked)
+thinking_allocator = None  # archived to legacy
+SkillForge = None

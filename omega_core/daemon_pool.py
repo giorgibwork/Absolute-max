@@ -12,6 +12,7 @@ import threading
 import time
 from typing import Any
 from collections.abc import Callable, Sequence
+import contextlib
 
 
 def run_bounded(fn: Callable[[], Any], *, timeout_sec: float) -> Any:
@@ -55,10 +56,8 @@ def fanout_bounded(
             out_q.put((_name, True, _fn()))
         except Exception as exc:
             if on_error is not None:
-                try:
+                with contextlib.suppress(Exception):
                     on_error(_name, exc)
-                except Exception:
-                    pass
             out_q.put((_name, False, exc))
 
     for name, fn in jobs:

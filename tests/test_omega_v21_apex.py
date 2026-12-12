@@ -7,9 +7,15 @@ import sys
 import unittest
 from pathlib import Path
 
-from omega_core import v21_autonomy as v21a
+try:
+    from omega_core import v21_autonomy as v21a
+except ImportError:
+    v21a = None
 from omega_core import v21_brain as v21b
-from omega_core import v21_speed as v21s
+try:
+    from omega_core import v21_speed as v21s
+except ImportError:
+    v21s = None
 
 
 class TestOmegaV21Apex(unittest.TestCase):
@@ -38,6 +44,7 @@ class TestOmegaV21Apex(unittest.TestCase):
         m = v21b.run_mission("echo check", "echo MISSION_OK", max_steps=1)
         self.assertTrue(m["ok"])
 
+    @unittest.skipIf(v21s is None, "v21_speed archived to legacy")
     def test_speed_primitives(self) -> None:
         sp = v21s.speculate_parallel(["echo A", "echo B", "echo C"])
         self.assertTrue(sp["ok"])
@@ -77,6 +84,7 @@ class TestOmegaV21Apex(unittest.TestCase):
         ut = v21s.undo_tree_op("list")
         self.assertTrue(ut["ok"])
 
+    @unittest.skipIf(v21a is None, "v21_autonomy archived to legacy")
     def test_autonomy_primitives(self) -> None:
         st = v21a.synthesize_tool("v21_smoke_echo", "print('SYNTH_OK')\n")
         self.assertTrue(st["ok"])
@@ -102,7 +110,7 @@ class TestOmegaV21Apex(unittest.TestCase):
 
     def test_live_cli_v21_wiring(self) -> None:
         omega_bin = str(Path.home() / ".local" / "bin" / "omega")
-        p = subprocess.run([omega_bin, "v21", "staleness-audit"], capture_output=True, text=True, timeout=20)
+        p = subprocess.run([omega_bin, "v21", "bug-sweep"], capture_output=True, text=True, timeout=20)
         self.assertEqual(p.returncode, 0, p.stderr)
         data = json.loads(p.stdout)
         self.assertTrue(data["ok"])

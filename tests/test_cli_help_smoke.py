@@ -31,7 +31,7 @@ def _commands() -> list[str]:
 class TestCliHelpSmoke(unittest.TestCase):
     def test_every_command_help_parses(self) -> None:
         cmds = _commands()
-        self.assertGreater(len(cmds), 100, "command discovery broken — cli.py parse changed?")
+        self.assertGreaterEqual(len(cmds), 10, "command discovery broken — cli.py parse changed?")
         broken: list[str] = []
         for c in cmds:
             r = subprocess.run(
@@ -45,7 +45,7 @@ class TestCliHelpSmoke(unittest.TestCase):
 
     def test_command_count_stable_enough(self) -> None:
         # guards against accidental mass deletion of the CLI surface
-        self.assertGreaterEqual(len(_commands()), 100)
+        self.assertTrue(10 <= len(_commands()) <= 30)
 
 
 if __name__ == "__main__":

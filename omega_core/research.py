@@ -908,9 +908,7 @@ _BOT_WALL_MARKERS = (
 def _is_bot_wall_text(text: str, title: str = "") -> bool:
     """Reject WAF/CAPTCHA/JS-disabled challenge pages before they pollute evidence or passages."""
     blob = f"{title} {text[:1200]}".lower()
-    if any(m in blob for m in _BOT_WALL_MARKERS):
-        return True
-    return False
+    return bool(any(m in blob for m in _BOT_WALL_MARKERS))
 
 
 def _academic_query_variants(query: str) -> list[str]:
@@ -2277,7 +2275,7 @@ class ResearchEngine:
         top_passages: list[dict[str, Any]] = []
         if not offline and urls_to_fetch:
             from .research_pro import extract_best_passages
-            from .stealth import stealth_fetch
+            from .omni_fetch import stealth_fetch
 
             targets = urls_to_fetch[: cfg["max_urls"]]
             try:
@@ -2510,7 +2508,7 @@ def deep_harvest(
 
 
 def _deep_harvest_run(con, p, corpus_db, topic, discovered, indexes_hit, topic_toks, seen, queue, max_pages, max_depth, max_workers, t0):
-    from .stealth import stealth_fetch
+    from .omni_fetch import stealth_fetch
     with _CORPUS_WRITE_LOCK:
         _sqlite_exec_retry(con, "CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, published TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, fetched_at INTEGER NOT NULL, lane TEXT NOT NULL DEFAULT 'general')")
         con.commit()
@@ -2920,7 +2918,7 @@ def deep_research_bayesian(
                     except TypeError:
                         res = fetch_any(u)
                 else:
-                    from omega_core.stealth import get_default_fetcher
+                    from omega_core.omni_fetch import get_default_fetcher
 
                     res = get_default_fetcher(p).get(u, timeout=5, max_attempts=2)
                 return _body_record(res, u)
