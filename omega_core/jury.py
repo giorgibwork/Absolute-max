@@ -61,15 +61,19 @@ class AsymmetricJury:
             "Cite exact URLs/locators. Max 8 sharp bullets. Zero generic filler."
         )
 
+        def _is_fatal_quota_or_auth(r: dict[str, Any]) -> bool:
+            err = str(r.get("error") or "").lower()
+            return any(k in err for k in ("resource_exhausted", "quota reached", "agy_cli_auth_required", "401"))
+
         def _run_builder() -> tuple[str, dict[str, Any]]:
             res = self.fabric.invoker(builder_model, b_prompt, timeout_s)
-            if not res.get("ok"):
+            if not res.get("ok") and not _is_fatal_quota_or_auth(res):
                 return "gemini-4-neon-high", self.fabric.invoker("gemini-4-neon-high", b_prompt, timeout_s)
             return builder_model, res
 
         def _run_prosecutor() -> tuple[str, dict[str, Any]]:
             res = self.fabric.invoker(prosecutor_model, p_prompt, timeout_s)
-            if not res.get("ok"):
+            if not res.get("ok") and not _is_fatal_quota_or_auth(res):
                 return "gemini-4-carbon-medium", self.fabric.invoker("gemini-4-carbon-medium", p_prompt, timeout_s)
             return prosecutor_model, res
 
@@ -90,12 +94,16 @@ class AsymmetricJury:
             "Output plain-English mobile-safe vertical bullets starting with `NEXT:` and these EXACT headings:\n"
             "## Evidence\n## Contrarian / Non-Consensus Point\n## Falsification Check\n## UNVERIFIED\n"
         )
-        j_res = self.fabric.invoker(judge_model, j_prompt, timeout_s)
-        if not j_res.get("ok"):
-            j_res = self.fabric.invoker("gemini-pro-orchestrator-neon", j_prompt, timeout_s)
-            judge_used = "gemini-pro-orchestrator-neon"
-        else:
+        if _is_fatal_quota_or_auth(b_res) and _is_fatal_quota_or_auth(p_res):
+            j_res = {"ok": False, "text": "", "error": b_res.get("error") or p_res.get("error")}
             judge_used = judge_model
+        else:
+            j_res = self.fabric.invoker(judge_model, j_prompt, timeout_s)
+            if not j_res.get("ok") and not _is_fatal_quota_or_auth(j_res):
+                j_res = self.fabric.invoker("gemini-pro-orchestrator-neon", j_prompt, timeout_s)
+                judge_used = "gemini-pro-orchestrator-neon"
+            else:
+                judge_used = judge_model
 
         final_md = (j_res.get("text") or "").strip()
 

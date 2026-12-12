@@ -301,13 +301,17 @@ def parse_agy_json_envelope(stdout: str) -> dict[str, Any]:
 
 
 
-def _invoke_gemini_api_fallback(prompt: str, timeout_s: int = 25, model_name: str = "gemini-2.5-flash") -> dict[str, Any]:
+_GEMINI_API_FAILED_ONCE = False
+
+
+def _invoke_gemini_api_fallback(prompt: str, timeout_s: int = 10, model_name: str = "gemini-2.5-flash") -> dict[str, Any]:
     """Direct stdlib Gemini REST fallback using GEMINI_API_KEY when `agy` CLI is signed out."""
+    global _GEMINI_API_FAILED_ONCE
     import urllib.error
     import urllib.request
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
+    if not api_key or _GEMINI_API_FAILED_ONCE:
         return {"ok": False, "rc": 401, "latency_ms": 0.0, "text": "", "structured_output": None, "usage": {}, "error": "no_gemini_api_key"}
     t0 = time.monotonic()
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
@@ -330,6 +334,7 @@ def _invoke_gemini_api_fallback(prompt: str, timeout_s: int = 25, model_name: st
             "error": "" if text else "empty_gemini_api_response",
         }
     except Exception as exc:
+        _GEMINI_API_FAILED_ONCE = True
         return {
             "ok": False,
             "rc": 502,
