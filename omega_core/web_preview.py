@@ -52,7 +52,7 @@ def _load_gemini_key() -> str:
     env_file = os.path.expanduser("~/.omega_env")
     if os.path.isfile(env_file):
         try:
-            with open(env_file, "r", encoding="utf-8", errors="ignore") as f:
+            with open(env_file, encoding="utf-8", errors="ignore") as f:
                 for ln in f:
                     s = ln.strip()
                     if s.startswith("export "):

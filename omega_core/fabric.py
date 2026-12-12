@@ -144,7 +144,7 @@ def _agy_cli_auth_cached(paths: OmegaPaths | None = None, ttl_s: int = 300) -> b
     now = time.time()
     try:
         if os.path.isfile(cache_fp):
-            with open(cache_fp, "r", encoding="utf-8") as f:
+            with open(cache_fp, encoding="utf-8") as f:
                 st = json.load(f)
             if isinstance(st, dict) and (now - float(st.get("ts") or 0.0)) < ttl_s:
                 return bool(st.get("authed", False))
@@ -300,10 +300,55 @@ def parse_agy_json_envelope(stdout: str) -> dict[str, Any]:
     return {"text": raw, "structured_output": None, "usage": {}}
 
 
+
+def _invoke_gemini_api_fallback(prompt: str, timeout_s: int = 25, model_name: str = "gemini-2.5-flash") -> dict[str, Any]:
+    """Direct stdlib Gemini REST fallback using GEMINI_API_KEY when `agy` CLI is signed out."""
+    import urllib.error
+    import urllib.request
+
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return {"ok": False, "rc": 401, "latency_ms": 0.0, "text": "", "structured_output": None, "usage": {}, "error": "no_gemini_api_key"}
+    t0 = time.monotonic()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
+    body = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=max(5, int(timeout_s))) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        data = json.loads(raw)
+        cands = data.get("candidates") or []
+        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+        text = "".join(str(pt.get("text") or "") for pt in parts).strip()
+        return {
+            "ok": bool(text),
+            "rc": 0 if text else 500,
+            "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            "text": text,
+            "structured_output": None,
+            "usage": data.get("usageMetadata") or {},
+            "error": "" if text else "empty_gemini_api_response",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "rc": 502,
+            "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            "text": "",
+            "structured_output": None,
+            "usage": {},
+            "error": f"gemini_api_fallback_error: {type(exc).__name__}",
+        }
+
+
 def invoke_agy(model_id: str, prompt: str, timeout_s: int = 25, json_schema: str | dict[str, Any] | None = None) -> dict[str, Any]:
     """Invoke a Gemini model via `agy -p --output-format json` with fast-fail auth check (never hangs 60s!)."""
     t0 = time.monotonic()
     if not _agy_cli_auth_cached():
+        if os.environ.get("GEMINI_API_KEY", "").strip():
+            fb = _invoke_gemini_api_fallback(prompt, timeout_s=timeout_s)
+            if fb.get("ok"):
+                return fb
         return {
             "ok": False,
             "rc": 401,
@@ -311,7 +356,7 @@ def invoke_agy(model_id: str, prompt: str, timeout_s: int = 25, json_schema: str
             "text": "",
             "structured_output": None,
             "usage": {},
-            "error": "agy_cli_auth_required: run `agy` interactively once to sign in, or use native AntiGem subagents / GEMINI_API_KEY",
+            "error": "agy_cli_auth_required: run `agy` interactively once to sign in, or set valid GEMINI_API_KEY",
         }
     cmd = [
         "agy",
@@ -666,7 +711,7 @@ class IntelligenceFabric:
         """Measure real local Android/Linux CPU, RAM, storage, and DB footprint."""
         info: dict[str, Any] = {"cost_floor_usd": 0.0}
         try:
-            with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            with open("/proc/meminfo", encoding="utf-8") as f:
                 mem = {}
                 for ln in f:
                     parts = ln.split(":")
@@ -679,7 +724,7 @@ class IntelligenceFabric:
         except OSError:
             pass
         try:
-            with open("/proc/loadavg", "r", encoding="utf-8") as f:
+            with open("/proc/loadavg", encoding="utf-8") as f:
                 info["loadavg_1m"] = float(f.read().split()[0])
         except OSError:
             pass

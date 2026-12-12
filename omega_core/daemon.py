@@ -197,7 +197,7 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
         with open(paths.audit_log, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         if os.path.getsize(paths.audit_log) > 120_000:
-            with open(paths.audit_log, "r", encoding="utf-8", errors="replace") as f:
+            with open(paths.audit_log, encoding="utf-8", errors="replace") as f:
                 lines = f.readlines()
             keep = min(_MAX_AUDIT_LINES, 250)
             if len(lines) > keep:
@@ -238,7 +238,7 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
         }
         if os.path.exists(st_path):
             try:
-                with open(st_path, "r", encoding="utf-8") as sf:
+                with open(st_path, encoding="utf-8") as sf:
                     loaded = json.load(sf)
                 if isinstance(loaded, dict):
                     state.update(loaded)
@@ -577,7 +577,7 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
                 failed_tools = turn["failed_tools"]
                 ver_ran = bool(turn["verification_ran"])
             if dfile and os.path.isfile(os.path.expanduser(dfile)):
-                with open(os.path.expanduser(dfile), "r", encoding="utf-8", errors="replace") as f:
+                with open(os.path.expanduser(dfile), encoding="utf-8", errors="replace") as f:
                     draft = f.read()
             res = critique_response(req, draft, tool_events=tool_events, failed_tools=failed_tools, verification_ran=ver_ran, use_llm=False, paths=paths)
             return (0 if res.get("verdict") == "PASS" else 2), _j(res)
@@ -589,7 +589,7 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
 
         if cmd == "ledger":
             lp = os.path.join(paths.repo_root, "ledger", "status.json")
-            with open(lp, "r", encoding="utf-8") as f:
+            with open(lp, encoding="utf-8") as f:
                 return 0, f.read()
 
         if cmd == "dashboard":
@@ -977,7 +977,7 @@ def daemon_status() -> dict[str, Any]:
     pid = 0
     if os.path.isfile(pid_path):
         try:
-            with open(pid_path, "r", encoding="utf-8") as pf:
+            with open(pid_path, encoding="utf-8") as pf:
                 pid = int(pf.read().strip())
         except Exception:
             pid = 0

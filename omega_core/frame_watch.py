@@ -142,7 +142,7 @@ def _sh(cmd: str, timeout: int = 12) -> str:
 
 def _read_sysfs(path: str) -> int:
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             return int(f.read().strip() or 0)
     except Exception:
         return 0
@@ -879,12 +879,12 @@ def status() -> dict[str, Any]:
     jl = os.path.join(_SESSIONS_DIR, f"{sid}.jsonl")
     n = 0
     if os.path.isfile(jl):
-        with open(jl, "r", encoding="utf-8", errors="replace") as f:
+        with open(jl, encoding="utf-8", errors="replace") as f:
             n = sum(1 for _ in f)
     cur_app = ""
     if n:
         try:
-            with open(jl, "r", encoding="utf-8", errors="replace") as f:
+            with open(jl, encoding="utf-8", errors="replace") as f:
                 last = list(f)[-1]
             cur_app = json.loads(last).get("app", "")
         except Exception as _exc:
@@ -898,7 +898,7 @@ def _live_summary(sid: str) -> dict[str, Any]:
     if not os.path.isfile(jl):
         return {"ok": False, "error": f"no data for {sid}"}
     rows = []
-    with open(jl, "r", encoding="utf-8", errors="replace") as f:
+    with open(jl, encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -950,7 +950,7 @@ def report(session_id: str = "") -> dict[str, Any]:
     sid = session_id or latest_session_id()
     sp = os.path.join(_SESSIONS_DIR, f"{sid}.summary.json")
     if os.path.isfile(sp):
-        with open(sp, "r", encoding="utf-8") as f:
+        with open(sp, encoding="utf-8") as f:
             return json.load(f)
     # Always-on sessions never end, so fall back to a live rollup.
     return _live_summary(sid)
@@ -961,7 +961,7 @@ def timeline(session_id: str = "", limit: int = 100) -> list[dict[str, Any]]:
     jl = os.path.join(_SESSIONS_DIR, f"{sid}.jsonl")
     out: list[dict[str, Any]] = []
     if os.path.isfile(jl):
-        with open(jl, "r", encoding="utf-8", errors="replace") as f:
+        with open(jl, encoding="utf-8", errors="replace") as f:
             for line in list(f)[-limit:]:
                 try:
                     out.append(json.loads(line))
@@ -1010,7 +1010,7 @@ def _read_cols_limit(default: int = 4000) -> int:
     """Samples per session file before rolling to a new one (keeps files small)."""
     p = os.path.join(_CTL_DIR, "cols_limit")
     try:
-        with open(p, "r", encoding="utf-8") as f:
+        with open(p, encoding="utf-8") as f:
             return max(100, int(f.read().strip() or default))
     except Exception:
         return default

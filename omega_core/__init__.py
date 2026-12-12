@@ -330,7 +330,7 @@ def append_grepmem_fast(
             f.write(line)
         try:
             if os.path.getsize(paths.grepmem_log) > 160_000:
-                with open(paths.grepmem_log, "r", encoding="utf-8", errors="replace") as f:
+                with open(paths.grepmem_log, encoding="utf-8", errors="replace") as f:
                     lines = f.readlines()
                 if len(lines) > max_lines:
                     tmp = f"{paths.grepmem_log}.{os.getpid()}.tmp"

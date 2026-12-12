@@ -237,7 +237,7 @@ def record_friction(
         with open(fpath, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         if os.path.getsize(fpath) > MAX_FRICTION_BYTES:
-            with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+            with open(fpath, encoding="utf-8", errors="replace") as f:
                 lines = f.readlines()
             if len(lines) > KEEP_FRICTION_LINES:
                 tmp = f"{fpath}.{os.getpid()}.tmp"
@@ -264,7 +264,7 @@ def load_recent_friction(
         return []
     out: list[dict[str, Any]] = []
     try:
-        with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+        with open(fpath, encoding="utf-8", errors="replace") as f:
             for ln in f:
                 ln = ln.strip()
                 if not ln:
@@ -338,7 +338,7 @@ def _harvest_recent_ok_commands(paths: OmegaPaths, limit: int = 25) -> list[str]
     seen: set[str] = set()
     cmds: list[str] = []
     try:
-        with open(paths.audit_log, "r", encoding="utf-8", errors="replace") as f:
+        with open(paths.audit_log, encoding="utf-8", errors="replace") as f:
             lines = f.readlines()[-180:]
         for ln in reversed(lines):
             try:
@@ -724,7 +724,7 @@ def _scan_recent_transcripts(hours: int = 24) -> dict[str, Any]:
             _omega_swallow("self_heal", _exc)
 
         try:
-            with open(tf, "r", encoding="utf-8", errors="replace") as f:
+            with open(tf, encoding="utf-8", errors="replace") as f:
                 lines = f.readlines()[-250:]
         except OSError:
             continue

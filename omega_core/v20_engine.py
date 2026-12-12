@@ -162,7 +162,8 @@ def verify_wiring() -> dict[str, Any]:
     checks["skill_symlink"] = {"ok": skill_link.exists() and (skill_link / "SKILL.md").exists()}
 
     # 7. self_model_best_traces count
-    import contextlib, sqlite3
+    import contextlib
+    import sqlite3
     best_count = 0
     sm_db = MEM_DIR / "self_model.db"
     if sm_db.exists():
@@ -234,7 +235,7 @@ def compile_fastpaths(min_repeats: int = 2) -> dict[str, Any]:
     for (tool, prev), n in counts.most_common(25):
         if n < min_repeats:
             continue
-        fid = hashlib.sha256(f"{tool}:{prev}".encode("utf-8")).hexdigest()[:12]
+        fid = hashlib.sha256(f"{tool}:{prev}".encode()).hexdigest()[:12]
         promoted.append({
             "id": f"fp_{fid}",
             "tool": tool,

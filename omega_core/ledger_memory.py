@@ -186,7 +186,7 @@ class LedgerMemory:
         if not os.path.exists(grepmem_path):
             return
         lines_to_keep = []
-        with open(grepmem_path, "r", encoding="utf-8") as f:
+        with open(grepmem_path, encoding="utf-8") as f:
             for line in f:
                 if fact_id not in line:
                     lines_to_keep.append(line)

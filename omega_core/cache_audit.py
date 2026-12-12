@@ -32,7 +32,7 @@ def _to_int(v: Any) -> int:
 def _has_token_telemetry(path: str) -> bool:
     """True only if the transcript carries at least one PLANNER_RESPONSE with input or cached tokens."""
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             for ln in f:
                 if not ln.strip():
                     continue
@@ -84,7 +84,7 @@ def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> di
         return {"ok": False, "error": f"transcript_not_found:{tp}"}
 
     steps: list[dict[str, Any]] = []
-    with open(tp, "r", encoding="utf-8", errors="replace") as f:
+    with open(tp, encoding="utf-8", errors="replace") as f:
         for ln in f:
             if not ln.strip():
                 continue

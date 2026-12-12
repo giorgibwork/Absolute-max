@@ -103,7 +103,7 @@ def load_anchor(conv_id: str, paths: OmegaPaths | None = None) -> dict[str, Any]
     }
     if os.path.exists(ap):
         try:
-            with open(ap, "r", encoding="utf-8") as f:
+            with open(ap, encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
                 base.update(data)
@@ -282,7 +282,7 @@ def _extract_skill_invariants(skill_path: str) -> str:
     if not os.path.isfile(fp):
         return ""
     try:
-        with open(fp, "r", encoding="utf-8", errors="ignore") as _sf:
+        with open(fp, encoding="utf-8", errors="ignore") as _sf:
             txt = _sf.read()
     except OSError:
         return ""
@@ -486,7 +486,7 @@ def format_anchor_block(
             _p_cog = paths or get_paths()
             _cog_fp = os.path.join(_p_cog.state_dir, f"{_safe_conv_id(_cid)}.cognitive.json")
             if os.path.isfile(_cog_fp):
-                with open(_cog_fp, "r", encoding="utf-8") as _cf:
+                with open(_cog_fp, encoding="utf-8") as _cf:
                     _cog_data = json.load(_cf)
                 _oc = list((_cog_data if isinstance(_cog_data, dict) else {}).get("open_commitments") or [])
                 if _oc:

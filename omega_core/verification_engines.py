@@ -22,7 +22,8 @@ import secrets
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 HOME = Path.home()
 DEFAULT_REPO_ROOT = HOME / "projects" / "Absolute-max"

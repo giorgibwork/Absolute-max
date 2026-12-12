@@ -494,7 +494,7 @@ def verify_report_citations(
     t0 = time.perf_counter()
     p = paths or get_paths()
     if os.path.isfile(os.path.expanduser(report_path_or_text)):
-        with open(os.path.expanduser(report_path_or_text), "r", encoding="utf-8", errors="replace") as f:
+        with open(os.path.expanduser(report_path_or_text), encoding="utf-8", errors="replace") as f:
             raw_text = f.read()
     else:
         raw_text = report_path_or_text

@@ -496,7 +496,7 @@ def evaluate_tool_call(
         if not os.path.exists(st_path):
             return None, False
         try:
-            with open(st_path, "r", encoding="utf-8") as sf:
+            with open(st_path, encoding="utf-8") as sf:
                 st = json.load(sf)
             return (st if isinstance(st, dict) else {}), False
         except Exception:

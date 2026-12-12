@@ -838,7 +838,7 @@ def read_document(path: str, max_chars: int = 12000) -> dict[str, Any]:
                     if any(v is not None for v in row):
                         lines.append(" | ".join("" if v is None else str(v) for v in row))
             return {"ok": True, "type": "xlsx", "sheets": wb.sheetnames, "text": "\n".join(lines)[:max_chars]}
-        with open(fp, "r", encoding="utf-8", errors="replace") as f:
+        with open(fp, encoding="utf-8", errors="replace") as f:
             return {"ok": True, "type": ext or "text", "text": f.read(max_chars)}
     except Exception as e:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}

@@ -863,7 +863,7 @@ def run_suite(*, write_baseline_path: str | None = None) -> dict[str, Any]:
             caller_ring=R2_WORKSPACE,
             paths=spaths,
         )
-        with open(fp1, "r", encoding="utf-8") as f:
+        with open(fp1, encoding="utf-8") as f:
             restored_ok = "return 1" in f.read()
         red = run_codemode("t = 'ghp_' + 'X' * 24\nresult = t", caller_ring=R0_READONLY, paths=spaths)
         stubs = render_codemode_stubs(lang="python")

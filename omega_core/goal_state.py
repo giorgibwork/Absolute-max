@@ -26,7 +26,7 @@ def load_goal_state(paths: OmegaPaths | None = None) -> dict[str, Any]:
     base = _default()
     if os.path.exists(ap):
         try:
-            with open(ap, "r", encoding="utf-8") as f:
+            with open(ap, encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
                 for k in list(base.keys()):

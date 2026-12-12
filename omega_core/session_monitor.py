@@ -203,7 +203,7 @@ def load_monitor_state(conv_id: str, paths: OmegaPaths | None = None) -> dict[st
     base = _default_state(cid)
     if os.path.isfile(sp):
         try:
-            with open(sp, "r", encoding="utf-8") as f:
+            with open(sp, encoding="utf-8") as f:
                 loaded = json.load(f)
             if isinstance(loaded, dict):
                 base.update(loaded)
@@ -704,7 +704,7 @@ def check_test_tampering(
     old_content = ""
     if os.path.isfile(exp_path):
         try:
-            with open(exp_path, "r", encoding="utf-8", errors="replace") as f:
+            with open(exp_path, encoding="utf-8", errors="replace") as f:
                 old_content = f.read()
         except OSError as _exc:
             _omega_swallow("session_monitor_read_old", _exc, hot=True)
@@ -1565,7 +1565,7 @@ def run_drift_check(
         if _engine_name == "deterministic"
         else _engine_name
     )
-    sig = hashlib.sha256(f"{mode}:{goal[:80]}".encode("utf-8")).hexdigest()[:12]
+    sig = hashlib.sha256(f"{mode}:{goal[:80]}".encode()).hexdigest()[:12]
     dismissed = set(st.get("dismissed_steers") or [])
     if drifted and sig in dismissed:
         return {
@@ -1642,7 +1642,7 @@ def consume_drift_alert(conv_id: str, paths: OmegaPaths | None = None) -> str:
         return ""
     alert: Any = {}
     try:
-        with open(ap, "r", encoding="utf-8") as f:
+        with open(ap, encoding="utf-8") as f:
             alert = json.load(f)
     except Exception as _exc:
         _omega_swallow("session_monitor_consume_read", _exc, hot=True)

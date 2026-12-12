@@ -264,7 +264,7 @@ def read_log(limit: int = 2000) -> list[dict[str, Any]]:
         return []
     out: list[dict[str, Any]] = []
     try:
-        with open(lp, "r", encoding="utf-8", errors="ignore") as f:
+        with open(lp, encoding="utf-8", errors="ignore") as f:
             lines = f.readlines()[-limit:]
     except OSError:
         return []
@@ -370,7 +370,7 @@ def demote_model(model: str, reason: str, *, dims: list[str] | None = None, delt
     import json as _json
     from omega_core.drift_state import _atomic_write_json as _awj, demotions_path as _dp
     try:
-        with open(_dp(), "r", encoding="utf-8") as f:
+        with open(_dp(), encoding="utf-8") as f:
             state = _json.load(f)
         if not isinstance(state, dict):
             state = {}

@@ -34,7 +34,7 @@ def active_demotions(now: int | None = None) -> dict[str, dict[str, Any]]:
     """Demotions not yet expired. Empty dict when no state file exists."""
     now = int(now if now is not None else time.time())
     try:
-        with open(demotions_path(), "r", encoding="utf-8") as f:
+        with open(demotions_path(), encoding="utf-8") as f:
             state = json.load(f)
     except (OSError, ValueError):
         return {}
@@ -50,7 +50,7 @@ def demote_model(model: str, reason: str, *, dims: list[str] | None = None, delt
     ttl = int(ttl if ttl is not None else os.environ.get("OMEGA_DRIFT_TTL_S") or 86400)
     now = int(time.time())
     try:
-        with open(demotions_path(), "r", encoding="utf-8") as f:
+        with open(demotions_path(), encoding="utf-8") as f:
             state = json.load(f)
         if not isinstance(state, dict):
             state = {}
@@ -77,7 +77,7 @@ def demote_model(model: str, reason: str, *, dims: list[str] | None = None, delt
 def restore_model(model: str) -> bool:
     """Remove a demotion. Returns True when one existed."""
     try:
-        with open(demotions_path(), "r", encoding="utf-8") as f:
+        with open(demotions_path(), encoding="utf-8") as f:
             state = json.load(f)
     except (OSError, ValueError):
         return False

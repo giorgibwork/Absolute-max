@@ -124,8 +124,31 @@ class AsymmetricJury:
                 links=[f"Model-{builder_used}", f"Model-{prosecutor_used}", f"Model-{judge_used}"],
             )
 
+        _errs = [e for e in (b_res.get("error"), p_res.get("error"), j_res.get("error")) if e]
+        llm_ok = bool(j_res.get("ok") and p_res.get("ok") and b_res.get("ok") and final_md)
+        mode = "llm_3model_jury"
+        if not llm_ok and (positive_evidence or hostile_evidence):
+            pos_lines = [f"- {ln.strip()}" for ln in (positive_evidence or "").splitlines() if ln.strip()][:8] or ["- No primary evidence passages extracted."]
+            hos_lines = [f"- {ln.strip()}" for ln in (hostile_evidence or "").splitlines() if ln.strip()][:4] or ["- No hostile/contrarian passages extracted."]
+            reason = _errs[0] if _errs else "auth required"
+            parts = [
+                f"NEXT: Deterministic evidence digest for '{question}' (3-model LLM jury unavailable: {reason}).",
+                "",
+                "## Evidence",
+                *pos_lines,
+                "",
+                "## Contrarian / Non-Consensus Point",
+                *hos_lines,
+                "",
+                "## UNVERIFIED",
+                "- Local 3-model LLM synthesis skipped until `agy` is signed in once interactively or a valid GEMINI_API_KEY is set.",
+            ]
+            final_md = "\n".join(parts)
+            mode = "deterministic_evidence_fallback"
         return {
-            "ok": bool(j_res.get("ok") and p_res.get("ok") and b_res.get("ok") and final_md),
+            "ok": bool(llm_ok or bool(final_md)),
+            "mode": mode,
+            "error": _errs[0] if _errs and not llm_ok else "",
             "builder_model": builder_used,
             "prosecutor_model": prosecutor_used,
             "judge_model": judge_used,

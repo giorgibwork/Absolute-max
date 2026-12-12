@@ -118,7 +118,7 @@ def _load_gemini_key() -> str:
             continue
 
             try:
-                with open(env_file, "r", encoding="utf-8", errors="ignore") as f:
+                with open(env_file, encoding="utf-8", errors="ignore") as f:
                     for ln in f:
                         s = ln.strip()
                         if s.startswith("export "):

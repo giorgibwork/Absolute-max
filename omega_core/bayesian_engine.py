@@ -18,7 +18,8 @@ import os
 import sqlite3
 import time
 import uuid
-from typing import Any, Mapping
+from typing import Any
+from collections.abc import Mapping
 
 from . import OmegaPaths, ensure_dirs, get_paths
 from . import decisions as _decisions_module

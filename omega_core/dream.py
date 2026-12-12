@@ -93,7 +93,7 @@ class DreamEngine:
             already = {r[0] for r in conn.execute("SELECT rec_hash FROM dream_seen_audit").fetchall()}
             new_hashes: list[tuple[str, int]] = []
             if os.path.exists(self.paths.audit_log):
-                with open(self.paths.audit_log, "r", encoding="utf-8", errors="replace") as f:
+                with open(self.paths.audit_log, encoding="utf-8", errors="replace") as f:
                     for raw in f:
                         try:
                             rec = json.loads(raw)

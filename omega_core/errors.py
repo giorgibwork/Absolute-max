@@ -35,7 +35,7 @@ def swallow(tag: str, exc: BaseException, *, hot: bool = False) -> None:
             with open(lp, "a", encoding="utf-8") as f:
                 f.write(rec + "\n")
             if os.path.getsize(lp) > 96 * 1024:
-                with open(lp, "r", encoding="utf-8", errors="ignore") as f:
+                with open(lp, encoding="utf-8", errors="ignore") as f:
                     lines = f.readlines()[-_MAX_LINES:]
                 tmp = lp + ".tmp"
                 with open(tmp, "w", encoding="utf-8") as f:
@@ -55,7 +55,7 @@ def get_error_summary_24h() -> dict[str, Any]:
     lp = _errors_log_path()
     if os.path.isfile(lp):
         try:
-            with open(lp, "r", encoding="utf-8", errors="ignore") as f:
+            with open(lp, encoding="utf-8", errors="ignore") as f:
                 for line in f:
                     if not line.strip():
                         continue

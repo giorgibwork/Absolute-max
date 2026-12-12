@@ -858,7 +858,7 @@ def cmd_research(args) -> None:
             corpus_query=args.corpus_query,
             task_family=args.family,
             live_search=not args.no_live_search,
-            web_ground=args.web_ground,
+            web_ground=(False if (args.offline or args.no_live_search) else True),
             challenge=True if args.challenge else (False if args.no_challenge else None),
             offline=args.offline,
             export_obsidian=args.obsidian,
@@ -882,7 +882,7 @@ def cmd_critic(args) -> None:
         failed_tools = turn["failed_tools"]
         ver_ran = bool(turn["verification_ran"])
     if args.draft_file and os.path.isfile(os.path.expanduser(args.draft_file)):
-        with open(os.path.expanduser(args.draft_file), "r", encoding="utf-8", errors="replace") as f:
+        with open(os.path.expanduser(args.draft_file), encoding="utf-8", errors="replace") as f:
             draft = f.read()
 
     res = critique_response(
@@ -996,7 +996,7 @@ def cmd_ledger(args) -> None:
     if not os.path.exists(lp):
         print(json.dumps({"error": "ledger_missing", "path": lp}))
         sys.exit(1)
-    with open(lp, "r", encoding="utf-8") as f:
+    with open(lp, encoding="utf-8") as f:
         print(f.read())
 
 
@@ -1181,7 +1181,7 @@ def build_parser() -> argparse.ArgumentParser:
     # research
     pr = sub.add_parser("research", help="Full 29-index Chinese-first + Google + Hostile + Academic research (maximum by default)")
     pr.add_argument("question")
-    pr.add_argument("--mode", default="STANDARD", choices=["FAST", "STANDARD", "DEEP", "MASSIVE"])
+    pr.add_argument("--mode", default="DEEP", choices=["FAST", "STANDARD", "DEEP", "MASSIVE"])
     pr.add_argument("--url", action="append")
     pr.add_argument("--mission-id", default="")
     pr.add_argument("--corpus-query", default="")
@@ -2702,7 +2702,7 @@ def cmd_rsi(args) -> None:
                     pass
                 if os.path.isfile(tmp_j):
                     try:
-                        with open(tmp_j, "r", encoding="utf-8") as fj:
+                        with open(tmp_j, encoding="utf-8") as fj:
                             hfd = _json.load(fj)
                         res0 = (hfd.get("results") or [{}])[0]
                         # Support both hyperfine v2 (measurements list) and v1 (flat keys)
@@ -3805,7 +3805,7 @@ def cmd_codemode(args) -> None:
     if not code:
         fpath = args.script_file or ("" if args.source == "-" else args.source)
         if fpath:
-            with open(os.path.expanduser(fpath), "r", encoding="utf-8") as f:
+            with open(os.path.expanduser(fpath), encoding="utf-8") as f:
                 code = f.read()
         else:
             code = sys.stdin.read()

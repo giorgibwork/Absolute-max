@@ -173,7 +173,7 @@ class ObsidianSync:
                 for fn in os.listdir(od):
                     if fn.endswith(".md") and not fn.startswith("README"):
                         fp = os.path.join(od, fn)
-                        with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                        with open(fp, encoding="utf-8", errors="replace") as f:
                             head = f.read(300)
                         if "omega_exported: true" not in head:
                             shutil.copy2(fp, os.path.join(inbox_dir, fn))
@@ -203,7 +203,7 @@ class ObsidianSync:
             if not fn.endswith(".md") or fn.startswith("_") or fn.startswith("README"):
                 continue
             fp = os.path.join(inbox_dir, fn)
-            with open(fp, "r", encoding="utf-8", errors="replace") as f:
+            with open(fp, encoding="utf-8", errors="replace") as f:
                 raw = f.read().strip()
             if "omega_exported: true" in raw[:300]:
                 skipped += 1
@@ -267,7 +267,7 @@ class ObsidianSync:
                 preserved_dossiers.append(fn[:-3])
                 continue
             try:
-                with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                with open(fp, encoding="utf-8", errors="replace") as f:
                     head = f.read(300)
                 if "omega_exported: true" in head:
                     os.remove(fp)
@@ -299,7 +299,7 @@ class ObsidianSync:
         # 1. All 13 Canonical Subsystems from ledger/status.json
         ledger_path = os.path.join(self.paths.repo_root, "ledger", "status.json")
         if os.path.exists(ledger_path):
-            with open(ledger_path, "r", encoding="utf-8") as f:
+            with open(ledger_path, encoding="utf-8") as f:
                 ledger = json.load(f)
             plane_hubs: dict[str, list[str]] = {}
             for s in ledger.get("subsystems", []):
@@ -449,7 +449,7 @@ class ObsidianSync:
                     fp = os.path.join(tools_dir, fn)
                     doc = ""
                     try:
-                        with open(fp, "r", encoding="utf-8", errors="replace") as tf:
+                        with open(fp, encoding="utf-8", errors="replace") as tf:
                             head = tf.read(500)
                         dm = re.search(r'"""(.*?)"""', head, re.DOTALL)
                         doc = dm.group(1).strip()[:280] if dm else "On-device executable Python tool."
@@ -476,7 +476,7 @@ class ObsidianSync:
                     if not os.path.isfile(sf):
                         continue
                     try:
-                        with open(sf, "r", encoding="utf-8", errors="replace") as f:
+                        with open(sf, encoding="utf-8", errors="replace") as f:
                             stxt = f.read(1200)
                     except Exception:
                         continue
@@ -537,7 +537,7 @@ class ObsidianSync:
                     if not fn.endswith(".md"):
                         continue
                     try:
-                        with open(os.path.join(cd, fn), "r", encoding="utf-8", errors="replace") as f:
+                        with open(os.path.join(cd, fn), encoding="utf-8", errors="replace") as f:
                             ctxt = f.read(700)
                     except Exception:
                         continue
@@ -563,7 +563,7 @@ class ObsidianSync:
                 report_files.append(tsb_audit)
             for rf in report_files:
                 try:
-                    with open(rf, "r", encoding="utf-8", errors="replace") as f:
+                    with open(rf, encoding="utf-8", errors="replace") as f:
                         rtxt = f.read(1400).strip()
                 except Exception:
                     continue
@@ -673,7 +673,7 @@ class ObsidianSync:
                     nname = f"Skill-{_slug(sk)}"
                     hubs["Hub-Skills-Hooks"][1].append(nname)
                     hubs["Hub-OMEGA-OS"][1].append(nname)
-                    with open(sk_md, "r", encoding="utf-8", errors="replace") as _f:
+                    with open(sk_md, encoding="utf-8", errors="replace") as _f:
                         preview = _f.read(900)
                     write_node(
                         nname,
@@ -690,7 +690,7 @@ class ObsidianSync:
                     nname = f"Rule-{_slug(rf[:-3])}"
                     hubs["Hub-Skills-Hooks"][1].append(nname)
                     hubs["Hub-Config"][1].append(nname)
-                    with open(os.path.join(rules_dir, rf), "r", encoding="utf-8", errors="replace") as _f:
+                    with open(os.path.join(rules_dir, rf), encoding="utf-8", errors="replace") as _f:
                         preview = _f.read(700)
                     write_node(
                         nname,
@@ -750,7 +750,7 @@ class ObsidianSync:
                     hubs[target_hub][1].append(stem)
                     fpath = os.path.join(fdir, fn)
                     try:
-                        with open(fpath, "r", encoding="utf-8", errors="replace") as _fr:
+                        with open(fpath, encoding="utf-8", errors="replace") as _fr:
                             raw_md = _fr.read()
                         # Semantic multi-hop cross-links to exact skills/hubs mentioned in the note
                         sem_map = {
@@ -888,7 +888,7 @@ def read_action_queue(vault_dir: str = DEFAULT_VAULT_DIR, *, limit: int = 8) -> 
         return []
     tasks: list[str] = []
     try:
-        with open(qpath, "r", encoding="utf-8", errors="replace") as f:
+        with open(qpath, encoding="utf-8", errors="replace") as f:
             for line in f:
                 m = re.match(r"^\s*-\s*\[\s\]\s+(.+)$", line)
                 if m:
@@ -963,7 +963,7 @@ def build_live_today_dashboard(vault_dir: str = DEFAULT_VAULT_DIR, paths: OmegaP
     err_file = os.path.join(state_dir, "auto_intent_errors.jsonl")
     if os.path.isfile(err_file):
         try:
-            with open(err_file, "r", encoding="utf-8", errors="replace") as f:
+            with open(err_file, encoding="utf-8", errors="replace") as f:
                 err_count = sum(1 for ln in f if ln.strip())
         except OSError:
             pass
@@ -972,7 +972,7 @@ def build_live_today_dashboard(vault_dir: str = DEFAULT_VAULT_DIR, paths: OmegaP
     evolve_file = os.path.join(state_dir, "self_evolve.jsonl")
     if os.path.isfile(evolve_file):
         try:
-            with open(evolve_file, "r", encoding="utf-8", errors="replace") as f:
+            with open(evolve_file, encoding="utf-8", errors="replace") as f:
                 evolve_count = sum(1 for ln in f if ln.strip())
         except OSError:
             pass

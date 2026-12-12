@@ -1928,7 +1928,7 @@ def _score_leverage(item: dict[str, Any]) -> float:
         score += 3.0
     elif "2024" in pub_s:
         score += 1.0
-    if _SLOP_RX.search(snip):
+    if _SLOP_RX.search(snip) or "amazon associate" in snip.lower() or " - sohu" in snip.lower():
         score -= 12.0
     return score * (0.4 + 0.6 * _get_index_precision(str(item.get("source") or "")))
 

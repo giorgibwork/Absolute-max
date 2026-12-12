@@ -488,7 +488,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         }
         if os.path.exists(st_path):
             try:
-                with open(st_path, "r", encoding="utf-8") as f:
+                with open(st_path, encoding="utf-8") as f:
                     loaded = json.load(f)
                 if isinstance(loaded, dict):
                     st.update(loaded)

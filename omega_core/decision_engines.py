@@ -13,7 +13,8 @@ Extends omega_core/bayesian_engine.py without duplication:
 from __future__ import annotations
 
 import math
-from typing import Any, Mapping, Sequence
+from typing import Any
+from collections.abc import Mapping, Sequence
 
 
 def _entropy_bits(probs: Sequence[float]) -> float:

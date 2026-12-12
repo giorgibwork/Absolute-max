@@ -326,7 +326,7 @@ def load_cognitive_state(conv_id: str, paths: OmegaPaths | None = None) -> dict[
     base = _default_state(cid)
     if os.path.isfile(sp):
         try:
-            with open(sp, "r", encoding="utf-8") as _f:
+            with open(sp, encoding="utf-8") as _f:
                 d = json.load(_f)
             if isinstance(d, dict):
                 base.update(d)

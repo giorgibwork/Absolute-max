@@ -80,7 +80,7 @@ def config_stage(action: str, target_path: str = "", source_file: str = "") -> d
     manifest: dict[str, str] = {}
     if os.path.isfile(idx_path):
         try:
-            with open(idx_path, "r", encoding="utf-8") as f:
+            with open(idx_path, encoding="utf-8") as f:
                 manifest = json.load(f)
         except Exception:
             manifest = {}
@@ -126,7 +126,7 @@ def code_slice(filepath: str, symbol: str) -> dict[str, Any]:
     p = os.path.abspath(os.path.expanduser(filepath))
     if not os.path.isfile(p):
         return {"ok": False, "error": f"file not found: {p}"}
-    with open(p, "r", encoding="utf-8", errors="replace") as f:
+    with open(p, encoding="utf-8", errors="replace") as f:
         src = f.read()
     lines = src.splitlines()
     try:
@@ -224,7 +224,7 @@ def yt_digest(url: str, *, save_corpus: bool = True) -> dict[str, Any]:
             sub_chunks: list[str] = []
             for fn in sorted(os.listdir(tmp_dir)):
                 if fn.endswith((".vtt", ".srt", ".ttml", ".xml")):
-                    with open(os.path.join(tmp_dir, fn), "r", encoding="utf-8", errors="replace") as sf:
+                    with open(os.path.join(tmp_dir, fn), encoding="utf-8", errors="replace") as sf:
                         raw_sub = sf.read()
                     # Strip timestamps & VTT/XML tags cleanly
                     clean = re.sub(r"<[^>]+>|^\d{2}:\d{2}:.*$|WEBVTT.*$|Kind:.*$|Language:.*$", "", raw_sub, flags=re.MULTILINE)
@@ -571,7 +571,7 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
             for sd in site_dirs:
                 for pth in _glob.glob(os.path.join(sd, "*.pth")):
                     try:
-                        with open(pth, "r", encoding="utf-8", errors="ignore") as _pf:
+                        with open(pth, encoding="utf-8", errors="ignore") as _pf:
                             for ln in _pf:
                                 s = ln.strip()
                                 if s and not s.startswith(("#", "import ")) and os.path.isdir(s):
@@ -605,7 +605,7 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
                         if hit is not None and hit[0] == sig:
                             has_link = hit[1]
                         else:
-                            with open(fp, "r", encoding="utf-8", errors="replace") as f:
+                            with open(fp, encoding="utf-8", errors="replace") as f:
                                 has_link = "[[" in f.read()
                             _OBSIDIAN_LINK_CACHE[fp] = (sig, has_link)
                         if not has_link:
@@ -912,7 +912,7 @@ def repo_map(root_dir: str = ".", *, max_files: int = 80) -> dict[str, Any]:
             rel = os.path.basename(full) if is_single_file else os.path.relpath(full, root)
             syms: list[str] = []
             try:
-                with open(full, "r", encoding="utf-8", errors="replace") as f:
+                with open(full, encoding="utf-8", errors="replace") as f:
                     text = f.read()
                 if fn.endswith(".py"):
                     tree = ast.parse(text, filename=rel)

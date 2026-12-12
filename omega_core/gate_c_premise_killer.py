@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from .errors import swallow as _swallow
 

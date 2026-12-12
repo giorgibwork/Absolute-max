@@ -513,7 +513,7 @@ class OmegaHarness:
             self._record_op("read", fp, False, (time.perf_counter() - t0) * 1000, msg)
             return {"ok": False, "path": fp, "error": msg}
         try:
-            with open(fp, "r", encoding="utf-8", errors="replace") as f:
+            with open(fp, encoding="utf-8", errors="replace") as f:
                 lines = f.readlines()
         except OSError as e:
             msg = f"Read error on {fp}: {e}"
@@ -630,7 +630,7 @@ class OmegaHarness:
                 if len(hits) >= max_hits or TAINT_SINK_RX.search(fp) or TAINT_SINK_RX.search(rfp) or "/.ssh/" in rfp:
                     continue
                 try:
-                    with open(fp, "r", encoding="utf-8", errors="ignore") as f:
+                    with open(fp, encoding="utf-8", errors="ignore") as f:
                         for i, line in enumerate(f, 1):
                             if rx.search(line):
                                 hits.append({"file": fp, "line": i, "text": redact_secrets(line.rstrip("\n"))[:240]})
@@ -775,7 +775,7 @@ class OmegaHarness:
             return {"ok": False, "path": fp, "error": msg}
 
         try:
-            with open(fp, "r", encoding="utf-8") as f:
+            with open(fp, encoding="utf-8") as f:
                 src = f.read()
         except (OSError, UnicodeDecodeError) as e:
             msg = f"Edit read/decode error on {fp}: {e}"
@@ -1743,7 +1743,7 @@ def _sync_harness_state(h: OmegaHarness, *, ok: bool, err: str = "") -> None:
         st: dict[str, Any] = {}
         if os.path.exists(st_path):
             try:
-                with open(st_path, "r", encoding="utf-8") as f:
+                with open(st_path, encoding="utf-8") as f:
                     loaded = json.load(f)
                 if isinstance(loaded, dict):
                     st.update(loaded)
@@ -2029,7 +2029,7 @@ result = {{
         # Reset the two edited lines so the serialized baseline does identical real work
         for fn, a, b in [("mod_0.py", "factor = 10", "factor = 1"), ("mod_1.py", "factor = 20", "factor = 2")]:
             fp = os.path.join(sandbox, fn)
-            with open(fp, "r", encoding="utf-8") as f:
+            with open(fp, encoding="utf-8") as f:
                 s = f.read()
             with open(fp, "w", encoding="utf-8") as f:
                 f.write(s.replace(a, b, 1))
@@ -2054,7 +2054,7 @@ result = {{
 
         # ── C. Single-Lookup Crossover Check (Harris Caveat #2) ──
         t0 = time.perf_counter()
-        with open(os.path.join(sandbox, "mod_0.py"), "r", encoding="utf-8") as f:
+        with open(os.path.join(sandbox, "mod_0.py"), encoding="utf-8") as f:
             _direct = f.read()
         direct_read_ms = (time.perf_counter() - t0) * 1000
 

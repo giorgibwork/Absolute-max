@@ -657,7 +657,7 @@ class KnowledgeFabric:
         except re.error:
             return []
         hits: list[dict[str, Any]] = []
-        with open(self.paths.grepmem_log, "r", encoding="utf-8", errors="replace") as f:
+        with open(self.paths.grepmem_log, encoding="utf-8", errors="replace") as f:
             for lineno, raw in enumerate(f, 1):
                 if not rx.search(raw):
                     continue
@@ -684,7 +684,7 @@ class KnowledgeFabric:
         try:
             state = {}
             if os.path.exists(st_path):
-                with open(st_path, "r", encoding="utf-8") as f:
+                with open(st_path, encoding="utf-8") as f:
                     loaded = _j.load(f)
                 if isinstance(loaded, dict):
                     state = loaded
@@ -742,7 +742,7 @@ class KnowledgeFabric:
         # Layer 1: Pinned Constitutional Constraints (immutable, sorted)
         if os.path.exists(self.paths.pinned_constraints):
             try:
-                with open(self.paths.pinned_constraints, "r", encoding="utf-8") as pf:
+                with open(self.paths.pinned_constraints, encoding="utf-8") as pf:
                     pins = sorted(set(str(x) for x in json.load(pf)))
                 if pins:
                     if telegraphic:
