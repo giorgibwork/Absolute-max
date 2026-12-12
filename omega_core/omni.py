@@ -13,7 +13,6 @@ instant YouTube transcripts, and document parsing (PDF/DOCX/XLSX/YAML):
 """
 from __future__ import annotations
 
-import collections
 import hashlib
 import os
 import re
@@ -32,19 +31,6 @@ from . import (
     tokenize_multilingual,
 )
 from .research import (
-    _discover_arxiv,
-    _discover_europe_pmc,
-    _discover_geeknews_kr,
-    _discover_gitee_cn,
-    _discover_github_issues,
-    _discover_github_repos,
-    _discover_habr_ru,
-    _discover_hn_comments,
-    _discover_hn_stories,
-    _discover_lobsters,
-    _discover_openalex,
-    _discover_qiita_jp,
-    _discover_stackexchange,
     expand_chinese_query,
     expand_japanese_query,
     expand_korean_query,
@@ -368,211 +354,23 @@ def bulk_crawl(
     follow_bfs_pages: int = 80,
     top_k: int = 8,
 ) -> dict[str, Any]:
-    """Pull up to 500+ public docs into local SQLite FTS5 at $0.00 and 0 LLM tokens, then return compact top BM25 hits."""
-    t0 = time.monotonic()
-    db = db_path or os.path.expanduser("~/.antigem/memory/omega_corpus.db")
-    anchor = extract_anchor_terms(topic, max_terms=4)
-    anchor_2 = extract_anchor_terms(topic, max_terms=2)
-    zh_q = expand_chinese_query(topic)
-    ja_q = expand_japanese_query(topic)
-    ru_q = expand_russian_query(topic)
-    ko_q = expand_korean_query(topic)
-    hostile_q = f"{anchor_2} broken OR regression OR myth OR overrated"
+    """Unified 500-page harvester: delegates to canonical research.deep_harvest (zero duplicate crawler code)."""
+    from .research import deep_harvest
 
-    # 1. High-yield parallel multilingual (EN/ZH/JA/RU/KO) + hostile + science/biomechanics seed discovery
-    rows: list[dict[str, str]] = []
-    seed_urls: list[str] = []
-    engines_ok: list[str] = []
-    engines_empty: list[str] = []
-    engine_errors: dict[str, str] = {}
-    seed_jobs: list[tuple[str, str, Any, tuple]] = [
-        ("ddg_en", "general", discover_ddgs, (topic, 35)),
-        ("ddg_hostile", "hostile", discover_ddgs, (hostile_q, 25)),
-        ("ddg_zh", "multilingual", discover_ddgs, (zh_q, 25)),
-        ("ddg_ko", "multilingual", discover_ddgs, (ko_q, 15)),
-        ("arxiv", "academic", _discover_arxiv, (anchor, min(140, max(35, target_pages // 4)))),
-        ("openalex", "academic", _discover_openalex, (anchor, min(60, max(25, target_pages // 6)))),
-        ("europe_pmc", "academic", _discover_europe_pmc, (anchor, 20)),
-        ("hn_stories", "general", _discover_hn_stories, (anchor_2, False, 50)),
-        ("hn_hostile", "hostile", lambda q, n: _discover_hn_comments(q, limit=n, hostile=True), (anchor_2, 45)),
-        ("github_en", "primary", lambda q, n: _discover_github_repos(q, chinese=False, limit=n), (anchor_2, 35)),
-        ("github_cn", "multilingual", lambda q, n: _discover_github_repos(q, chinese=True, limit=n), (topic, 25)),
-        ("gitee_cn", "multilingual", _discover_gitee_cn, (topic, 15)),
-        ("github_issues", "hostile", _discover_github_issues, (anchor_2, 30)),
-        ("qiita_jp", "multilingual", _discover_qiita_jp, (topic, 15)),
-        ("habr_ru", "multilingual", _discover_habr_ru, (topic, 12)),
-        ("geeknews_kr", "multilingual", _discover_geeknews_kr, (topic, 10)),
-        ("lobsters", "hostile", _discover_lobsters, (topic, 15)),
-        ("stackoverflow", "general", _discover_stackexchange, (anchor, 20)),
-    ]
-    from .daemon_pool import fanout_bounded
-    from .research import _discover_openalex_zh
-    seed_jobs.append(("openalex_zh", "multilingual", _discover_openalex_zh, (topic, 15)))
-    _lane_map = {ename: dlane for ename, dlane, _, _ in seed_jobs}
-    _seed_callables = [(ename, (lambda _fn=fn, _a=args: _fn(*_a))) for ename, _, fn, args in seed_jobs]
-    _done_seeds, _failed_seeds = fanout_bounded(
-        _seed_callables,
-        timeout_sec=22.0,
-        on_error=lambda _n, _e: engine_errors.__setitem__(_n, f"{type(_e).__name__}: {str(_e)[:80]}"),
-    )
-    for ename in _failed_seeds:
-        engines_empty.append(ename)
-        engine_errors.setdefault(ename, "TimeoutError: exceeded 22s seed budget")
-    for ename, items in _done_seeds:
-        dlane = _lane_map[ename]
-        if items:
-            engines_ok.append(ename)
-        else:
-            engines_empty.append(ename)
-        for it in (items or []):
-            u = it.get("url", "").strip()
-            if not u:
-                continue
-            seed_urls.append(u)
-            txt = (it.get("snippet") or it.get("title") or "").strip()
-            if len(txt) >= 30:
-                rows.append(
-                    {
-                        "url": u,
-                        "source": it.get("source") or ename,
-                        "lane": it.get("lane") or dlane,
-                        "title": it.get("title", u)[:180],
-                        "published": it.get("published_at", ""),
-                        "text": txt[:10000],
-                    }
-                )
-
-    # 2. Threaded full-page fetch with shared HTTP/2 connection pool + 1-hop BFS expansion
-    seen_urls: set[str] = set()
-    queue = collections.deque(dict.fromkeys(seed_urls))
-    fetched_full = 0
-    gated_skipped = 0
-    crawl_cap = min(follow_bfs_pages, max(20, target_pages - len(rows) + 40))
-
-    shared_cli = None
-    try:
-        import httpx  # type: ignore
-
-        shared_cli = httpx.Client(
-            http2=True,
-            follow_redirects=True,
-            timeout=6,
-            headers={"User-Agent": UA},
-            limits=httpx.Limits(max_connections=max_workers * 2, max_keepalive_connections=max_workers),
-        )
-    except Exception:
-        shared_cli = None
-
-    try:
-        while queue and fetched_full < crawl_cap:
-            batch: list[str] = []
-            while queue and len(batch) < max_workers and (fetched_full + len(batch)) < crawl_cap:
-                u = queue.popleft()
-                if u not in seen_urls and not u.lower().endswith((".zip", ".tar", ".gz", ".png", ".jpg", ".jpeg", ".mp4", ".apk", ".dmg")):
-                    seen_urls.add(u)
-                    batch.append(u)
-            if not batch:
-                break
-            _bjobs = [(str(_i), (lambda _u=u: fetch_public_page(_u, timeout=6, client=shared_cli))) for _i, u in enumerate(batch)]
-            _bdone, _ = fanout_bounded(
-                _bjobs,
-                timeout_sec=14.0,
-                on_error=lambda _k, _e: _omega_swallow("omni_batch", _e),
-            )
-            for _, res in _bdone:
-                if res.get("ok"):
-                    fetched_full += 1
-                    rows.append(
-                        {
-                            "url": res["url"],
-                            "source": f"full:{res.get('engine', 'http')}",
-                            "lane": "primary",
-                            "title": res.get("title", res["url"])[:180],
-                            "published": "",
-                            "text": res["text"][:10000],
-                        }
-                    )
-                    for lk in res.get("links", [])[:4]:
-                        if lk not in seen_urls and len(queue) < crawl_cap * 3:
-                            queue.append(lk)
-                elif res.get("error") == "gated_antibot_skipped":
-                    gated_skipped += 1
-    finally:
-        if shared_cli is not None:
-            try:
-                shared_cli.close()
-            except Exception as _exc:
-                _omega_swallow("omni", _exc)
-
-    # Filter off-topic StackOverflow hits (multilingual-safe)
-    topic_terms = [w.lower() for w in tokenize_multilingual(topic, min_latin=3, min_cjk=2, max_tokens=10) if w.lower() not in {"2025", "2026", "with", "from", "that", "this"}]
-    if len(topic_terms) >= 2:
-        filtered_rows = []
-        for r in rows:
-            if r.get("source", "").startswith("stackoverflow"):
-                blob = (r.get("title", "") + " " + r.get("text", "")).lower()
-                if sum(1 for w in topic_terms if w in blob) < 2:
-                    continue
-            filtered_rows.append(r)
-        rows = filtered_rows
-
-    # 3. Epistemic Guard mirror collapse + deduplicate & save batch into SQLite FTS5
-    unique_rows, mirrors_collapsed = collapse_syndicated_mirrors(rows)
-    dedup_map: dict[str, dict[str, str]] = {r["url"]: r for r in unique_rows}
-    lane_counts: dict[str, int] = {}
-    for r in dedup_map.values():
-        ln = _infer_lane(r.get("source", ""), r.get("lane", ""))
-        r["lane"] = ln
-        lane_counts[ln] = lane_counts.get(ln, 0) + 1
-
-    now = int(time.time())
-    conn = _corpus_conn(db)
-    try:
-        conn.executemany(
-            """
-            INSERT INTO docs (url, source, title, published, text, fetched_at, lane)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(url) DO UPDATE SET
-                source=excluded.source,
-                title=excluded.title,
-                lane=CASE WHEN excluded.lane != 'general' THEN excluded.lane ELSE docs.lane END,
-                text=CASE WHEN length(excluded.text) > length(docs.text) THEN excluded.text ELSE docs.text END,
-                fetched_at=excluded.fetched_at
-            """,
-            [(r["url"], r["source"], r["title"], r.get("published", ""), r["text"], now, r.get("lane", "general")) for r in dedup_map.values()],
-        )
-        conn.commit()
-        total_in_db = conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
-
-        # Return ultra-compact top_k lane-diverse & authority-ranked BM25 hits at 0 LLM tokens!
-        top = _bm25_top_hits(conn, anchor, top_k)
-    finally:
-        conn.close()
-
+    res = deep_harvest(topic, max_pages=target_pages, max_workers=max_workers)
     return {
+        "ok": bool(res.get("ok")),
         "topic": topic,
-        "chinese_query": zh_q,
-        "japanese_query": ja_q,
-        "russian_query": ru_q,
-        "korean_query": ko_q,
-        "db_path": db,
-        "engines_ok": sorted(engines_ok),
-        "engines_empty": sorted(engines_empty),
-        "engine_errors": engine_errors,
-        "lane_counts": lane_counts,
-        "unique_docs_saved": len(dedup_map),
-        "mirrors_collapsed": mirrors_collapsed,
-        "full_pages_fetched": fetched_full,
-        "gated_antibot_skipped": gated_skipped,
-        "total_docs_in_db": total_in_db,
-        "elapsed_s": round(time.monotonic() - t0, 2),
-        "llm_tokens_used": 0,
-        "top_hits": [
-            {"url": r[0], "source": r[1], "lane": _infer_lane(r[1], r[5]), "title": r[2][:120], "published": r[3], "snippet": r[4]}
-            for r in top
-        ],
+        "chinese_query": expand_chinese_query(topic),
+        "japanese_query": expand_japanese_query(topic),
+        "russian_query": expand_russian_query(topic),
+        "korean_query": expand_korean_query(topic),
+        "db_path": db_path or os.path.expanduser("~/.antigem/memory/omega_corpus.db"),
+        "engines_ok": list(res.get("seed_indexes") or res.get("indexes_hit") or []),
+        "docs_saved": int(res.get("pages_saved") or res.get("docs_saved") or 0),
+        "seed_urls": int(res.get("seed_urls") or 0),
+        "delegated_to": "research.deep_harvest",
     }
-
 
 def ingest_ai_pulse(
     *,

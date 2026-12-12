@@ -14,7 +14,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
@@ -172,7 +172,7 @@ def _playbooks_db() -> sqlite3.Connection:
 
 def playbook_save(title: str, domain: str, steps: str, proof: str = "") -> dict[str, Any]:
     """Distill a verified winning sequence (<150 tokens) into FTS5 playbook memory."""
-    ts = datetime.now(timezone.utc).isoformat()
+    ts = datetime.now(UTC).isoformat()
     with contextlib.closing(_playbooks_db()) as conn:
         conn.execute(
             "INSERT INTO playbooks (title, domain, steps, proof, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -216,7 +216,7 @@ def _sim_db() -> sqlite3.Connection:
 
 
 def sim_record(target: str, rationale: str, predicted: str, observed: str, status: str = "failed") -> dict[str, Any]:
-    ts = datetime.now(timezone.utc).isoformat()
+    ts = datetime.now(UTC).isoformat()
     with contextlib.closing(_sim_db()) as conn:
         conn.execute(
             "INSERT INTO sim_entries (ts, target, rationale, predicted, observed, status) VALUES (?, ?, ?, ?, ?, ?)",
@@ -312,7 +312,7 @@ def route_specialized_branch(prompt: str, today_iso: str | None = None) -> dict[
     else:
         branch = "coding"
     prof = dict(BRANCH_PROFILES[branch])
-    day = today_iso or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    day = today_iso or datetime.now(UTC).strftime("%Y-%m-%d")
     if day > "2026-12-15":
         models = [m for m in prof["models"] if "muse-ember-1.1" not in m]
         if "nvidia/nemotron-3-ultra-550b-a55b:free" not in models:
@@ -353,7 +353,7 @@ def cheatsheet_op(conv_id: str, action: str = "get", key: str = "", value: str =
     fp = cdir / f"{cid}.json"
     data = json.loads(fp.read_text(encoding="utf-8")) if fp.exists() else {}
     if action == "set" and key:
-        data[key[:80]] = {"value": value[:500], "updated_at": datetime.now(timezone.utc).isoformat()}
+        data[key[:80]] = {"value": value[:500], "updated_at": datetime.now(UTC).isoformat()}
         fp.write_text(json.dumps(data, indent=2), encoding="utf-8")
     elif action == "clear":
         data = {}

@@ -8,7 +8,7 @@ logged to `auto_intent_errors.jsonl` and surfaced loudly in `<omega_auto_error>`
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 import json
 import os
 from pathlib import Path
@@ -61,7 +61,7 @@ def _record_loud_error(
     """Persist fail-loud error record so zero auto-intent failures go unnoticed."""
     state_dir.mkdir(parents=True, exist_ok=True)
     row = {
-        "ts": datetime.now(timezone.utc).isoformat(),
+        "ts": datetime.now(UTC).isoformat(),
         "conv_id": conv_id,
         "intent": intent,
         "error_type": error_type,

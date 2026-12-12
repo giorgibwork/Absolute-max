@@ -314,34 +314,18 @@ def format_goal_contract_injection(user_prompt: str, max_chars: int = 580) -> st
 # 5-Gate completion audit
 # ---------------------------------------------------------------------------
 
-_STOPWORD_SRC = (
-    "the a an and or of to in on for with by at as is are was were be been being "
-    "it its this that these those there here when where which who whom what why how "
-    "all any each every no not only own same so than too very can will just should "
-    "now if but from into over under again then once while because about between "
-    "through during before after above below up down out off you your yours we our "
-    "they them their he she his her"
-).split()
+_STOPWORD_SRC = ["the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "by", "at", "as", "is", "are", "was", "were", "be", "been", "being", "it", "its", "this", "that", "these", "those", "there", "here", "when", "where", "which", "who", "whom", "what", "why", "how", "all", "any", "each", "every", "no", "not", "only", "own", "same", "so", "than", "too", "very", "can", "will", "just", "should", "now", "if", "but", "from", "into", "over", "under", "again", "then", "once", "while", "because", "about", "between", "through", "during", "before", "after", "above", "below", "up", "down", "out", "off", "you", "your", "yours", "we", "our", "they", "them", "their", "he", "she", "his", "her"]
 
-_GENERIC_SRC = (
-    "add adds added fix fixes fixed make makes made create creates created update "
-    "updates updated implement implements implemented ensure ensures include includes "
-    "get gets set sets put puts use uses using used work works worked properly thing "
-    "things stuff way ways goal ensure"
-).split()
+_GENERIC_SRC = ["add", "adds", "added", "fix", "fixes", "fixed", "make", "makes", "made", "create", "creates", "created", "update", "updates", "updated", "implement", "implements", "implemented", "ensure", "ensures", "include", "includes", "get", "gets", "set", "sets", "put", "puts", "use", "uses", "using", "used", "work", "works", "worked", "properly", "thing", "things", "stuff", "way", "ways", "goal", "ensure"]
 
 
 def _stem(tok: str) -> str:
     t = str(tok or "").lower()
-    if len(t) > 5 and t.endswith("ies"):
-        t = t[:-3] + "y"
-    elif len(t) > 5 and t.endswith("ied"):
+    if len(t) > 5 and t.endswith("ies") or len(t) > 5 and t.endswith("ied"):
         t = t[:-3] + "y"
     elif len(t) > 5 and t.endswith("ing"):
         t = t[:-3]
-    elif len(t) > 4 and t.endswith("ed"):
-        t = t[:-2]
-    elif len(t) > 4 and t.endswith("es"):
+    elif len(t) > 4 and t.endswith("ed") or len(t) > 4 and t.endswith("es"):
         t = t[:-2]
     elif len(t) > 3 and t.endswith("s") and not t.endswith("ss"):
         t = t[:-1]

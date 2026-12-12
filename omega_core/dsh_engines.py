@@ -16,7 +16,7 @@ import hashlib
 import json
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +43,7 @@ def grepmem_append(
     lp = log_path or DEFAULT_GREPMEM_LOG
     lp.parent.mkdir(parents=True, exist_ok=True)
     rec = {
-        "ts": datetime.now(timezone.utc).isoformat(),
+        "ts": datetime.now(UTC).isoformat(),
         "session_id": session_id[:80],
         "role": role[:32],
         "text": (text or "")[:8000],
@@ -340,7 +340,7 @@ def build_verification_certificate(goal: str, obligations: list[dict[str, Any]])
         })
     payload = {"goal": goal[:300], "verified": all_pass, "obligations": checked}
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
-    return {**payload, "certificate_sha256": digest, "ts": datetime.now(timezone.utc).isoformat()}
+    return {**payload, "certificate_sha256": digest, "ts": datetime.now(UTC).isoformat()}
 
 
 # ---------------------------------------------------------------------------

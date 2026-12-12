@@ -34,7 +34,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from html import unescape as _unescape
 from typing import Any
 
@@ -943,7 +943,7 @@ def search_reddit(
 def search_x(queries: list[str], *, max_items: int = 25, since_days: int = 7) -> dict[str, Any]:
     """Fresh original X posts via Apify (since-date forced, replies/retweets excluded upstream)."""
     t0 = time.perf_counter()
-    since_date = (datetime.now(timezone.utc) - timedelta(days=max(0, int(since_days)))).strftime("%Y-%m-%d")
+    since_date = (datetime.now(UTC) - timedelta(days=max(0, int(since_days)))).strftime("%Y-%m-%d")
     terms: list[str] = []
     for q in queries or []:
         term = str(q).strip()

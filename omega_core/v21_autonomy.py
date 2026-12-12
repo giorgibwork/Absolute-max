@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
 
@@ -56,7 +56,7 @@ def synthesize_tool(name: str, code: str, smoke_args: list[str] | None = None) -
     manifest = json.loads(manifest_p.read_text(encoding="utf-8")) if manifest_p.exists() else {}
     manifest[safe_name] = {
         "path": str(tool_p),
-        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "updated_at": datetime.now(UTC).isoformat(),
         "verified": True,
     }
     manifest_p.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -109,7 +109,7 @@ def queue_voice_missions(limit: int = 10) -> dict[str, Any]:
                 break
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     q_path.write_text(
-        json.dumps({"updated_at": datetime.now(timezone.utc).isoformat(), "count": len(missions), "missions": missions}, indent=2),
+        json.dumps({"updated_at": datetime.now(UTC).isoformat(), "count": len(missions), "missions": missions}, indent=2),
         encoding="utf-8",
     )
     return {"ok": True, "scanned": len(by_name), "queued": len(missions), "queue_path": str(q_path)}
@@ -163,7 +163,7 @@ def ingest_video_notes(title: str, transcript_text: str, url: str = "") -> dict[
     db_p = STATE_DIR / "video_knowledge.sqlite"
     from .db import open_sqlite
     cmds = re.findall(r"(?:^|\n)\s*(?:[$#]\s*)?((?:omega|python3?|git|curl|bash|uv|rg|fd|duckdb)\s+[^\n]{4,120})", transcript_text)
-    ts = datetime.now(timezone.utc).isoformat()
+    ts = datetime.now(UTC).isoformat()
     with open_sqlite(db_p) as conn:
         conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS videos USING fts5(title, url, commands, summary, ingested_at)")
         conn.execute(
@@ -248,7 +248,7 @@ def detect_staleness_and_contradictions() -> dict[str, Any]:
         HOME / "omega_vault" / "skills" / "goal-os" / "SKILL.md",
     ]
     dead_models = ("z-ai/glm-5:free", "minimax/minimax-m2.1:free", "deepseek-v4-pro", "kimi-k3")
-    today_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today_iso = datetime.now(UTC).strftime("%Y-%m-%d")
 
     for fp in targets:
         if not fp.exists():

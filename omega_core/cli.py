@@ -2384,7 +2384,7 @@ def build_parser() -> argparse.ArgumentParser:
         "casd", "bench-gate", "branch-route", "diff-critic", "cheatsheet",
         "fastpath-run", "speculate", "ast-index", "ast-lookup", "affected-tests",
         "model-health", "shard-route", "undo-tree", "voice-queue", "vision-debug",
-        "hybrid-search", "staleness-audit", "gate-c-patches", "bug-sweep", "auto-intent", "dsh-check", "dsh-grep", "measure-record", "measure-check", "oracle-grade", "pbt-self-check", "live-smoke", "eig", "sprt", "extremize", "conformal", "causal-dag", "ergodic-check", "mechanical-score", "fermi"
+        "hybrid-search", "staleness-audit", "gate-c-patches", "bug-sweep", "auto-intent", "dsh-check", "dsh-grep", "measure-record", "measure-check", "oracle-grade", "pbt-self-check", "live-smoke", "research-eval", "eig", "sprt", "extremize", "conformal", "causal-dag", "ergodic-check", "mechanical-score", "fermi"
     ])
     p_v21.add_argument("arg", nargs="?", default="", help="Primary prompt, query, symbol, or file path")
     p_v21.add_argument("--until", default="", help="Proof command for mission")
@@ -3950,6 +3950,9 @@ def cmd_v21(args) -> None:
     elif act == "live-smoke":
         from omega_core.verification_engines import run_live_consumer_smoke
         res = run_live_consumer_smoke(include_network=not bool(args.dry_run))
+    elif act == "research-eval":
+        from omega_core.research_eval import run_research_eval
+        res = run_research_eval(mode="FAST")
     elif act in ("eig", "sprt", "extremize", "conformal", "causal-dag", "ergodic-check", "mechanical-score", "fermi"):
         from omega_core import decision_engines as de
         try:

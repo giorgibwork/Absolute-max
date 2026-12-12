@@ -27,9 +27,7 @@ def _find_unguarded_sqlite_funcs(fp: Path, tree: ast.AST) -> list[str]:
                 if isinstance(sub.func, ast.Attribute) and sub.func.attr == "connect":
                     if isinstance(sub.func.value, ast.Name) and sub.func.value.id == "sqlite3":
                         connect_lines.append(sub.lineno)
-                elif isinstance(sub.func, ast.Attribute) and sub.func.attr == "closing":
-                    has_guard = True
-                elif isinstance(sub.func, ast.Name) and sub.func.id in ("closing", "open_sqlite"):
+                elif isinstance(sub.func, ast.Attribute) and sub.func.attr == "closing" or isinstance(sub.func, ast.Name) and sub.func.id in ("closing", "open_sqlite"):
                     has_guard = True
             elif isinstance(sub, ast.Try) and sub.finalbody:
                 has_guard = True

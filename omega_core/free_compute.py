@@ -29,6 +29,7 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+from datetime import UTC
 
 try:
     from .decisions import decide as _decide_impl
@@ -91,8 +92,8 @@ ROLE_CHAINS: dict[str, tuple[str, ...]] = {
 
 def active_role_chain(role: str, today_iso: str | None = None) -> list[str]:
     """Return live role chain, auto-retiring muse-ember-1.1-free after 2026-12-15."""
-    from datetime import datetime, timezone
-    day = today_iso or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    from datetime import datetime
+    day = today_iso or datetime.now(UTC).strftime("%Y-%m-%d")
     base_chain = ROLE_CHAINS.get(role) or ROLE_CHAINS["code"]
     if day > "2026-12-15":
         return [m for m in base_chain if "muse-ember-1.1-free" not in m] or ["opencode/deepseek-v4.1-flash-free"]
@@ -562,8 +563,8 @@ def council_vote(
     if models is not None:
         council_models = list(models)
     else:
-        from datetime import datetime, timezone
-        if datetime.now(timezone.utc).strftime('%Y-%m-%d') > '2026-12-15':
+        from datetime import datetime
+        if datetime.now(UTC).strftime('%Y-%m-%d') > '2026-12-15':
             council_models = [m for m in _DEFAULT_COUNCIL_MODELS if 'muse-ember-1.1-free' not in m]
             if 'opencode/nemotron-3.5-lightning-free' not in council_models:
                 council_models.insert(0, 'opencode/nemotron-3.5-lightning-free')

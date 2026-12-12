@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 import json
 from pathlib import Path
 import re
@@ -148,7 +148,7 @@ def distill_rule_event(
     path = Path(log_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     event = {
-        "ts": datetime.now(timezone.utc).isoformat(),
+        "ts": datetime.now(UTC).isoformat(),
         "trigger": trigger.strip(),
         "lazy_default": lazy_default.strip(),
         "upgraded_invariant": upgraded_invariant.strip(),

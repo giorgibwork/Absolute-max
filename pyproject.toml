@@ -1,0 +1,13 @@
+[project]
+name = "omega-os"
+version = "21.1.0"
+requires-python = ">=3.11"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 140
+exclude = ["legacy", ".git", "__pycache__"]
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "UP", "SIM"]
+ignore = ["E501", "E701", "E702", "B007", "B905"]
