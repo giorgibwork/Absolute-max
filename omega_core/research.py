@@ -1236,19 +1236,25 @@ _DDG_LAST_TS = 0.0
 
 
 def _discover_searxng(query: str, limit: int = 5) -> list[dict[str, str]]:
-    """Query a local/self-hosted SearXNG instance (`OMEGA_SEARXNG_URL`, e.g. http://127.0.0.1:8888) via JSON."""
-    base = (os.environ.get("OMEGA_SEARXNG_URL") or "").strip().rstrip("/")
+    """Query local/self-hosted SearXNG (`OMEGA_SEARXNG_URL` or http://127.0.0.1:8888) via JSON."""
+    base = (os.environ.get("OMEGA_SEARXNG_URL") or "http://127.0.0.1:8888").strip().rstrip("/")
     if not base:
         return []
+    site_m = re.search(r"\bsite:([a-zA-Z0-9.-]+)", query)
+    site_filter = site_m.group(1).lower() if site_m else ""
     url = f"{base}/search?" + urllib.parse.urlencode({"q": query, "format": "json"})
     data = _http_get_json(url, timeout=8)
     if not isinstance(data, dict):
         return []
     out: list[dict[str, str]] = []
-    for it in (data.get("results") or [])[:limit]:
+    seen_u: set[str] = set()
+    for it in data.get("results") or []:
         u = str(it.get("url") or "")
-        if not u.startswith("http"):
+        if not u.startswith(("http://", "https://")) or ":///" in u or u in seen_u:
             continue
+        if site_filter and site_filter not in u.lower():
+            continue
+        seen_u.add(u)
         out.append(
             {
                 "lane": "web",
@@ -1259,8 +1265,9 @@ def _discover_searxng(query: str, limit: int = 5) -> list[dict[str, str]]:
                 "published_at": str(it.get("publishedDate") or "")[:20],
             }
         )
+        if len(out) >= limit:
+            break
     return out
-
 
 def _discover_tavily_free(query: str, limit: int = 5) -> list[dict[str, str]]:
     """Optional $0/mo card-free Tavily API (`TAVILY_API_KEY`, 1,000 credits/mo)."""
