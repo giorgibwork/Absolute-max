@@ -1,0 +1,356 @@
+"""OMEGA v21 Brain Engine: Multi-Model Tournament, Mission Loop, Playbooks, SIM, CASD,
+Held-Out Benchmark Gate, Specialized Branches, Diff Critic, and Dynamic Cheatsheet.
+All $0 using Kilo Gateway + OpenCode headless + SQLite FTS5.
+"""
+from __future__ import annotations
+
+import collections
+import concurrent.futures
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .errors import swallow as _swallow
+
+HOME = Path.home()
+REPO_ROOT = HOME / "projects" / "Absolute-max"
+STATE_DIR = HOME / ".antigem" / "state"
+MEM_DIR = HOME / ".antigem" / "memory"
+
+KILO_CHAT_URL = "https://api.kilo.ai/api/gateway/chat/completions"
+UA = "omega-v21-brain/1.0"
+
+TOURNAMENT_MODELS = [
+    "kilo-auto/free",
+    "nvidia/nemotron-3.5-lightning:free",
+    "nvidia/nemotron-3-ultra-550b-a55b:free",
+]
+
+BRANCH_PROFILES: dict[str, dict[str, Any]] = {
+    "coding": {
+        "models": ["meta/muse-ember-1.1:free", "kilo-auto/free", "nvidia/nemotron-3.5-lightning:free"],
+        "codemode": True,
+        "verify": "omega preflight",
+    },
+    "research": {
+        "models": ["nvidia/nemotron-3-ultra-550b-a55b:free", "kilo-auto/free", "recursive/flint-v1.1:free"],
+        "codemode": False,
+        "verify": "omega research-eval",
+    },
+    "scraping": {
+        "models": ["scaledown/toolcall:free", "nvidia/nemotron-3.5-lightning:free", "kilo-auto/free"],
+        "codemode": True,
+        "verify": "python3 -m py_compile",
+    },
+}
+
+
+def _kilo_call(prompt: str, model: str = "kilo-auto/free", system: str = "", max_tokens: int = 512, timeout: int = 25) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    msgs: list[dict[str, str]] = []
+    if system:
+        msgs.append({"role": "system", "content": system})
+    msgs.append({"role": "user", "content": prompt})
+    body = json.dumps({"model": model, "messages": msgs, "max_tokens": max_tokens}).encode("utf-8")
+    req = urllib.request.Request(
+        KILO_CHAT_URL,
+        data=body,
+        headers={"Content-Type": "application/json", "User-Agent": UA},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "ignore"))
+        choice = (data.get("choices") or [{}])[0].get("message") or {}
+        text = str(choice.get("content") or choice.get("reasoning") or "").strip()
+        return {
+            "ok": bool(text),
+            "model_requested": model,
+            "model_used": str(data.get("model") or model),
+            "text": text,
+            "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "model_requested": model,
+            "model_used": model,
+            "text": "",
+            "error": f"{type(exc).__name__}: {exc}",
+            "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        }
+
+
+# --- Original #1: Multi-Model Best-of-N Tournament ---
+def run_tournament(prompt: str, models: list[str] | None = None, max_tokens: int = 384, timeout: int = 25) -> dict[str, Any]:
+    """Race 3 free Kilo models in parallel and pick the best verified response."""
+    chosen = models or list(TOURNAMENT_MODELS)
+    t0 = time.perf_counter()
+    results: list[dict[str, Any]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(3, len(chosen))) as ex:
+        futs = [ex.submit(_kilo_call, prompt, m, "", max_tokens, timeout) for m in chosen]
+        for f in concurrent.futures.as_completed(futs):
+            results.append(f.result())
+
+    passing = [r for r in results if r.get("ok") and r.get("text")]
+    if not passing:
+        return {"ok": False, "winner": None, "candidates": results, "ms": round((time.perf_counter() - t0) * 1000.0, 1)}
+
+    # Deterministic score: prefer substantive non-empty content + faster latency tiebreak
+    def _score(r: dict[str, Any]) -> tuple[int, float]:
+        txt = r["text"]
+        lines = len([ln for ln in txt.splitlines() if ln.strip()])
+        return (min(len(txt), 1200) + lines * 25, -float(r.get("ms") or 99999.0))
+
+    winner = max(passing, key=_score)
+    return {
+        "ok": True,
+        "winner_model": winner["model_used"],
+        "winner_text": winner["text"],
+        "passed": len(passing),
+        "total": len(chosen),
+        "candidates": [{"model": r["model_used"], "ok": r["ok"], "ms": r["ms"], "chars": len(r.get("text", ""))} for r in results],
+        "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+    }
+
+
+# --- Original #2: Executable `omega mission` Loop ---
+def run_mission(goal: str, until_cmd: str, max_steps: int = 3, dry_run: bool = False) -> dict[str, Any]:
+    """Goal OS as executable code: check proof cmd, ask free model for repair cmd if failing, re-verify."""
+    history: list[dict[str, Any]] = []
+    for step in range(1, max_steps + 1):
+        chk = subprocess.run(until_cmd, shell=True, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=30)
+        if chk.returncode == 0:
+            return {
+                "ok": True,
+                "goal": goal,
+                "steps": step,
+                "proof_rc": 0,
+                "proof_out": (chk.stdout or chk.stderr).strip()[:300],
+                "history": history,
+            }
+        err_snip = (chk.stderr or chk.stdout).strip()[-400:]
+        if dry_run or step == max_steps:
+            history.append({"step": step, "proof_rc": chk.returncode, "err": err_snip[:160], "action": "stopped"})
+            break
+        sim_hits = sim_query(goal, limit=3)
+        advice = _kilo_call(
+            f"Goal: {goal}\nProof command `{until_cmd}` failed (rc={chk.returncode}):\n{err_snip}\n"
+            f"Known failed edits to avoid: {json.dumps(sim_hits)}\n"
+            "Return ONE safe non-destructive bash diagnostic or fix command (no rm -rf, no sudo/su/pkg/git push), plain text only.",
+            model="kilo-auto/free",
+            max_tokens=160,
+            timeout=20,
+        )
+        history.append({"step": step, "proof_rc": chk.returncode, "err": err_snip[:160], "proposed": advice.get("text", "")[:200]})
+    return {"ok": False, "goal": goal, "steps": len(history), "history": history}
+
+
+# --- Original #3: Auto-Learning Playbook Memory (SQLite FTS5) ---
+def _playbooks_db() -> sqlite3.Connection:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(STATE_DIR / "playbooks.sqlite"))
+    conn.execute(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS playbooks USING fts5(title, domain, steps, proof, created_at)"
+    )
+    conn.commit()
+    return conn
+
+
+def playbook_save(title: str, domain: str, steps: str, proof: str = "") -> dict[str, Any]:
+    """Distill a verified winning sequence (<150 tokens) into FTS5 playbook memory."""
+    conn = _playbooks_db()
+    ts = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        "INSERT INTO playbooks (title, domain, steps, proof, created_at) VALUES (?, ?, ?, ?, ?)",
+        (title[:160], domain[:40], steps[:900], proof[:240], ts),
+    )
+    conn.commit()
+    total = int(conn.execute("SELECT count(*) FROM playbooks").fetchone()[0])
+    conn.close()
+    return {"ok": True, "total_playbooks": total, "title": title[:160]}
+
+
+def playbook_search(query: str, limit: int = 5) -> dict[str, Any]:
+    conn = _playbooks_db()
+    tokens = [re.sub(r"[^a-zA-Z0-9_]", "", w) for w in query.split() if len(w) >= 2]
+    fts_q = " OR ".join(tokens[:8]) if tokens else "omega"
+    rows = conn.execute(
+        "SELECT title, domain, steps, proof, created_at FROM playbooks WHERE playbooks MATCH ? LIMIT ?",
+        (fts_q, limit),
+    ).fetchall()
+    conn.close()
+    return {
+        "ok": True,
+        "count": len(rows),
+        "matches": [
+            {"title": r[0], "domain": r[1], "steps": r[2], "proof": r[3], "created_at": r[4]}
+            for r in rows
+        ],
+    }
+
+
+# --- Upgrade #1: Self-Improvement Memory Ledger (SIM, arXiv:2611.18856) ---
+def _sim_db() -> sqlite3.Connection:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(STATE_DIR / "sim_ledger.sqlite"))
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS sim_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ts TEXT, target TEXT, rationale TEXT, predicted TEXT, observed TEXT, status TEXT
+        )"""
+    )
+    conn.commit()
+    return conn
+
+
+def sim_record(target: str, rationale: str, predicted: str, observed: str, status: str = "failed") -> dict[str, Any]:
+    conn = _sim_db()
+    ts = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        "INSERT INTO sim_entries (ts, target, rationale, predicted, observed, status) VALUES (?, ?, ?, ?, ?, ?)",
+        (ts, target[:160], rationale[:300], predicted[:200], observed[:300], status[:32]),
+    )
+    conn.commit()
+    total = int(conn.execute("SELECT count(*) FROM sim_entries").fetchone()[0])
+    conn.close()
+    return {"ok": True, "total_entries": total, "status": status}
+
+
+def sim_query(keyword: str = "", limit: int = 5) -> list[dict[str, Any]]:
+    conn = _sim_db()
+    if keyword.strip():
+        like = f"%{keyword.strip()}%"
+        rows = conn.execute(
+            "SELECT ts, target, rationale, predicted, observed, status FROM sim_entries "
+            "WHERE target LIKE ? OR rationale LIKE ? OR observed LIKE ? ORDER BY id DESC LIMIT ?",
+            (like, like, like, limit),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT ts, target, rationale, predicted, observed, status FROM sim_entries ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    conn.close()
+    return [
+        {"ts": r[0], "target": r[1], "rationale": r[2], "predicted": r[3], "observed": r[4], "status": r[5]}
+        for r in rows
+    ]
+
+
+# --- Upgrade #2: Corpus-Wide Failure Miner (CASD, arXiv:2609.26261) ---
+def casd_mine_failures(top_n: int = 5) -> dict[str, Any]:
+    """Statistically mine audit_chain.jsonl for top repeating failure modes + concrete hook fixes."""
+    audit_p = MEM_DIR / "audit_chain.jsonl"
+    if not audit_p.exists():
+        return {"ok": True, "scanned": 0, "failures": 0, "top_patterns": []}
+    counts: collections.Counter[tuple[str, str]] = collections.Counter()
+    scanned = 0
+    failed = 0
+    for line in audit_p.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if not line.strip():
+            continue
+        scanned += 1
+        try:
+            row = json.loads(line)
+        except Exception as exc:
+            _swallow("casd_parse", exc, hot=True)
+            continue
+        if not row.get("ok", True) or row.get("err"):
+            failed += 1
+            tool = str(row.get("tool") or "unknown")
+            err = re.sub(r"\d+", "N", str(row.get("err") or "nonzero_exit")[:80]).strip()
+            counts[(tool, err)] += 1
+    top = [
+        {"tool": t, "error_signature": e, "count": c}
+        for (t, e), c in counts.most_common(top_n)
+    ]
+    return {"ok": True, "scanned": scanned, "failures": failed, "top_patterns": top}
+
+
+# --- Upgrade #3: Held-Out Mini-Benchmark Gate ---
+def run_heldout_bench() -> dict[str, Any]:
+    """Run frozen deterministic mini-benchmark tasks that every OS upgrade must pass."""
+    bench_p = STATE_DIR / "heldout_bench.json"
+    default_tasks = [
+        {"id": "preflight_syntax", "cmd": f"{HOME}/.local/bin/omega preflight"},
+        {"id": "redteam_4of4", "cmd": f"{HOME}/.local/bin/omega redteam"},
+        {"id": "codemode_smoke", "cmd": f"printf 'print(42)\\n' | {HOME}/.local/bin/omega codemode run -"},
+        {"id": "bridge_syntax", "cmd": f"bash -n {HOME}/start_mcp_bridge.sh"},
+        {"id": "heartbeat_syntax", "cmd": f"bash -n {HOME}/tools/omega_v20_heartbeat.sh"},
+    ]
+    if not bench_p.exists():
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        bench_p.write_text(json.dumps({"tasks": default_tasks}, indent=2), encoding="utf-8")
+    tasks = json.loads(bench_p.read_text(encoding="utf-8")).get("tasks", default_tasks)
+    results = []
+    t0 = time.perf_counter()
+    for t in tasks:
+        ts = time.perf_counter()
+        r = subprocess.run(t["cmd"], shell=True, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=25)
+        results.append({"id": t["id"], "ok": r.returncode == 0, "rc": r.returncode, "ms": round((time.perf_counter() - ts) * 1000.0, 1)})
+    passed = sum(1 for x in results if x["ok"])
+    return {"ok": passed == len(results), "passed": passed, "total": len(results), "ms": round((time.perf_counter() - t0) * 1000.0, 1), "results": results}
+
+
+# --- Upgrade #4: Mixture of Specialized Harness Branches ---
+def route_specialized_branch(prompt: str) -> dict[str, Any]:
+    p = prompt.lower()
+    if any(k in p for k in ("scrape", "selector", "html", "crawl", "apify", "curl", "dom")):
+        branch = "scraping"
+    elif any(k in p for k in ("research", "paper", "arxiv", "compare", "benchmark", "strategy", "non-consensus")):
+        branch = "research"
+    else:
+        branch = "coding"
+    prof = BRANCH_PROFILES[branch]
+    return {"ok": True, "branch": branch, **prof}
+
+
+# --- Upgrade #5: Adversarial Diff Critic-Before-Commit ---
+def critique_git_diff(objective: str = "Verify correctness and edge cases", model: str = "nvidia/nemotron-3.5-lightning:free", dry_run: bool = False) -> dict[str, Any]:
+    """Review staged/unstaged git diff with an independent free Kilo model before committing."""
+    r = subprocess.run(["git", "-C", str(REPO_ROOT), "diff", "--staged"], capture_output=True, text=True, timeout=15)
+    diff = r.stdout.strip()
+    if not diff:
+        r2 = subprocess.run(["git", "-C", str(REPO_ROOT), "diff"], capture_output=True, text=True, timeout=15)
+        diff = r2.stdout.strip()
+    if not diff:
+        return {"ok": True, "verdict": "CLEAN_NO_DIFF", "diff_chars": 0}
+    if dry_run:
+        return {"ok": True, "verdict": "DRY_RUN", "diff_chars": len(diff), "model": model}
+    res = _kilo_call(
+        f"Objective: {objective}\nReview this git diff strictly for real bugs, syntax/runtime breaks, or security leaks. "
+        f"Start with PASS or REVISE, then 1-3 short bullets:\n\n{diff[:6000]}",
+        model=model,
+        max_tokens=300,
+        timeout=25,
+    )
+    txt = res.get("text", "")
+    verdict = "REVISE" if txt.upper().startswith("REVISE") else ("PASS" if res.get("ok") else "ERROR")
+    return {"ok": res.get("ok", False), "verdict": verdict, "model": res.get("model_used"), "diff_chars": len(diff), "critique": txt[:800]}
+
+
+# --- Upgrade #6: Dynamic Test-Time Cheatsheet ---
+def cheatsheet_op(conv_id: str, action: str = "get", key: str = "", value: str = "") -> dict[str, Any]:
+    cid = re.sub(r"[^a-zA-Z0-9_-]", "", conv_id or "default")[:48] or "default"
+    cdir = STATE_DIR / "cheatsheets"
+    cdir.mkdir(parents=True, exist_ok=True)
+    fp = cdir / f"{cid}.json"
+    data = json.loads(fp.read_text(encoding="utf-8")) if fp.exists() else {}
+    if action == "set" and key:
+        data[key[:80]] = {"value": value[:500], "updated_at": datetime.now(timezone.utc).isoformat()}
+        fp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    elif action == "clear":
+        data = {}
+        if fp.exists():
+            fp.unlink()
+    return {"ok": True, "conv_id": cid, "count": len(data), "items": data}

@@ -317,9 +317,11 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
         except Exception as _exc:
             _omega_swallow("daemon", _exc, hot=True)
     if bash_streak >= 3:
+        hard = bash_streak >= 6 or os.environ.get("OMEGA_HARD_CODEMODE", "0") == "1"
+        prefix = "[OMEGA CodeMode HARD GATE]" if hard else "[OMEGA CodeMode Enforcer]"
         nudge = (
-            f"[OMEGA CodeMode Enforcer] {bash_streak} sequential bash calls in a row detected. "
-            "Batch remaining reads, patches, and tests into ONE `omega codemode run -` or single Python script."
+            f"{prefix} {bash_streak} sequential bash calls in a row detected. "
+            "STOP micro-calling bash and batch all remaining reads, patches, and tests into ONE `omega codemode run -` or single Python script."
         )
         return {"additionalContext": nudge}
     return {}

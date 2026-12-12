@@ -2372,6 +2372,22 @@ def build_parser() -> argparse.ArgumentParser:
     pun = sub.add_parser("undo", help="1-second Turn Time-Machine (dry-run by default; --apply restores)")
     pun.add_argument("--apply", action="store_true")
     pun.set_defaults(func=cmd_v20_undo)
+    p_v21 = sub.add_parser("v21", help="OMEGA v21 Apex engine (26 high-leverage AI/speed/autonomy upgrades)")
+    p_v21.add_argument("action", choices=[
+        "tournament", "mission", "playbook-save", "playbook-search", "sim-record", "sim-query",
+        "casd", "bench-gate", "branch-route", "diff-critic", "cheatsheet",
+        "fastpath-run", "speculate", "ast-index", "ast-lookup", "affected-tests",
+        "model-health", "shard-route", "undo-tree", "voice-queue", "vision-debug",
+        "hybrid-search", "staleness-audit"
+    ])
+    p_v21.add_argument("arg", nargs="?", default="", help="Primary prompt, query, symbol, or file path")
+    p_v21.add_argument("--until", default="", help="Proof command for mission")
+    p_v21.add_argument("--steps", type=int, default=3, help="Steps for mission or undo-tree")
+    p_v21.add_argument("--execute", action="store_true", help="Execute matched fastpath or apply undo")
+    p_v21.add_argument("--dry-run", action="store_true", help="Dry-run mode")
+    p_v21.add_argument("--extra", default="", help="Secondary arg (e.g. domain/rationale/commands)")
+    p_v21.set_defaults(func=cmd_v21)
+
     ppa = sub.add_parser("prune-audit", help="Scan omega_core for zero-reference orphan modules")
     ppa.add_argument("--archive", action="store_true")
     ppa.set_defaults(func=cmd_v20_prune_audit)
@@ -3891,6 +3907,69 @@ def cmd_v20_undo(args) -> None:
 def cmd_v20_prune_audit(args) -> None:
     from omega_core.v20_engine import audit_unused_modules
     _jprint(audit_unused_modules(archive=bool(args.archive)))
+
+
+def cmd_v21(args) -> None:
+    from omega_core import v21_autonomy as v21a
+    from omega_core import v21_brain as v21b
+    from omega_core import v21_speed as v21s
+
+    act = args.action
+    arg = args.arg or ""
+    if act == "tournament":
+        res = v21b.run_tournament(arg or "Give 1-line check: OK")
+    elif act == "mission":
+        res = v21b.run_mission(arg or "smoke", args.until or "echo OK", max_steps=args.steps, dry_run=bool(args.dry_run))
+    elif act == "playbook-save":
+        res = v21b.playbook_save(arg or "untitled", args.extra or "general", args.until or arg)
+    elif act == "playbook-search":
+        res = v21b.playbook_search(arg or "omega")
+    elif act == "sim-record":
+        res = v21b.sim_record(arg or "unknown", args.extra or "edit", "pass", "fail")
+    elif act == "sim-query":
+        res = {"ok": True, "entries": v21b.sim_query(arg)}
+    elif act == "casd":
+        res = v21b.casd_mine_failures()
+    elif act == "bench-gate":
+        res = v21b.run_heldout_bench()
+    elif act == "branch-route":
+        res = v21b.route_specialized_branch(arg or "fix bug")
+    elif act == "diff-critic":
+        res = v21b.critique_git_diff(arg or "Review diff", dry_run=bool(args.dry_run))
+    elif act == "cheatsheet":
+        res = v21b.cheatsheet_op(arg or "default", action="get")
+    elif act == "fastpath-run":
+        res = v21s.dispatch_fastpath(arg, execute=bool(args.execute))
+    elif act == "speculate":
+        cmds = [c.strip() for c in (arg or "echo A;;echo B").split(";;") if c.strip()]
+        res = v21s.speculate_parallel(cmds)
+    elif act == "ast-index":
+        res = v21s.build_ast_index()
+    elif act == "ast-lookup":
+        res = v21s.lookup_ast_symbol(arg or "verify_wiring")
+    elif act == "affected-tests":
+        files = [x.strip() for x in arg.split(",") if x.strip()] if arg else None
+        res = v21s.run_affected_tests(files)
+    elif act == "model-health":
+        cands = [x.strip() for x in (arg or "kilo-auto/free,nvidia/nemotron-3.5-lightning:free").split(",") if x.strip()]
+        res = v21s.model_health_rank(cands)
+    elif act == "shard-route":
+        res = v21s.shard_route_by_context(int(arg) if arg.isdigit() else arg)
+    elif act == "undo-tree":
+        res = v21s.undo_tree_op(action=arg or "list", steps=args.steps, apply=bool(args.execute))
+    elif act == "voice-queue":
+        res = v21a.queue_voice_missions()
+    elif act == "vision-debug":
+        res = v21a.vision_debug_screenshot(arg, dry_run=bool(args.dry_run))
+    elif act == "hybrid-search":
+        res = v21a.unified_hybrid_search(arg or "omega")
+    elif act == "staleness-audit":
+        res = v21a.detect_staleness_and_contradictions()
+    else:
+        res = {"ok": False, "error": f"unknown_v21_action:{act}"}
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
 
 
 def main() -> None:
