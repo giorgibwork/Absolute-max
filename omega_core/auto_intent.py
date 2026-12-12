@@ -8,7 +8,6 @@ logged to `auto_intent_errors.jsonl` and surfaced loudly in `<omega_auto_error>`
 """
 from __future__ import annotations
 
-import concurrent.futures
 from datetime import datetime, timezone
 import json
 import os

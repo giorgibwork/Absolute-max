@@ -21,7 +21,6 @@ Implements 4 concrete late-2026 research breakthroughs in pure Python + local HT
 """
 from __future__ import annotations
 
-import concurrent.futures
 import json
 import math
 import os
