@@ -2354,10 +2354,19 @@ def deep_harvest(
 
     corpus_db = os.path.join(os.path.dirname(p.vault_db), "omega_corpus.db")
     os.makedirs(os.path.dirname(corpus_db), exist_ok=True)
+    import contextlib
     con = sqlite3.connect(corpus_db, timeout=10.0)
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
     con.execute("PRAGMA busy_timeout=10000")
+    try:
+        return _deep_harvest_run(con, corpus_db, topic, discovered, indexes_hit, topic_toks, seen, queue, max_pages, max_depth, max_workers, t0)
+    finally:
+        with contextlib.suppress(Exception):
+            con.close()
+
+
+def _deep_harvest_run(con, corpus_db, topic, discovered, indexes_hit, topic_toks, seen, queue, max_pages, max_depth, max_workers, t0):
     with _CORPUS_WRITE_LOCK:
         _sqlite_exec_retry(con, "CREATE TABLE IF NOT EXISTS docs (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT UNIQUE NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, published TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, fetched_at INTEGER NOT NULL, lane TEXT NOT NULL DEFAULT 'general')")
         con.commit()
@@ -2426,7 +2435,6 @@ def deep_harvest(
                     failed += 1
         con.commit()
 
-    con.close()
     return {
         "ok": fetched_ok > 0,
         "topic": topic,

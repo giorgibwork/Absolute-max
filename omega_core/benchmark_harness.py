@@ -411,8 +411,12 @@ def run_benchmark(
     init_benchmark_db(pp)
     if generator is None:
         generator = lambda prompt: cached_generator(prompt, p=pp)
-    con = sqlite3.connect(_db_path(pp), timeout=10.0)
+    from .db import open_sqlite
+    with open_sqlite(_db_path(pp), timeout=10.0) as con:
+        return _run_benchmark_with_con(con, benchmark, samples, generator, use_critic, pp)
 
+
+def _run_benchmark_with_con(con, benchmark, samples, generator, use_critic, pp):
     total = 0
     passed = 0
     critic_revised = 0

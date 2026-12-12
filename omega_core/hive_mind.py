@@ -145,8 +145,21 @@ def _scan_opencode_db(cursor: dict[str, Any]) -> tuple[list[str], list[str], lis
     prev_seq: dict[str, int] = dict(cursor.get("opencode_last_seq") or {})
     scanned = 0
     try:
-        con = sqlite3.connect(f"file:{odb}?mode=ro", uri=True, timeout=8.0)
-        con.execute("PRAGMA busy_timeout=8000")
+        from .db import open_sqlite
+        with open_sqlite(odb, read_only=True, timeout=8.0) as con:
+            return _scan_opencode_rows(con, cursor, prev_seq)
+    except Exception as _exc:
+        _omega_swallow("hive_scan_oc", _exc)
+    cursor["opencode_last_seq"] = prev_seq
+    return cmds, chains, traps, scanned
+
+
+def _scan_opencode_rows(con: sqlite3.Connection, cursor: dict[str, Any], prev_seq: dict[str, int]) -> tuple[list[str], list[str], list[str], int]:
+    cmds: list[str] = []
+    chains: list[str] = []
+    traps: list[str] = []
+    scanned = 0
+    if True:
         sids = [r[0] for r in con.execute("SELECT id FROM session_v2 ORDER BY time_updated DESC LIMIT 12").fetchall()]
         for sid in sids:
             last_s = int(prev_seq.get(sid) or 0)
@@ -183,9 +196,6 @@ def _scan_opencode_db(cursor: dict[str, Any]) -> tuple[list[str], list[str], lis
                 if a != b and "<ID>" not in a and "<ID>" not in b:
                     chains.append(f"{a} && {b}")
             prev_seq[sid] = max_s
-        con.close()
-    except Exception as _exc:
-        _omega_swallow("hive_scan_oc", _exc)
     cursor["opencode_last_seq"] = prev_seq
     return cmds, chains, traps, scanned
 

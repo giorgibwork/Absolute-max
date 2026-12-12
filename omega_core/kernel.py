@@ -337,31 +337,30 @@ def _check_approved_ticket(paths: OmegaPaths, action_sig: str, *, ttl_s: int = 3
     if not os.path.exists(paths.missions_db):
         return None
     try:
-        conn = sqlite3.connect(paths.missions_db, timeout=2.0)
-        tune_sqlite(conn, read_only=False)
-        now = int(time.time())
-        ahash = hashlib.sha256(action_sig.encode("utf-8")).hexdigest()[:16]
-        row = conn.execute(
-            """
-            SELECT approval_id, resolved_at FROM approvals
-            WHERE status = 'APPROVED'
-              AND (command_or_payload = ? OR action_hash = ?)
-              AND (resolved_at = 0 OR resolved_at >= ?)
-            ORDER BY resolved_at DESC LIMIT 1
-            """,
-            (action_sig, ahash, now - ttl_s),
-        ).fetchone()
-        if not row:
-            conn.close()
-            return None
-        aid = row[0]
-        cur = conn.execute(
-            "UPDATE approvals SET status = 'CONSUMED' WHERE approval_id = ? AND status = 'APPROVED'",
-            (aid,),
-        )
-        conn.commit()
-        conn.close()
-        return aid if cur.rowcount == 1 else None
+        from .db import open_sqlite
+        with open_sqlite(paths.missions_db, timeout=2.0) as conn:
+            tune_sqlite(conn, read_only=False)
+            now = int(time.time())
+            ahash = hashlib.sha256(action_sig.encode("utf-8")).hexdigest()[:16]
+            row = conn.execute(
+                """
+                SELECT approval_id, resolved_at FROM approvals
+                WHERE status = 'APPROVED'
+                  AND (command_or_payload = ? OR action_hash = ?)
+                  AND (resolved_at = 0 OR resolved_at >= ?)
+                ORDER BY resolved_at DESC LIMIT 1
+                """,
+                (action_sig, ahash, now - ttl_s),
+            ).fetchone()
+            if not row:
+                return None
+            aid = row[0]
+            cur = conn.execute(
+                "UPDATE approvals SET status = 'CONSUMED' WHERE approval_id = ? AND status = 'APPROVED'",
+                (aid,),
+            )
+            conn.commit()
+            return aid if cur.rowcount == 1 else None
     except Exception:
         return None
 

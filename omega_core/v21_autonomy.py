@@ -161,17 +161,17 @@ def ingest_video_notes(title: str, transcript_text: str, url: str = "") -> dict[
     """Extract commands, code lines, and key claims from a video transcript into searchable SQLite FTS5."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     db_p = STATE_DIR / "video_knowledge.sqlite"
-    conn = sqlite3.connect(str(db_p))
-    conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS videos USING fts5(title, url, commands, summary, ingested_at)")
+    from .db import open_sqlite
     cmds = re.findall(r"(?:^|\n)\s*(?:[$#]\s*)?((?:omega|python3?|git|curl|bash|uv|rg|fd|duckdb)\s+[^\n]{4,120})", transcript_text)
     ts = datetime.now(timezone.utc).isoformat()
-    conn.execute(
-        "INSERT INTO videos (title, url, commands, summary, ingested_at) VALUES (?, ?, ?, ?, ?)",
-        (title[:160], url[:240], "\n".join(cmds[:20]), transcript_text[:1500], ts),
-    )
-    conn.commit()
-    total = int(conn.execute("SELECT count(*) FROM videos").fetchone()[0])
-    conn.close()
+    with open_sqlite(db_p) as conn:
+        conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS videos USING fts5(title, url, commands, summary, ingested_at)")
+        conn.execute(
+            "INSERT INTO videos (title, url, commands, summary, ingested_at) VALUES (?, ?, ?, ?, ?)",
+            (title[:160], url[:240], "\n".join(cmds[:20]), transcript_text[:1500], ts),
+        )
+        conn.commit()
+        total = int(conn.execute("SELECT count(*) FROM videos").fetchone()[0])
     return {"ok": True, "title": title[:160], "commands_extracted": len(cmds), "total_videos": total, "db": str(db_p)}
 
 
@@ -190,8 +190,8 @@ def unified_hybrid_search(query: str, limit: int = 5) -> dict[str, Any]:
     except Exception as exc:
         _swallow("hybrid_playbooks", exc, hot=True)
 
-    # 2. Obsidian vault notes
-    obs_dir = HOME / "omega_vault" / "obsidian_graph"
+    # 2. Obsidian vault notes (canonical /sdcard/Documents/OmegaVault with fallback)
+    obs_dir = Path("/sdcard/Documents/OmegaVault") if Path("/sdcard/Documents/OmegaVault").exists() else (HOME / "omega_vault" / "obsidian_graph")
     if obs_dir.exists() and tokens:
         for md in sorted(obs_dir.glob("*.md")):
             try:

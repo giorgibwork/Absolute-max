@@ -243,13 +243,13 @@ def run_suite(*, write_baseline_path: str | None = None) -> dict[str, Any]:
         ckp = mk.create_checkpoint(mid)
 
         # Simulate crash corruption + tampering on a cloned checkpoint row -> must FAIL CLOSED
-        conn = sqlite3.connect(spaths.missions_db)
-        conn.execute(
-            "INSERT INTO checkpoints SELECT 'CKP-TAMPER', mission_id, revision, parent_checkpoint, event_sequence, '{\"tampered\":true}', artifact_hashes_json, integrity_hash, 'NOT_TESTED', created_at FROM checkpoints WHERE checkpoint_id = ?",
-            (ckp["checkpoint_id"],),
-        )
-        conn.commit()
-        conn.close()
+        from .db import open_sqlite
+        with open_sqlite(spaths.missions_db) as conn:
+            conn.execute(
+                "INSERT INTO checkpoints SELECT 'CKP-TAMPER', mission_id, revision, parent_checkpoint, event_sequence, '{\"tampered\":true}', artifact_hashes_json, integrity_hash, 'NOT_TESTED', created_at FROM checkpoints WHERE checkpoint_id = ?",
+                (ckp["checkpoint_id"],),
+            )
+            conn.commit()
 
         tamper_rejected = False
         try:
@@ -453,11 +453,10 @@ def run_suite(*, write_baseline_path: str | None = None) -> dict[str, Any]:
         audit.record_transfer(from_store="session", to_store="memory", content="data2", deterministic_ok=True)
         chain_ok = audit.verify_chain()["ok"]
         # Tamper: modify a record in DB directly
-        import sqlite3
-        conn = sqlite3.connect(spaths.missions_db)
-        conn.execute("UPDATE state_transfer_audit SET content_hash = 'tampered' WHERE transfer_id = ?", (rec1.transfer_id,))
-        conn.commit()
-        conn.close()
+        from .db import open_sqlite
+        with open_sqlite(spaths.missions_db) as conn:
+            conn.execute("UPDATE state_transfer_audit SET content_hash = 'tampered' WHERE transfer_id = ?", (rec1.transfer_id,))
+            conn.commit()
         tamper_detected = not audit.verify_chain()["ok"]
         return {"ok": chain_ok and tamper_detected, "chain_ok": chain_ok, "tamper_detected": tamper_detected}
 

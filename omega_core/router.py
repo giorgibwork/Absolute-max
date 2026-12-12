@@ -381,18 +381,16 @@ def jit_hydrate_memories(
     if os.path.isfile(paths.evolution_db):
         try:
             import sqlite3
-            ec = sqlite3.connect(f"file:{paths.evolution_db}?mode=ro", uri=True, timeout=10.0)
-            ec.execute("PRAGMA busy_timeout=10000")
-            ec.row_factory = sqlite3.Row
-            has_ep = ec.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='episodic_fts'").fetchone()
-            if has_ep:
-                srows = ec.execute(
-                    "SELECT b.ep_id, b.domain, b.outcome, b.lesson FROM episodic_bank b JOIN episodic_fts f ON b.ep_id = f.ep_id "
-                    "WHERE b.lesson != '' AND episodic_fts MATCH ? ORDER BY bm25(episodic_fts) LIMIT 2",
-                    (query,),
-                ).fetchall()
-                scars = [dict(r) for r in srows if f"scar/{r['ep_id']}" not in ex_keys]
-            ec.close()
+            from .db import open_sqlite
+            with open_sqlite(paths.evolution_db, read_only=True, timeout=10.0, row_factory=sqlite3.Row) as ec:
+                has_ep = ec.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='episodic_fts'").fetchone()
+                if has_ep:
+                    srows = ec.execute(
+                        "SELECT b.ep_id, b.domain, b.outcome, b.lesson FROM episodic_bank b JOIN episodic_fts f ON b.ep_id = f.ep_id "
+                        "WHERE b.lesson != '' AND episodic_fts MATCH ? ORDER BY bm25(episodic_fts) LIMIT 2",
+                        (query,),
+                    ).fetchall()
+                    scars = [dict(r) for r in srows if f"scar/{r['ep_id']}" not in ex_keys]
         except Exception:
             scars = []
 

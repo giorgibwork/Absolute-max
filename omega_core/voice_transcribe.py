@@ -253,20 +253,19 @@ def _index_voice_into_vault(rec: dict[str, Any], paths: OmegaPaths) -> None:
     if not os.path.isfile(paths.vault_db) or not rec.get("text"):
         return
     try:
-        con = sqlite3.connect(paths.vault_db, timeout=5.0)
-        con.execute("PRAGMA busy_timeout=5000")
-        cols = [r[1] for r in con.execute("PRAGMA table_info(chats_fts)").fetchall()]
-        if {"conv_id", "title", "heading", "body"}.issubset(set(cols)):
-            cid = rec.get("conv_id") or "voice"
-            heading = f"voice:{rec.get('filename', '')}"
-            exists = con.execute("SELECT 1 FROM chats_fts WHERE heading = ? LIMIT 1", (heading,)).fetchone()
-            if not exists:
-                con.execute(
-                    "INSERT INTO chats_fts(conv_id, title, heading, body) VALUES (?, ?, ?, ?)",
-                    (cid, f"Voice Note ({rec.get('engine', 'voice')})", heading, rec["text"][:3000]),
-                )
-                con.commit()
-        con.close()
+        from .db import open_sqlite
+        with open_sqlite(paths.vault_db, timeout=5.0) as con:
+            cols = [r[1] for r in con.execute("PRAGMA table_info(chats_fts)").fetchall()]
+            if {"conv_id", "title", "heading", "body"}.issubset(set(cols)):
+                cid = rec.get("conv_id") or "voice"
+                heading = f"voice:{rec.get('filename', '')}"
+                exists = con.execute("SELECT 1 FROM chats_fts WHERE heading = ? LIMIT 1", (heading,)).fetchone()
+                if not exists:
+                    con.execute(
+                        "INSERT INTO chats_fts(conv_id, title, heading, body) VALUES (?, ?, ?, ?)",
+                        (cid, f"Voice Note ({rec.get('engine', 'voice')})", heading, rec["text"][:3000]),
+                    )
+                    con.commit()
     except Exception as _exc:
         _omega_swallow("voice_vault_idx", _exc, hot=True)
 

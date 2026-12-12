@@ -239,13 +239,13 @@ def yt_digest(url: str, *, save_corpus: bool = True) -> dict[str, Any]:
         corpus_db = os.path.join(os.path.dirname(get_paths().vault_db), "omega_corpus.db")
         if os.path.isfile(corpus_db):
             try:
-                con = sqlite3.connect(corpus_db, timeout=3.0)
-                con.execute(
-                    "INSERT OR IGNORE INTO docs(url, title, source, published, text, fetched_at, lane) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (url, title, f"video:{engine}", "", text[:25000], int(time.time()), "multilingual"),
-                )
-                con.commit()
-                con.close()
+                from .db import open_sqlite
+                with open_sqlite(corpus_db, timeout=3.0) as con:
+                    con.execute(
+                        "INSERT OR IGNORE INTO docs(url, title, source, published, text, fetched_at, lane) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (url, title, f"video:{engine}", "", text[:25000], int(time.time()), "multilingual"),
+                    )
+                    con.commit()
             except Exception as _exc:
                 _omega_swallow("power_tools", _exc)
     return {
@@ -783,13 +783,12 @@ def unified_recall(query: str, *, limit: int = 10, paths: Any = None) -> dict[st
         if not os.path.isfile(p.vault_db):
             return []
         try:
-            c = sqlite3.connect(f"file:{p.vault_db}?mode=ro", uri=True, timeout=2.0)
-            c.row_factory = sqlite3.Row
-            rows = c.execute(
-                "SELECT title, heading, substr(body,1,240) AS snip FROM chats_fts WHERE chats_fts MATCH ? ORDER BY bm25(chats_fts) LIMIT ?",
-                (fts_q, limit),
-            ).fetchall()
-            c.close()
+            from .db import open_sqlite
+            with open_sqlite(p.vault_db, read_only=True, timeout=2.0, row_factory=sqlite3.Row) as c:
+                rows = c.execute(
+                    "SELECT title, heading, substr(body,1,240) AS snip FROM chats_fts WHERE chats_fts MATCH ? ORDER BY bm25(chats_fts) LIMIT ?",
+                    (fts_q, limit),
+                ).fetchall()
             return [{"source": "vault", "title": (r["title"] or r["heading"] or "chat")[:120], "snippet": (r["snip"] or "").replace("\n", " ")[:220]} for r in rows]
         except Exception as _exc:
             _omega_swallow("recall_vault", _exc, hot=True)
@@ -822,13 +821,12 @@ def unified_recall(query: str, *, limit: int = 10, paths: Any = None) -> dict[st
         if not os.path.isfile(p.vault_db):
             return []
         try:
-            c = sqlite3.connect(f"file:{p.vault_db}?mode=ro", uri=True, timeout=2.0)
-            c.row_factory = sqlite3.Row
-            rows = c.execute(
-                "SELECT key, tags, substr(text,1,240) AS snip FROM memories_fts WHERE memories_fts MATCH ? ORDER BY bm25(memories_fts) LIMIT ?",
-                (fts_q, limit),
-            ).fetchall()
-            c.close()
+            from .db import open_sqlite
+            with open_sqlite(p.vault_db, read_only=True, timeout=2.0, row_factory=sqlite3.Row) as c:
+                rows = c.execute(
+                    "SELECT key, tags, substr(text,1,240) AS snip FROM memories_fts WHERE memories_fts MATCH ? ORDER BY bm25(memories_fts) LIMIT ?",
+                    (fts_q, limit),
+                ).fetchall()
             return [{"source": "memory", "title": (r["key"] or "memory")[:120], "snippet": (r["snip"] or "").replace("\n", " ")[:220]} for r in rows]
         except Exception as _exc:
             _omega_swallow("recall_memory", _exc, hot=True)

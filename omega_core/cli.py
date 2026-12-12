@@ -3200,9 +3200,9 @@ def cmd_today(args) -> None:
     corpus_db = os.path.join(os.path.dirname(paths.vault_db), "omega_corpus.db")
     if os.path.isfile(corpus_db):
         try:
-            con = sqlite3.connect(corpus_db)
-            rows = con.execute("SELECT source, title, url FROM docs ORDER BY rowid DESC LIMIT 12").fetchall()
-            con.close()
+            from omega_core.db import open_sqlite
+            with open_sqlite(corpus_db, read_only=True, timeout=5.0) as con:
+                rows = con.execute("SELECT source, title, url FROM docs ORDER BY rowid DESC LIMIT 12").fetchall()
             for src, title, url in rows:
                 pulse_lines.append(f"- **[{src}]** [{str(title or url)[:90]}]({url})")
         except Exception as _exc:

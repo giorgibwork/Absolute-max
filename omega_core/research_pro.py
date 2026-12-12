@@ -434,12 +434,12 @@ def _lookup_local_corpus(url: str, corpus_db: str) -> tuple[bool, str]:
     if not os.path.isfile(corpus_db):
         return False, ""
     try:
-        con = sqlite3.connect(corpus_db, timeout=2.0)
-        row = con.execute(
-            "SELECT title, text FROM docs WHERE url = ? OR url LIKE ? LIMIT 1",
-            (url, f"%{url.rstrip('/')}%"),
-        ).fetchone()
-        con.close()
+        from .db import open_sqlite
+        with open_sqlite(corpus_db, read_only=True, timeout=2.0) as con:
+            row = con.execute(
+                "SELECT title, text FROM docs WHERE url = ? OR url LIKE ? LIMIT 1",
+                (url, f"%{url.rstrip('/')}%"),
+            ).fetchone()
         if row:
             return True, f"{row[0]} {row[1]}"[:6000]
     except Exception as _exc:

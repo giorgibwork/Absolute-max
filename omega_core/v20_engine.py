@@ -410,10 +410,11 @@ def append_sft_example(bad_attempt: str, verified_fix: str, tag: str = "v20_win"
     with sft_p.open("a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
-    obs_p = HOME / "omega_vault" / "obsidian_graph" / "V20-Wins.md"
+    _vault_nodes = Path("/sdcard/Documents/OmegaVault/Nodes")
+    obs_p = (_vault_nodes if _vault_nodes.parent.exists() else (HOME / "omega_vault" / "obsidian_graph")) / "V20-Wins.md"
     obs_p.parent.mkdir(parents=True, exist_ok=True)
     if not obs_p.exists():
-        obs_p.write_text("# OMEGA v20 Verified Wins\nLinked: [[OMEGA-HUB]] [[Corrections]]\n\n", encoding="utf-8")
+        obs_p.write_text("---\nomega_exported: true\ntags: [rsi]\n---\n\n# OMEGA v20 Verified Wins\nLinked: [[OMEGA-APEX]] [[Hub-RSI-Evolution]]\n\n", encoding="utf-8")
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     with obs_p.open("a", encoding="utf-8") as f:
         f.write(f"- **{ts} [{tag}]**: {bad_attempt[:120]} -> {verified_fix[:160]}\n")

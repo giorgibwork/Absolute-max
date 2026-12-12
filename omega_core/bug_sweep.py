@@ -11,8 +11,37 @@ HOME = Path.home()
 REPO_ROOT = HOME / "projects" / "Absolute-max"
 
 
+def _find_unguarded_sqlite_funcs(fp: Path, tree: ast.AST) -> list[str]:
+    """Detect any function calling sqlite3.connect without closing(), finally:, or returning the connection."""
+    hits: list[str] = []
+    if fp.name == "db.py":
+        return hits
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        connect_lines: list[int] = []
+        has_guard = False
+        returns_conn = False
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call):
+                if isinstance(sub.func, ast.Attribute) and sub.func.attr == "connect":
+                    if isinstance(sub.func.value, ast.Name) and sub.func.value.id == "sqlite3":
+                        connect_lines.append(sub.lineno)
+                elif isinstance(sub.func, ast.Attribute) and sub.func.attr == "closing":
+                    has_guard = True
+                elif isinstance(sub.func, ast.Name) and sub.func.id in ("closing", "open_sqlite"):
+                    has_guard = True
+            elif isinstance(sub, ast.Try) and sub.finalbody:
+                has_guard = True
+            elif isinstance(sub, ast.Return) and isinstance(sub.value, ast.Name) and sub.value.id in ("conn", "con", "c"):
+                returns_conn = True
+        if connect_lines and not has_guard and not returns_conn:
+            hits.append(f"{fp.name}:{node.name}:{connect_lines[0]}")
+    return hits
+
+
 def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
-    """Sweep 6 bug classes mechanically: ruff F/E9/B, missing timeouts, broken symlinks, and state hygiene."""
+    """Sweep 7 bug classes mechanically: ruff F/E9/B, missing timeouts, lstrip prefix bugs, unguarded SQLite, broken symlinks."""
     root = repo_root or REPO_ROOT
     core_dir = root / "omega_core"
     py_files = sorted(core_dir.glob("*.py"))
@@ -32,6 +61,7 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
     subprocess_no_timeout: list[str] = []
     urlopen_no_timeout: list[str] = []
     lstrip_multi_char: list[str] = []
+    unguarded_sqlite: list[str] = []
 
     for fp in py_files:
         src = fp.read_text(encoding="utf-8", errors="ignore")
@@ -40,6 +70,7 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
         except SyntaxError as exc:
             ruff_hits.append(f"{fp.name}:SyntaxError:{exc.lineno}")
             continue
+        unguarded_sqlite.extend(_find_unguarded_sqlite_funcs(fp, tree))
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 if node.func.attr == "run" and isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess":
@@ -60,7 +91,14 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
                 if item.is_symlink() and not item.exists():
                     broken_symlinks.append(str(item))
 
-    ok = not (ruff_hits or subprocess_no_timeout or urlopen_no_timeout or lstrip_multi_char or broken_symlinks)
+    ok = not (
+        ruff_hits
+        or subprocess_no_timeout
+        or urlopen_no_timeout
+        or lstrip_multi_char
+        or unguarded_sqlite
+        or broken_symlinks
+    )
     return {
         "ok": ok,
         "files_scanned": len(py_files),
@@ -68,5 +106,6 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
         "subprocess_no_timeout": subprocess_no_timeout[:10],
         "urlopen_no_timeout": urlopen_no_timeout[:10],
         "lstrip_prefix_bugs": lstrip_multi_char[:10],
+        "unguarded_sqlite_funcs": unguarded_sqlite[:20],
         "broken_symlinks": broken_symlinks[:10],
     }
