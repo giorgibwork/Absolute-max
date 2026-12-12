@@ -2378,7 +2378,7 @@ def build_parser() -> argparse.ArgumentParser:
         "casd", "bench-gate", "branch-route", "diff-critic", "cheatsheet",
         "fastpath-run", "speculate", "ast-index", "ast-lookup", "affected-tests",
         "model-health", "shard-route", "undo-tree", "voice-queue", "vision-debug",
-        "hybrid-search", "staleness-audit", "gate-c-patches", "bug-sweep", "auto-intent", "dsh-check"
+        "hybrid-search", "staleness-audit", "gate-c-patches", "bug-sweep", "auto-intent", "dsh-check", "dsh-grep"
     ])
     p_v21.add_argument("arg", nargs="?", default="", help="Primary prompt, query, symbol, or file path")
     p_v21.add_argument("--until", default="", help="Proof command for mission")
@@ -3926,6 +3926,9 @@ def cmd_v21(args) -> None:
     elif act == "dsh-check":
         from omega_core.dsh_contracts import run_dsh_check
         res = run_dsh_check(action=(arg or None))
+    elif act == "dsh-grep":
+        from omega_core.dsh_engines import grep_history
+        res = grep_history(arg or ".")
     elif act == "gate-c-patches":
         from omega_core.gate_c_premise_killer import propose_rubric_patches
         res = {"ok": True, "patches": propose_rubric_patches(v21b.STATE_DIR / "self_evolve.jsonl")}

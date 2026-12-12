@@ -285,15 +285,33 @@ def resolve_precedence(candidates: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def run_dsh_check(action: str | None = None, *, prior_state_captured: bool = False) -> dict[str, Any]:
-    """Unified live status check for all 3 DSH v5.23 operational contracts."""
+    """Unified live status check for all 12 DSH v5.23 operational engines."""
+    from .dsh_engines import allocate_verification_budget
+
     prospective = check_prospective_triggers()
     out: dict[str, Any] = {
         "ok": True,
-        "contracts_active": ["COREMEM-PROSPECTIVE", "REVERSIBILITY-CLASSES", "PRECEDENCE-AND-CHALLENGE"],
+        "contracts_active_count": 12,
+        "contracts_active": [
+            "COREMEM-PROSPECTIVE",
+            "REVERSIBILITY-CLASSES",
+            "PRECEDENCE-AND-CHALLENGE",
+            "GREPMEM-LOSSLESS-LOG",
+            "ADMEM-EXPECTATION-PROCEDURAL",
+            "ANCHOR-LOCALLY-VERIFIED-MEMORY",
+            "BAVAR-BUDGETED-VERIFY",
+            "EPISTEMIC-GUARD",
+            "MULTIAGENT-MEMORY-INCONSISTENCY",
+            "AGENT-AS-A-VERIFIER",
+            "SELF-DISTILLED-MEMORY-BUDGET",
+            "CONTEXT-FOLDING-SKILL-DELETION",
+        ],
         "prospective_today": prospective["today"],
         "urgent_milestones": prospective["urgent"],
         "total_tracked_milestones": len(prospective["upcoming"]),
     }
     if action is not None:
-        out["reversibility"] = classify_reversibility(action, prior_state_captured=prior_state_captured)
+        rev = classify_reversibility(action, prior_state_captured=prior_state_captured)
+        out["reversibility"] = rev
+        out["bavar_verification"] = allocate_verification_budget(rev["level"])
     return out

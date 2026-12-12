@@ -405,5 +405,87 @@ class TestOmegaV21Apex(unittest.TestCase):
             inj = format_action_queue_injection(td)
             self.assertIn("<omega_obsidian_actions", inj)
 
+
+    def test_dsh_v523_all_9_additional_engines(self):
+        import tempfile
+        from pathlib import Path
+        from omega_core.dsh_engines import (
+            admem_evict_low_utility,
+            admem_record_outcome,
+            admem_retrieve,
+            allocate_verification_budget,
+            audit_prose_against_receipts,
+            build_verification_certificate,
+            dedupe_syndicated_sources,
+            detect_claim_conflicts,
+            fold_attempt_history,
+            grep_history,
+            grepmem_append,
+            prune_low_utility_skills,
+            select_memory_budget,
+            verify_memory_admission,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            # 1. GrepMem lossless append + regex recall
+            lp = tdp / "grepmem.jsonl"
+            grepmem_append("user", "Visa claim 4152-9938-9304 due Dec 9", session_id="s1", log_path=lp)
+            gh = grep_history(r"4152-\d{4}", log_path=lp)
+            self.assertTrue(gh["ok"])
+            self.assertEqual(len(gh["matches"]), 1)
+
+            # 2. AdMem expectation-grounded procedural store + utility retrieval + eviction
+            dbp = tdp / "admem.sqlite"
+            r_ok = admem_record_outcome("sqlite fix", "use open_sqlite", "0 ResourceWarning", "0 ResourceWarning pass", db_path=dbp)
+            self.assertEqual(r_ok["reward"], 1)
+            hits = admem_retrieve("open_sqlite", db_path=dbp)
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(admem_evict_low_utility(db_path=dbp), 0)
+
+        # 3. Anchor counterfactual memory admission
+        self.assertTrue(verify_memory_admission("Always wrap sqlite3.connect with open_sqlite", baseline_passed=False, with_rule_passed=True)["admit"])
+        self.assertFalse(verify_memory_admission("Generic advice without impact", baseline_passed=True, with_rule_passed=True, step_delta=0)["admit"])
+
+        # 4. BAVAR adaptive verification budget
+        self.assertEqual(allocate_verification_budget("R0")["tier"], "skip_verifier_tax")
+        self.assertTrue(allocate_verification_budget("R4")["require_human"])
+
+        # 5. Epistemic-Guard action fabrication + syndicated echo dedupe
+        fab = audit_prose_against_receipts("All tests passed and pushed to origin!", [{"kind": "read", "ok": True, "summary": "ls"}])
+        self.assertFalse(fab["ok"])
+        self.assertIn("git_push", fab["fabricated_claims"])
+        echo = dedupe_syndicated_sources([
+            {"url": "https://a.com", "text": "the quick brown fox jumps over the lazy dog today in tbilisi"},
+            {"url": "https://mirror.com", "text": "the quick brown fox jumps over the lazy dog today in tbilisi"},
+        ])
+        self.assertEqual(echo["independent_count"], 1)
+        self.assertEqual(echo["echoes_dropped"], 1)
+
+        # 6. Multi-Agent conflict visibility
+        conf = detect_claim_conflicts([
+            {"subject": "visit_1_fee", "attribute": "amount", "value": "115 GBP", "source": "gov.uk", "confidence": 0.95},
+            {"subject": "visit_1_fee", "attribute": "amount", "value": "100 GBP", "source": "old_blog", "confidence": 0.3},
+        ])
+        self.assertTrue(conf["has_conflicts"])
+        self.assertEqual(conf["conflict_count"], 1)
+
+        # 7. Agent-as-a-Verifier SHA-256 certificate
+        cert = build_verification_certificate("Fix SQLite", [{"claim": "0 leaks", "check": "bug-sweep", "passed": True, "evidence": "ok=true"}])
+        self.assertTrue(cert["verified"])
+        self.assertEqual(len(cert["certificate_sha256"]), 16)
+
+        # 8. Self-distilled model-tier memory budget
+        items = [{"id": i, "support": i, "recency": i} for i in range(10)]
+        self.assertEqual(len(select_memory_budget(items, model_tier="small")), 3)
+        self.assertEqual(len(select_memory_budget(items, model_tier="frontier")), 10)
+
+        # 9. Context folding + low-utility skill pruning
+        folded = fold_attempt_history([{"outcome": "fail", "metric": i, "summary": f"try {i}"} for i in range(5)], keep_recent=2)
+        self.assertEqual(len(folded["folded_digests"]), 3)
+        self.assertEqual(len(folded["recent_full"]), 2)
+        pruned = prune_low_utility_skills([{"name": "good", "uses": 5, "utility": 0.9}, {"name": "noisy", "uses": 4, "utility": 0.1}])
+        self.assertEqual(pruned["pruned_count"], 1)
+
 if __name__ == "__main__":
     unittest.main()

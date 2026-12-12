@@ -644,6 +644,14 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             except Exception as _exc:
                 _omega_swallow("router_ace_sidecar", _exc, hot=True)
 
+            # DSH v5.23 GrepMem Lossless Log: append raw user turn for 95%+ exact post-compaction recall
+            if len(user_input.strip()) >= 4:
+                try:
+                    from .dsh_engines import grepmem_append as _gm_append
+                    _gm_append("user", user_input, session_id=conv_id)
+                except Exception as _exc:
+                    _omega_swallow("router_grepmem", _exc, hot=True)
+
             # DSH v5.23 Prospective Deadline Radar + Obsidian Two-Way Action Queue (once per session)
             if not st.get("dsh_prospective_injected"):
                 try:

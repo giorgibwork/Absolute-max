@@ -1000,7 +1000,7 @@ def build_live_today_dashboard(vault_dir: str = DEFAULT_VAULT_DIR, paths: OmegaP
         f"- **Multi-Angle Bug Sweep:** {bug_status}\n"
         f"- **Auto-Intent Failures Logged:** `{err_count}` (`~/.antigem/state/auto_intent_errors.jsonl`)\n"
         f"- **Gate C Distilled Rules:** `{evolve_count}` (`~/.antigem/state/self_evolve.jsonl`)\n"
-        "- **DSH v5.23 Active Contracts:** `COREMEM-PROSPECTIVE` · `REVERSIBILITY-CLASSES (R0-R4)` · `PRECEDENCE-AND-CHALLENGE`\n"
+        "- **DSH v5.23 Active Engines (12/12):** `COREMEM` · `R0-R4` · `PRECEDENCE` · `GREPMEM` · `ADMEM` · `ANCHOR` · `BAVAR` · `EPISTEMIC-GUARD` · `CONFLICT-VIS` · `VERIFIER-CERT` · `MEM-BUDGET` · `FOLD+PRUNE`\n"
         f"- **Synced:** `{updated_str}`\n"
     )
     out_path = os.path.join(vdir, "Today.md")
