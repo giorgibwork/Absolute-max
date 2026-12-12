@@ -184,6 +184,11 @@ class TestDecisionEngines(unittest.TestCase):
 
         fm = de.fermi_decompose([{"low": 2, "mid": 3, "high": 4}, {"low": 10, "mid": 20, "high": 30}])
         self.assertEqual(fm["mid"], 60.0)
+        fm_no_mid = de.fermi_decompose([{"low": 4, "high": 9}, {"low": 10, "high": 10}])
+        self.assertTrue(fm_no_mid["ok"])
+        self.assertAlmostEqual(fm_no_mid["mid"], 60.0, places=5)
+        fm_bad = de.fermi_decompose([{"low": 1}])
+        self.assertFalse(fm_bad["ok"])
 
     def test_live_cli_v21_decision_subcommands(self) -> None:
         payload = json.dumps({"probs": [0.75, 0.75], "alpha": 1.73, "overlap": 0.0})

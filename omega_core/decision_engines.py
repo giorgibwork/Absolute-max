@@ -375,10 +375,24 @@ def fermi_decompose(factors: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     low = 1.0
     mid = 1.0
     high = 1.0
-    for f in factors:
-        lo = float(f["low"])
-        md = float(f["mid"])
-        hi = float(f["high"])
+    for idx, f in enumerate(factors):
+        if not isinstance(f, Mapping) or "low" not in f or "high" not in f:
+            return {"ok": False, "error": f"invalid_factor_at_{idx}"}
+        try:
+            lo = float(f["low"])
+            hi = float(f["high"])
+            if lo > hi:
+                lo, hi = hi, lo
+            if "mid" in f and f["mid"] is not None:
+                md = float(f["mid"])
+            elif lo > 0.0 and hi > 0.0:
+                md = math.sqrt(lo * hi)
+            else:
+                md = (lo + hi) / 2.0
+        except (TypeError, ValueError):
+            return {"ok": False, "error": f"non_numeric_factor_at_{idx}"}
+        if not (math.isfinite(lo) and math.isfinite(md) and math.isfinite(hi)):
+            return {"ok": False, "error": f"non_finite_factor_at_{idx}"}
         low *= lo
         mid *= md
         high *= hi
