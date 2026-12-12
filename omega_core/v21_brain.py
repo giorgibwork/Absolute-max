@@ -364,11 +364,53 @@ def cheatsheet_op(conv_id: str, action: str = "get", key: str = "", value: str =
 
 # --- Auto One-Shot Extreme Synthesis Pipeline (Profile -> Research -> 3-Model Tournament -> Critic) ---
 # Enforces Primary-Source Research Depth Gate (audit_primary_research_depth)
+PRIMARY_SOURCE_MARKERS = (
+    "doi.org", "pubmed", "ncbi.nlm.nih.gov", "europepmc.org", "arxiv.org",
+    "mdpi.com", "sciencedirect", "springer", "nature.com", "gov.uk", ".gov/",
+    "github.com", "ieee.org", "taml.", "hsr-journal", "tmfv.com.ua",
+    "huggingface.co/papers", "openalex.org", "semanticscholar.org",
+)
+
+
+def audit_primary_research_depth(research_text: str, min_primary: int = 2) -> dict[str, Any]:
+    """Count unique primary-source URLs (or fallback markers); reject blog-only output."""
+    text = research_text or ""
+    urls = sorted({u.rstrip(".,);\"'") for u in re.findall(r"https?://[^\s\"'<>\]]+", text)})
+    primary_urls = [u for u in urls if any(m in u.lower() for m in PRIMARY_SOURCE_MARKERS)]
+    if primary_urls:
+        return {
+            "passed": len(primary_urls) >= min_primary,
+            "primary_hits": primary_urls[:8],
+            "count": len(primary_urls),
+        }
+    low = text.lower()
+    marker_hits = sorted({m for m in PRIMARY_SOURCE_MARKERS if m in low})
+    return {
+        "passed": len(marker_hits) >= min_primary,
+        "primary_hits": marker_hits,
+        "count": len(marker_hits),
+    }
+
+
+def _oneshot_discover(query: str) -> tuple[str, list[dict[str, Any]]]:
+    """Fast in-process multi-index discovery (avoids slow CLI os.execv + crawl hangs)."""
+    from omega_core.research import live_discover_multi_index
+    hits, idxs = live_discover_multi_index(query, date_sensitive=False, deep_indexes=False)
+    # Prioritize primary-source URLs first so noise never crowds out peer-reviewed/official hits
+    primary = [h for h in hits if any(m in str(h.get("url", "")).lower() for m in PRIMARY_SOURCE_MARKERS)]
+    other = [h for h in hits if h not in primary]
+    ordered = (primary + other)[:10]
+    lines = [f"[indexes: {', '.join(idxs)}]"]
+    for h in ordered:
+        lines.append(f"- [{h.get('source', '')}] {h.get('title', '')[:110]} | {h.get('url', '')}")
+    return "\n".join(lines), ordered
+
+
 def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 700) -> dict[str, Any]:
     """Automatic 4-stage pipeline:
-    1) Load user's GOALS.md + playbooks + SIM dead-ends
-    2) Run live multi-index `omega research` (unless skip_research=True)
-    3) Run 3-model Kilo tournament with strict No-Premature-Downgrade prompt
+    1) Load user's GOALS.md + playbooks
+    2) Run fast in-process multi-index discovery + Primary-Source Depth Gate (auto-escalates Pass 2 if <2 primary URLs)
+    3) Run 3-model Kilo tournament with No-Premature-Downgrade + Primary-Source Depth prompt
     4) Run independent adversarial critic on the winning draft
     """
     t0 = time.perf_counter()
@@ -379,36 +421,22 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
     research_snip = ""
     research_ok = False
     research_escalated = False
-    research_gate = {"passed": False, "primary_hits": [], "count": 0}
+    research_gate: dict[str, Any] = {"passed": False, "primary_hits": [], "count": 0}
     if not skip_research:
         try:
-            r = subprocess.run(
-                [str(HOME / ".local" / "bin" / "omega"), "research", goal[:140]],
-                cwd=str(REPO_ROOT),
-                capture_output=True,
-                text=True,
-                timeout=35,
-            )
-            if r.returncode == 0 and r.stdout.strip():
-                research_snip = r.stdout.strip()[:2200]
-                research_ok = True
+            research_snip, _ = _oneshot_discover(goal[:140])
+            research_ok = bool(research_snip.strip())
         except Exception as exc:
             _swallow("oneshot_research", exc, hot=True)
 
         research_gate = audit_primary_research_depth(research_snip)
         if not research_gate["passed"]:
             research_escalated = True
-            esc_query = f"{goal[:95]} doi OR pubmed OR arxiv OR mdpi OR gov quantitative primary study"
+            esc_query = f"{goal[:95]} doi pubmed arxiv quantitative study"
             try:
-                r2 = subprocess.run(
-                    [str(HOME / ".local" / "bin" / "omega"), "research", esc_query],
-                    cwd=str(REPO_ROOT),
-                    capture_output=True,
-                    text=True,
-                    timeout=35,
-                )
-                if r2.returncode == 0 and r2.stdout.strip():
-                    research_snip = (research_snip + "\n\n[PRIMARY ESCALATION PASS]\n" + r2.stdout.strip())[:3400]
+                esc_snip, _ = _oneshot_discover(esc_query)
+                if esc_snip.strip():
+                    research_snip = (research_snip + "\n\n[PRIMARY ESCALATION PASS]\n" + esc_snip)[:3400]
                     research_ok = True
                     research_gate = audit_primary_research_depth(research_snip)
             except Exception as exc:
@@ -423,9 +451,9 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
         "- Personalize strictly to the user profile below. Plain English, exact numbers, zero fluff.\n\n"
         f"USER PROFILE:\n{profile_snip}\n\n"
         f"VERIFIED PLAYBOOKS:\n{json.dumps(pb_hits)[:600]}\n\n"
-        f"LIVE MULTI-INDEX RESEARCH (primary_hits={research_gate['count']}):\n{research_snip[:2400]}\n"
+        f"LIVE MULTI-INDEX RESEARCH (primary_urls={research_gate['count']}):\n{research_snip[:2400]}\n"
     )
-    tourn = run_tournament(synth_prompt, max_tokens=max_tokens, timeout=30)
+    tourn = run_tournament(synth_prompt, max_tokens=max_tokens, timeout=14)
     draft = str(tourn.get("winner_text") or "")
 
     critique = ""
@@ -434,8 +462,8 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
             f"Attack this plan for hidden flaws, injury/failure risks, missing elite-level edges, or generic fluff. "
             f"Give 3 surgical upgrades in plain English:\n\nGOAL: {goal}\n\nDRAFT:\n{draft[:2500]}",
             model="nvidia/nemotron-3.5-lightning:free",
-            max_tokens=300,
-            timeout=25,
+            max_tokens=220,
+            timeout=10,
         )
         critique = str(crit.get("text") or "")
 
@@ -452,15 +480,3 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
         "adversarial_upgrades": critique,
         "ms": round((time.perf_counter() - t0) * 1000.0, 1),
     }
-
-PRIMARY_SOURCE_MARKERS = (
-    "doi.org", "pubmed", "ncbi.nlm.nih.gov", "arxiv.org", "mdpi.com",
-    "sciencedirect", "springer", "nature.com", "gov.uk", ".gov/",
-    "github.com", "ieee.org", "taml.", "hsr-journal", "tmfv.com.ua",
-)
-
-def audit_primary_research_depth(research_text: str, min_primary: int = 2) -> dict:
-    low = (research_text or "").lower()
-    hits = [m for m in PRIMARY_SOURCE_MARKERS if m in low]
-    return {"passed": len(hits) >= min_primary, "primary_hits": hits, "count": len(hits)}
-

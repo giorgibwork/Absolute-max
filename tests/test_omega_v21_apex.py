@@ -121,29 +121,26 @@ class TestOmegaV21Apex(unittest.TestCase):
 
 
     def test_oneshot_auto_escalates_shallow_research(self):
-        from unittest.mock import patch, MagicMock
+        from unittest.mock import patch
         from omega_core import v21_brain
 
         calls = []
-        def fake_run(cmd, **kw):
-            calls.append(cmd)
-            m = MagicMock(returncode=0)
+        def fake_disc(q):
+            calls.append(q)
             if len(calls) == 1:
-                m.stdout = "Generic blog tips from randomblog.com with zero primary citations"
-            else:
-                m.stdout = "Primary study https://doi.org/10.1016/j.taml.2021.100287 and https://www.mdpi.com/2076-3417/16/2/713"
-            return m
+                return ("Generic blog tips https://randomblog.com/tips", [])
+            return ("- https://doi.org/10.1016/j.taml.2021.100287\n- https://doi.org/10.3390/app16020713", [])
 
-        with patch.object(v21_brain.subprocess, "run", side_effect=fake_run),              patch.object(v21_brain, "run_tournament", return_value={"ok": True, "winner_text": "PLAN", "winner_model": "m1", "passed": 3, "total": 3}),              patch.object(v21_brain, "_kilo_call", return_value={"text": "CRIT"}):
+        with patch.object(v21_brain, "_oneshot_discover", side_effect=fake_disc), \
+             patch.object(v21_brain, "run_tournament", return_value={"ok": True, "winner_text": "PLAN", "winner_model": "m1", "passed": 3, "total": 3}), \
+             patch.object(v21_brain, "_kilo_call", return_value={"text": "CRIT"}):
             res = v21_brain.run_oneshot_max("armwrestling hook peak", skip_research=False)
 
         self.assertTrue(res["ok"])
         self.assertEqual(len(calls), 2)
         self.assertTrue(res["research_escalated"])
         self.assertTrue(res["research_depth_gate"]["passed"])
-        self.assertGreaterEqual(res["research_depth_gate"]["count"], 2)
-
-
+        self.assertEqual(res["research_depth_gate"]["count"], 2)
 
     def test_route_branch_auto_retires_muse_ember_after_dec15(self):
         from omega_core.v21_brain import route_specialized_branch

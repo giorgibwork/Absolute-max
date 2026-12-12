@@ -71,10 +71,17 @@ _ORIG_RUN_FREE = _run_free_impl
 
 __all__ = ["LivelockGuard", "audit_diff_integrity", "best_of_n_patch"]
 
-_DEFAULT_MODELS: list[str] = [
-    "opencode/muse-ember-1.1-free",
-    "opencode/subq-savant-1.4-free",
-]
+def _live_default_models() -> list[str]:
+    try:
+        from omega_core.free_compute import get_live_chain
+        chain = get_live_chain("code")
+        if chain:
+            return list(chain[:2])
+    except Exception:
+        pass
+    return ["opencode/muse-ember-1.1-free", "opencode/subq-savant-1.4-free"]
+
+_DEFAULT_MODELS: list[str] = _live_default_models()
 
 # Product of three calibrated YES-probabilities for a passing patch
 # (e.g. 0.9 * 0.9 * 0.9 = 0.729 passes; a single 0.05 factor vetoes).
