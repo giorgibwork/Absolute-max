@@ -136,8 +136,8 @@ def _v20_spill_large_output(tool_name: str, payload: dict[str, Any]) -> None:
         vfs.mkdir(parents=True, exist_ok=True)
         h = hashlib.sha256(out.encode("utf-8", errors="ignore")).hexdigest()[:12]
         (vfs / f"spill_{tool_name}_{h}.txt").write_text(out, encoding="utf-8", errors="ignore")
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("daemon_vfs_spill", _exc, hot=True)
 
 
 def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, Any]:

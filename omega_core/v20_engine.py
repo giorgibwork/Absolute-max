@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .errors import swallow as _omega_swallow
 from .darwin_loop import _evaluate_candidate, _is_cosmetic_only_diff
 from .free_compute import active_role_chain
 from .kernel import get_paths
@@ -506,8 +507,8 @@ def write_morning_report(offline: bool = False) -> dict[str, Any]:
             pfd = json.loads(r_pf.stdout.strip())
             pf_ok = bool(pfd.get("ok"))
             pf_files = int(pfd.get("files_checked") or 0)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("v20_preflight", _exc, hot=True)
 
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines = [
