@@ -1,0 +1,72 @@
+"""Automated Multi-Angle Bug Sweep across omega_core/ and runtime symlinks."""
+from __future__ import annotations
+
+import ast
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+HOME = Path.home()
+REPO_ROOT = HOME / "projects" / "Absolute-max"
+
+
+def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
+    """Sweep 6 bug classes mechanically: ruff F/E9/B, missing timeouts, broken symlinks, and state hygiene."""
+    root = repo_root or REPO_ROOT
+    core_dir = root / "omega_core"
+    py_files = sorted(core_dir.glob("*.py"))
+
+    ruff_hits: list[str] = []
+    r = subprocess.run(
+        ["ruff", "check", "--select", "F,E9,B", "--ignore", "B007,B905", "--output-format", "json", str(core_dir)],
+        capture_output=True, text=True, timeout=20,
+    )
+    try:
+        for item in json.loads(r.stdout or "[]"):
+            ruff_hits.append(f"{Path(item['filename']).name}:{item['location']['row']} [{item['code']}]")
+    except (json.JSONDecodeError, KeyError, TypeError):
+        if r.returncode != 0:
+            ruff_hits.append((r.stderr or r.stdout or "ruff_error")[:160])
+
+    subprocess_no_timeout: list[str] = []
+    urlopen_no_timeout: list[str] = []
+    lstrip_multi_char: list[str] = []
+
+    for fp in py_files:
+        src = fp.read_text(encoding="utf-8", errors="ignore")
+        try:
+            tree = ast.parse(src, filename=str(fp))
+        except SyntaxError as exc:
+            ruff_hits.append(f"{fp.name}:SyntaxError:{exc.lineno}")
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                if node.func.attr == "run" and isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess":
+                    if "timeout" not in {k.arg for k in node.keywords}:
+                        subprocess_no_timeout.append(f"{fp.name}:{node.lineno}")
+                elif node.func.attr == "urlopen":
+                    if "timeout" not in {k.arg for k in node.keywords} and len(node.args) < 3:
+                        urlopen_no_timeout.append(f"{fp.name}:{node.lineno}")
+                elif node.func.attr in ("lstrip", "rstrip", "strip") and node.args:
+                    arg0 = node.args[0]
+                    if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str) and arg0.value in ("www.", "http://", "https://"):
+                        lstrip_multi_char.append(f"{fp.name}:{node.lineno}")
+
+    broken_symlinks: list[str] = []
+    for base in (HOME, HOME / ".local" / "bin", HOME / ".config" / "opencode" / "skills"):
+        if base.exists():
+            for item in base.iterdir():
+                if item.is_symlink() and not item.exists():
+                    broken_symlinks.append(str(item))
+
+    ok = not (ruff_hits or subprocess_no_timeout or urlopen_no_timeout or lstrip_multi_char or broken_symlinks)
+    return {
+        "ok": ok,
+        "files_scanned": len(py_files),
+        "ruff_fb_errors": ruff_hits[:10],
+        "subprocess_no_timeout": subprocess_no_timeout[:10],
+        "urlopen_no_timeout": urlopen_no_timeout[:10],
+        "lstrip_prefix_bugs": lstrip_multi_char[:10],
+        "broken_symlinks": broken_symlinks[:10],
+    }

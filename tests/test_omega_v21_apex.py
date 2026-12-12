@@ -261,5 +261,17 @@ class TestOmegaV21Apex(unittest.TestCase):
         self.assertEqual(res["dropped_seo"], 0)
         self.assertEqual(len(res["survivors"]), 2)
 
+    def test_repo_wide_multi_angle_bug_sweep(self):
+        omega_bin = str(Path.home() / ".local" / "bin" / "omega")
+        proc = subprocess.run([omega_bin, "v21", "bug-sweep"], capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["ruff_fb_errors"], [])
+        self.assertEqual(data["subprocess_no_timeout"], [])
+        self.assertEqual(data["urlopen_no_timeout"], [])
+        self.assertEqual(data["lstrip_prefix_bugs"], [])
+        self.assertEqual(data["broken_symlinks"], [])
+
 if __name__ == "__main__":
     unittest.main()
