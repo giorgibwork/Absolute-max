@@ -77,8 +77,9 @@ def _live_default_models() -> list[str]:
         chain = get_live_chain("code")
         if chain:
             return list(chain[:2])
-    except Exception:
-        pass
+    except Exception as exc:
+        from omega_core.errors import swallow
+        swallow("prm_harness", exc)
     return ["opencode/muse-ember-1.1-free", "opencode/subq-savant-1.4-free"]
 
 _DEFAULT_MODELS: list[str] = _live_default_models()
