@@ -12,7 +12,6 @@ Implements Doctrine Part V + Giorgi's Non-Consensus & Multilingual standards:
 """
 from __future__ import annotations
 
-import concurrent.futures
 import json
 import os
 import re
@@ -77,7 +76,7 @@ DEFAULT_VAULT_DIR = os.path.join("/sdcard", "Documents", "OmegaVault")
 MODE_CAPS = {
     "FAST": {"max_urls": 8, "timeout_s": 25, "deep_indexes": True, "use_jury": False},
     "STANDARD": {"max_urls": 20, "timeout_s": 55, "deep_indexes": True, "use_jury": False},
-    "DEEP": {"max_urls": 40, "timeout_s": 110, "deep_indexes": True, "use_jury": True},
+    "DEEP": {"max_urls": 80, "timeout_s": 180, "deep_indexes": True, "use_jury": True},
     "MASSIVE": {"max_urls": 120, "timeout_s": 210, "deep_indexes": True, "use_jury": False},
 }
 
@@ -899,6 +898,8 @@ _BOT_WALL_MARKERS = (
     "cf-browser-verification",
     "attention required! | cloudflare",
     "please enable cookies",
+    "cookies must be enabled",
+    "enable cookies for",
     "pardon our interruption",
     "access to this page has been denied",
 )
@@ -914,6 +915,7 @@ def _is_bot_wall_text(text: str, title: str = "") -> bool:
 
 def _academic_query_variants(query: str) -> list[str]:
     """Generate progressively relaxed 2-4 term academic queries to prevent strict-AND 0-hit starvation."""
+    query = re.sub(r"\barmwrestling\b", "arm wrestling", query or "", flags=re.IGNORECASE)
     toks = [t for t in re.findall(r"[A-Za-z0-9一-鿿Ѐ-ӿ-]{2,}", query or "") if t.lower() not in {"the", "and", "for", "with", "from", "that", "this", "what", "how", "best", "2024", "2025", "2026"}]
     variants: list[str] = []
     if len(toks) <= 4:
@@ -938,13 +940,18 @@ def _discover_openalex(query: str, limit: int = 8, *, language: str = "") -> lis
     """OpenAlex (250M+ scholarly papers, 2025-2026 recency-first relevance ranked, $0 API)."""
     lang_filter = f"language:{language}," if language else ""
     q_variants = _academic_query_variants(query)
-    urls: list[str] = []
-    for qv in q_variants[:3]:
-        urls.append(f"https://api.openalex.org/works?search={urllib.parse.quote(qv)}&filter={lang_filter}from_publication_date:2025-01-01&per-page={limit}&sort=relevance_score:desc&mailto=research@omega.local")
-    urls.append(f"https://api.openalex.org/works?search={urllib.parse.quote(q_variants[0])}&filter={lang_filter}from_publication_date:2024-01-01&per-page={limit}&sort=relevance_score:desc&mailto=research@omega.local")
+    urls = [
+        f"https://api.openalex.org/works?search={urllib.parse.quote(q_variants[0])}&filter={lang_filter}from_publication_date:2024-01-01&per-page={limit}&sort=relevance_score:desc&mailto=research@omega.local",
+    ]
+    if len(q_variants) > 1:
+        urls.append(
+            f"https://api.openalex.org/works?search={urllib.parse.quote(q_variants[-1])}&filter={lang_filter}from_publication_date:2024-01-01&per-page={limit}&sort=relevance_score:desc&mailto=research@omega.local"
+        )
     results: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
-    for url in urls:
+    for i, url in enumerate(urls):
+        if i > 0:
+            time.sleep(0.25)
         data = _http_get_json(url, timeout=6)
         if isinstance(data, dict) and data.get("results"):
             for w in data["results"]:
@@ -952,7 +959,7 @@ def _discover_openalex(query: str, limit: int = 8, *, language: str = "") -> lis
                 if wid and wid not in seen_ids:
                     seen_ids.add(wid)
                     results.append(w)
-            if len(results) >= limit:
+            if len(results) >= 3:
                 break
     if not results:
         return []
@@ -1025,9 +1032,12 @@ def _discover_europe_pmc(query: str, limit: int = 8) -> list[dict[str, str]]:
     """Europe PMC / PubMed free JSON API (biomedical, strength, nutrition, biomechanics)."""
     raw_results: list[dict[str, Any]] = []
     seen_pmids: set[str] = set()
-    for qv in _academic_query_variants(query)[:3]:
-        q_recent = f"({qv}) AND (FIRST_PDATE:[2024-01-01 TO 2027-12-31])"
-        url = f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={urllib.parse.quote(q_recent)}&format=json&resultType=core&pageSize={limit}&sort=P_PDATE_D%20desc"
+    variants = _academic_query_variants(query)
+    try_qs = [variants[0]]
+    if len(variants) > 1:
+        try_qs.append(variants[-1])
+    for qv in try_qs:
+        url = f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={urllib.parse.quote(qv)}&format=json&resultType=core&pageSize={limit}&sort=P_PDATE_D%20desc"
         data = _http_get_json(url, timeout=6)
         if isinstance(data, dict):
             for r in (data.get("resultList") or {}).get("result", []):
@@ -1949,9 +1959,9 @@ def live_discover_multi_index(
         ("ru_wikipedia", _discover_ru_wikipedia, (query, 3)),
         ("google_news_en", lambda q: _discover_google_news(q, zh=False, limit=5), (anchor_q,)),
         ("reddit_json", _discover_reddit_json, (anchor_q, 5)),
-        ("openalex", _discover_openalex, (anchor_q, 8)),
-        ("openalex_zh", _discover_openalex_zh, (anchor_q, 6)),
-        ("semantic_scholar", _discover_semantic_scholar, (anchor_q, 4)),
+        ("openalex", _discover_openalex, (query, 8)),
+        ("openalex_zh", _discover_openalex_zh, (query, 6)),
+        ("semantic_scholar", _discover_semantic_scholar, (query, 6)),
         ("crossref", _discover_crossref, (anchor_q, 4)),
         ("wikipedia", _discover_wikipedia, (anchor_q, 2)),
     ]
@@ -1972,7 +1982,7 @@ def live_discover_multi_index(
             ("lobsters", _discover_lobsters, (query, 4)),
         ]
     if domain in ("sports_health", "general"):
-        tasks += [("europe_pmc", _discover_europe_pmc, (anchor_q, 5))]
+        tasks += [("europe_pmc", _discover_europe_pmc, (query, 8))]
     if deep_indexes and domain != "sports_health":
         tasks += [
             ("geeknews_kr", _discover_geeknews_kr, (query, 4)),
@@ -2098,13 +2108,13 @@ class ResearchEngine:
         self,
         question: str,
         *,
-        mode: str = "STANDARD",
+        mode: str = "DEEP",
         urls: list[str] | None = None,
         mission_id: str = "",
         corpus_query: str = "",
         task_family: str = "general",
         live_search: bool = True,
-        web_ground: bool = False,
+        web_ground: bool = True,
         challenge: bool | None = None,
         offline: bool = False,
         export_obsidian: bool = False,
