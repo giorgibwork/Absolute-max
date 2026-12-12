@@ -6,6 +6,7 @@ Model-Health Router, Context-Window Auto-Sharder, and Rolling 10-Step Undo Tree.
 from __future__ import annotations
 
 import ast
+from contextlib import closing
 import concurrent.futures
 import hashlib
 import json
@@ -28,21 +29,33 @@ VFS_DIR = HOME / ".antigem" / "vfs"
 
 
 # --- Original #4: Live Zero-Token Fast-Path Dispatcher ---
+BUILTIN_FASTPATHS = [
+    {"id": "fp_builtin_preflight", "tool": "bash", "pattern": f"{HOME}/.local/bin/omega preflight", "stage": "approved", "deterministic": True},
+    {"id": "fp_builtin_wiring", "tool": "bash", "pattern": f"{HOME}/.local/bin/omega verify-wiring", "stage": "approved", "deterministic": True},
+    {"id": "fp_builtin_redteam", "tool": "bash", "pattern": f"{HOME}/.local/bin/omega redteam", "stage": "approved", "deterministic": True},
+    {"id": "fp_builtin_bench", "tool": "bash", "pattern": f"{HOME}/.local/bin/omega v21 bench-gate", "stage": "approved", "deterministic": True},
+    {"id": "fp_builtin_stale", "tool": "bash", "pattern": f"{HOME}/.local/bin/omega v21 staleness-audit", "stage": "approved", "deterministic": True},
+]
+
+
 def dispatch_fastpath(query: str, execute: bool = False) -> dict[str, Any]:
-    """Match a recurring command/intent against compiled fastpaths.json for <50ms 0-token execution."""
+    """Match a recurring command/intent against compiled fastpaths.json + built-ins for <50ms 0-token execution."""
     fp_path = STATE_DIR / "fastpaths.json"
-    if not fp_path.exists():
-        return {"ok": False, "error": "missing_fastpaths_json"}
-    data = json.loads(fp_path.read_text(encoding="utf-8"))
+    items: list[dict[str, Any]] = []
+    if fp_path.exists():
+        items.extend(json.loads(fp_path.read_text(encoding="utf-8")).get("fastpaths", []))
+    items.extend(BUILTIN_FASTPATHS)
     q = query.strip().lower()
+    if not q:
+        return {"ok": True, "matched": False, "available": len(items), "sample": [x.get("pattern", "")[:80] for x in items[:8]]}
     best = None
-    for item in data.get("fastpaths", []):
+    for item in items:
         pat = str(item.get("pattern") or "")
-        if q and (q in pat.lower() or pat.lower() in q):
+        if q in pat.lower() or pat.lower() in q:
             best = item
             break
     if not best:
-        return {"ok": False, "matched": False, "available": len(data.get("fastpaths", []))}
+        return {"ok": False, "matched": False, "available": len(items)}
     out: dict[str, Any] = {"ok": True, "matched": True, "fastpath": best, "executed": False}
     if execute and best.get("tool") in ("run_command", "bash"):
         # Safety gate: never auto-exec destructive commands
@@ -170,11 +183,8 @@ def _ast_db() -> sqlite3.Connection:
 
 def build_ast_index() -> dict[str, Any]:
     t0 = time.perf_counter()
-    conn = _ast_db()
     roots = [REPO_ROOT / "omega_core", REPO_ROOT / "adapters" / "antigem"]
     indexed_files = 0
-    total_syms = 0
-    conn.execute("DELETE FROM symbols")
     rows = []
     for root in roots:
         if not root.exists():
@@ -192,26 +202,24 @@ def build_ast_index() -> dict[str, Any]:
                         rows.append((node.name, kind, rel, int(node.lineno), mt))
             except Exception as exc:
                 _swallow("ast_index", exc, hot=True)
-    conn.executemany("INSERT INTO symbols (name, kind, file, line, mtime) VALUES (?, ?, ?, ?, ?)", rows)
-    conn.commit()
-    total_syms = len(rows)
-    conn.close()
-    return {"ok": True, "files": indexed_files, "symbols": total_syms, "ms": round((time.perf_counter() - t0) * 1000.0, 1)}
+    with closing(_ast_db()) as conn:
+        conn.execute("DELETE FROM symbols")
+        conn.executemany("INSERT INTO symbols (name, kind, file, line, mtime) VALUES (?, ?, ?, ?, ?)", rows)
+        conn.commit()
+    return {"ok": True, "files": indexed_files, "symbols": len(rows), "ms": round((time.perf_counter() - t0) * 1000.0, 1)}
 
 
 def lookup_ast_symbol(name: str, limit: int = 10) -> dict[str, Any]:
     t0 = time.perf_counter()
-    conn = _ast_db()
-    cnt = int(conn.execute("SELECT count(*) FROM symbols").fetchone()[0])
-    conn.close()
+    with closing(_ast_db()) as conn:
+        cnt = int(conn.execute("SELECT count(*) FROM symbols").fetchone()[0])
     if cnt == 0:
         build_ast_index()
-    conn = _ast_db()
-    rows = conn.execute(
-        "SELECT name, kind, file, line FROM symbols WHERE name LIKE ? ORDER BY length(name) ASC LIMIT ?",
-        (f"%{name}%", limit),
-    ).fetchall()
-    conn.close()
+    with closing(_ast_db()) as conn:
+        rows = conn.execute(
+            "SELECT name, kind, file, line FROM symbols WHERE name LIKE ? ORDER BY length(name) ASC LIMIT ?",
+            (f"%{name}%", limit),
+        ).fetchall()
     return {
         "ok": True,
         "query": name,
@@ -239,6 +247,12 @@ def run_affected_tests(files: list[str] | None = None) -> dict[str, Any]:
         for tf in all_tests:
             if stem in tf.stem:
                 selected.append(str(tf.relative_to(REPO_ROOT)))
+                continue
+            try:
+                if stem in tf.read_text(encoding="utf-8", errors="ignore"):
+                    selected.append(str(tf.relative_to(REPO_ROOT)))
+            except OSError as exc:
+                _swallow("affected_tests_read", exc, hot=True)
     selected = sorted(set(selected))
     if not selected:
         return {"ok": True, "changed": changed, "selected_tests": [], "ran": 0, "ms": round((time.perf_counter() - t0) * 1000.0, 1)}
@@ -272,39 +286,37 @@ def _health_db() -> sqlite3.Connection:
 
 
 def model_health_record(model: str, ok: bool, ms: float) -> dict[str, Any]:
-    conn = _health_db()
-    row = conn.execute("SELECT ok_count, fail_count, fail_streak, avg_ms FROM model_health WHERE model=?", (model,)).fetchone()
-    ok_c, fail_c, streak, avg_ms = row if row else (0, 0, 0, ms)
-    if ok:
-        ok_c += 1
-        streak = 0
-        cooldown = 0.0
-    else:
-        fail_c += 1
-        streak += 1
-        cooldown = time.time() + 1800.0 if streak >= 2 else 0.0
-    new_avg = round((avg_ms * 0.7) + (ms * 0.3), 1)
-    conn.execute(
-        "INSERT OR REPLACE INTO model_health (model, ok_count, fail_count, fail_streak, avg_ms, cooldown_until) VALUES (?, ?, ?, ?, ?, ?)",
-        (model, ok_c, fail_c, streak, new_avg, cooldown),
-    )
-    conn.commit()
-    conn.close()
+    with closing(_health_db()) as conn:
+        row = conn.execute("SELECT ok_count, fail_count, fail_streak, avg_ms FROM model_health WHERE model=?", (model,)).fetchone()
+        ok_c, fail_c, streak, avg_ms = row if row else (0, 0, 0, ms)
+        if ok:
+            ok_c += 1
+            streak = 0
+            cooldown = 0.0
+        else:
+            fail_c += 1
+            streak += 1
+            cooldown = time.time() + 1800.0 if streak >= 2 else 0.0
+        new_avg = round((avg_ms * 0.7) + (ms * 0.3), 1)
+        conn.execute(
+            "INSERT OR REPLACE INTO model_health (model, ok_count, fail_count, fail_streak, avg_ms, cooldown_until) VALUES (?, ?, ?, ?, ?, ?)",
+            (model, ok_c, fail_c, streak, new_avg, cooldown),
+        )
+        conn.commit()
     return {"ok": True, "model": model, "fail_streak": streak, "cooldown_active": cooldown > time.time(), "avg_ms": new_avg}
 
 
 def model_health_rank(candidates: list[str]) -> dict[str, Any]:
-    conn = _health_db()
     now = time.time()
     scored = []
-    for m in candidates:
-        row = conn.execute("SELECT ok_count, fail_count, fail_streak, avg_ms, cooldown_until FROM model_health WHERE model=?", (m,)).fetchone()
-        if not row:
-            scored.append({"model": m, "healthy": True, "avg_ms": 1000.0, "fail_streak": 0})
-        else:
-            ok_c, fail_c, streak, avg_ms, cd = row
-            scored.append({"model": m, "healthy": cd <= now, "avg_ms": avg_ms, "fail_streak": streak})
-    conn.close()
+    with closing(_health_db()) as conn:
+        for m in candidates:
+            row = conn.execute("SELECT ok_count, fail_count, fail_streak, avg_ms, cooldown_until FROM model_health WHERE model=?", (m,)).fetchone()
+            if not row:
+                scored.append({"model": m, "healthy": True, "avg_ms": 1000.0, "fail_streak": 0})
+            else:
+                ok_c, fail_c, streak, avg_ms, cd = row
+                scored.append({"model": m, "healthy": cd <= now, "avg_ms": avg_ms, "fail_streak": streak})
     scored.sort(key=lambda x: (not x["healthy"], x["fail_streak"], x["avg_ms"]))
     return {"ok": True, "ranked": scored, "best": scored[0]["model"] if scored else None}
 

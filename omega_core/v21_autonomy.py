@@ -101,7 +101,7 @@ def queue_voice_missions(limit: int = 10) -> dict[str, Any]:
         by_name = {}
     action_rx = re.compile(r"\b(fix|build|check|make|wire|setup|upgrade|verify|find|optimize|create)\b", re.I)
     missions = []
-    for name, entry in list(by_name.items())[-limit * 3 :]:
+    for name, entry in reversed(list(by_name.items())):
         txt = str(entry.get("text") if isinstance(entry, dict) else entry).strip()
         if len(txt) >= 15 and action_rx.search(txt):
             missions.append({"source": name, "goal": txt[:240], "status": "queued"})
