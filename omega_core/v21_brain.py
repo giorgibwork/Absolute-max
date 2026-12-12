@@ -20,6 +20,13 @@ from pathlib import Path
 from typing import Any
 
 from .errors import swallow as _swallow
+from .gate_c_premise_killer import (
+    audit_mechanistic_depth,
+    build_premise_killer_prompt,
+    distill_rule_event,
+    propose_rubric_patches,
+    run_gate_c_loop,
+)
 
 HOME = Path.home()
 REPO_ROOT = HOME / "projects" / "Absolute-max"
@@ -440,7 +447,7 @@ def _oneshot_discover(query: str) -> tuple[str, list[dict[str, Any]]]:
     return "\n".join(lines), ordered
 
 
-def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 700) -> dict[str, Any]:
+def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 700, force_premise_killer: bool = False) -> dict[str, Any]:
     """Automatic 4-stage pipeline:
     1) Load user's GOALS.md + playbooks
     2) Run fast in-process multi-index discovery + Primary-Source Depth Gate (auto-escalates Pass 2 if <2 primary URLs)
@@ -482,6 +489,7 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
         "- Do NOT dismiss or soften the user's ambitious target.\n"
         "- Treat biological/technical/resource limits strictly as engineering constraints to route around safely.\n"
         "- Reject generic SEO blog advice. Extract hard quantitative mechanisms (angles, percentages, force-time windows, benchmarks) from primary studies and elite practitioner data.\n"
+        "- MANDATORY OUTER-LOOP FRAME-DESTRUCTION & GROUND-UP ENGINE SYNTHESIS: Do NOT stress-test generic checklists or wrap standard templates. Extract raw low-level primitives (equations, joint angles, force-time thresholds, statutory paragraphs, API/hardware internals) and build a custom ground-up engine fine-tuned to this user.\n"
         "- BESPOKE-SYSTEMS MAXIMALISM (GENERICITY KILL-TEST): Fuse >=3 interlocking constraints from the user profile below (exact hardware/stack, biomechanics, $0 ceiling, deadlines, trilingual edges) into a coupled quantitative system, executable workflow, or adversarial decision tree. If another person could copy-paste your output unchanged, rewrite it.\n"
         "- Maximize analytical complexity and signal density per token. Plain English, exact numbers, zero fluff.\n\n"
         f"USER PROFILE:\n{profile_snip}\n\n"
@@ -520,6 +528,48 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
             draft = rw_text
             specificity_gate = audit_bespoke_specificity(draft, profile_snip)
 
+    gate_c_audit = audit_mechanistic_depth(draft)
+    gate_c_rewrites = 0
+    if draft and (force_premise_killer or not gate_c_audit.passed):
+        def _gate_c_critic(prompt_txt: str) -> dict[str, Any]:
+            r = _kilo_call(prompt_txt, model="nvidia/nemotron-3.5-lightning:free", max_tokens=220, timeout=12)
+            raw = str(r.get("text") or "").strip()
+            m = re.search(r"\{.*\}", raw, re.DOTALL)
+            if m:
+                try:
+                    return json.loads(m.group(0))
+                except Exception as exc:
+                    _swallow("gate_c_json", exc, hot=True)
+            return {"kill_frame": not gate_c_audit.passed, "lazy_default": "low_mechanistic_depth", "upgraded_invariant": "enforce_low_level_primitives"}
+
+        def _gate_c_rewrite(cur_draft: str, verdict: dict[str, Any]) -> str:
+            rw_c = _kilo_call(
+                f"GATE C PREMISE-KILLER REJECTION ({json.dumps(verdict, ensure_ascii=False)}).\n"
+                "Delete template fluff and rewrite as a ground-up low-level engine with exact equations, "
+                "physical/statutory thresholds, and hardware/profile constraints.\n\n"
+                f"GOAL: {goal}\n\nUSER PROFILE:\n{profile_snip[:1000]}\n\nDRAFT:\n{cur_draft[:1800]}",
+                model="nvidia/nemotron-3.5-lightning:free",
+                max_tokens=max_tokens,
+                timeout=14,
+            )
+            return str(rw_c.get("text") or "").strip() or cur_draft
+
+        gc_res = run_gate_c_loop(
+            task=goal,
+            initial_draft=draft,
+            profile_summary=profile_snip[:600],
+            call_critic_fn=_gate_c_critic,
+            call_rewrite_fn=_gate_c_rewrite,
+            log_path=STATE_DIR / "self_evolve.jsonl",
+            max_iters=1,
+        )
+        draft = gc_res["final_draft"]
+        gate_c_rewrites = int(gc_res["rewrites"])
+        gate_c_audit = audit_mechanistic_depth(draft)
+        if gate_c_rewrites:
+            auto_rewritten = True
+            specificity_gate = audit_bespoke_specificity(draft, profile_snip)
+
     return {
         "ok": bool(tourn.get("ok")),
         "goal": goal,
@@ -529,6 +579,7 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
         "research_depth_gate": research_gate,
         "auto_rewritten": auto_rewritten,
         "specificity_gate": specificity_gate,
+        "gate_c_mechanistic": {**gate_c_audit.to_dict(), "rewrites": gate_c_rewrites},
         "winner_model": tourn.get("winner_model"),
         "models_passed": f"{tourn.get('passed', 0)}/{tourn.get('total', 0)}",
         "blueprint": draft,

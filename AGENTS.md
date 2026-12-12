@@ -81,3 +81,7 @@ All skills live in `~/.config/opencode/skills/` (symlinked to `~/.gemini/config/
 - Genericity Kill-Test: if another person could use the answer unchanged, discard and re-engineer it specifically for this user.
 - Dial analytical depth all the way UP and word bloat all the way DOWN (maximum signal per token).
 - Never declare a system perfect from mocked unit tests alone—run the actual unmocked live consumer path end-to-end.
+
+## Outer-Loop Frame-Destruction & Ground-Up Engine Synthesis (Gate C — Always On)
+- Before drafting any non-trivial plan, research synthesis, or build, silently run 3 checks: (1) Frame-Kill: delete lazy default categories (stress-testing generic checklists, wrapping standard templates); (2) Depth-Floor: drop to raw equations, joint/tendon micro-mechanics, statutory clauses, or API/hardware internals; (3) Hostile-User Pushback: pre-empt the sharpest 1-sentence objection before replying.
+- Mechanically enforced in `omega_core/gate_c_premise_killer.py` + `v21_brain.py::run_oneshot_max()` with recurring failure distillation to `~/.antigem/state/self_evolve.jsonl`.

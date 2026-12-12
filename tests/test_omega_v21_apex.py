@@ -170,5 +170,41 @@ class TestOmegaV21Apex(unittest.TestCase):
         self.assertEqual(res["specificity_gate"]["generic_flags"], [])
 
 
+    def test_gate_c_mechanistic_and_rule_distillation(self):
+        import tempfile
+        from unittest.mock import patch
+        from omega_core import gate_c_premise_killer as gc
+        from omega_core import v21_brain
+
+        bad = gc.audit_mechanistic_depth("Use best practices and stress-test a checklist.")
+        self.assertFalse(bad.passed)
+        self.assertIn("stress-test a checklist", bad.template_drift_flags)
+
+        good = gc.audit_mechanistic_depth(
+            "R = E1 * l3 at 75 deg and 108 deg, PIMA 4 s at 90% MVC, HIMA 20 s at 59 N/mm (p < 0.001)."
+        )
+        self.assertTrue(good.passed)
+        self.assertGreaterEqual(good.mechanistic_hits, 4)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log_p = Path(tmp) / "self_evolve.jsonl"
+            gc.distill_rule_event(log_p, trigger="t1", lazy_default="template_wrap", upgraded_invariant="build_engine")
+            gc.distill_rule_event(log_p, trigger="t2", lazy_default="template_wrap", upgraded_invariant="build_engine")
+            patches = gc.propose_rubric_patches(log_p, min_occurrences=2)
+            self.assertEqual(len(patches), 1)
+            self.assertEqual(patches[0]["occurrences"], 2)
+
+        kilo_seq = [
+            {"text": "Critique: weak"},
+            {"text": '{"kill_frame": true, "lazy_default": "template_wrap", "upgraded_invariant": "build_engine"}'},
+            {"text": "R = E1 * l3 at 75 deg and 108 deg, PIMA 4 s at 90%, HIMA 20 s at 59 N/mm on $0 POCO cable hook."},
+        ]
+        with patch.object(v21_brain, "run_tournament", return_value={"ok": True, "winner_text": "Use best practices for $0 hook cable 3 sets 10 reps.", "winner_model": "m1", "passed": 3, "total": 3}),              patch.object(v21_brain, "_kilo_call", side_effect=kilo_seq):
+            res = v21_brain.run_oneshot_max("hook telemetry engine", skip_research=True)
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["gate_c_mechanistic"]["passed"])
+        self.assertEqual(res["gate_c_mechanistic"]["rewrites"], 1)
+
 if __name__ == "__main__":
     unittest.main()
