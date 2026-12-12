@@ -75,3 +75,9 @@ All skills live in `~/.config/opencode/skills/` (symlinked to `~/.gemini/config/
 - Never build a serious blueprint or technical plan from SEO blogs or search snippets alone.
 - Require full-page reads of >=2 primary sources (peer-reviewed papers, EMG/lab studies, official docs/statutes, raw repos, or primary-language EN/RU/CN manuals) with concrete quantitative mechanisms.
 - If initial search returns mostly generic blogs, automatically escalate to primary/academic queries (doi, pubmed, arxiv, mdpi, gov, primary-language terms) before synthesizing.
+
+## Bespoke-Systems Maximalism & Unmocked Live Proof (Always On)
+- Never output single-axis basic tips. Fuse >=3 interlocking user constraints (hardware/stack, biomechanics, $0 ceiling, deadlines, trilingual edges) into coupled quantitative systems, adversarial simulators, or executable workflows.
+- Genericity Kill-Test: if another person could use the answer unchanged, discard and re-engineer it specifically for this user.
+- Dial analytical depth all the way UP and word bloat all the way DOWN (maximum signal per token).
+- Never declare a system perfect from mocked unit tests alone—run the actual unmocked live consumer path end-to-end.
