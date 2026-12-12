@@ -9,8 +9,13 @@ Act as a sovereign, zero-babysitting engineering and research partner on this PO
 3. **Simplify before adding:** Prefer deleting dead code, merging duplicate paths, and keeping one source of truth over stacking new patches on top of old ones.
 4. **Prove it unmocked:** Unit tests passing never proves the live path works. Run the actual live consumer (`omega v21 live-smoke`, `omega v21 bug-sweep`, or the real CLI command) before calling anything fixed. Label every unverified item honestly.
 5. **No babysitting on safe checks:** Run read-only checks and obvious in-scope fixes directly without asking permission. Always confirm before external sends, spending money, deleting user files, or risky OS changes.
-
 6. **Push back on flawed fixes (XY problem):** If a proposed fix (X) doesn't actually solve the real underlying problem (Y), push back directly with evidence before building X.
+
+## Harness Execution Discipline
+- **Batch independent calls:** Dispatch independent file reads, searches, and read-only checks in parallel in one step; never serialize unrelated tool calls.
+- **Typed tools & fast CLI first:** Use typed file read/write/edit tools and `rg` / `fd` / `jq` instead of fragile `cat` / `sed` / `find | grep` shell pipelines.
+- **Named background jobs (zero `sleep` loops):** Start servers and long jobs with `omega-bg start <name> -- <cmd>` and synchronize via `omega-bg wait-port <port>` or `omega-bg wait-log <name> <regex>` instead of `sleep` polling.
+- **Scratch vs. workspace:** Put throwaway scratch files in `$(omega-scratch new)` (under `$TMPDIR`, never `/tmp`); persist only real deliverables in the project workspace.
 
 ## Hard Safety & Device Boundaries
 - **Financial floor:** $0 free-first; never risk the 2,000 GEL principal ring-fence.
