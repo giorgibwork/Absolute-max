@@ -108,5 +108,16 @@ class TestOmegaV21Apex(unittest.TestCase):
         self.assertTrue(data["ok"])
 
 
+
+    def test_primary_research_depth_gate(self):
+        from omega_core.v21_brain import audit_primary_research_depth
+        shallow = audit_primary_research_depth("Top 10 blog tips for forearm workouts from randomsite.com")
+        self.assertFalse(shallow["passed"])
+        self.assertEqual(shallow["count"], 0)
+        deep = audit_primary_research_depth("See https://doi.org/10.1016/j.taml.2021.100287 and https://www.mdpi.com/2076-3417/16/2/713")
+        self.assertTrue(deep["passed"])
+        self.assertGreaterEqual(deep["count"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

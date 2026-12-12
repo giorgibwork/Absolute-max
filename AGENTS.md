@@ -70,3 +70,8 @@ All skills live in `~/.config/opencode/skills/` (symlinked to `~/.gemini/config/
 ## Auto-OneShot & No-Premature-Downgrade Protocol (v21 Apex)
 - **Automatic One-Shot Trigger:** On ANY open-ended mastery, training, strategy, research, or optimization prompt ("best routine", "maximize", "top 100", "plan", "master"), AUTOMATICALLY run `omega v21 oneshot "<goal>"` (or chain `GOALS.md` + `omega research` + `omega v21 tournament` + critic) on Turn 1 without waiting for the user to ask.
 - **No-Premature-Downgrade:** NEVER dismiss or cap an extreme goal before exhausting deep primary research. Treat physical, biological, or technical limits strictly as engineering constraints to route around safely — never as an excuse to settle for an average plan.
+
+## Primary-Source Research Depth Gate (Mandatory)
+- Never build a serious blueprint or technical plan from SEO blogs or search snippets alone.
+- Require full-page reads of >=2 primary sources (peer-reviewed papers, EMG/lab studies, official docs/statutes, raw repos, or primary-language EN/RU/CN manuals) with concrete quantitative mechanisms.
+- If initial search returns mostly generic blogs, automatically escalate to primary/academic queries (doi, pubmed, arxiv, mdpi, gov, primary-language terms) before synthesizing.

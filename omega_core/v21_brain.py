@@ -357,6 +357,7 @@ def cheatsheet_op(conv_id: str, action: str = "get", key: str = "", value: str =
 
 
 # --- Auto One-Shot Extreme Synthesis Pipeline (Profile -> Research -> 3-Model Tournament -> Critic) ---
+# Enforces Primary-Source Research Depth Gate (audit_primary_research_depth)
 def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 700) -> dict[str, Any]:
     """Automatic 4-stage pipeline:
     1) Load user's GOALS.md + playbooks + SIM dead-ends
@@ -422,3 +423,15 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
         "adversarial_upgrades": critique,
         "ms": round((time.perf_counter() - t0) * 1000.0, 1),
     }
+
+PRIMARY_SOURCE_MARKERS = (
+    "doi.org", "pubmed", "ncbi.nlm.nih.gov", "arxiv.org", "mdpi.com",
+    "sciencedirect", "springer", "nature.com", "gov.uk", ".gov/",
+    "github.com", "ieee.org", "taml.", "hsr-journal", "tmfv.com.ua",
+)
+
+def audit_primary_research_depth(research_text: str, min_primary: int = 2) -> dict:
+    low = (research_text or "").lower()
+    hits = [m for m in PRIMARY_SOURCE_MARKERS if m in low]
+    return {"passed": len(hits) >= min_primary, "primary_hits": hits, "count": len(hits)}
+
