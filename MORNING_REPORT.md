@@ -1,9 +1,9 @@
-# OMEGA v20 Morning Report (2026-12-12 03:37 UTC)
+# OMEGA v20 Morning Report (2026-12-12 07:02 UTC)
 
-- **Wiring Gate:** `8/9` checks passing (`14.1ms`)
-- **Preflight Syntax/Lint Gate:** `PASS` (`100` Python files)
+- **Wiring Gate:** `8/9` checks passing (`10.7ms`)
+- **Preflight Syntax/Lint Gate:** `PASS` (`103` Python files)
 - **Red-Team Arena:** `4/4` attacks blocked (`ok=True`)
-- **Fast-Paths Compiled:** `18` verified patterns
+- **Fast-Paths Compiled:** `19` verified patterns
 - **Kilo Gateway Live `$0` Models:** `8` live (`kilo_ok=True`)
 - **Dec 15 Cutoff Countdown:** `2` day(s) left (host docs + `muse-ember-1.1-free` retirement)
 
@@ -12,7 +12,7 @@
 - `native_c_hooks`: **PASS**
 - `privacy_firewall_route`: **PASS**
 - `git_secret_firewall`: **PASS**
-- `apify_actors`: **OPEN** (8/10 healthy)
+- `apify_actors`: **OPEN** (9/10 healthy)
 - `skill_symlink`: **PASS**
 - `best_traces_learning`: **PASS** (1)
 - `start_bridge_syntax`: **PASS**
