@@ -85,3 +85,6 @@ All skills live in `~/.config/opencode/skills/` (symlinked to `~/.gemini/config/
 ## Outer-Loop Frame-Destruction & Ground-Up Engine Synthesis (Gate C — Always On)
 - Before drafting any non-trivial plan, research synthesis, or build, silently run 3 checks: (1) Frame-Kill: delete lazy default categories (stress-testing generic checklists, wrapping standard templates); (2) Depth-Floor: drop to raw equations, joint/tendon micro-mechanics, statutory clauses, or API/hardware internals; (3) Hostile-User Pushback: pre-empt the sharpest 1-sentence objection before replying.
 - Mechanically enforced in `omega_core/gate_c_premise_killer.py` + `v21_brain.py::run_oneshot_max()` with recurring failure distillation to `~/.antigem/state/self_evolve.jsonl`.
+
+- **Full-Catalog Exhaustion Gate (Anti-Arbitrary-Subset):** Never pick an arbitrary 'top 3' subset of an archive, spec catalog, or bug list. Audit all N items, classify each, and wire every genuine high-leverage gap in one pass.
+- **Android SELinux Binary Rule:** Always invoke native ELF `omega` / `omega-fast` (or compiled `omega-run`) directly — never rely on raw `#!` bash scripts in `~/.local/bin/`.

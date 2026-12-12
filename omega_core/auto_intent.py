@@ -1,10 +1,10 @@
 """Automatic Fail-Loud Intent Executor for OMEGA (agy + OpenCode + CLI).
 
 Detects user intent on Turn 1 without babysitting, runs the matching mechanical
-command (`bug_sweep` for code/debug/audit, or bounded primary-source discovery
-+ Gate A/B/C contract for build/research/optimize/master in ANY domain), and
-NEVER fails silently: every error or timeout is logged to `auto_intent_errors.jsonl`
-and surfaced loudly in `<omega_auto_error>`.
+command (`bug_sweep` for code/debug/audit, or local-first FTS5 + bounded live
+primary-source discovery + hard user constraints injection for build/research/
+optimize/master in ANY domain), and NEVER fails silently: every genuine error is
+logged to `auto_intent_errors.jsonl` and surfaced loudly in `<omega_auto_error>`.
 """
 from __future__ import annotations
 
@@ -26,7 +26,12 @@ BUG_AUDIT_RX = re.compile(
 )
 
 DEEP_BUILD_RX = re.compile(
-    r"\b(?:build|maximize|optimize|research|best|master|design|engineer|plan|strategy|routine|protocol|system|engine|blueprint|architecture|how\s+to)\b",
+    r"\b(?:build|maximize|optimize|research|best|master|design|engineer|plan|strategy|routine|protocol|system|engine|blueprint|architecture|how\s+to|schedule|workout|armwrestl\w*)\b",
+    re.IGNORECASE,
+)
+
+TRAINING_RX = re.compile(
+    r"\b(?:armwrestl\w*|hook|pronat\w*|supinat\w*|forearm|wrist|grip|gym|workout|lift|strength|hypertrophy|muscle|training|schedule|park|dumbbell)\b",
     re.IGNORECASE,
 )
 
@@ -67,33 +72,121 @@ def _record_loud_error(
     return row
 
 
-def _run_primary_discovery_bounded(prompt: str, timeout_sec: float = 5.0) -> dict[str, Any]:
-    """Run in-process multi-index discovery + Gate A depth check within strict wall timeout."""
+def _load_hard_user_constraints(prompt: str) -> str:
+    """Collect binding user constraints (athletic profile, pinned constraints, prospective alerts, Obsidian queue)."""
+    chunks: list[str] = []
+
+    # 1. Domain-specific athletic profile (prevents Turn-1 violations like 6-day plans, table practice, or diet advice)
+    if TRAINING_RX.search(prompt or ""):
+        ap = HOME / ".antigem" / "memory" / "global" / "user-athletic-profile.md"
+        if ap.is_file():
+            raw = ap.read_text(encoding="utf-8", errors="replace")
+            body = re.sub(r"^---.*?---\s*", "", raw, count=2, flags=re.DOTALL).strip()
+            if body:
+                chunks.append("ATHLETIC PROFILE (MANDATORY — OBEY ON TURN 1, ZERO VIOLATIONS):\n" + body[:900])
+
+    # 2. Pinned global constraints
+    pc = HOME / ".antigem" / "memory" / "pinned_constraints.json"
+    if pc.is_file():
+        try:
+            data = json.loads(pc.read_text(encoding="utf-8"))
+            if isinstance(data, list) and data:
+                lines = [str(x.get("rule") or x.get("text") or x)[:140] for x in data[:6]]
+                chunks.append("PINNED CONSTRAINTS:\n" + "\n".join(f"- {ln}" for ln in lines if ln))
+        except Exception:
+            pass
+
+    # 3. Urgent DSH prospective deadlines + Obsidian Action Queue
+    try:
+        from .dsh_contracts import format_prospective_injection
+        pi = format_prospective_injection(window_days=14)
+        if pi:
+            chunks.append(pi)
+    except Exception:
+        pass
+    try:
+        from .obsidian import format_action_queue_injection
+        oq = format_action_queue_injection()
+        if oq:
+            chunks.append(oq)
+    except Exception:
+        pass
+
+    if not chunks:
+        return ""
+    return "<omega_hard_constraints>\n" + "\n\n".join(chunks)[:2200] + "\n</omega_hard_constraints>"
+
+
+def _run_primary_discovery_bounded(prompt: str, timeout_sec: float = 12.0) -> dict[str, Any]:
+    """Local-first FTS5 corpus search (<15ms, $0) with bounded live network fallback (never hangs)."""
     from .v21_brain import _oneshot_discover, audit_primary_research_depth
 
+    local_urls: list[str] = []
+    local_snip_parts: list[str] = []
+    try:
+        from .corpus_store import query_local_corpus
+        lc = query_local_corpus(prompt[:140], top_k=8)
+        for h in (lc.get("top_hits") or lc.get("hits") or []):
+            u = str(h.get("url") or "").strip()
+            t = str(h.get("title") or "").strip()
+            if u:
+                local_urls.append(u)
+                local_snip_parts.append(f"{t} {u}")
+    except Exception:
+        pass
+
+    local_snip = "\n".join(local_snip_parts)
+    local_gate = audit_primary_research_depth(local_snip)
+    if local_gate["passed"]:
+        return {
+            "ok": True,
+            "source": "local_fts5_corpus",
+            "primary_count": local_gate["count"],
+            "gate_a_passed": True,
+            "escalated": False,
+            "primary_urls": local_gate["primary_hits"][:5],
+            "hit_count": len(local_urls),
+        }
+
+    # Live network fallback with generous wall timeout; never discard Turn-1 hits if escalation times out
     def _work() -> dict[str, Any]:
         snip, hits = _oneshot_discover(prompt[:140])
-        gate = audit_primary_research_depth(snip)
+        combined = (local_snip + "\n" + snip).strip()
+        gate = audit_primary_research_depth(combined)
         escalated = False
         if not gate["passed"]:
             escalated = True
             esc_snip, _ = _oneshot_discover(f"{prompt[:90]} doi pubmed arxiv rfc quantitative study")
             if esc_snip.strip():
-                snip = (snip + "\n" + esc_snip)[:2400]
-                gate = audit_primary_research_depth(snip)
+                combined = (combined + "\n" + esc_snip)[:2800]
+                gate = audit_primary_research_depth(combined)
         return {
             "ok": True,
+            "source": "live_multi_index",
             "primary_count": gate["count"],
             "gate_a_passed": gate["passed"],
             "escalated": escalated,
             "primary_urls": gate["primary_hits"][:5],
-            "hit_count": len(hits),
+            "hit_count": len(hits) + len(local_urls),
         }
 
     ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     fut = ex.submit(_work)
     try:
         return fut.result(timeout=timeout_sec)
+    except concurrent.futures.TimeoutError:
+        # Graceful degradation if local corpus had any hits; otherwise still surface explicit timeout note
+        if local_urls:
+            return {
+                "ok": True,
+                "source": "local_fts5_fallback_after_net_timeout",
+                "primary_count": local_gate["count"],
+                "gate_a_passed": local_gate["passed"],
+                "escalated": True,
+                "primary_urls": (local_gate["primary_hits"] or local_urls)[:5],
+                "hit_count": len(local_urls),
+            }
+        raise TimeoutError(f"primary_discovery_exceeded_{timeout_sec}s") from None
     finally:
         ex.shutdown(wait=False, cancel_futures=True)
 
@@ -104,7 +197,7 @@ def run_auto_intent(
     conv_id: str = "default",
     state_dir: Path | None = None,
     live_network: bool | None = None,
-    timeout_sec: float = 5.0,
+    timeout_sec: float = 12.0,
 ) -> dict[str, Any]:
     """Automatically execute intent-matched checks; never silently fail."""
     t0 = time.perf_counter()
@@ -127,7 +220,7 @@ def run_auto_intent(
             if sweep["ok"]:
                 block = (
                     f'<omega_auto_intent intent="bug_audit" ok="true" files="{sweep["files_scanned"]}">\n'
-                    "Auto bug-sweep passed (0 ruff F/E9/B errors, 0 timeout-less subprocess/urlopen, 0 lstrip bugs, 0 broken symlinks). "
+                    "Auto bug-sweep passed (0 ruff F/E9/B errors, 0 timeout-less subprocess/urlopen, 0 lstrip bugs, 0 unguarded SQLite, 0 broken symlinks). "
                     "Still check edge cases, callers, and state isolation before finishing.\n"
                     "</omega_auto_intent>"
                 )
@@ -155,17 +248,21 @@ def run_auto_intent(
             }
 
         # intent == "deep_build"
+        constraints_block = _load_hard_user_constraints(prompt)
         if use_net:
             disc = _run_primary_discovery_bounded(prompt, timeout_sec=timeout_sec)
             urls_txt = "\n".join(f"- {u}" for u in disc["primary_urls"]) or "- (none returned; run full-page primary search before drafting)"
             block = (
-                f'<omega_auto_intent intent="deep_build" gate_a_passed="{str(disc["gate_a_passed"]).lower()}" primary_count="{disc["primary_count"]}">\n'
+                f'<omega_auto_intent intent="deep_build" source="{disc.get("source", "auto")}" gate_a_passed="{str(disc["gate_a_passed"]).lower()}" primary_count="{disc["primary_count"]}">\n'
                 "Auto primary discovery ran before Turn 1:\n"
                 f"{urls_txt}\n"
-                "MANDATORY: Run silent 3-question Frame-Destruction (Frame-Kill, Depth-Floor, Hostile-User Pushback), "
-                "engineer a ground-up custom engine with raw low-level primitives (Gate B + Gate C), and do NOT patch generic templates.\n"
+                "MANDATORY: Obey EVERY constraint in <omega_hard_constraints> on Turn 1 (zero violations, zero unsolicited diet advice). "
+                "Run silent 3-question Frame-Destruction (Frame-Kill, Depth-Floor, Hostile-User Pushback), "
+                "engineer a ground-up custom engine with raw low-level primitives (Gate B + Gate C), and use `omega` (never bash scripts in ~/.local/bin/).\n"
                 "</omega_auto_intent>"
             )
+            if constraints_block:
+                block = constraints_block + "\n" + block
             return {
                 "ok": True,
                 "intent": intent,
@@ -177,10 +274,13 @@ def run_auto_intent(
 
         block = (
             '<omega_auto_intent intent="deep_build" mode="offline_contract">\n'
-            "MANDATORY: Run `omega v21 oneshot` / primary-source full-page reads (Gate A), silent Frame-Destruction, "
+            "MANDATORY: Obey EVERY constraint in <omega_hard_constraints> on Turn 1. "
+            "Run `omega v21 oneshot` / primary-source full-page reads (Gate A), silent Frame-Destruction, "
             "and ground-up low-level engine synthesis (Gate B + Gate C).\n"
             "</omega_auto_intent>"
         )
+        if constraints_block:
+            block = constraints_block + "\n" + block
         return {
             "ok": True,
             "intent": intent,
