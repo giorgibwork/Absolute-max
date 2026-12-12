@@ -144,5 +144,14 @@ class TestOmegaV21Apex(unittest.TestCase):
         self.assertGreaterEqual(res["research_depth_gate"]["count"], 2)
 
 
+
+    def test_route_branch_auto_retires_muse_ember_after_dec15(self):
+        from omega_core.v21_brain import route_specialized_branch
+        post = route_specialized_branch("fix python bug", today_iso="2026-12-16")
+        self.assertTrue(post["ok"])
+        self.assertEqual(post["branch"], "coding")
+        self.assertFalse(any("muse-ember-1.1" in m for m in post["models"]))
+
+
 if __name__ == "__main__":
     unittest.main()

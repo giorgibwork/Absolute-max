@@ -14,6 +14,7 @@ import json
 import os
 import py_compile
 import re
+import contextlib
 import sqlite3
 import subprocess
 import sys
@@ -220,14 +221,13 @@ def unified_hybrid_search(query: str, limit: int = 5) -> dict[str, Any]:
     for cand_db in [HOME / ".antigem" / "memory" / "omega_corpus.db", STATE_DIR / "omega_corpus.db"]:
         if cand_db.exists() and tokens:
             try:
-                conn = sqlite3.connect(str(cand_db))
-                tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-                fts_tbl = next((t for t in tables if "fts" in t.lower() or t in ("docs", "pages")), None)
-                if fts_tbl:
-                    fts_q = " OR ".join(tokens)
-                    rows = conn.execute(f"SELECT * FROM {fts_tbl} WHERE {fts_tbl} MATCH ? LIMIT ?", (fts_q, limit)).fetchall()
-                    hits["corpus"] = [{"row": [str(c)[:120] for c in r[:3]]} for r in rows]
-                conn.close()
+                with contextlib.closing(sqlite3.connect(str(cand_db))) as conn:
+                    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+                    fts_tbl = next((t for t in tables if "fts" in t.lower() or t in ("docs", "pages")), None)
+                    if fts_tbl:
+                        fts_q = " OR ".join(tokens)
+                        rows = conn.execute(f"SELECT * FROM {fts_tbl} WHERE {fts_tbl} MATCH ? LIMIT ?", (fts_q, limit)).fetchall()
+                        hits["corpus"] = [{"row": [str(c)[:120] for c in r[:3]]} for r in rows]
                 break
             except Exception as exc:
                 _swallow("hybrid_corpus", exc, hot=True)

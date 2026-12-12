@@ -1479,7 +1479,14 @@ class OmegaHarness:
         fails and `fallback=True`, fail over via free_compute if available.
         """
         t0 = time.perf_counter()
-        eff_model = model or "opencode/muse-ember-1.1-free"
+        if model:
+            eff_model = model
+        else:
+            try:
+                from omega_core.free_compute import get_live_chain
+                eff_model = (get_live_chain("code") or ["opencode/deepseek-v4.1-flash-free"])[0]
+            except Exception:
+                eff_model = "opencode/muse-ember-1.1-free"
         if self.caller_ring < R2_WORKSPACE:
             msg = f"Gate deny: h.muse() requires R2_WORKSPACE (caller is R{self.caller_ring})."
             self._record_op("muse", eff_model, False, (time.perf_counter() - t0) * 1000, msg)

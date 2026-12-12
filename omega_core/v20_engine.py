@@ -162,14 +162,13 @@ def verify_wiring() -> dict[str, Any]:
     checks["skill_symlink"] = {"ok": skill_link.exists() and (skill_link / "SKILL.md").exists()}
 
     # 7. self_model_best_traces count
-    import sqlite3
+    import contextlib, sqlite3
     best_count = 0
     sm_db = MEM_DIR / "self_model.db"
     if sm_db.exists():
         try:
-            c = sqlite3.connect(str(sm_db))
-            best_count = int(c.execute("SELECT count(*) FROM self_model_best_traces").fetchone()[0])
-            c.close()
+            with contextlib.closing(sqlite3.connect(str(sm_db))) as c:
+                best_count = int(c.execute("SELECT count(*) FROM self_model_best_traces").fetchone()[0])
         except Exception:
             best_count = -1
     checks["best_traces_learning"] = {"ok": best_count > 0, "count": best_count}

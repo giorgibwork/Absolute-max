@@ -303,7 +303,7 @@ def run_heldout_bench() -> dict[str, Any]:
 
 
 # --- Upgrade #4: Mixture of Specialized Harness Branches ---
-def route_specialized_branch(prompt: str) -> dict[str, Any]:
+def route_specialized_branch(prompt: str, today_iso: str | None = None) -> dict[str, Any]:
     p = prompt.lower()
     if any(k in p for k in ("scrape", "selector", "html", "crawl", "apify", "curl", "dom")):
         branch = "scraping"
@@ -311,7 +311,13 @@ def route_specialized_branch(prompt: str) -> dict[str, Any]:
         branch = "research"
     else:
         branch = "coding"
-    prof = BRANCH_PROFILES[branch]
+    prof = dict(BRANCH_PROFILES[branch])
+    day = today_iso or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if day > "2026-12-15":
+        models = [m for m in prof["models"] if "muse-ember-1.1" not in m]
+        if "nvidia/nemotron-3-ultra-550b-a55b:free" not in models:
+            models.append("nvidia/nemotron-3-ultra-550b-a55b:free")
+        prof["models"] = models
     return {"ok": True, "branch": branch, **prof}
 
 
