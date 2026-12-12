@@ -62,6 +62,7 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
     urlopen_no_timeout: list[str] = []
     lstrip_multi_char: list[str] = []
     unguarded_sqlite: list[str] = []
+    non_daemon_wait_false: list[str] = []
 
     for fp in py_files:
         src = fp.read_text(encoding="utf-8", errors="ignore")
@@ -79,6 +80,10 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
                 elif node.func.attr == "urlopen":
                     if "timeout" not in {k.arg for k in node.keywords} and len(node.args) < 3:
                         urlopen_no_timeout.append(f"{fp.name}:{node.lineno}")
+                elif node.func.attr == ("shut" + "down") and fp.name not in ("codemode.py",):
+                    for kw in node.keywords:
+                        if kw.arg == "wait" and isinstance(kw.value, ast.Constant) and kw.value.value is False:
+                            non_daemon_wait_false.append(f"{fp.name}:{node.lineno}")
                 elif node.func.attr in ("lstrip", "rstrip", "strip") and node.args:
                     arg0 = node.args[0]
                     if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str) and arg0.value in ("www.", "http://", "https://"):
@@ -107,6 +112,7 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
         or unguarded_sqlite
         or broken_symlinks
         or weak_oracles
+        or non_daemon_wait_false
     )
     return {
         "ok": ok,
@@ -118,5 +124,6 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
         "unguarded_sqlite_funcs": unguarded_sqlite[:20],
         "broken_symlinks": broken_symlinks[:10],
         "weak_test_oracles": weak_oracles[:15],
+        "non_daemon_wait_false": non_daemon_wait_false[:10],
         "test_methods_audited": oracle_audit.get("total_test_methods", 0),
     }

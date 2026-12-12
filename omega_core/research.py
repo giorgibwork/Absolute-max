@@ -2855,22 +2855,22 @@ def deep_research_bayesian(
                 urls.append(u)
         selected = urls[:n_fetch]
         if selected:
+            import threading as _threading
+            from omega_core.daemon_pool import fanout_bounded
             slots: list[dict[str, Any] | None] = [None] * len(selected)
-            _executor = concurrent.futures.ThreadPoolExecutor(max_workers=6)
-            _futures = {_executor.submit(_fetch_one, u): _i for _i, u in enumerate(selected)}
-            try:
-                _overall = 5 * (-(-len(selected) // 6)) + 5
-                for _fut in concurrent.futures.as_completed(_futures, timeout=_overall):
-                    _i = _futures[_fut]
-                    try:
-                        slots[_i] = _fut.result(timeout=5)
-                    except Exception as _exc:
-                        _omega_swallow("deep_research_fetch_future", _exc)
-                        slots[_i] = {"ok": False, "url": selected[_i], "requested_url": selected[_i], "title": "", "text": "", "error": f"{type(_exc).__name__}: {_exc}"[:300]}
-            except Exception as _exc:
-                _omega_swallow("deep_research_fetch_parallel", _exc)
-            finally:
-                _executor.shutdown(wait=False, cancel_futures=True)
+            _sem = _threading.Semaphore(6)
+            def _bounded_fetch(_u: str) -> dict[str, Any]:
+                with _sem:
+                    return _fetch_one(_u)
+            _overall = 5 * (-(-len(selected) // 6)) + 5
+            _jobs = [(str(_i), (lambda _u=u: _bounded_fetch(_u))) for _i, u in enumerate(selected)]
+            _done, _ = fanout_bounded(
+                _jobs,
+                timeout_sec=float(_overall),
+                on_error=lambda _k, _e: _omega_swallow("deep_research_fetch_future", _e),
+            )
+            for _k, _val in _done:
+                slots[int(_k)] = _val
             for _i, _rec in enumerate(slots):
                 if _rec is None:
                     _rec = {"ok": False, "url": selected[_i], "requested_url": selected[_i], "title": "", "text": "", "error": "timeout_5s_per_page"}

@@ -2384,7 +2384,7 @@ def build_parser() -> argparse.ArgumentParser:
         "casd", "bench-gate", "branch-route", "diff-critic", "cheatsheet",
         "fastpath-run", "speculate", "ast-index", "ast-lookup", "affected-tests",
         "model-health", "shard-route", "undo-tree", "voice-queue", "vision-debug",
-        "hybrid-search", "staleness-audit", "gate-c-patches", "bug-sweep", "auto-intent", "dsh-check", "dsh-grep", "measure-record", "measure-check", "oracle-grade", "pbt-self-check", "eig", "sprt", "extremize", "conformal", "causal-dag", "ergodic-check", "mechanical-score", "fermi"
+        "hybrid-search", "staleness-audit", "gate-c-patches", "bug-sweep", "auto-intent", "dsh-check", "dsh-grep", "measure-record", "measure-check", "oracle-grade", "pbt-self-check", "live-smoke", "eig", "sprt", "extremize", "conformal", "causal-dag", "ergodic-check", "mechanical-score", "fermi"
     ])
     p_v21.add_argument("arg", nargs="?", default="", help="Primary prompt, query, symbol, or file path")
     p_v21.add_argument("--until", default="", help="Proof command for mission")
@@ -3947,6 +3947,9 @@ def cmd_v21(args) -> None:
     elif act == "pbt-self-check":
         from omega_core.verification_engines import run_builtin_pbt_self_check
         res = run_builtin_pbt_self_check()
+    elif act == "live-smoke":
+        from omega_core.verification_engines import run_live_consumer_smoke
+        res = run_live_consumer_smoke(include_network=not bool(args.dry_run))
     elif act in ("eig", "sprt", "extremize", "conformal", "causal-dag", "ergodic-check", "mechanical-score", "fermi"):
         from omega_core import decision_engines as de
         payload = json.loads(arg) if arg else {}

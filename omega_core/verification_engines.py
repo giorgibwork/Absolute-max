@@ -366,3 +366,94 @@ def run_builtin_pbt_self_check() -> dict[str, Any]:
 
     all_ok = all(v["ok"] for v in results.values())
     return {"ok": all_ok, "engines_verified": len(results), "results": results}
+
+
+def run_live_consumer_smoke(*, include_network: bool = True) -> dict[str, Any]:
+    """Unmocked Live Consumer Smoke Gate: runs actual live OMEGA CLI/subsystems end-to-end.
+
+    Kills the 'Unit-Test-Only Illusion' reasoning defect by forcing real consumer execution.
+    """
+    import sys as _sys
+    checks: dict[str, dict[str, Any]] = {}
+
+    t0 = time.monotonic()
+    try:
+        from omega_core.corpus_store import query_local_corpus
+        loc = query_local_corpus("LLM agent verification", top_k=3)
+        hits = loc.get("top_hits") or []
+        checks["corpus_fts5"] = {"ok": len(hits) > 0, "hits": len(hits), "ms": round((time.monotonic() - t0) * 1000, 1)}
+    except Exception as exc:
+        checks["corpus_fts5"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    t0 = time.monotonic()
+    try:
+        from omega_core.bug_sweep import run_bug_sweep
+        bs = run_bug_sweep()
+        checks["bug_sweep_and_oracles"] = {
+            "ok": bool(bs.get("ok")),
+            "files": bs.get("files_scanned", 0),
+            "test_methods": bs.get("test_methods_audited", 0),
+            "ms": round((time.monotonic() - t0) * 1000, 1),
+        }
+    except Exception as exc:
+        checks["bug_sweep_and_oracles"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    t0 = time.monotonic()
+    try:
+        pbt = run_builtin_pbt_self_check()
+        checks["pbt_self_check"] = {"ok": bool(pbt.get("ok")), "engines": pbt.get("engines_verified", 0), "ms": round((time.monotonic() - t0) * 1000, 1)}
+    except Exception as exc:
+        checks["pbt_self_check"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    t0 = time.monotonic()
+    try:
+        proc = subprocess.run(
+            [_sys.executable, "-m", "omega_core.cli", "doctor"],
+            cwd=str(DEFAULT_REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        doc = json.loads(proc.stdout) if proc.returncode == 0 and proc.stdout.strip() else {}
+        checks["live_omega_doctor"] = {
+            "ok": bool(doc.get("ok")),
+            "health_score": doc.get("health_score"),
+            "ms": round((time.monotonic() - t0) * 1000, 1),
+        }
+    except Exception as exc:
+        checks["live_omega_doctor"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    if include_network:
+        t0 = time.monotonic()
+        try:
+            from omega_core.auto_intent import run_auto_intent
+            ai = run_auto_intent("armwrestling tendon stiffness 2026", live_network=True)
+            checks["live_auto_intent"] = {
+                "ok": bool(ai.get("ok")),
+                "intent": ai.get("intent"),
+                "primary_count": (ai.get("data") or {}).get("primary_count", 0),
+                "ms": round((time.monotonic() - t0) * 1000, 1),
+            }
+        except Exception as exc:
+            checks["live_auto_intent"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+        t0 = time.monotonic()
+        try:
+            from omega_core.omni_fetch import fetch_any
+            fr = fetch_any("https://arxiv.org/abs/2611.10063")
+            checks["live_omni_fetch"] = {
+                "ok": bool(fr.get("ok")) and len(fr.get("text") or "") > 500,
+                "chars": len(fr.get("text") or ""),
+                "ms": round((time.monotonic() - t0) * 1000, 1),
+            }
+        except Exception as exc:
+            checks["live_omni_fetch"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    failed = [k for k, v in checks.items() if not v.get("ok")]
+    return {
+        "ok": len(failed) == 0,
+        "checks_passed": len(checks) - len(failed),
+        "checks_total": len(checks),
+        "failed_checks": failed,
+        "checks": checks,
+    }

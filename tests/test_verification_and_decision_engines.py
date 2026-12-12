@@ -203,3 +203,18 @@ class TestDecisionEngines(unittest.TestCase):
         data = json.loads(proc.stdout)
         self.assertTrue(data["ok"])
         self.assertGreater(data["extremized"], 0.75)
+
+
+class TestLiveSmokeAndAstGates(unittest.TestCase):
+    def test_live_consumer_smoke_dry_run(self) -> None:
+        from omega_core.verification_engines import run_live_consumer_smoke
+        res = run_live_consumer_smoke(include_network=False)
+        self.assertTrue(res["ok"], f"live-smoke dry-run failed: {res}")
+        self.assertGreaterEqual(res["checks_passed"], 4)
+        self.assertEqual(res["failed_checks"], [])
+
+    def test_bug_sweep_blocks_non_daemon_wait_false(self) -> None:
+        from omega_core.bug_sweep import run_bug_sweep
+        res = run_bug_sweep(Path(__file__).resolve().parents[1])
+        self.assertIn("non_daemon_wait_false", res)
+        self.assertEqual(res["non_daemon_wait_false"], [])

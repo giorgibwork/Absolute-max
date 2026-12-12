@@ -93,3 +93,9 @@ All skills live in `~/.config/opencode/skills/` (symlinked to `~/.gemini/config/
 - **Measure-Then-Claim Gate:** Never claim DONE after editing code without running `~/.local/bin/omega-run omega v21 measure-record "<proof_cmd>"` and verifying `omega v21 measure-check` (`verified_fresh`).
 - **Oracle-Grading & Hybrid PBT+Boundary:** `omega v21 bug-sweep` audits both `omega_core/` and all `tests/test_*.py` oracles; run `omega v21 pbt-self-check` for boundary + metamorphic verification.
 - **Quantitative Reasoning Engines ($0 CLI):** Use `omega v21 eig|sprt|extremize|conformal|causal-dag|ergodic-check|mechanical-score|fermi` (plus `omega bayes`) instead of uncalibrated prose guessing, intrinsic self-correction, or LLM-as-a-judge.
+
+## Permanent Reasoning-Defect Vaccine (Mechanical Gates)
+1. **Kill the Unit-Test-Only Illusion:** Passing mocked unit tests never proves the real CLI or user flow works. Before declaring any fix or system ready, run `~/.local/bin/omega-run omega v21 live-smoke` (all 6 unmocked live consumers: FTS5 corpus, AST bug-sweep + 932-test Oracle-Grading, Hybrid PBT, live `omega doctor`, live `auto-intent`, and live `omni_fetch`).
+2. **Caller-Callee Timeout Cushion Invariant:** Whenever an outer timeout wraps an inner budgeted network call (e.g. `auto_intent` -> `live_discover_multi_index`), keep inner `budget_s <= outer_timeout_sec - 3.0` so partial results always return cleanly instead of racing to empty.
+3. **Zero Permission-Asking on Safe Verification:** Never pause to ask "want me to test or check?" on safe read-only verification or clear in-scope fixes. Run the check, fix what breaks, re-verify, and report measured output directly.
+4. **Enforced Anti-Regression Gates:** Always keep `omega v21 bug-sweep` (`non_daemon_wait_false` + AST Oracle-Grading), `omega v21 measure-record` / `measure-check` (64-bit witness bound to repo SHA-256), and `omega v21 pbt-self-check` green before claiming done.
