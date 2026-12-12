@@ -1868,6 +1868,7 @@ def live_discover_multi_index(
     *,
     date_sensitive: bool,
     deep_indexes: bool = True,
+    budget_s: float = 10.0,
 ) -> tuple[list[dict[str, str]], list[str]]:
     """Run parallel high-signal 33-index discovery (Chinese + Russian + Google + Hostile + Academic + Primary)."""
     anchor_q = extract_anchor_terms(query, max_terms=3)
@@ -1940,7 +1941,7 @@ def live_discover_multi_index(
         t = _th.Thread(target=_worker, args=(name, fn, args), daemon=True)
         t.start()
 
-    deadline = time.monotonic() + 12.0
+    deadline = time.monotonic() + max(2.0, float(budget_s))
     received = 0
     total_tasks = len(tasks)
     while received < total_tasks:

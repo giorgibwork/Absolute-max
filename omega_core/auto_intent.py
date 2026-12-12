@@ -160,7 +160,7 @@ def _filter_topical_hits(prompt: str, hits: list[dict[str, Any]]) -> list[dict[s
     return kept
 
 
-def _run_primary_discovery_bounded(prompt: str, timeout_sec: float = 12.0) -> dict[str, Any]:
+def _run_primary_discovery_bounded(prompt: str, timeout_sec: float = 14.0) -> dict[str, Any]:
     """Local-first FTS5 corpus search (<15ms, $0) with bounded live network fallback (never hangs)."""
     from .v21_brain import _oneshot_discover, audit_primary_research_depth
 
@@ -238,7 +238,7 @@ def run_auto_intent(
     conv_id: str = "default",
     state_dir: Path | None = None,
     live_network: bool | None = None,
-    timeout_sec: float = 12.0,
+    timeout_sec: float = 14.0,
 ) -> dict[str, Any]:
     """Automatically execute intent-matched checks; never silently fail."""
     t0 = time.perf_counter()
