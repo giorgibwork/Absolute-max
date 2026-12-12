@@ -119,5 +119,30 @@ class TestOmegaV21Apex(unittest.TestCase):
         self.assertGreaterEqual(deep["count"], 2)
 
 
+
+    def test_oneshot_auto_escalates_shallow_research(self):
+        from unittest.mock import patch, MagicMock
+        from omega_core import v21_brain
+
+        calls = []
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            m = MagicMock(returncode=0)
+            if len(calls) == 1:
+                m.stdout = "Generic blog tips from randomblog.com with zero primary citations"
+            else:
+                m.stdout = "Primary study https://doi.org/10.1016/j.taml.2021.100287 and https://www.mdpi.com/2076-3417/16/2/713"
+            return m
+
+        with patch.object(v21_brain.subprocess, "run", side_effect=fake_run),              patch.object(v21_brain, "run_tournament", return_value={"ok": True, "winner_text": "PLAN", "winner_model": "m1", "passed": 3, "total": 3}),              patch.object(v21_brain, "_kilo_call", return_value={"text": "CRIT"}):
+            res = v21_brain.run_oneshot_max("armwrestling hook peak", skip_research=False)
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(res["research_escalated"])
+        self.assertTrue(res["research_depth_gate"]["passed"])
+        self.assertGreaterEqual(res["research_depth_gate"]["count"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

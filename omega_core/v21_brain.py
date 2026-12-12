@@ -372,6 +372,8 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
 
     research_snip = ""
     research_ok = False
+    research_escalated = False
+    research_gate = {"passed": False, "primary_hits": [], "count": 0}
     if not skip_research:
         try:
             r = subprocess.run(
@@ -387,16 +389,35 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
         except Exception as exc:
             _swallow("oneshot_research", exc, hot=True)
 
+        research_gate = audit_primary_research_depth(research_snip)
+        if not research_gate["passed"]:
+            research_escalated = True
+            esc_query = f"{goal[:95]} doi OR pubmed OR arxiv OR mdpi OR gov quantitative primary study"
+            try:
+                r2 = subprocess.run(
+                    [str(HOME / ".local" / "bin" / "omega"), "research", esc_query],
+                    cwd=str(REPO_ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=35,
+                )
+                if r2.returncode == 0 and r2.stdout.strip():
+                    research_snip = (research_snip + "\n\n[PRIMARY ESCALATION PASS]\n" + r2.stdout.strip())[:3400]
+                    research_ok = True
+                    research_gate = audit_primary_research_depth(research_snip)
+            except Exception as exc:
+                _swallow("oneshot_research_escalation", exc, hot=True)
+
     synth_prompt = (
         f"USER EXTREME GOAL: {goal}\n\n"
-        "RULES (NO PREMATURE DOWNGRADE):\n"
+        "RULES (NO PREMATURE DOWNGRADE + PRIMARY-SOURCE DEPTH GATE):\n"
         "- Do NOT dismiss or soften the user's ambitious target.\n"
         "- Treat biological/technical/resource limits strictly as engineering constraints to route around safely.\n"
-        "- Ground every recommendation in primary biomechanics, elite practitioner data, or verified sources.\n"
+        "- Reject generic SEO blog advice. Extract hard quantitative mechanisms (angles, percentages, force-time windows, benchmarks) from primary studies and elite practitioner data.\n"
         "- Personalize strictly to the user profile below. Plain English, exact numbers, zero fluff.\n\n"
         f"USER PROFILE:\n{profile_snip}\n\n"
         f"VERIFIED PLAYBOOKS:\n{json.dumps(pb_hits)[:600]}\n\n"
-        f"LIVE MULTI-INDEX RESEARCH:\n{research_snip[:1600]}\n"
+        f"LIVE MULTI-INDEX RESEARCH (primary_hits={research_gate['count']}):\n{research_snip[:2400]}\n"
     )
     tourn = run_tournament(synth_prompt, max_tokens=max_tokens, timeout=30)
     draft = str(tourn.get("winner_text") or "")
@@ -417,6 +438,8 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
         "goal": goal,
         "research_ran": not skip_research,
         "research_ok": research_ok,
+        "research_escalated": research_escalated,
+        "research_depth_gate": research_gate,
         "winner_model": tourn.get("winner_model"),
         "models_passed": f"{tourn.get('passed', 0)}/{tourn.get('total', 0)}",
         "blueprint": draft,
