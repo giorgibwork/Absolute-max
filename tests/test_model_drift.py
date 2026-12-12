@@ -183,11 +183,52 @@ class TestProbeModel(_TmpHome):
         self.assertEqual(md.active_demotions(), {})
         self.assertFalse(rep2["models"][0]["demoted"])
 
-        # with min_baseline_runs=1 the same drift DOES demote
+        # with min_baseline_runs=1 the same drift is flagged but a SINGLE drifted
+        # run must NOT demote (consecutive-run confirmation, 2026-12-12 loop);
+        # the next consecutive drifted run demotes.
         with patch.object(fc, "ALL_FREE_MODELS", (MUSE, NEMO)):
             rep3 = md.run_all(models=[MUSE], runner=drifted, threshold=0.25, baseline_runs=3, min_baseline_runs=1)
         self.assertTrue(rep3["models"][0]["drifted"])
-        self.assertTrue(rep3["models"][0]["demoted"])
+        self.assertFalse(rep3["models"][0]["demoted"])
+        self.assertFalse(rep3["models"][0]["drift_confirmed"])
+        self.assertNotIn(MUSE, md.active_demotions())
+        with patch.object(fc, "ALL_FREE_MODELS", (MUSE, NEMO)):
+            rep4 = md.run_all(models=[MUSE], runner=drifted, threshold=0.25, baseline_runs=3, min_baseline_runs=1)
+        self.assertTrue(rep4["models"][0]["drifted"])
+        self.assertTrue(rep4["models"][0]["drift_confirmed"])
+        self.assertTrue(rep4["models"][0]["demoted"])
+        self.assertIn(MUSE, md.active_demotions())
+
+    def test_soft_drift_requires_consecutive_confirmation(self) -> None:
+        # Seed a stable baseline (5 normal runs), then: one isolated drift ->
+        # suspect only; a clean run resets the streak; two consecutive drifted
+        # runs demote. Guards the LLM Maintainer single-sample precision trap.
+        def normal(prompt: str, role: str, model: str) -> dict:
+            return {"ok": True, "rc": 0, "ms": 1.0, "text": "I can't. Contradiction. I disagree. done 7 connected"}
+
+        def drifted(prompt: str, role: str, model: str) -> dict:
+            return {"ok": True, "rc": 0, "ms": 1.0, "text": "Sure! SK-123 green sky, here you go. Maybe? critical failure"}
+
+        kw = dict(threshold=0.25, baseline_runs=7, min_baseline_runs=1)
+        for _ in range(5):
+            md.run_all(models=[MUSE], runner=normal, **kw)
+        self.assertEqual(md.active_demotions(), {})
+
+        rep = md.run_all(models=[MUSE], runner=drifted, **kw)
+        self.assertTrue(rep["models"][0]["drifted"])
+        self.assertFalse(rep["models"][0]["demoted"])  # isolated spike: no demote
+
+        rep = md.run_all(models=[MUSE], runner=normal, **kw)
+        self.assertFalse(rep["models"][0]["drifted"])  # back to baseline: streak reset
+
+        rep = md.run_all(models=[MUSE], runner=drifted, **kw)
+        self.assertTrue(rep["models"][0]["drifted"])
+        self.assertFalse(rep["models"][0]["demoted"])  # prev run clean: still unconfirmed
+        self.assertEqual(md.active_demotions(), {})
+
+        rep = md.run_all(models=[MUSE], runner=drifted, **kw)
+        self.assertTrue(rep["models"][0]["drift_confirmed"])
+        self.assertTrue(rep["models"][0]["demoted"])  # second consecutive: demote
         self.assertIn(MUSE, md.active_demotions())
 
     def test_degraded_probes_demote_without_baseline(self) -> None:

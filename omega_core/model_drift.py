@@ -48,6 +48,7 @@ __all__ = [
     "active_demotions",
     "clear_demotion",
     "demote_model",
+    "drift_confirmed",
     "evaluate_run",
     "probe_model",
     "run_all",
@@ -341,6 +342,25 @@ def evaluate_run(
     }
 
 
+def drift_confirmed(model: str, dims: list[str]) -> bool:
+    """True iff the model's immediately previous logged run also drifted on an overlapping dim.
+
+    LLM Maintainer finding (2026-12-12 loop): single-sample drift flagging on a
+    coarse ordinal judge has only ~21.7% precision (F1=0.345) — sampling variance
+    alone trips fixed thresholds. Requiring two consecutive drifted runs on the
+    same dim before a soft demotion cuts false demotions roughly an order of
+    magnitude at the cost of one extra probe run of detection delay.
+    Hard-fail / degraded / quota / transient paths stay immediate.
+    """
+    if not dims:
+        return False
+    recs = [r for r in read_log() if r.get("model") == model and r.get("scores")]
+    if not recs:
+        return False
+    prev_dims = recs[-1].get("drifted_dims") or []
+    return bool(set(prev_dims) & set(dims))
+
+
 def demote_model(model: str, reason: str, *, dims: list[str] | None = None, deltas: dict[str, float] | None = None, hard_fail: bool = False, ttl: int | None = None) -> dict[str, Any]:
     """Thin wrapper over drift_state.demote_model that keeps the run counter."""
     prev = active_demotions()
@@ -477,6 +497,7 @@ def run_all(
             hard_fail=bool(run["hard_fail"]), degraded=degraded, allow_drift=allow_drift,
         )
         demoted = False
+        confirmed = False
         if ev["drifted"]:
             quota_ttl = int(os.environ.get("OMEGA_DRIFT_QUOTA_TTL_S") or 7200)
             if bool(run.get("quota_limited")):
@@ -503,7 +524,11 @@ def run_all(
                 if _is_protected(model):
                     # protected lane: record the drift in the report but do NOT demote
                     pass
-                else:
+                elif drift_confirmed(model, ev["drifted_dims"]):
+                    # two consecutive drifted runs on an overlapping dim -> demote.
+                    # A single noisy run is logged as a suspect, never a demotion
+                    # (LLM Maintainer: single-sample flagging precision ~21.7%).
+                    confirmed = True
                     demote_model(model, reason, dims=ev["drifted_dims"], deltas=ev["deltas"], hard_fail=False)
                     demoted = True
         rec = {
@@ -519,6 +544,7 @@ def run_all(
             "degraded": ev["degraded"],
             "n_failed_probes": run.get("n_failed_probes", 0),
             "demoted": demoted,
+            "drift_confirmed": confirmed,
             "probes": run["probes"],
         }
         _append_log(rec)
