@@ -88,3 +88,8 @@ All skills live in `~/.config/opencode/skills/` (symlinked to `~/.gemini/config/
 
 - **Full-Catalog Exhaustion Gate (Anti-Arbitrary-Subset):** Never pick an arbitrary 'top 3' subset of an archive, spec catalog, or bug list. Audit all N items, classify each, and wire every genuine high-leverage gap in one pass.
 - **Android SELinux Binary Rule:** Always invoke native ELF `omega` / `omega-fast` (or compiled `omega-run`) directly — never rely on raw `#!` bash scripts in `~/.local/bin/`.
+
+## Empirical Verification & Quantitative Decision Stack (OMEGA v21)
+- **Measure-Then-Claim Gate:** Never claim DONE after editing code without running `~/.local/bin/omega-run omega v21 measure-record "<proof_cmd>"` and verifying `omega v21 measure-check` (`verified_fresh`).
+- **Oracle-Grading & Hybrid PBT+Boundary:** `omega v21 bug-sweep` audits both `omega_core/` and all `tests/test_*.py` oracles; run `omega v21 pbt-self-check` for boundary + metamorphic verification.
+- **Quantitative Reasoning Engines ($0 CLI):** Use `omega v21 eig|sprt|extremize|conformal|causal-dag|ergodic-check|mechanical-score|fermi` (plus `omega bayes`) instead of uncalibrated prose guessing, intrinsic self-correction, or LLM-as-a-judge.

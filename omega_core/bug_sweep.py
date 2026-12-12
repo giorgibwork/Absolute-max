@@ -91,6 +91,14 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
                 if item.is_symlink() and not item.exists():
                     broken_symlinks.append(str(item))
 
+    from omega_core.verification_engines import audit_test_oracles
+    oracle_audit = audit_test_oracles(root)
+    weak_oracles = (
+        oracle_audit.get("zero_assertion_tests", [])
+        + oracle_audit.get("tautology_asserts", [])
+        + oracle_audit.get("swallowed_excepts", [])
+    )
+
     ok = not (
         ruff_hits
         or subprocess_no_timeout
@@ -98,6 +106,7 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
         or lstrip_multi_char
         or unguarded_sqlite
         or broken_symlinks
+        or weak_oracles
     )
     return {
         "ok": ok,
@@ -108,4 +117,6 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
         "lstrip_prefix_bugs": lstrip_multi_char[:10],
         "unguarded_sqlite_funcs": unguarded_sqlite[:20],
         "broken_symlinks": broken_symlinks[:10],
+        "weak_test_oracles": weak_oracles[:15],
+        "test_methods_audited": oracle_audit.get("total_test_methods", 0),
     }
