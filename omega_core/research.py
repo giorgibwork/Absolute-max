@@ -1231,6 +1231,88 @@ def _discover_v2ex_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
     return out
 
 
+_DDG_PACER_LOCK = threading.Lock()
+_DDG_LAST_TS = 0.0
+
+
+def _discover_searxng(query: str, limit: int = 5) -> list[dict[str, str]]:
+    """Query a local/self-hosted SearXNG instance (`OMEGA_SEARXNG_URL`, e.g. http://127.0.0.1:8888) via JSON."""
+    base = (os.environ.get("OMEGA_SEARXNG_URL") or "").strip().rstrip("/")
+    if not base:
+        return []
+    url = f"{base}/search?" + urllib.parse.urlencode({"q": query, "format": "json"})
+    data = _http_get_json(url, timeout=8)
+    if not isinstance(data, dict):
+        return []
+    out: list[dict[str, str]] = []
+    for it in (data.get("results") or [])[:limit]:
+        u = str(it.get("url") or "")
+        if not u.startswith("http"):
+            continue
+        out.append(
+            {
+                "lane": "web",
+                "source": f"searxng({it.get('engine', 'meta')})",
+                "url": u,
+                "title": str(it.get("title") or u)[:180],
+                "snippet": str(it.get("content") or "")[:500],
+                "published_at": str(it.get("publishedDate") or "")[:20],
+            }
+        )
+    return out
+
+
+def _discover_tavily_free(query: str, limit: int = 5) -> list[dict[str, str]]:
+    """Optional $0/mo card-free Tavily API (`TAVILY_API_KEY`, 1,000 credits/mo)."""
+    key = (os.environ.get("TAVILY_API_KEY") or "").strip()
+    if not key:
+        return []
+    try:
+        body = json.dumps({"api_key": key, "query": query, "max_results": limit, "search_depth": "basic"}).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.tavily.com/search",
+            data=body,
+            headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        out: list[dict[str, str]] = []
+        for it in (data.get("results") or [])[:limit]:
+            u = str(it.get("url") or "")
+            if u.startswith("http"):
+                out.append(
+                    {
+                        "lane": "web",
+                        "source": "tavily_free",
+                        "url": u,
+                        "title": str(it.get("title") or u)[:180],
+                        "snippet": str(it.get("content") or "")[:500],
+                        "published_at": "",
+                    }
+                )
+        return out
+    except Exception:
+        return []
+
+
+def _discover_web_index(query: str, limit: int = 4) -> list[dict[str, str]]:
+    """Unified $0 web search: Local SearXNG -> Tavily free key -> rate-paced DDG Lite."""
+    global _DDG_LAST_TS
+    hits = _discover_searxng(query, limit=limit)
+    if hits:
+        return hits
+    hits = _discover_tavily_free(query, limit=limit)
+    if hits:
+        return hits
+    with _DDG_PACER_LOCK:
+        wait = 1.25 - (time.monotonic() - _DDG_LAST_TS)
+        if wait > 0:
+            time.sleep(wait)
+        _DDG_LAST_TS = time.monotonic()
+    return _discover_ddg(query, limit=limit)
+
+
 def _discover_cn_forums_search(query: str, limit: int = 5) -> list[dict[str, str]]:
     """Public search-index discovery across CoolApk, Zhihu & Baidu Tieba ($0.00, no login/CAPTCHA bypass)."""
     cn_q = native_chinese_query(query) or query
@@ -1238,7 +1320,7 @@ def _discover_cn_forums_search(query: str, limit: int = 5) -> list[dict[str, str
     out: list[dict[str, str]] = []
     seen_u: set[str] = set()
     for tag, site in (("cn_coolapk", "coolapk.com"), ("cn_zhihu", "zhihu.com"), ("cn_tieba", "tieba.baidu.com")):
-        hits = _discover_ddg(f"site:{site} {q_short}", limit=2)
+        hits = _discover_web_index(f"site:{site} {q_short}", limit=2)
         for h in hits:
             u = str(h.get("url") or "")
             if u and u not in seen_u:
@@ -1257,7 +1339,7 @@ def _discover_bilibili_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
     cn_q = native_chinese_query(query) or query
     q_short = " ".join(cn_q.split()[:6])
     out: list[dict[str, str]] = []
-    for h in _discover_ddg(f"site:bilibili.com {q_short}", limit=limit):
+    for h in _discover_web_index(f"site:bilibili.com {q_short}", limit=limit):
         item = dict(h)
         item["lane"] = "chinese"
         item["source"] = "bilibili_cn"
@@ -1270,7 +1352,7 @@ def _discover_cnblogs_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
     cn_q = native_chinese_query(query) or query
     q_short = " ".join(cn_q.split()[:6])
     out: list[dict[str, str]] = []
-    for h in _discover_ddg(f"site:cnblogs.com {q_short}", limit=limit):
+    for h in _discover_web_index(f"site:cnblogs.com {q_short}", limit=limit):
         item = dict(h)
         item["lane"] = "chinese"
         item["source"] = "cnblogs_cn"
