@@ -10,13 +10,11 @@ from contextlib import closing
 import concurrent.futures
 import hashlib
 import json
-import os
 import re
 import sqlite3
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -343,26 +341,26 @@ def undo_tree_op(action: str = "list", steps: int = 1, apply: bool = False) -> d
     if action == "push":
         for i in range(9, 0, -1):
             prev = f"omega-undo-{i-1}"
-            chk = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", prev], capture_output=True, text=True)
+            chk = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", prev], capture_output=True, text=True, timeout=15)
             if chk.returncode == 0:
-                subprocess.run(["git", "-C", str(REPO_ROOT), "tag", "-f", f"omega-undo-{i}", chk.stdout.strip()], capture_output=True)
-        subprocess.run(["git", "-C", str(REPO_ROOT), "tag", "-f", "omega-undo-0", "HEAD"], capture_output=True)
+                subprocess.run(["git", "-C", str(REPO_ROOT), "tag", "-f", f"omega-undo-{i}", chk.stdout.strip()], capture_output=True, timeout=15)
+        subprocess.run(["git", "-C", str(REPO_ROOT), "tag", "-f", "omega-undo-0", "HEAD"], capture_output=True, timeout=15)
         return {"ok": True, "action": "push", "tag": "omega-undo-0"}
 
     tags = []
     for i in range(10):
         t = f"omega-undo-{i}"
-        chk = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", t], capture_output=True, text=True)
+        chk = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", t], capture_output=True, text=True, timeout=15)
         if chk.returncode == 0:
             tags.append({"step": i, "tag": t, "sha": chk.stdout.strip()[:12]})
     if action == "rewind":
         idx = max(0, min(9, steps - 1))
         target = f"omega-undo-{idx}"
-        chk = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", target], capture_output=True, text=True)
+        chk = subprocess.run(["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", target], capture_output=True, text=True, timeout=15)
         if chk.returncode != 0:
             return {"ok": False, "error": f"missing_tag:{target}", "available": tags}
         if not apply:
             return {"ok": True, "mode": "dry_run", "target": target, "sha": chk.stdout.strip()[:12]}
-        r = subprocess.run(["git", "-C", str(REPO_ROOT), "checkout", target, "--", "."], capture_output=True, text=True)
+        r = subprocess.run(["git", "-C", str(REPO_ROOT), "checkout", target, "--", "."], capture_output=True, text=True, timeout=15)
         return {"ok": r.returncode == 0, "mode": "applied", "target": target, "sha": chk.stdout.strip()[:12]}
     return {"ok": True, "count": len(tags), "checkpoints": tags}

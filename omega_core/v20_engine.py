@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import swallow as _omega_swallow
-from .darwin_loop import _evaluate_candidate, _is_cosmetic_only_diff
+from .darwin_loop import _evaluate_candidate
 from .free_compute import active_role_chain
 from .kernel import get_paths
 from .self_model import record_best_trace

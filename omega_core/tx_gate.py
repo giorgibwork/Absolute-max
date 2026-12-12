@@ -154,7 +154,7 @@ def quarantine_dirty_edits(
 
 
 def _classify_lane(url: str, title: str = "") -> str:
-    host = urllib.parse.urlparse(url).netloc.lower().lstrip("www.")
+    host = urllib.parse.urlparse(url).netloc.lower().removeprefix("www.")
     low_title = (title or "").lower()
     if any(host == d or host.endswith("." + d) for d in _PRIMARY_CODE_DOMAINS):
         if "/issues" in url or "/pull" in url or "bug" in low_title or "regression" in low_title:
@@ -187,7 +187,7 @@ def audit_research_lanes(
         url = str(item.get("url") or "").strip()
         title = str(item.get("title") or "").strip()
         snippet = str(item.get("snippet") or item.get("text") or "").strip()
-        host = urllib.parse.urlparse(url).netloc.lower().lstrip("www.")
+        host = urllib.parse.urlparse(url).netloc.lower().removeprefix("www.")
 
         if any(host == d or host.endswith("." + d) for d in SEO_BLOG_DOMAINS):
             dropped_seo += 1

@@ -3919,7 +3919,8 @@ def cmd_v21(args) -> None:
     if act == "oneshot":
         res = v21b.run_oneshot_max(arg or "maximize", skip_research=bool(args.dry_run))
     elif act == "gate-c-patches":
-        res = {"ok": True, "patches": v21b.propose_rubric_patches(v21b.STATE_DIR / "self_evolve.jsonl")}
+        from omega_core.gate_c_premise_killer import propose_rubric_patches
+        res = {"ok": True, "patches": propose_rubric_patches(v21b.STATE_DIR / "self_evolve.jsonl")}
     elif act == "tournament":
         res = v21b.run_tournament(arg or "Give 1-line check: OK")
     elif act == "mission":

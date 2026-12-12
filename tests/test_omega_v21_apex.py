@@ -250,5 +250,16 @@ class TestOmegaV21Apex(unittest.TestCase):
         data = json.loads(proc.stdout)
         self.assertTrue(data["ok"])
 
+    def test_tx_gate_www_removeprefix_preserves_w_domains(self):
+        from omega_core.tx_gate import _classify_lane, audit_research_lanes
+        # wikipedia.org and w3.org must not be mangled into ikipedia.org / 3.org
+        self.assertEqual(_classify_lane("https://www.github.com/org/repo"), "primary_code")
+        res = audit_research_lanes([
+            {"url": "https://w3.org/TR/2026/spec", "title": "W3C 2026 spec", "snippet": "2026"},
+            {"url": "https://github.com/org/repo/issues/1", "title": "Bug 2026", "snippet": "2026"},
+        ], min_lanes=1, current_year=2026)
+        self.assertEqual(res["dropped_seo"], 0)
+        self.assertEqual(len(res["survivors"]), 2)
+
 if __name__ == "__main__":
     unittest.main()

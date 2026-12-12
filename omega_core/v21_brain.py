@@ -5,10 +5,9 @@ All $0 using Kilo Gateway + OpenCode headless + SQLite FTS5.
 from __future__ import annotations
 
 import collections
+import contextlib
 import concurrent.futures
-import hashlib
 import json
-import os
 import re
 import sqlite3
 import subprocess
@@ -22,10 +21,7 @@ from typing import Any
 from .errors import swallow as _swallow
 from .gate_c_premise_killer import (
     audit_mechanistic_depth,
-    build_premise_killer_prompt,
-    distill_rule_event,
     extract_first_json_object,
-    propose_rubric_patches,
     run_gate_c_loop,
 )
 
@@ -176,27 +172,25 @@ def _playbooks_db() -> sqlite3.Connection:
 
 def playbook_save(title: str, domain: str, steps: str, proof: str = "") -> dict[str, Any]:
     """Distill a verified winning sequence (<150 tokens) into FTS5 playbook memory."""
-    conn = _playbooks_db()
     ts = datetime.now(timezone.utc).isoformat()
-    conn.execute(
-        "INSERT INTO playbooks (title, domain, steps, proof, created_at) VALUES (?, ?, ?, ?, ?)",
-        (title[:160], domain[:40], steps[:900], proof[:240], ts),
-    )
-    conn.commit()
-    total = int(conn.execute("SELECT count(*) FROM playbooks").fetchone()[0])
-    conn.close()
+    with contextlib.closing(_playbooks_db()) as conn:
+        conn.execute(
+            "INSERT INTO playbooks (title, domain, steps, proof, created_at) VALUES (?, ?, ?, ?, ?)",
+            (title[:160], domain[:40], steps[:900], proof[:240], ts),
+        )
+        conn.commit()
+        total = int(conn.execute("SELECT count(*) FROM playbooks").fetchone()[0])
     return {"ok": True, "total_playbooks": total, "title": title[:160]}
 
 
 def playbook_search(query: str, limit: int = 5) -> dict[str, Any]:
-    conn = _playbooks_db()
     tokens = [re.sub(r"[^a-zA-Z0-9_]", "", w) for w in query.split() if len(w) >= 2]
     fts_q = " OR ".join(tokens[:8]) if tokens else "omega"
-    rows = conn.execute(
-        "SELECT title, domain, steps, proof, created_at FROM playbooks WHERE playbooks MATCH ? LIMIT ?",
-        (fts_q, limit),
-    ).fetchall()
-    conn.close()
+    with contextlib.closing(_playbooks_db()) as conn:
+        rows = conn.execute(
+            "SELECT title, domain, steps, proof, created_at FROM playbooks WHERE playbooks MATCH ? LIMIT ?",
+            (fts_q, limit),
+        ).fetchall()
     return {
         "ok": True,
         "count": len(rows),
@@ -222,33 +216,31 @@ def _sim_db() -> sqlite3.Connection:
 
 
 def sim_record(target: str, rationale: str, predicted: str, observed: str, status: str = "failed") -> dict[str, Any]:
-    conn = _sim_db()
     ts = datetime.now(timezone.utc).isoformat()
-    conn.execute(
-        "INSERT INTO sim_entries (ts, target, rationale, predicted, observed, status) VALUES (?, ?, ?, ?, ?, ?)",
-        (ts, target[:160], rationale[:300], predicted[:200], observed[:300], status[:32]),
-    )
-    conn.commit()
-    total = int(conn.execute("SELECT count(*) FROM sim_entries").fetchone()[0])
-    conn.close()
+    with contextlib.closing(_sim_db()) as conn:
+        conn.execute(
+            "INSERT INTO sim_entries (ts, target, rationale, predicted, observed, status) VALUES (?, ?, ?, ?, ?, ?)",
+            (ts, target[:160], rationale[:300], predicted[:200], observed[:300], status[:32]),
+        )
+        conn.commit()
+        total = int(conn.execute("SELECT count(*) FROM sim_entries").fetchone()[0])
     return {"ok": True, "total_entries": total, "status": status}
 
 
 def sim_query(keyword: str = "", limit: int = 5) -> list[dict[str, Any]]:
-    conn = _sim_db()
-    if keyword.strip():
-        like = f"%{keyword.strip()}%"
-        rows = conn.execute(
-            "SELECT ts, target, rationale, predicted, observed, status FROM sim_entries "
-            "WHERE target LIKE ? OR rationale LIKE ? OR observed LIKE ? ORDER BY id DESC LIMIT ?",
-            (like, like, like, limit),
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT ts, target, rationale, predicted, observed, status FROM sim_entries ORDER BY id DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
-    conn.close()
+    with contextlib.closing(_sim_db()) as conn:
+        if keyword.strip():
+            like = f"%{keyword.strip()}%"
+            rows = conn.execute(
+                "SELECT ts, target, rationale, predicted, observed, status FROM sim_entries "
+                "WHERE target LIKE ? OR rationale LIKE ? OR observed LIKE ? ORDER BY id DESC LIMIT ?",
+                (like, like, like, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT ts, target, rationale, predicted, observed, status FROM sim_entries ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
     return [
         {"ts": r[0], "target": r[1], "rationale": r[2], "predicted": r[3], "observed": r[4], "status": r[5]}
         for r in rows
