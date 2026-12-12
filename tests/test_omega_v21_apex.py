@@ -318,6 +318,23 @@ class TestOmegaV21Apex(unittest.TestCase):
         self.assertEqual(data["intent"], "bug_audit")
         self.assertIn("<omega_auto_intent", data["context_block"])
 
+    def test_auto_intent_filters_offtopic_fts5_hits_and_loads_str_pinned(self):
+        from omega_core import auto_intent as ai
+        hits = [
+            {"title": "Armwrestling training strength topography", "url": "https://doi.org/10.7752/jpes.2020.06488", "snippet": "armwrestling biomechanics"},
+            {"title": "AxManager Android issue 248", "url": "https://github.com/fahrez182/AxManager/issues/248", "snippet": "shizuku root"},
+            {"title": "baseball-biomechanics repo", "url": "https://github.com/spencerbyers15/baseball-biomechanics", "snippet": "pitching kinematics"},
+            {"title": "LLM paper", "url": "https://huggingface.co/papers/2412.14471", "snippet": "transformer benchmark"},
+        ]
+        kept = ai._filter_topical_hits(
+            "Build my ultimate armwrestling park + gym training plan from existing docs and latest biomechanics research",
+            hits,
+        )
+        urls = [h["url"] for h in kept]
+        self.assertEqual(urls, ["https://doi.org/10.7752/jpes.2020.06488"])
+        cb = ai._load_hard_user_constraints("build my armwrestling gym plan")
+        self.assertIn("PINNED CONSTRAINTS:", cb)
+
 
     def test_shared_sqlite_helper_zero_leaks(self):
         import tempfile
