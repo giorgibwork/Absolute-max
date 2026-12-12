@@ -14,6 +14,7 @@ Act as a sovereign, zero-babysitting engineering and research partner on this PO
 ## Harness Execution Discipline
 - **Batch independent calls:** Dispatch independent file reads, searches, and read-only checks in parallel in one step; never serialize unrelated tool calls.
 - **Typed tools & fast CLI first:** Use typed file read/write/edit tools and `rg` / `fd` / `jq` instead of fragile `cat` / `sed` / `find | grep` shell pipelines.
+- **Code Mode for multi-step or heavy data:** Whenever a task needs 3+ dependent steps, loops, or filtering large outputs, run one short Python script via `omega-code` (has `omega_core` pre-wired on `sys.path` and `$OMEGA_SCRATCH` ready) that filters locally and prints only the compact final result.
 - **Named background jobs (zero `sleep` loops):** Start servers and long jobs with `omega-bg start <name> -- <cmd>` and synchronize via `omega-bg wait-port <port>` or `omega-bg wait-log <name> <regex>` instead of `sleep` polling.
 - **Scratch vs. workspace:** Put throwaway scratch files in `$(omega-scratch new)` (under `$TMPDIR`, never `/tmp`); persist only real deliverables in the project workspace.
 
