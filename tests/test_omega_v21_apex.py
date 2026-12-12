@@ -131,7 +131,10 @@ class TestOmegaV21Apex(unittest.TestCase):
                 return ("Generic blog tips https://randomblog.com/tips", [])
             return ("- https://doi.org/10.1016/j.taml.2021.100287\n- https://doi.org/10.3390/app16020713", [])
 
-        with patch.object(v21_brain, "_oneshot_discover", side_effect=fake_disc), \
+        import tempfile
+        with tempfile.TemporaryDirectory() as _tmp_s, \
+             patch.object(v21_brain, "STATE_DIR", Path(_tmp_s)), \
+             patch.object(v21_brain, "_oneshot_discover", side_effect=fake_disc), \
              patch.object(v21_brain, "run_tournament", return_value={"ok": True, "winner_text": "PLAN", "winner_model": "m1", "passed": 3, "total": 3}), \
              patch.object(v21_brain, "_kilo_call", return_value={"text": "CRIT"}):
             res = v21_brain.run_oneshot_max("armwrestling hook peak", skip_research=False)
@@ -199,7 +202,9 @@ class TestOmegaV21Apex(unittest.TestCase):
             {"text": '{"kill_frame": true, "lazy_default": "template_wrap", "upgraded_invariant": "build_engine"}'},
             {"text": "R = E1 * l3 at 75 deg and 108 deg, PIMA 4 s at 90%, HIMA 20 s at 59 N/mm on $0 POCO cable hook."},
         ]
-        with patch.object(v21_brain, "run_tournament", return_value={"ok": True, "winner_text": "Use best practices for $0 hook cable 3 sets 10 reps.", "winner_model": "m1", "passed": 3, "total": 3}),              patch.object(v21_brain, "_kilo_call", side_effect=kilo_seq):
+        with tempfile.TemporaryDirectory() as _tmp_s, \
+             patch.object(v21_brain, "STATE_DIR", Path(_tmp_s)), \
+             patch.object(v21_brain, "run_tournament", return_value={"ok": True, "winner_text": "Use best practices for $0 hook cable 3 sets 10 reps.", "winner_model": "m1", "passed": 3, "total": 3}),              patch.object(v21_brain, "_kilo_call", side_effect=kilo_seq):
             res = v21_brain.run_oneshot_max("hook telemetry engine", skip_research=True)
 
         self.assertTrue(res["ok"])
