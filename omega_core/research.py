@@ -1231,6 +1231,53 @@ def _discover_v2ex_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
     return out
 
 
+def _discover_cn_forums_search(query: str, limit: int = 5) -> list[dict[str, str]]:
+    """Public search-index discovery across CoolApk, Zhihu & Baidu Tieba ($0.00, no login/CAPTCHA bypass)."""
+    cn_q = native_chinese_query(query) or query
+    q_short = " ".join(cn_q.split()[:6])
+    out: list[dict[str, str]] = []
+    seen_u: set[str] = set()
+    for tag, site in (("cn_coolapk", "coolapk.com"), ("cn_zhihu", "zhihu.com"), ("cn_tieba", "tieba.baidu.com")):
+        hits = _discover_ddg(f"site:{site} {q_short}", limit=2)
+        for h in hits:
+            u = str(h.get("url") or "")
+            if u and u not in seen_u:
+                seen_u.add(u)
+                item = dict(h)
+                item["lane"] = "chinese"
+                item["source"] = tag
+                out.append(item)
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+def _discover_bilibili_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
+    """Public search-index discovery for Bilibili technical & training videos ($0.00)."""
+    cn_q = native_chinese_query(query) or query
+    q_short = " ".join(cn_q.split()[:6])
+    out: list[dict[str, str]] = []
+    for h in _discover_ddg(f"site:bilibili.com {q_short}", limit=limit):
+        item = dict(h)
+        item["lane"] = "chinese"
+        item["source"] = "bilibili_cn"
+        out.append(item)
+    return out[:limit]
+
+
+def _discover_cnblogs_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
+    """Public search-index discovery for CNBlogs Chinese engineering articles ($0.00)."""
+    cn_q = native_chinese_query(query) or query
+    q_short = " ".join(cn_q.split()[:6])
+    out: list[dict[str, str]] = []
+    for h in _discover_ddg(f"site:cnblogs.com {q_short}", limit=limit):
+        item = dict(h)
+        item["lane"] = "chinese"
+        item["source"] = "cnblogs_cn"
+        out.append(item)
+    return out[:limit]
+
+
 def _discover_juejin_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
     """Juejin (掘金) Chinese deep engineering articles API (id_type=0 full search)."""
     q_zh = native_chinese_query(query, max_terms=2)
@@ -1969,6 +2016,9 @@ def live_discover_multi_index(
             ("gitee_cn", _discover_gitee_cn, (query, 4)),
             ("v2ex_cn", _discover_v2ex_cn, (query, 4)),
             ("juejin_cn", _discover_juejin_cn, (query, 4)),
+            ("cn_forums", _discover_cn_forums_search, (query, 5)),
+            ("bilibili_cn", _discover_bilibili_cn, (query, 4)),
+            ("cnblogs_cn", _discover_cnblogs_cn, (query, 4)),
             ("habr_ru", _discover_habr_ru, (query, 4)),
             ("hn_hostile_comments", lambda q: _discover_hn_comments(q, limit=5, hostile=True), (anchor_2,)),
             ("github_issues", _discover_github_issues, (anchor_2, 4)),
