@@ -579,8 +579,7 @@ def council_vote(
         return run_free(prompt, role="reason", model=m, cwd=cwd, timeout=timeout, fallback=False)
 
     with ThreadPoolExecutor(max_workers=max(1, len(council_models))) as ex:
-        futures = [ex.submit(_one, m) for m in council_models]
-        raw_results = [fut.result() for fut in futures]
+        raw_results = list(ex.map(_one, council_models))
 
     all_responses: list[dict[str, Any]] = []
     for m, res in zip(council_models, raw_results):
