@@ -113,11 +113,14 @@ def run_once(tree: str, test_cmd: str, name: str = None, timeout: int = 900) -> 
         "test_cmd": test_cmd,
         "caught": caught,
         "suite_status": "TRUSTED" if caught else "UNTRUSTED",
-        "tail": tail if not caught else "",
+        "tail": tail,
     }
     _save_state(state)
     verdict = "CAUGHT" if caught else "MISSED — suite is UNTRUSTED"
     print(f"[mutation_runner] {mut['name']}: {verdict}")
+    fail_lines = [line for line in tail.splitlines() if line.startswith("FAIL")]
+    if fail_lines:
+        print("[mutation_runner] failing checks:\n" + "\n".join(fail_lines))
     return {"ok": caught, **state}
 
 
@@ -145,14 +148,26 @@ def main() -> int:
             print('{"suite_status": "NEVER-TESTED"}')
         return 0
     if args.cmd == "seed":
-        target = os.path.join(args.tree, "omega_core", "claim_ledger.py")
-        with open(target, encoding="utf-8") as f:
-            src = f.read()
-        with open(target, "w", encoding="utf-8") as f:
-            f.write(src.replace('ok = code == 0', 'ok = True  # SEEDED BUG', 1))
+        target = seed_bug(args.tree)
+        if target is None:
+            print("seed failed: claim_ledger.py not found in exocortex/ or omega_core/")
+            return 1
         print(f"seeded bug into {target} — the suite must catch this")
         return 0
     return 2
+
+
+def seed_bug(tree: str):
+    """Inject the demo bug into claim_ledger.py, layout-tolerant
+    (exocortex/ here, omega_core/ after install). Returns target path or None."""
+    target = resolve_target(tree, "exocortex/claim_ledger.py")
+    if target is None:
+        return None
+    with open(target, encoding="utf-8") as f:
+        src = f.read()
+    with open(target, "w", encoding="utf-8") as f:
+        f.write(src.replace('ok = code == 0', 'ok = True  # SEEDED BUG', 1))
+    return target
 
 
 if __name__ == "__main__":

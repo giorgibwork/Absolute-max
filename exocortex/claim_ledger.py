@@ -42,7 +42,7 @@ def _append(entry: dict, ledger: str) -> dict:
 
 
 def record(claim: str, command=None, exit_code=None, output=None,
-           evidence=None, session="local", ledger= str) -> dict:
+           evidence=None, session="local", ledger: str = LEDGER) -> dict:
     entry = {
         "id": _sha(f"{claim}|{command}|{time.time()}")[:16],
         "ts": _now(),
@@ -91,8 +91,17 @@ def load(ledger: str = LEDGER) -> list:
 
 
 def verify(claim_id: str, ledger: str = LEDGER) -> dict:
-    """Re-run the recorded command and compare the outcome. Honest re-proof."""
-    for entry in reversed(load(ledger)):
+    """Re-run the recorded command and compare the outcome. Honest re-proof.
+
+    Verify-once: a claim is re-run at most once. A second verify returns the
+    cached RE-VERIFY receipt instead of double-running the command."""
+    entries = load(ledger)
+    for e in reversed(entries):
+        if e.get("verify_of") == claim_id:
+            return {"id": claim_id, "ok": bool(e.get("ok")), "cached": True,
+                    "exit_code_then": e.get("exit_code_then"),
+                    "exit_code_now": e.get("exit_code_now")}
+    for entry in reversed(entries):
         if entry.get("id") == claim_id:
             if not entry.get("command"):
                 return {"id": claim_id, "ok": False, "reason": "no recorded command to re-run"}

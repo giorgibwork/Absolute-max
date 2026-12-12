@@ -30,7 +30,9 @@ CONFIG = os.environ.get(
     "OMEGA_EXOCORTEX_CONFIG",
     os.path.expanduser("~/.antigem/omega/exocortex.json"),
 )
-SPEND = os.path.expanduser("~/.antigem/omega/ledger/routing_spend.json")
+SPEND = os.environ.get(
+    "OMEGA_SPEND", os.path.expanduser("~/.antigem/omega/ledger/routing_spend.json")
+)
 
 DEFAULT_LADDER = {
     "stages": {
@@ -86,12 +88,23 @@ def pick(stage: str) -> dict:
 
 
 def spend(stage: str) -> dict:
+    """Count one sparing call. HARD cap: past the daily cap the call is
+    REFUSED (not counted) so `routing.py spend` can exit 3 — sparing is
+    enforced mechanically, not by pick()-time politeness."""
+    caps = _load().get("sparing_daily_caps", {})
     data = _spend_file()
-    data["counts"][stage] = data["counts"].get(stage, 0) + 1
+    used = data["counts"].get(stage, 0)
+    if stage in caps and used >= caps[stage]:
+        return {"ok": False, "refused": True, "stage": stage,
+                "used_today": used, "cap": caps[stage],
+                "reason": f"sparing cap reached for {stage} "
+                          f"({used}/{caps[stage]} today) — call refused"}
+    data["counts"][stage] = used + 1
     os.makedirs(os.path.dirname(SPEND) or ".", exist_ok=True)
     with open(SPEND, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
-    return data
+    return {"ok": True, "stage": stage, "used_today": used + 1,
+            "cap": caps.get(stage), "day": data["day"], "counts": data["counts"]}
 
 
 def report() -> dict:
@@ -110,7 +123,9 @@ def main() -> int:
     if args.cmd == "pick":
         print(json.dumps(pick(args.stage)))
     elif args.cmd == "spend":
-        print(json.dumps(spend(args.stage)))
+        result = spend(args.stage)
+        print(json.dumps(result))
+        return 3 if result.get("refused") else 0
     elif args.cmd == "report":
         print(json.dumps(report(), indent=2))
     return 0

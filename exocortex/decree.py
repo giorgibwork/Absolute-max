@@ -5,9 +5,7 @@ Stdlib-only. Two-stage compile:
   1. Sparring gate (pre-compile): XY-problem + premise check on the RAW intent.
      If the premise looks broken, the mission is queued as TIER-2 with the
      objection attached instead of silently executing a wrong plan.
-  2. Compile: goal -> {domain, tier, budget, deadline} via rule heuristics,
-     optionally refined by a local model endpoint (OpenAI-compatible, e.g. the
-     agy/kilo bridge at 127.0.0.1:8081) when configured.
+  2. Compile: goal -> {domain, tier, budget, deadline} via rule heuristics.
 
 Usage:
   decree.py "perfect armwrestling protocol within my constraints"
@@ -20,7 +18,6 @@ import json
 import os
 import re
 import sys
-import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mission_queue  # noqa: E402

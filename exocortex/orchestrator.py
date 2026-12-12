@@ -30,7 +30,9 @@ CONFIG = os.environ.get(
     "OMEGA_EXOCORTEX_CONFIG",
     os.path.expanduser("~/.antigem/omega/exocortex.json"),
 )
-CHECKPOINT = os.path.expanduser("~/.antigem/omega/queue/checkpoints.json")
+CHECKPOINT = os.environ.get(
+    "OMEGA_CHECKPOINT", os.path.expanduser("~/.antigem/omega/queue/checkpoints.json")
+)
 MAX_ATTEMPTS = 2
 STATES = ("compiled", "gathering", "building", "verifying")
 
@@ -116,6 +118,38 @@ def process(mission: dict, cfg: dict, log=print) -> str:
     return "delivered"
 
 
+def resume_recover(log=print) -> dict:
+    """Auto-recover stuck missions (crashed mid-flight = left in_progress).
+
+    First sighting: re-queue once (attempts -> 1) so the next run retries it.
+    Repeat sighting: escalate — a mission that gets stuck twice needs a human,
+    not a third silent retry. Returns {"recovered": [...], "escalated": [...]}.
+    """
+    missions = mission_queue._load()
+    recovered, escalated = [], []
+    ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for m in missions:
+        if m["status"] != "in_progress":
+            continue
+        if m.get("attempts", 0) < 1:
+            m["attempts"] = m.get("attempts", 0) + 1
+            m["status"] = "queued"
+            m.setdefault("notes", []).append(
+                {"ts": ts, "note": "auto-recovered by resume: re-queued once"})
+            recovered.append(m["id"])
+            log(f"[orch] {m['id']} RECOVERED -> queued (attempt {m['attempts']})")
+        else:
+            m["status"] = "escalated"
+            m.setdefault("notes", []).append(
+                {"ts": ts, "note": "stuck again after auto-recovery — escalated by resume"})
+            escalated.append(m["id"])
+            log(f"[orch] {m['id']} ESCALATED (stuck after recovery)")
+    mission_queue._save(missions)
+    if escalated:
+        mission_queue.render_action_queue()
+    return {"recovered": recovered, "escalated": escalated}
+
+
 def run_once(tier_max: int = 0, max_missions: int = 3) -> list:
     cfg = load_config()
     results = []
@@ -137,10 +171,13 @@ def main() -> int:
     sub.add_parser("status")
     args = ap.parse_args()
 
-    if args.cmd in ("run", "resume"):
-        results = run_once(args.tier_max if args.cmd == "run" else 0,
-                           args.max_missions if args.cmd == "run" else 5)
-        print(json.dumps(results))
+    if args.cmd == "run":
+        print(json.dumps(run_once(args.tier_max, args.max_missions)))
+        return 0
+    if args.cmd == "resume":
+        recovery = resume_recover()
+        results = run_once(0, 5)
+        print(json.dumps({"recovery": recovery, "results": results}))
         return 0
     if args.cmd == "status":
         if os.path.exists(CHECKPOINT):

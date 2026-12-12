@@ -27,7 +27,9 @@ import time
 STORES = os.environ.get(
     "OMEGA_STORES", os.path.expanduser("~/.antigem/omega/stores.json")
 )
-NOTES_DB = os.path.expanduser("~/.antigem/omega/notes_fts5.db")
+NOTES_DB = os.environ.get(
+    "OMEGA_NOTES_DB", os.path.expanduser("~/.antigem/omega/notes_fts5.db")
+)
 
 
 def _expand(p: str) -> str:

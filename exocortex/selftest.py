@@ -22,6 +22,9 @@ os.environ["OMEGA_ACTION_QUEUE"] = os.path.join(TMP, "Inbox", "ACTION_QUEUE.md")
 os.environ["OMEGA_MUTATION_STATE"] = os.path.join(TMP, "ledger", "mutation_status.json")
 os.environ["OMEGA_STORES"] = os.path.join(TMP, "stores.json")
 os.environ["OMEGA_EXOCORTEX_CONFIG"] = os.path.join(TMP, "exocortex.json")
+os.environ["OMEGA_SPEND"] = os.path.join(TMP, "ledger", "routing_spend.json")
+os.environ["OMEGA_CHECKPOINT"] = os.path.join(TMP, "queue", "checkpoints.json")
+os.environ["OMEGA_NOTES_DB"] = os.path.join(TMP, "notes_fts5.db")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import claim_ledger  # noqa: E402
@@ -59,6 +62,16 @@ def main() -> int:
           and bad_claim["claim"].startswith("FAILED"))
     v = claim_ledger.verify(ok_claim["id"])
     check("ledger.verify re-runs", v.get("ok") is True, json.dumps(v))
+    v_bad = claim_ledger.verify(bad_claim["id"])
+    check("ledger.verify rejects failing claim", v_bad.get("ok") is False, json.dumps(v_bad))
+    counter = os.path.join(TMP, "counter.txt")
+    counted = claim_ledger.run_and_record(
+        "smoke: counter runs", f"printf 'x\\n' >> {counter}; true")
+    claim_ledger.verify(counted["id"])
+    claim_ledger.verify(counted["id"])
+    n_exec = len(open(counter).read().splitlines()) if os.path.exists(counter) else -1
+    check("ledger.verify runs once (no double-run)",
+          counted.get("ok") is True and n_exec == 2, f"executions={n_exec}")
 
     # --- routing ---
     r = routing.pick("gather")
@@ -67,6 +80,15 @@ def main() -> int:
         routing.spend("synth")
     capped = routing.pick("synth")
     check("routing sparing cap enforced", capped.get("ok") is False, json.dumps(capped))
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    cli = subprocess.run([sys.executable, "exocortex/routing.py", "spend", "synth"],
+                         capture_output=True, text=True, cwd=repo_root)
+    isolated = (routing.SPEND.startswith(TMP)
+                and orchestrator.CHECKPOINT.startswith(TMP)
+                and memory_door.NOTES_DB.startswith(TMP))
+    check("routing.spend hard cap exits 3; test state isolated",
+          cli.returncode == 3 and isolated,
+          f"exit={cli.returncode} isolated={isolated} out={cli.stdout.strip()[:160]}")
 
     # --- decree ---
     d1 = decree.compile_decree("perfect armwrestling protocol within my constraints")
@@ -99,6 +121,21 @@ def main() -> int:
     check("mutation_runner suite catches", res.get("ok") is True, json.dumps(res)[:200])
     with open(target) as f:
         check("mutation_runner restores tree", "MUTATED" not in f.read())
+    res2 = mutation_runner.run_once(os.path.join(TMP, "tree"),
+                                    'printf "FAIL demo-check\\n"; exit 1', name="t")
+    check("mutation_runner saves tail on CAUGHT",
+          res2.get("ok") is True and "FAIL demo-check" in res2.get("tail", ""),
+          json.dumps(res2)[:200])
+    seed_tree = os.path.join(TMP, "seedtree")
+    os.makedirs(os.path.join(seed_tree, "exocortex"), exist_ok=True)
+    seed_target = os.path.join(seed_tree, "exocortex", "claim_ledger.py")
+    with open(seed_target, "w") as f:
+        f.write("ok = code == 0\n")
+    seeded = mutation_runner.seed_bug(seed_tree)
+    check("mutation seed resolves exocortex layout",
+          bool(seeded) and seeded.endswith(os.path.join("exocortex", "claim_ledger.py"))
+          and "SEEDED BUG" in open(seed_target).read(),
+          str(seeded))
 
     # every DEFAULT mutation must resolve to a real file + real string (regression
     # guard for the omega_core/ vs exocortex/ path bug)
@@ -128,6 +165,19 @@ def main() -> int:
     # --- budget guard ---
     check("orchestrator budget_exceeded",
           orchestrator.budget_exceeded({"budget_minutes": 0}, __import__("time").time() - 10))
+
+    # --- resume semantics: stuck (in_progress) mission auto-recovers once ---
+    stuck = mission_queue.add("resume smoke mission", tier=0)
+    mission_queue.set_status(stuck["id"], "in_progress")
+    orchestrator.resume_recover(log=lambda *_: None)
+    after1 = [x for x in mission_queue._load() if x["id"] == stuck["id"]][0]
+    mission_queue.set_status(stuck["id"], "in_progress")
+    orchestrator.resume_recover(log=lambda *_: None)
+    after2 = [x for x in mission_queue._load() if x["id"] == stuck["id"]][0]
+    check("orchestrator.resume recovers once, escalates on repeat",
+          after1["status"] == "queued" and after1["attempts"] == 1
+          and after2["status"] == "escalated",
+          f"after1={after1['status']}/{after1.get('attempts')} after2={after2['status']}")
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print(f"\nSUMMARY: {passed}/{len(RESULTS)} checks passed")
