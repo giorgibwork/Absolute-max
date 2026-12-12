@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""mission_queue — the single entry point for every want.
+
+Stdlib-only. Trust tiers (OMEGA rule: never ask a Tier-0 question, never
+silently do a Tier-1 action):
+  0 = run unattended (research, drafts, workspace file ops incl. deletions)
+  1 = one-tap approval (messages, money, merges to main, anything outward)
+  2 = always ask
+
+Storage: JSON queue + rendered ACTION_QUEUE.md cards (Inbox).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import time
+import uuid
+
+QUEUE = os.environ.get(
+    "OMEGA_QUEUE", os.path.expanduser("~/.antigem/omega/queue/missions.json")
+)
+ACTION_MD = os.environ.get(
+    "OMEGA_ACTION_QUEUE", os.path.expanduser("~/Inbox/ACTION_QUEUE.md")
+)
+VALID_STATUS = ("queued", "in_progress", "delivered", "escalated", "rejected")
+TIER_NAMES = {0: "TIER-0 unattended", 1: "TIER-1 one-tap", 2: "TIER-2 always-ask"}
+
+
+def _load() -> list:
+    if not os.path.exists(QUEUE):
+        return []
+    with open(QUEUE, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _save(missions: list) -> None:
+    os.makedirs(os.path.dirname(QUEUE) or ".", exist_ok=True)
+    with open(QUEUE, "w", encoding="utf-8") as f:
+        json.dump(missions, f, indent=2, ensure_ascii=False)
+
+
+def add(goal: str, tier: int = 0, domain: str = "general",
+        budget_minutes: int = 60, deadline: str = None,
+        source: str = "chat") -> dict:
+    mission = {
+        "id": uuid.uuid4().hex[:12],
+        "goal": goal,
+        "tier": int(tier),
+        "domain": domain,
+        "budget_minutes": int(budget_minutes),
+        "deadline": deadline,
+        "source": source,
+        "status": "queued",
+        "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "attempts": 0,
+        "evidence": [],
+    }
+    missions = _load()
+    missions.append(mission)
+    _save(missions)
+    if mission["tier"] >= 1:
+        render_action_queue()
+    return mission
+
+
+def set_status(mission_id: str, status: str, note: str = None) -> dict:
+    assert status in VALID_STATUS, f"status must be one of {VALID_STATUS}"
+    missions = _load()
+    for m in missions:
+        if m["id"] == mission_id:
+            m["status"] = status
+            if note:
+                m.setdefault("notes", []).append(
+                    {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "note": note})
+            _save(missions)
+            if status == "escalated":
+                render_action_queue()
+            return m
+    raise KeyError(f"no mission {mission_id}")
+
+
+def attach_evidence(mission_id: str, claim_ids: list) -> dict:
+    missions = _load()
+    for m in missions:
+        if m["id"] == mission_id:
+            m.setdefault("evidence", []).extend(claim_ids)
+            _save(missions)
+            return m
+    raise KeyError(f"no mission {mission_id}")
+
+
+def next_queued(tier_max: int = 0) -> dict | None:
+    for m in _load():
+        if m["status"] == "queued" and m["tier"] <= tier_max:
+            return m
+    return None
+
+
+def render_action_queue() -> str:
+    """One card per Tier-1/2 mission that needs a human. This is the ONLY ask surface."""
+    cards = [m for m in _load() if m["tier"] >= 1 and m["status"] in ("queued", "escalated")]
+    lines = ["# ACTION QUEUE", "",
+             f"_Auto-rendered {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())} — "
+             f"{len(cards)} decision(s) waiting. Nothing here blocks Tier-0 work._", ""]
+    for m in cards:
+        lines += [
+            f"## [{TIER_NAMES[m['tier']]}] {m['goal'][:110]}",
+            f"- id: `{m['id']}` · domain: {m['domain']} · source: {m['source']}"
+            + (f" · deadline: {m['deadline']}" if m.get("deadline") else ""),
+            f"- status: **{m['status']}**",
+            "- [ ] Approve   - [ ] Reject   - [ ] Edit & approve",
+            "",
+        ]
+    os.makedirs(os.path.dirname(ACTION_MD) or ".", exist_ok=True)
+    with open(ACTION_MD, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    return ACTION_MD
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p_add = sub.add_parser("add")
+    p_add.add_argument("goal")
+    p_add.add_argument("--tier", type=int, default=0, choices=(0, 1, 2))
+    p_add.add_argument("--domain", default="general")
+    p_add.add_argument("--budget-minutes", type=int, default=60)
+    p_add.add_argument("--deadline")
+    p_add.add_argument("--source", default="chat")
+    p_set = sub.add_parser("set")
+    p_set.add_argument("id")
+    p_set.add_argument("status", choices=VALID_STATUS)
+    p_set.add_argument("--note")
+    p_ev = sub.add_parser("evidence")
+    p_ev.add_argument("id")
+    p_ev.add_argument("claim_ids", nargs="+")
+    p_next = sub.add_parser("next")
+    p_next.add_argument("--tier-max", type=int, default=0)
+    p_ls = sub.add_parser("list")
+    p_ls.add_argument("--all", action="store_true")
+    sub.add_parser("render")
+    args = ap.parse_args()
+
+    if args.cmd == "add":
+        print(json.dumps(add(args.goal, args.tier, args.domain,
+                             args.budget_minutes, args.deadline, args.source)))
+    elif args.cmd == "set":
+        print(json.dumps(set_status(args.id, args.status, args.note)))
+    elif args.cmd == "evidence":
+        print(json.dumps(attach_evidence(args.id, args.claim_ids)))
+    elif args.cmd == "next":
+        m = next_queued(args.tier_max)
+        print(json.dumps(m) if m else "{}")
+    elif args.cmd == "list":
+        for m in _load():
+            if args.all or m["status"] in ("queued", "in_progress"):
+                print(f"{m['id']}  T{m['tier']}  {m['status']:<11}  {m['goal'][:80]}")
+    elif args.cmd == "render":
+        print(render_action_queue())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
