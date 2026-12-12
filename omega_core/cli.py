@@ -2374,7 +2374,7 @@ def build_parser() -> argparse.ArgumentParser:
     pun.set_defaults(func=cmd_v20_undo)
     p_v21 = sub.add_parser("v21", help="OMEGA v21 Apex engine (26 high-leverage AI/speed/autonomy upgrades)")
     p_v21.add_argument("action", choices=[
-        "tournament", "mission", "playbook-save", "playbook-search", "sim-record", "sim-query",
+        "oneshot", "tournament", "mission", "playbook-save", "playbook-search", "sim-record", "sim-query",
         "casd", "bench-gate", "branch-route", "diff-critic", "cheatsheet",
         "fastpath-run", "speculate", "ast-index", "ast-lookup", "affected-tests",
         "model-health", "shard-route", "undo-tree", "voice-queue", "vision-debug",
@@ -3916,7 +3916,9 @@ def cmd_v21(args) -> None:
 
     act = args.action
     arg = args.arg or ""
-    if act == "tournament":
+    if act == "oneshot":
+        res = v21b.run_oneshot_max(arg or "maximize", skip_research=bool(args.dry_run))
+    elif act == "tournament":
         res = v21b.run_tournament(arg or "Give 1-line check: OK")
     elif act == "mission":
         res = v21b.run_mission(arg or "smoke", args.until or "echo OK", max_steps=args.steps, dry_run=bool(args.dry_run))

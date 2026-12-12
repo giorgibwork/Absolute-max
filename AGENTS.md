@@ -66,3 +66,7 @@ All skills live in `~/.config/opencode/skills/` (symlinked to `~/.gemini/config/
 - **Hybrid CodeMode (Hook-Enforced):** Keep 1-file reads native. For ANY 2+ edits or chained search->edit->test, use ONE `omega codemode run -` or single Python script (`post_tool_audit.py` flags >=3 sequential bash calls).
 - **4-Branch Routing + Privacy Firewall + Kilo:** Non-private tasks can use Kilo Gateway (`kilo-auto/free` + live `/api/gateway/models` discovery). Personal/visa/bank/token tasks route strictly to zero-retention `opencode/deepseek-v4.1-flash-free` only.
 - **Goal OS Mechanical Anti-Laziness:** Never enforce a rule only in markdown when a hook or test can enforce it; never use raw `sed` on code/shell scripts (patch with Python + run `bash -n` / `py_compile`); verify the real consumer entry point before claiming done.
+
+## Auto-OneShot & No-Premature-Downgrade Protocol (v21 Apex)
+- **Automatic One-Shot Trigger:** On ANY open-ended mastery, training, strategy, research, or optimization prompt ("best routine", "maximize", "top 100", "plan", "master"), AUTOMATICALLY run `omega v21 oneshot "<goal>"` (or chain `GOALS.md` + `omega research` + `omega v21 tournament` + critic) on Turn 1 without waiting for the user to ask.
+- **No-Premature-Downgrade:** NEVER dismiss or cap an extreme goal before exhausting deep primary research. Treat physical, biological, or technical limits strictly as engineering constraints to route around safely — never as an excuse to settle for an average plan.

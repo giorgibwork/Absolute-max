@@ -354,3 +354,71 @@ def cheatsheet_op(conv_id: str, action: str = "get", key: str = "", value: str =
         if fp.exists():
             fp.unlink()
     return {"ok": True, "conv_id": cid, "count": len(data), "items": data}
+
+
+# --- Auto One-Shot Extreme Synthesis Pipeline (Profile -> Research -> 3-Model Tournament -> Critic) ---
+def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 700) -> dict[str, Any]:
+    """Automatic 4-stage pipeline:
+    1) Load user's GOALS.md + playbooks + SIM dead-ends
+    2) Run live multi-index `omega research` (unless skip_research=True)
+    3) Run 3-model Kilo tournament with strict No-Premature-Downgrade prompt
+    4) Run independent adversarial critic on the winning draft
+    """
+    t0 = time.perf_counter()
+    goals_p = HOME / "projects" / "GOALS.md"
+    profile_snip = goals_p.read_text(encoding="utf-8", errors="ignore")[:1800] if goals_p.exists() else ""
+    pb_hits = playbook_search(goal, limit=3).get("matches", [])
+
+    research_snip = ""
+    research_ok = False
+    if not skip_research:
+        try:
+            r = subprocess.run(
+                [str(HOME / ".local" / "bin" / "omega"), "research", goal[:140]],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=35,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                research_snip = r.stdout.strip()[:2200]
+                research_ok = True
+        except Exception as exc:
+            _swallow("oneshot_research", exc, hot=True)
+
+    synth_prompt = (
+        f"USER EXTREME GOAL: {goal}\n\n"
+        "RULES (NO PREMATURE DOWNGRADE):\n"
+        "- Do NOT dismiss or soften the user's ambitious target.\n"
+        "- Treat biological/technical/resource limits strictly as engineering constraints to route around safely.\n"
+        "- Ground every recommendation in primary biomechanics, elite practitioner data, or verified sources.\n"
+        "- Personalize strictly to the user profile below. Plain English, exact numbers, zero fluff.\n\n"
+        f"USER PROFILE:\n{profile_snip}\n\n"
+        f"VERIFIED PLAYBOOKS:\n{json.dumps(pb_hits)[:600]}\n\n"
+        f"LIVE MULTI-INDEX RESEARCH:\n{research_snip[:1600]}\n"
+    )
+    tourn = run_tournament(synth_prompt, max_tokens=max_tokens, timeout=30)
+    draft = str(tourn.get("winner_text") or "")
+
+    critique = ""
+    if draft:
+        crit = _kilo_call(
+            f"Attack this plan for hidden flaws, injury/failure risks, missing elite-level edges, or generic fluff. "
+            f"Give 3 surgical upgrades in plain English:\n\nGOAL: {goal}\n\nDRAFT:\n{draft[:2500]}",
+            model="nvidia/nemotron-3.5-lightning:free",
+            max_tokens=300,
+            timeout=25,
+        )
+        critique = str(crit.get("text") or "")
+
+    return {
+        "ok": bool(tourn.get("ok")),
+        "goal": goal,
+        "research_ran": not skip_research,
+        "research_ok": research_ok,
+        "winner_model": tourn.get("winner_model"),
+        "models_passed": f"{tourn.get('passed', 0)}/{tourn.get('total', 0)}",
+        "blueprint": draft,
+        "adversarial_upgrades": critique,
+        "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+    }
