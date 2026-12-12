@@ -842,6 +842,10 @@ def cmd_feed(args) -> None:
 
 
 def cmd_research(args) -> None:
+    if getattr(args, "harvest", False):
+        from omega_core.research import deep_harvest
+        _jprint(deep_harvest(args.question, max_pages=getattr(args, "pages", 500)))
+        return
     from omega_core.research import ResearchEngine
 
     eng = ResearchEngine()
@@ -1188,6 +1192,8 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--no-challenge", action="store_true")
     pr.add_argument("--offline", action="store_true")
     pr.add_argument("--obsidian", action="store_true")
+    pr.add_argument("--harvest", action="store_true", help="Run 500-page deep multi-index crawl into local FTS5 corpus")
+    pr.add_argument("--pages", type=int, default=500, help="Page cap for --harvest (default 500)")
     pr.set_defaults(func=cmd_research)
 
     # critic (Independent Skeptical Critic Engine)

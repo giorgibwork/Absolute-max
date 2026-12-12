@@ -75,10 +75,10 @@ ObsidianSync = _LazyAttr(lambda: __import__("omega_core.obsidian", fromlist=["Ob
 DEFAULT_VAULT_DIR = os.path.join("/sdcard", "Documents", "OmegaVault")
 
 MODE_CAPS = {
-    "FAST": {"max_urls": 6, "timeout_s": 25, "deep_indexes": False, "use_jury": False},
-    "STANDARD": {"max_urls": 12, "timeout_s": 45, "deep_indexes": True, "use_jury": False},
-    "DEEP": {"max_urls": 24, "timeout_s": 90, "deep_indexes": True, "use_jury": True},
-    "MASSIVE": {"max_urls": 60, "timeout_s": 180, "deep_indexes": True, "use_jury": False},
+    "FAST": {"max_urls": 8, "timeout_s": 25, "deep_indexes": True, "use_jury": False},
+    "STANDARD": {"max_urls": 20, "timeout_s": 55, "deep_indexes": True, "use_jury": False},
+    "DEEP": {"max_urls": 40, "timeout_s": 110, "deep_indexes": True, "use_jury": True},
+    "MASSIVE": {"max_urls": 120, "timeout_s": 210, "deep_indexes": True, "use_jury": False},
 }
 
 DATE_SENSITIVE_RX = re.compile(
@@ -108,6 +108,10 @@ CN_CONCEPT_ALIASES: list[tuple[re.Pattern[str], str, tuple[str, ...]]] = [
     (re.compile(r"\b(?:scrap\w*|crawler?|crawl)\b", re.IGNORECASE), "爬虫 抓取 解析", ("爬虫", "抓取")),
     (re.compile(r"\bbenchmark\w*\b", re.IGNORECASE), "实测 评测 对比", ()),
     (re.compile(r"\b(?:issue|bug|failure|crash|regression)\b", re.IGNORECASE), "踩坑 问题 缺陷 实测", ()),
+    (re.compile(r"\b(?:verif\w*|formal|oracle|proof|calibration)\b", re.IGNORECASE), "形式化验证 评测 校准", ("验证", "评测", "校准")),
+    (re.compile(r"\b(?:bayesian|causal|decision|reasoning|inference)\b", re.IGNORECASE), "贝叶斯 因果推断 推理", ("贝叶斯", "因果", "推理")),
+    (re.compile(r"\b(?:armwrestl\w*|pronation|cupping|toproll|riser)\b", re.IGNORECASE), "掰手腕 腕力 旋前 扣腕", ("掰手腕", "腕力", "旋前", "扣腕")),
+    (re.compile(r"\b(?:tendon|collagen|stiffness|isometric|biomechanic\w*)\b", re.IGNORECASE), "肌腱 生物力学 等长收缩 刚度", ("肌腱", "生物力学", "等长")),
 ]
 
 # Rich Native Russian Technical, Hardware, Networking & AI Practitioner Dictionary
@@ -584,13 +588,13 @@ def _discover_hn_stories(query: str, date_sensitive: bool = False, limit: int = 
 
 def _discover_hn_comments(query: str, limit: int = 5, *, hostile: bool = False) -> list[dict[str, str]]:
     """HN practitioner comments — fixed Algolia query syntax (no broken literal OR)."""
-    queries = [f"{query} broken", f"{query} problem", f"{query} issue"] if hostile else [query]
-    per_q = max(2, (limit + len(queries) - 1) // len(queries))
+    queries = [f"{query} failure", f"{query} issue"] if hostile else [query]
+    per_q = max(3, (limit + len(queries) - 1) // len(queries))
     out: list[dict[str, str]] = []
     seen_oids: set[str] = set()
     for q in queries:
         url = f"https://hn.algolia.com/api/v1/search?query={urllib.parse.quote(q)}&tags=comment&hitsPerPage={per_q}"
-        data = _http_get_json(url, timeout=8)
+        data = _http_get_json(url, timeout=4)
         if not isinstance(data, dict):
             continue
         for h in data.get("hits", []):
@@ -884,14 +888,24 @@ def _openalex_abstract(work: dict[str, Any]) -> str:
         return ""
 
 
-def _discover_openalex(query: str, limit: int = 4) -> list[dict[str, str]]:
-    """OpenAlex (250M+ scholarly papers, citation-ranked, free JSON API)."""
-    url = f"https://api.openalex.org/works?search={urllib.parse.quote(query)}&per-page={limit}&sort=cited_by_count:desc"
-    data = _http_get_json(url, timeout=8)
-    if not isinstance(data, dict):
+def _discover_openalex(query: str, limit: int = 8, *, language: str = "") -> list[dict[str, str]]:
+    """OpenAlex (250M+ scholarly papers, 2025-2026 recency-first relevance ranked, $0 API)."""
+    lang_filter = f"language:{language}," if language else ""
+    urls = [
+        f"https://api.openalex.org/works?search={urllib.parse.quote(query)}&filter={lang_filter}from_publication_date:2025-01-01&per-page={limit}&sort=relevance_score:desc&mailto=research@omega.local",
+        f"https://api.openalex.org/works?search={urllib.parse.quote(query)}&filter={lang_filter}from_publication_date:2024-01-01&per-page={limit}&sort=relevance_score:desc&mailto=research@omega.local",
+    ]
+    results: list[dict[str, Any]] = []
+    for url in urls:
+        data = _http_get_json(url, timeout=6)
+        if isinstance(data, dict) and data.get("results"):
+            results = data["results"]
+            if len(results) >= 2:
+                break
+    if not results:
         return []
     out = []
-    for w in data.get("results", []):
+    for w in results:
         if not isinstance(w, dict):
             continue
         doi = str(w.get("doi") or "")
@@ -910,8 +924,8 @@ def _discover_openalex(query: str, limit: int = 4) -> list[dict[str, str]]:
             title = str(w.get("title") or "")
             out.append(
                 {
-                    "lane": "academic",
-                    "source": f"openalex(cites={cites})",
+                    "lane": "chinese" if language == "zh" else "academic",
+                    "source": f"openalex_{'zh' if language == 'zh' else 'en'}(cites={cites})",
                     "url": str(loc),
                     "title": title[:180],
                     "snippet": (f"[cites={cites}|yr={w.get('publication_year', '')}] " + (abstract or title))[:460],
@@ -920,6 +934,15 @@ def _discover_openalex(query: str, limit: int = 4) -> list[dict[str, str]]:
                 }
             )
     return out
+
+
+def _discover_openalex_zh(query: str, limit: int = 6) -> list[dict[str, str]]:
+    """Peer-reviewed Chinese-language academic papers via OpenAlex (2024-2026, $0)."""
+    res = _discover_openalex(query, limit=limit, language="zh")
+    if res:
+        return res
+    zh_q = native_chinese_query(query, max_terms=3)
+    return _discover_openalex(zh_q, limit=limit, language="zh") if zh_q and zh_q != query else []
 
 
 def _discover_stackexchange(query: str, limit: int = 4) -> list[dict[str, str]]:
@@ -948,8 +971,8 @@ def _discover_stackexchange(query: str, limit: int = 4) -> list[dict[str, str]]:
 
 def _discover_europe_pmc(query: str, limit: int = 3) -> list[dict[str, str]]:
     """Europe PMC / PubMed free JSON API (biomedical, strength, nutrition, biomechanics)."""
-    url = f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={urllib.parse.quote(query)}&format=json&resultType=core&pageSize={limit}"
-    data = _http_get_json(url, timeout=8)
+    url = f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={urllib.parse.quote(query)}&format=json&resultType=core&pageSize={limit}&sort=P_PDATE_D%20desc"
+    data = _http_get_json(url, timeout=6)
     if not isinstance(data, dict):
         return []
     out = []
@@ -1245,9 +1268,15 @@ def _discover_semantic_scholar(query: str, limit: int = 4) -> list[dict[str, str
     """
     url = (
         f"https://api.semanticscholar.org/graph/v1/paper/search"
-        f"?query={urllib.parse.quote(query)}&limit={limit}&fields=title,url,citationCount,year,abstract"
+        f"?query={urllib.parse.quote(query)}&year=2024-2026&limit={limit}&fields=title,url,citationCount,year,abstract"
     )
-    data = _http_get_json(url, timeout=7)
+    data = _http_get_json(url, timeout=6)
+    if not (isinstance(data, dict) and data.get("data")):
+        url_all = (
+            f"https://api.semanticscholar.org/graph/v1/paper/search"
+            f"?query={urllib.parse.quote(query)}&limit={limit}&fields=title,url,citationCount,year,abstract"
+        )
+        data = _http_get_json(url_all, timeout=6)
     out: list[dict[str, str]] = []
     if isinstance(data, dict):
         for it in (data.get("data") or [])[:limit]:
@@ -1277,8 +1306,10 @@ def _discover_semantic_scholar(query: str, limit: int = 4) -> list[dict[str, str
 
 def _discover_crossref(query: str, limit: int = 3) -> list[dict[str, str]]:
     """Crossref peer-reviewed DOI metadata."""
-    url = f"https://api.crossref.org/works?query={urllib.parse.quote(query)}&rows={limit}"
-    data = _http_get_json(url, timeout=7)
+    url = f"https://api.crossref.org/works?query={urllib.parse.quote(query)}&filter=from-pub-date:2024-01-01&sort=relevance&rows={limit}"
+    data = _http_get_json(url, timeout=6)
+    if not (isinstance(data, dict) and ((data.get("message") or {}).get("items"))):
+        data = _http_get_json(f"https://api.crossref.org/works?query={urllib.parse.quote(query)}&rows={limit}", timeout=6)
     if not isinstance(data, dict):
         return []
     out = []
@@ -1773,8 +1804,17 @@ _EFFECT_RX = re.compile(
     re.IGNORECASE,
 )
 _SLOP_RX = re.compile(
-    r"\b(?:best practices|top \d+|ultimate guide|2026 complete|you won.t believe|game changer|revolutionary|must.have|exposed|secret unveiled)\b",
+    r"(?:\b(?:best practices|top \d+|ultimate guide|2026 complete|you won.t believe|game changer|revolutionary|must.have|exposed|secret unveiled)\b|一键解锁|企业级！|闪亮登场|保姆级|全网最全|免费领取|震撼发布)",
     re.IGNORECASE,
+)
+_PRIMARY_DOMAINS = (
+    "arxiv.org", "pubmed.ncbi.nlm.nih.gov", "europepmc.org", "doi.org",
+    "openalex.org", "huggingface.co/papers", "github.com", "cyberleninka.ru",
+    "semanticscholar.org", "gov.uk", "nih.gov",
+)
+_BLOG_SLOP_DOMAINS = (
+    "medium.com", "towardsdatascience.com", "dev.to", "linkedin.com",
+    "hackernoon.com", "forbes.com", "analyticsvidhya.com",
 )
 
 
@@ -1802,8 +1842,20 @@ def _score_leverage(item: dict[str, Any]) -> float:
         score += 3.5
     n_effects = len(_EFFECT_RX.findall(snip))
     score += min(8.0, n_effects * 2.5)
+    url_l = str(item.get("url") or "").lower()
+    if any(dom in url_l for dom in _PRIMARY_DOMAINS):
+        score += 4.0
+    elif any(dom in url_l for dom in _BLOG_SLOP_DOMAINS):
+        score -= 5.0
+    pub_s = str(item.get("published_at") or "") + " " + snip
+    if "2026" in pub_s:
+        score += 4.5
+    elif "2025" in pub_s:
+        score += 3.0
+    elif "2024" in pub_s:
+        score += 1.0
     if _SLOP_RX.search(snip):
-        score -= 10.0
+        score -= 12.0
     return score * (0.4 + 0.6 * _get_index_precision(str(item.get("source") or "")))
 
 
@@ -1815,7 +1867,7 @@ def live_discover_multi_index(
     query: str,
     *,
     date_sensitive: bool,
-    deep_indexes: bool = False,
+    deep_indexes: bool = True,
 ) -> tuple[list[dict[str, str]], list[str]]:
     """Run parallel high-signal 33-index discovery (Chinese + Russian + Google + Hostile + Academic + Primary)."""
     anchor_q = extract_anchor_terms(query, max_terms=3)
@@ -1832,7 +1884,8 @@ def live_discover_multi_index(
         ("ru_wikipedia", _discover_ru_wikipedia, (query, 3)),
         ("google_news_en", lambda q: _discover_google_news(q, zh=False, limit=5), (anchor_q,)),
         ("reddit_json", _discover_reddit_json, (anchor_q, 5)),
-        ("openalex", _discover_openalex, (anchor_q, 5)),
+        ("openalex", _discover_openalex, (anchor_q, 8)),
+        ("openalex_zh", _discover_openalex_zh, (anchor_q, 6)),
         ("semantic_scholar", _discover_semantic_scholar, (anchor_q, 4)),
         ("crossref", _discover_crossref, (anchor_q, 4)),
         ("wikipedia", _discover_wikipedia, (anchor_q, 2)),
@@ -1870,25 +1923,38 @@ def live_discover_multi_index(
 
     discovered: list[dict[str, str]] = []
     indexes_used: list[str] = []
-    ex = concurrent.futures.ThreadPoolExecutor(max_workers=min(24, len(tasks)))
-    try:
-        fut_map = {ex.submit(fn, *args): name for name, fn, args in tasks}
+    # Daemon-thread fan-out: slow external APIs can NEVER block Python process exit.
+    import queue as _q
+    import threading as _th
+    out_q: _q.Queue[tuple[str, list[dict[str, str]] | None]] = _q.Queue()
+
+    def _worker(_name: str, _fn: Any, _args: tuple) -> None:
         try:
-            for fut in concurrent.futures.as_completed(fut_map, timeout=14):
-                name = fut_map[fut]
-                try:
-                    res = fut.result(timeout=1)
-                    if res:
-                        indexes_used.append(name)
-                        discovered.extend(res)
-                except Exception as _exc:
-                    _omega_swallow("research", _exc)
-        except concurrent.futures.TimeoutError:
-            for fut in fut_map:
-                if not fut.done():
-                    fut.cancel()
-    finally:
-        ex.shutdown(wait=False, cancel_futures=True)
+            _res = _fn(*_args)
+            out_q.put((_name, _res if isinstance(_res, list) else None))
+        except Exception as _exc:
+            _omega_swallow("research", _exc)
+            out_q.put((_name, None))
+
+    for name, fn, args in tasks:
+        t = _th.Thread(target=_worker, args=(name, fn, args), daemon=True)
+        t.start()
+
+    deadline = time.monotonic() + 12.0
+    received = 0
+    total_tasks = len(tasks)
+    while received < total_tasks:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            break
+        try:
+            name, res = out_q.get(timeout=min(0.5, rem))
+            received += 1
+            if res:
+                indexes_used.append(name)
+                discovered.extend(res)
+        except _q.Empty:
+            continue
     # Strict Anti-Noise Relevance Filter: drop off-topic hits, SEO slop, and cross-domain collisions
     filtered = _filter_relevant_hits(query, discovered, domain)
     if filtered:
