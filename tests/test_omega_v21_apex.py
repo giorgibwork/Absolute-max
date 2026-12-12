@@ -289,5 +289,34 @@ class TestOmegaV21Apex(unittest.TestCase):
         self.assertTrue(b["passed"], b)
         self.assertTrue(c.passed, c)
 
+    def test_auto_intent_routing_and_fail_loud(self):
+        import tempfile
+        from unittest.mock import patch
+        from omega_core import auto_intent as ai
+
+        self.assertEqual(ai.classify_intent("ok"), "none")
+        self.assertEqual(ai.classify_intent("fix the broken timeout bug in router"), "bug_audit")
+        self.assertEqual(ai.classify_intent("build the best low-latency audio DSP engine"), "deep_build")
+
+        # Fail-loud guarantee: exceptions MUST log to auto_intent_errors.jsonl and emit <omega_auto_error>
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("omega_core.bug_sweep.run_bug_sweep", side_effect=RuntimeError("boom_test")):
+                res = ai.run_auto_intent("fix broken timeout bug", conv_id="t_loud", state_dir=Path(tmp))
+            self.assertFalse(res["ok"])
+            self.assertIn("<omega_auto_error", res["context_block"])
+            self.assertIn("boom_test", res["context_block"])
+            err_log = Path(tmp) / "auto_intent_errors.jsonl"
+            self.assertTrue(err_log.exists())
+            self.assertIn("boom_test", err_log.read_text(encoding="utf-8"))
+
+        # Live CLI consumer test
+        omega_bin = str(Path.home() / ".local" / "bin" / "omega")
+        proc = subprocess.run([omega_bin, "v21", "auto-intent", "fix broken timeout bug"], capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["intent"], "bug_audit")
+        self.assertIn("<omega_auto_intent", data["context_block"])
+
 if __name__ == "__main__":
     unittest.main()

@@ -725,6 +725,24 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             except Exception as _exc:
                 _omega_swallow("router_hard_vetoes", _exc, hot=True)
 
+            if is_new_user_msg:
+                try:
+                    from pathlib import Path as _Path
+                    from .auto_intent import run_auto_intent
+                    _ai = run_auto_intent(
+                        user_input,
+                        conv_id=conv_id,
+                        state_dir=_Path(p.state_dir),
+                        timeout_sec=4.5,
+                    )
+                    if _ai.get("context_block"):
+                        parts.append(str(_ai["context_block"]))
+                except Exception as _ai_exc:
+                    _omega_swallow("router_auto_intent", _ai_exc, hot=True)
+                    parts.append(
+                        f'<omega_auto_error intent="router_hook">[OMEGA_AUTO_ERROR] auto_intent crashed: {type(_ai_exc).__name__}: {_ai_exc}</omega_auto_error>'
+                    )
+
             try:
                 from .self_heal import build_friction_alert
                 alert_txt, new_fts = build_friction_alert(
@@ -749,7 +767,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         filtered: list[str] = []
         budget = 2800
         for part in parts:
-            is_anchor = "[Omega Lossless Anchor" in part or "[Omega Goal State" in part or "<omega_tools" in part or "<omega_drift_monitor" in part
+            is_anchor = "[Omega Lossless Anchor" in part or "[Omega Goal State" in part or "<omega_tools" in part or "<omega_drift_monitor" in part or "<omega_auto_intent" in part or "<omega_auto_error" in part
             hsh = _hl.sha1(part.encode("utf-8", errors="ignore")).hexdigest()[:12]
             if not is_anchor and hsh in seen_hashes:
                 continue
