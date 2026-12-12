@@ -2450,55 +2450,59 @@ def _deep_harvest_run(con, p, corpus_db, topic, discovered, indexes_hit, topic_t
             batch.append(queue.popleft())
         if not batch:
             break
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(batch)) as ex:
-            futs = {ex.submit(stealth_fetch, u, 8, p, 1): (u, lane, depth, src) for u, lane, depth, src in batch}
-            for fut in concurrent.futures.as_completed(futs):
-                u, lane, depth, src = futs[fut]
+        from .daemon_pool import fanout_bounded
+        _batch_meta = {str(_i): item for _i, item in enumerate(batch)}
+        _batch_jobs = [
+            (str(_i), (lambda _u=item[0]: stealth_fetch(_u, 8, p, 1).to_dict()))
+            for _i, item in enumerate(batch)
+        ]
+        _done, _timed_out = fanout_bounded(
+            _batch_jobs,
+            timeout_sec=14.0,
+            on_error=lambda _k, _e: _omega_swallow("research_harvest_fetch", _e, hot=True),
+        )
+        failed += len(_timed_out)
+        for _k, res in _done:
+            u, lane, depth, src = _batch_meta[_k]
+            if res.get("ok") and res.get("text"):
+                fetched_ok += 1
+                host = urllib.parse.urlparse(res.get("final_url") or res.get("url") or u).netloc.lower().removeprefix("www.")
+                if host:
+                    domains_hit.add(host)
                 try:
-                    res = fut.result(timeout=1).to_dict()
+                    with _CORPUS_WRITE_LOCK:
+                        cur = _sqlite_exec_retry(
+                            con,
+                            "INSERT OR IGNORE INTO docs(url, title, source, published, text, fetched_at, lane) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (res.get("final_url") or res.get("url") or u, str(res.get("title") or u)[:200], src or f"harvest:{res.get('engine','stealth')}", "", str(res["text"])[:20000], int(time.time()), lane),
+                        )
+                        if cur.rowcount == 1:
+                            docs_saved += 1
                 except Exception as _exc:
-                    _omega_swallow("research_harvest_fetch", _exc, hot=True)
-                    failed += 1
-                    continue
-                if res.get("ok") and res.get("text"):
-                    fetched_ok += 1
-                    host = urllib.parse.urlparse(res.get("final_url") or res.get("url") or u).netloc.lower().removeprefix("www.")
-                    if host:
-                        domains_hit.add(host)
-                    try:
-                        with _CORPUS_WRITE_LOCK:
-                            cur = _sqlite_exec_retry(
-                                con,
-                                "INSERT OR IGNORE INTO docs(url, title, source, published, text, fetched_at, lane) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                                (res.get("final_url") or res.get("url") or u, str(res.get("title") or u)[:200], src or f"harvest:{res.get('engine','stealth')}", "", str(res["text"])[:20000], int(time.time()), lane),
-                            )
-                            if cur.rowcount == 1:
-                                docs_saved += 1
-                    except Exception as _exc:
-                        _omega_swallow("research", _exc)
-                    if depth < max_depth and len(seen) < cap * 3:
-                        # Per-host cap: no single site may monopolize the frontier (habr was 8.5k of 15k).
-                        _host_count: dict[str, int] = {}
-                        for lk in (res.get("links") or [])[:12]:
-                            lku = str(lk).strip()
-                            if not lku.startswith(("http://", "https://")):
-                                continue
-                            cl = lku.rstrip("/")
-                            if cl in seen:
-                                continue
-                            low = lku.lower()
-                            if any(bad in low for bad in ("login", "signup", "privacy", "terms", "cookie", ".png", ".jpg", ".svg", ".css", ".js")):
-                                continue
-                            _h = urllib.parse.urlparse(lku).netloc.lower()
-                            if _host_count.get(_h, 0) >= 2:
-                                continue
-                            # Prioritize links matching topic tokens or high-signal tech domains
-                            if any(t in low for t in topic_toks) or any(h in low for h in ("github.com", "arxiv.org", "juejin.cn", "v2ex.com", "habr.com", "cyberleninka.ru", "gitee.com")):
-                                seen.add(cl)
-                                _host_count[_h] = _host_count.get(_h, 0) + 1
-                                queue.append((lku, lane, depth + 1, src))
-                else:
-                    failed += 1
+                    _omega_swallow("research", _exc)
+                if depth < max_depth and len(seen) < cap * 3:
+                    # Per-host cap: no single site may monopolize the frontier (habr was 8.5k of 15k).
+                    _host_count: dict[str, int] = {}
+                    for lk in (res.get("links") or [])[:12]:
+                        lku = str(lk).strip()
+                        if not lku.startswith(("http://", "https://")):
+                            continue
+                        cl = lku.rstrip("/")
+                        if cl in seen:
+                            continue
+                        low = lku.lower()
+                        if any(bad in low for bad in ("login", "signup", "privacy", "terms", "cookie", ".png", ".jpg", ".svg", ".css", ".js")):
+                            continue
+                        _h = urllib.parse.urlparse(lku).netloc.lower()
+                        if _host_count.get(_h, 0) >= 2:
+                            continue
+                        # Prioritize links matching topic tokens or high-signal tech domains
+                        if any(t in low for t in topic_toks) or any(h in low for h in ("github.com", "arxiv.org", "juejin.cn", "v2ex.com", "habr.com", "cyberleninka.ru", "gitee.com")):
+                            seen.add(cl)
+                            _host_count[_h] = _host_count.get(_h, 0) + 1
+                            queue.append((lku, lane, depth + 1, src))
+            else:
+                failed += 1
         con.commit()
 
     return {

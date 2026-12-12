@@ -14,7 +14,6 @@ instant YouTube transcripts, and document parsing (PDF/DOCX/XLSX/YAML):
 from __future__ import annotations
 
 import collections
-import concurrent.futures
 import hashlib
 import os
 import re
@@ -406,43 +405,42 @@ def bulk_crawl(
         ("lobsters", "hostile", _discover_lobsters, (topic, 15)),
         ("stackoverflow", "general", _discover_stackexchange, (anchor, 20)),
     ]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
-        fut_map = {ex.submit(fn, *args): (ename, dlane) for ename, dlane, fn, args in seed_jobs}
-        try:
-            for f in concurrent.futures.as_completed(fut_map, timeout=22):
-                ename, dlane = fut_map[f]
-                try:
-                    items = f.result(timeout=2)
-                    if items:
-                        engines_ok.append(ename)
-                    else:
-                        engines_empty.append(ename)
-                    for it in items:
-                        u = it.get("url", "").strip()
-                        if not u:
-                            continue
-                        seed_urls.append(u)
-                        txt = (it.get("snippet") or it.get("title") or "").strip()
-                        if len(txt) >= 30:
-                            rows.append(
-                                {
-                                    "url": u,
-                                    "source": it.get("source") or ename,
-                                    "lane": it.get("lane") or dlane,
-                                    "title": it.get("title", u)[:180],
-                                    "published": it.get("published_at", ""),
-                                    "text": txt[:10000],
-                                }
-                            )
-                except Exception as e:
-                    engines_empty.append(ename)
-                    engine_errors[ename] = f"{type(e).__name__}: {str(e)[:80]}"
-        except concurrent.futures.TimeoutError:
-            for f, (ename, _) in fut_map.items():
-                if not f.done():
-                    f.cancel()
-                    engines_empty.append(ename)
-                    engine_errors[ename] = "TimeoutError: exceeded 22s seed budget"
+    from .daemon_pool import fanout_bounded
+    from .research import _discover_openalex_zh
+    seed_jobs.append(("openalex_zh", "multilingual", _discover_openalex_zh, (topic, 15)))
+    _lane_map = {ename: dlane for ename, dlane, _, _ in seed_jobs}
+    _seed_callables = [(ename, (lambda _fn=fn, _a=args: _fn(*_a))) for ename, _, fn, args in seed_jobs]
+    _done_seeds, _failed_seeds = fanout_bounded(
+        _seed_callables,
+        timeout_sec=22.0,
+        on_error=lambda _n, _e: engine_errors.__setitem__(_n, f"{type(_e).__name__}: {str(_e)[:80]}"),
+    )
+    for ename in _failed_seeds:
+        engines_empty.append(ename)
+        engine_errors.setdefault(ename, "TimeoutError: exceeded 22s seed budget")
+    for ename, items in _done_seeds:
+        dlane = _lane_map[ename]
+        if items:
+            engines_ok.append(ename)
+        else:
+            engines_empty.append(ename)
+        for it in (items or []):
+            u = it.get("url", "").strip()
+            if not u:
+                continue
+            seed_urls.append(u)
+            txt = (it.get("snippet") or it.get("title") or "").strip()
+            if len(txt) >= 30:
+                rows.append(
+                    {
+                        "url": u,
+                        "source": it.get("source") or ename,
+                        "lane": it.get("lane") or dlane,
+                        "title": it.get("title", u)[:180],
+                        "published": it.get("published_at", ""),
+                        "text": txt[:10000],
+                    }
+                )
 
     # 2. Threaded full-page fetch with shared HTTP/2 connection pool + 1-hop BFS expansion
     seen_urls: set[str] = set()
@@ -466,39 +464,39 @@ def bulk_crawl(
         shared_cli = None
 
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as ex:
-            while queue and fetched_full < crawl_cap:
-                batch: list[str] = []
-                while queue and len(batch) < max_workers and (fetched_full + len(batch)) < crawl_cap:
-                    u = queue.popleft()
-                    if u not in seen_urls and not u.lower().endswith((".zip", ".tar", ".gz", ".png", ".jpg", ".jpeg", ".mp4", ".apk", ".dmg")):
-                        seen_urls.add(u)
-                        batch.append(u)
-                if not batch:
-                    break
-                futures = {ex.submit(fetch_public_page, u, timeout=6, client=shared_cli): u for u in batch}
-                for f in concurrent.futures.as_completed(futures):
-                    try:
-                        res = f.result()
-                        if res.get("ok"):
-                            fetched_full += 1
-                            rows.append(
-                                {
-                                    "url": res["url"],
-                                    "source": f"full:{res.get('engine', 'http')}",
-                                    "lane": "primary",
-                                    "title": res.get("title", res["url"])[:180],
-                                    "published": "",
-                                    "text": res["text"][:10000],
-                                }
-                            )
-                            for lk in res.get("links", [])[:4]:
-                                if lk not in seen_urls and len(queue) < crawl_cap * 3:
-                                    queue.append(lk)
-                        elif res.get("error") == "gated_antibot_skipped":
-                            gated_skipped += 1
-                    except Exception as _exc:
-                        _omega_swallow("omni_batch", _exc)
+        while queue and fetched_full < crawl_cap:
+            batch: list[str] = []
+            while queue and len(batch) < max_workers and (fetched_full + len(batch)) < crawl_cap:
+                u = queue.popleft()
+                if u not in seen_urls and not u.lower().endswith((".zip", ".tar", ".gz", ".png", ".jpg", ".jpeg", ".mp4", ".apk", ".dmg")):
+                    seen_urls.add(u)
+                    batch.append(u)
+            if not batch:
+                break
+            _bjobs = [(str(_i), (lambda _u=u: fetch_public_page(_u, timeout=6, client=shared_cli))) for _i, u in enumerate(batch)]
+            _bdone, _ = fanout_bounded(
+                _bjobs,
+                timeout_sec=14.0,
+                on_error=lambda _k, _e: _omega_swallow("omni_batch", _e),
+            )
+            for _, res in _bdone:
+                if res.get("ok"):
+                    fetched_full += 1
+                    rows.append(
+                        {
+                            "url": res["url"],
+                            "source": f"full:{res.get('engine', 'http')}",
+                            "lane": "primary",
+                            "title": res.get("title", res["url"])[:180],
+                            "published": "",
+                            "text": res["text"][:10000],
+                        }
+                    )
+                    for lk in res.get("links", [])[:4]:
+                        if lk not in seen_urls and len(queue) < crawl_cap * 3:
+                            queue.append(lk)
+                elif res.get("error") == "gated_antibot_skipped":
+                    gated_skipped += 1
     finally:
         if shared_cli is not None:
             try:

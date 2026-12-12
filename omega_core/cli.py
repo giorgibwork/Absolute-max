@@ -3952,28 +3952,33 @@ def cmd_v21(args) -> None:
         res = run_live_consumer_smoke(include_network=not bool(args.dry_run))
     elif act in ("eig", "sprt", "extremize", "conformal", "causal-dag", "ergodic-check", "mechanical-score", "fermi"):
         from omega_core import decision_engines as de
-        payload = json.loads(arg) if arg else {}
-        if act == "eig":
-            res = de.eig_select_next_test(payload.get("priors", {}), payload.get("tests", []))
-        elif act == "sprt":
-            res = de.sprt_evaluate(payload.get("llrs", []), alpha=payload.get("alpha", 0.05), beta=payload.get("beta", 0.10))
-        elif act == "extremize":
-            res = de.extremize_forecasts(payload.get("probs", []), alpha=payload.get("alpha", 1.73), overlap=payload.get("overlap", 0.0))
-        elif act == "conformal":
-            res = de.conformal_shortlist(payload.get("scores", {}), q_hat=payload.get("q_hat", 0.35))
-        elif act == "causal-dag":
-            res = de.causal_dag_check(payload.get("edges", []), payload.get("treatment", ""), payload.get("outcome", ""))
-        elif act == "ergodic-check":
-            res = de.ergodic_ruin_check(
-                payload.get("outcomes", []),
-                stake_fraction=payload.get("stake_fraction", 0.1),
-                current_capital=payload.get("current_capital", 2500.0),
-                ruin_floor=payload.get("ruin_floor", 2000.0),
-            )
-        elif act == "mechanical-score":
-            res = de.mechanical_score(payload.get("options", {}), payload.get("weights", {}))
-        else:
-            res = de.fermi_decompose(payload.get("factors", []))
+        try:
+            payload = json.loads(arg) if arg else {}
+            if not isinstance(payload, dict):
+                raise TypeError("JSON payload must be an object")
+            if act == "eig":
+                res = de.eig_select_next_test(payload.get("priors", {}), payload.get("tests", []))
+            elif act == "sprt":
+                res = de.sprt_evaluate(payload.get("llrs", []), alpha=payload.get("alpha", 0.05), beta=payload.get("beta", 0.10))
+            elif act == "extremize":
+                res = de.extremize_forecasts(payload.get("probs", []), alpha=payload.get("alpha", 1.73), overlap=payload.get("overlap", 0.0))
+            elif act == "conformal":
+                res = de.conformal_shortlist(payload.get("scores", {}), q_hat=payload.get("q_hat", 0.35))
+            elif act == "causal-dag":
+                res = de.causal_dag_check(payload.get("edges", []), payload.get("treatment", ""), payload.get("outcome", ""))
+            elif act == "ergodic-check":
+                res = de.ergodic_ruin_check(
+                    payload.get("outcomes", []),
+                    stake_fraction=payload.get("stake_fraction", 0.1),
+                    current_capital=payload.get("current_capital", 2500.0),
+                    ruin_floor=payload.get("ruin_floor", 2000.0),
+                )
+            elif act == "mechanical-score":
+                res = de.mechanical_score(payload.get("options", {}), payload.get("weights", {}))
+            else:
+                res = de.fermi_decompose(payload.get("factors", []))
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            res = {"ok": False, "action": act, "error": f"{type(exc).__name__}: {exc}"}
     elif act == "gate-c-patches":
         from omega_core.gate_c_premise_killer import propose_rubric_patches
         res = {"ok": True, "patches": propose_rubric_patches(v21b.STATE_DIR / "self_evolve.jsonl")}
