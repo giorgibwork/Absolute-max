@@ -392,6 +392,40 @@ def audit_primary_research_depth(research_text: str, min_primary: int = 2) -> di
     }
 
 
+
+GENERIC_FLUFF_PHRASES = (
+    "consult a professional", "listen to your body", "eat a balanced diet",
+    "stay consistent", "results may vary", "everyone is different",
+)
+
+PROFILE_ANCHOR_TOKENS = (
+    "hook", "poco", "kilo", "apify", "lincolnshire", "georgia", "tbilisi",
+    "gel", "100 kg", "100kg", "50/50", "4x", "15k", "15,000", "cable",
+    "preacher", "lydia", "dec 15", "dec 22", "$0", "mon/thu", "tue/fri",
+    "pronator", "supination", "tendon", "rfd", "omegagate", "antigem",
+)
+
+
+def audit_bespoke_specificity(draft: str, profile_text: str = "") -> dict[str, Any]:
+    """Gate B: reject generic single-axis fluff; require quantitative density + user constraint fusion."""
+    text = draft or ""
+    low = text.lower()
+    prof_low = (profile_text or "").lower()
+    quant = re.findall(r"\b\d+(?:\.\d+)?\s*(?:%|kg|ms|s|°|deg|gel|gbp|£|\$|rir|sets?|reps?|min|h|hrs?|wks?|weeks?)\b", low)
+    if len(quant) < 3:
+        quant = re.findall(r"\b\d+(?:\.\d+)?\b", low)
+    active_anchors = [t for t in PROFILE_ANCHOR_TOKENS if (not prof_low) or (t in prof_low) or t in ("$0", "hook", "cable", "pronator", "tendon", "rfd")]
+    profile_hits = sorted({t for t in active_anchors if t in low})
+    generic_flags = [g for g in GENERIC_FLUFF_PHRASES if g in low]
+    passed = (len(quant) >= 3) and (len(profile_hits) >= 2) and (len(generic_flags) == 0)
+    return {
+        "passed": passed,
+        "quant_count": len(quant),
+        "profile_hits": profile_hits[:8],
+        "generic_flags": generic_flags,
+    }
+
+
 def _oneshot_discover(query: str) -> tuple[str, list[dict[str, Any]]]:
     """Fast in-process multi-index discovery (avoids slow CLI os.execv + crawl hangs)."""
     from omega_core.research import live_discover_multi_index
@@ -468,6 +502,24 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
         )
         critique = str(crit.get("text") or "")
 
+    specificity_gate = audit_bespoke_specificity(draft, profile_snip)
+    auto_rewritten = False
+    if draft and not specificity_gate["passed"]:
+        auto_rewritten = True
+        rw = _kilo_call(
+            f"GATE B REJECTION — YOUR DRAFT FAILED BESPOKE SPECIFICITY ({json.dumps(specificity_gate)}).\n"
+            f"Rewrite to fuse >=3 real constraints from the user profile, remove all generic filler, "
+            f"integrate the critic's 3 upgrades, and pack exact quantitative metrics (angles, %, ms, kg, sets/reps, $0 limits).\n\n"
+            f"GOAL: {goal}\n\nUSER PROFILE:\n{profile_snip[:1200]}\n\nCRITIC ATTACK:\n{critique[:800]}\n\nREJECTED DRAFT:\n{draft[:1800]}",
+            model="nvidia/nemotron-3.5-lightning:free",
+            max_tokens=max_tokens,
+            timeout=14,
+        )
+        rw_text = str(rw.get("text") or "").strip()
+        if rw_text:
+            draft = rw_text
+            specificity_gate = audit_bespoke_specificity(draft, profile_snip)
+
     return {
         "ok": bool(tourn.get("ok")),
         "goal": goal,
@@ -475,6 +527,8 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
         "research_ok": research_ok,
         "research_escalated": research_escalated,
         "research_depth_gate": research_gate,
+        "auto_rewritten": auto_rewritten,
+        "specificity_gate": specificity_gate,
         "winner_model": tourn.get("winner_model"),
         "models_passed": f"{tourn.get('passed', 0)}/{tourn.get('total', 0)}",
         "blueprint": draft,

@@ -150,5 +150,25 @@ class TestOmegaV21Apex(unittest.TestCase):
         self.assertFalse(any("muse-ember-1.1" in m for m in post["models"]))
 
 
+
+    def test_oneshot_gate_b_auto_rewrites_generic_draft(self):
+        from unittest.mock import patch
+        from omega_core import v21_brain
+
+        kilo_replies = [
+            {"text": "Flaw: too generic, missing 72-78 deg hook angles and $0 constraints."},
+            {"text": "72-78 deg cable hook drag 4x6 at RIR 1, 105-110 deg pronator catch 4x6, 30s tendon hold at 75% max, $0 setup on POCO."},
+        ]
+        with patch.object(v21_brain, "run_tournament", return_value={"ok": True, "winner_text": "Stay consistent and listen to your body.", "winner_model": "m1", "passed": 3, "total": 3}), \
+             patch.object(v21_brain, "_kilo_call", side_effect=kilo_replies):
+            res = v21_brain.run_oneshot_max("armwrestling hook peak", skip_research=True)
+
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["auto_rewritten"])
+        self.assertTrue(res["specificity_gate"]["passed"])
+        self.assertGreaterEqual(res["specificity_gate"]["quant_count"], 3)
+        self.assertEqual(res["specificity_gate"]["generic_flags"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
