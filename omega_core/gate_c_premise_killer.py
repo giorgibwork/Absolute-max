@@ -9,9 +9,15 @@ from pathlib import Path
 import re
 from typing import Any, Callable
 
+from .errors import swallow as _swallow
+
+URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+
+EQUATION_RE = re.compile(
+    r"\b[A-Za-z_][A-Za-z0-9_]{0,12}\s*(?:=|<=|>=|<|>)\s*[-+0-9A-Za-z_(]"
+)
+
 MECHANISTIC_PATTERNS = (
-    # Equations / mathematical relations (e.g., R = E1 * l3, F/kg >= 1.25)
-    re.compile(r"\b[A-Za-z_][A-Za-z0-9_]{0,12}\s*(?:=|<=|>=|<|>)\s*[-+0-9A-Za-z_(]"),
     # Physical / biomechanical / hardware units & exact thresholds
     re.compile(
         r"\b\d+(?:\.\d+)?\s*(?:°|deg|ms|s|Hz|kHz|N/mm|N·m|Nm|kg|µV|uV|mm|cm|%|GEL|GBP|USD)(?!\w)",
@@ -20,7 +26,7 @@ MECHANISTIC_PATTERNS = (
     # Statutory / regulatory / API / schema references
     re.compile(
         r"\b(?:Appendix\s+[A-Z0-9]+|Paragraph\s+[A-Z0-9.]+|Section\s+\d+|"
-        r"p\s*<\s*0\.\d+|HTTP\s+\d{3}|[a-z_]+\.[a-z_]+\(\)|/[a-z0-9_-]+/[a-z0-9_-]+)\b",
+        r"p\s*<\s*0\.\d+|HTTP\s+\d{3}|[a-z_]+\.[a-z_]+\(\)|/[a-z0-9_-]+/[a-z0-9_-]+)(?!\w)",
         re.IGNORECASE,
     ),
 )
@@ -50,6 +56,35 @@ class GateCAudit:
         return asdict(self)
 
 
+def parse_bool(val: Any) -> bool:
+    """Safely coerce LLM-returned booleans without treating 'false'/'0'/'no' as True."""
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        return val.strip().lower() in ("true", "1", "yes", "y")
+    return False
+
+
+def extract_first_json_object(raw: str) -> dict[str, Any] | None:
+    """Decode the first valid JSON object from noisy LLM output (non-greedy)."""
+    text = raw or ""
+    decoder = json.JSONDecoder()
+    idx = 0
+    while True:
+        start = text.find("{", idx)
+        if start == -1:
+            return None
+        try:
+            obj, _ = decoder.raw_decode(text, start)
+            if isinstance(obj, dict):
+                return obj
+        except Exception as exc:
+            _swallow("gate_c_raw_decode", exc, hot=True)
+        idx = start + 1
+
+
 def audit_mechanistic_depth(
     draft: str,
     *,
@@ -57,8 +92,10 @@ def audit_mechanistic_depth(
 ) -> GateCAudit:
     """Mechanically score whether a draft operates at low-level primitives vs. template fluff."""
     text = draft or ""
+    text_no_urls = URL_RE.sub(" ", text)
     lower = text.lower()
-    hits = sum(len(pat.findall(text)) for pat in MECHANISTIC_PATTERNS)
+    hits = len(EQUATION_RE.findall(text_no_urls))
+    hits += sum(len(pat.findall(text_no_urls)) for pat in MECHANISTIC_PATTERNS)
     drift_flags = [p for p in TEMPLATE_DRIFT_PHRASES if p in lower]
     deficits: list[str] = []
     if hits < min_mechanistic_hits:
@@ -126,15 +163,26 @@ def propose_rubric_patches(
         return []
     counts: Counter[tuple[str, str]] = Counter()
     triggers: dict[tuple[str, str], list[str]] = {}
-    with path.open("r", encoding="utf-8") as fh:
+    with path.open("r", encoding="utf-8", errors="ignore") as fh:
         for line in fh:
             line = line.strip()
             if not line:
                 continue
-            row = json.loads(line)
-            key = (row["lazy_default"], row["upgraded_invariant"])
+            try:
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    continue
+                lazy = str(row.get("lazy_default") or "").strip()
+                inv = str(row.get("upgraded_invariant") or "").strip()
+                if not lazy or not inv:
+                    continue
+                trig = str(row.get("trigger") or "").strip()
+            except Exception as exc:
+                _swallow("gate_c_corrupt_jsonl", exc, hot=True)
+                continue
+            key = (lazy, inv)
             counts[key] += 1
-            triggers.setdefault(key, []).append(row["trigger"])
+            triggers.setdefault(key, []).append(trig)
     proposals = []
     for (lazy_default, invariant), count in counts.most_common():
         if count >= min_occurrences:
@@ -168,7 +216,7 @@ def run_gate_c_loop(
         audit = audit_mechanistic_depth(draft, min_mechanistic_hits=min_mechanistic_hits)
         critic_prompt = build_premise_killer_prompt(task, draft, profile_summary, audit)
         verdict = call_critic_fn(critic_prompt) or {}
-        kill_frame = bool(verdict.get("kill_frame", False))
+        kill_frame = parse_bool(verdict.get("kill_frame", False))
         history.append({"audit": audit.to_dict(), "verdict": verdict})
         if audit.passed and not kill_frame:
             return {

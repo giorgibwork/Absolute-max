@@ -24,6 +24,7 @@ from .gate_c_premise_killer import (
     audit_mechanistic_depth,
     build_premise_killer_prompt,
     distill_rule_event,
+    extract_first_json_object,
     propose_rubric_patches,
     run_gate_c_loop,
 )
@@ -534,12 +535,9 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
         def _gate_c_critic(prompt_txt: str) -> dict[str, Any]:
             r = _kilo_call(prompt_txt, model="nvidia/nemotron-3.5-lightning:free", max_tokens=220, timeout=12)
             raw = str(r.get("text") or "").strip()
-            m = re.search(r"\{.*\}", raw, re.DOTALL)
-            if m:
-                try:
-                    return json.loads(m.group(0))
-                except Exception as exc:
-                    _swallow("gate_c_json", exc, hot=True)
+            parsed = extract_first_json_object(raw)
+            if parsed is not None:
+                return parsed
             return {"kill_frame": not gate_c_audit.passed, "lazy_default": "low_mechanistic_depth", "upgraded_invariant": "enforce_low_level_primitives"}
 
         def _gate_c_rewrite(cur_draft: str, verdict: dict[str, Any]) -> str:

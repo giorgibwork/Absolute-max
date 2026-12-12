@@ -206,5 +206,44 @@ class TestOmegaV21Apex(unittest.TestCase):
         self.assertTrue(res["gate_c_mechanistic"]["passed"])
         self.assertEqual(res["gate_c_mechanistic"]["rewrites"], 1)
 
+    def test_gate_c_edge_cases_and_cli_wiring(self):
+        import tempfile
+        from omega_core import gate_c_premise_killer as gc
+
+        # 1. URL query params must NOT spoof mechanistic equation hits
+        url_spam = "Read https://blog.com/guide?page=1&sort=asc&utm_source=x&ref=y for tips."
+        self.assertFalse(gc.audit_mechanistic_depth(url_spam).passed)
+
+        # 2. String "false" from LLM must NOT trigger kill_frame
+        self.assertFalse(gc.parse_bool("false"))
+        self.assertFalse(gc.parse_bool("0"))
+        self.assertTrue(gc.parse_bool("true"))
+
+        # 3. Multi-block noisy LLM output decodes first valid JSON object cleanly
+        noisy = 'Intro {"kill_frame": false, "lazy_default": ""} trailing note {"other": 1}'
+        obj = gc.extract_first_json_object(noisy)
+        self.assertIsNotNone(obj)
+        self.assertFalse(gc.parse_bool(obj["kill_frame"]))
+
+        # 4. Corrupt JSONL lines do not crash rubric patch distillation
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "corrupt.jsonl"
+            p.write_text(
+                '{"lazy_default": "x", "upgraded_invariant": "y", "trigger": "a"}\n'
+                '{TRUNCATED_CORRUPT_LINE\n'
+                '{"lazy_default": "x", "upgraded_invariant": "y", "trigger": "b"}\n',
+                encoding="utf-8",
+            )
+            patches = gc.propose_rubric_patches(p, min_occurrences=2)
+            self.assertEqual(len(patches), 1)
+            self.assertEqual(patches[0]["occurrences"], 2)
+
+        # 5. Live CLI wiring for `omega v21 gate-c-patches`
+        omega_bin = str(Path.home() / ".local" / "bin" / "omega")
+        proc = subprocess.run([omega_bin, "v21", "gate-c-patches"], capture_output=True, text=True, timeout=20)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertTrue(data["ok"])
+
 if __name__ == "__main__":
     unittest.main()
