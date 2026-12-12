@@ -888,19 +888,71 @@ def _openalex_abstract(work: dict[str, Any]) -> str:
         return ""
 
 
+
+_BOT_WALL_MARKERS = (
+    "javascript is disabled",
+    "verify that you're not a robot",
+    "verify you are human",
+    "enable javascript and then reload",
+    "client challenge",
+    "checking your browser before accessing",
+    "cf-browser-verification",
+    "attention required! | cloudflare",
+    "please enable cookies",
+    "pardon our interruption",
+    "access to this page has been denied",
+)
+
+
+def _is_bot_wall_text(text: str, title: str = "") -> bool:
+    """Reject WAF/CAPTCHA/JS-disabled challenge pages before they pollute evidence or passages."""
+    blob = f"{title} {text[:1200]}".lower()
+    if any(m in blob for m in _BOT_WALL_MARKERS):
+        return True
+    return False
+
+
+def _academic_query_variants(query: str) -> list[str]:
+    """Generate progressively relaxed 2-4 term academic queries to prevent strict-AND 0-hit starvation."""
+    toks = [t for t in re.findall(r"[A-Za-z0-9一-鿿Ѐ-ӿ-]{2,}", query or "") if t.lower() not in {"the", "and", "for", "with", "from", "that", "this", "what", "how", "best", "2024", "2025", "2026"}]
+    variants: list[str] = []
+    if len(toks) <= 4:
+        variants.append(" ".join(toks) or query)
+    else:
+        variants.append(" ".join(toks[:4]))
+        variants.append(f"{toks[0]} {toks[-2]}" if len(toks) >= 4 else " ".join(toks[:2]))
+        variants.append(" ".join(toks[:2]))
+        variants.append(" ".join(toks[-3:]))
+    # Deduplicate preserving order
+    out: list[str] = []
+    seen_v: set[str] = set()
+    for v in variants:
+        v = v.strip()
+        if v and v.lower() not in seen_v:
+            seen_v.add(v.lower())
+            out.append(v)
+    return out or [query]
+
+
 def _discover_openalex(query: str, limit: int = 8, *, language: str = "") -> list[dict[str, str]]:
     """OpenAlex (250M+ scholarly papers, 2025-2026 recency-first relevance ranked, $0 API)."""
     lang_filter = f"language:{language}," if language else ""
-    urls = [
-        f"https://api.openalex.org/works?search={urllib.parse.quote(query)}&filter={lang_filter}from_publication_date:2025-01-01&per-page={limit}&sort=relevance_score:desc&mailto=research@omega.local",
-        f"https://api.openalex.org/works?search={urllib.parse.quote(query)}&filter={lang_filter}from_publication_date:2024-01-01&per-page={limit}&sort=relevance_score:desc&mailto=research@omega.local",
-    ]
+    q_variants = _academic_query_variants(query)
+    urls: list[str] = []
+    for qv in q_variants[:3]:
+        urls.append(f"https://api.openalex.org/works?search={urllib.parse.quote(qv)}&filter={lang_filter}from_publication_date:2025-01-01&per-page={limit}&sort=relevance_score:desc&mailto=research@omega.local")
+    urls.append(f"https://api.openalex.org/works?search={urllib.parse.quote(q_variants[0])}&filter={lang_filter}from_publication_date:2024-01-01&per-page={limit}&sort=relevance_score:desc&mailto=research@omega.local")
     results: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for url in urls:
         data = _http_get_json(url, timeout=6)
         if isinstance(data, dict) and data.get("results"):
-            results = data["results"]
-            if len(results) >= 2:
+            for w in data["results"]:
+                wid = str(w.get("id") or "")
+                if wid and wid not in seen_ids:
+                    seen_ids.add(wid)
+                    results.append(w)
+            if len(results) >= limit:
                 break
     if not results:
         return []
@@ -969,14 +1021,26 @@ def _discover_stackexchange(query: str, limit: int = 4) -> list[dict[str, str]]:
     return out
 
 
-def _discover_europe_pmc(query: str, limit: int = 3) -> list[dict[str, str]]:
+def _discover_europe_pmc(query: str, limit: int = 8) -> list[dict[str, str]]:
     """Europe PMC / PubMed free JSON API (biomedical, strength, nutrition, biomechanics)."""
-    url = f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={urllib.parse.quote(query)}&format=json&resultType=core&pageSize={limit}&sort=P_PDATE_D%20desc"
-    data = _http_get_json(url, timeout=6)
-    if not isinstance(data, dict):
+    raw_results: list[dict[str, Any]] = []
+    seen_pmids: set[str] = set()
+    for qv in _academic_query_variants(query)[:3]:
+        q_recent = f"({qv}) AND (FIRST_PDATE:[2024-01-01 TO 2027-12-31])"
+        url = f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={urllib.parse.quote(q_recent)}&format=json&resultType=core&pageSize={limit}&sort=P_PDATE_D%20desc"
+        data = _http_get_json(url, timeout=6)
+        if isinstance(data, dict):
+            for r in (data.get("resultList") or {}).get("result", []):
+                pid = str(r.get("pmid") or r.get("doi") or "")
+                if pid and pid not in seen_pmids:
+                    seen_pmids.add(pid)
+                    raw_results.append(r)
+        if len(raw_results) >= limit:
+            break
+    if not raw_results:
         return []
     out = []
-    for r in (data.get("resultList") or {}).get("result", []):
+    for r in raw_results[:limit]:
         pmid = r.get("pmid") or ""
         u = f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/" if pmid else ""
         if u:
@@ -2207,17 +2271,21 @@ class ResearchEngine:
 
             targets = urls_to_fetch[: cfg["max_urls"]]
             try:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(targets))) as ex:
-                    pages = list(
-                        ex.map(
-                            lambda u: stealth_fetch(u, timeout=8, paths=self.paths, max_attempts=2).to_dict(),
-                            targets,
-                        )
-                    )
+                from .daemon_pool import fanout_bounded
+                _pjobs = [
+                    (str(_i), (lambda _u=u: stealth_fetch(_u, timeout=8, paths=self.paths, max_attempts=2).to_dict()))
+                    for _i, u in enumerate(targets)
+                ]
+                _pdone, _ = fanout_bounded(
+                    _pjobs,
+                    timeout_sec=16.0,
+                    on_error=lambda _k, _e: _omega_swallow("research_engine_fetch", _e, hot=True),
+                )
+                pages = [pg for _, pg in _pdone]
                 if pages and t_first is None:
                     t_first = round((time.monotonic() - t0) * 1000.0, 1)
                 for pg in pages:
-                    if pg.get("ok") and pg.get("text"):
+                    if pg.get("ok") and pg.get("text") and not _is_bot_wall_text(str(pg.get("text") or ""), str(pg.get("title") or "")):
                         fetched_ok += 1
                         lane = url_lane_map.get(pg["url"].strip().rstrip("/"), "primary")
                         ev = self.kf.record_evidence(

@@ -149,25 +149,57 @@ def rrf_stage_aware_rerank(
 
     # Compute corpus IDF across candidate pool for decomposed facets (SAGE 2026 lexical signal)
     facet_df: dict[str, int] = {}
-    doc_blobs: list[str] = []
+    _generic_facets = frozenset({
+        "training", "research", "study", "analysis", "biomechanics", "guide",
+        "best", "plan", "system", "method", "methods", "review", "2024", "2025", "2026",
+    })
+    anchor_facets = [f for f in facets if f not in _generic_facets and not f.isdigit()][:1]
+
+    def _facet_matches(f: str, text_low: str, compact: str) -> bool:
+        if f in text_low:
+            return True
+        if len(f) >= 6 and f.isascii():
+            stem = f[:6]
+            if stem in text_low or stem in compact:
+                return True
+            if f in compact:
+                return True
+        return False
+
+    doc_blobs: list[tuple[str, str]] = []
     for d in docs:
         blob = f"{d.get('title', '')} {d.get('snippet', '')}".lower()
-        doc_blobs.append(blob)
+        compact = re.sub(r"[\s\-_]+", "", blob)
+        doc_blobs.append((blob, compact))
         for f in facets:
-            if f in blob:
+            if _facet_matches(f, blob, compact):
                 facet_df[f] = facet_df.get(f, 0) + 1
 
     facet_idf = {f: math.log((n_docs + 1.0) / (facet_df.get(f, 0) + 0.5)) + 0.5 for f in facets}
     total_idf = sum(facet_idf.values()) or 1.0
 
-    for d, blob in zip(docs, doc_blobs):
+    for d, (blob, compact) in zip(docs, doc_blobs):
         title_low = str(d.get("title") or "").lower()
-        covered = [f for f in facets if f in blob]
-        title_covered = [f for f in facets if f in title_low]
+        title_compact = re.sub(r"[\s\-_]+", "", title_low)
+        covered = [f for f in facets if _facet_matches(f, blob, compact)]
+        title_covered = [f for f in facets if _facet_matches(f, title_low, title_compact)]
         # Weighted facet coverage (rewards multi-condition satisfaction, not single-word spam!)
         idf_cov = sum(facet_idf[f] for f in covered) / total_idf if facets else 0.0
         title_cov = len(title_covered) / max(1, len(facets)) if facets else 0.0
         facet_cov_ratio = round(len(covered) / max(1, len(facets)), 3) if facets else 0.0
+
+        # Primary subject anchor boost/penalty (kills off-topic crossref/reddit single-word noise)
+        lane = str(d.get("lane") or "").lower()
+        anchor_hit = any(_facet_matches(af, blob, compact) for af in anchor_facets) if anchor_facets else True
+        anchor_title_hit = any(_facet_matches(af, title_low, title_compact) for af in anchor_facets) if anchor_facets else False
+        anchor_adj = 0.0
+        if lane != "multilingual":
+            if anchor_title_hit:
+                anchor_adj += 6.0
+            elif not anchor_hit:
+                anchor_adj -= 12.0
+        if "[removed]" in blob or "[deleted]" in blob:
+            anchor_adj -= 15.0
 
         # Multi-index consensus bonus (appears in >=2 independent indexes!)
         consensus_bonus = 3.5 * (len(d["confirmed_by"]) - 1)
@@ -181,6 +213,7 @@ def rrf_stage_aware_rerank(
             + title_cov * 6.0
             + consensus_bonus
             + quant_bonus
+            + anchor_adj
         )
 
         d["rrf_score"] = round(d["_rrf"], 5)

@@ -335,6 +335,17 @@ class TestOmegaV21Apex(unittest.TestCase):
         cb = ai._load_hard_user_constraints("build my armwrestling gym plan")
         self.assertIn("PINNED CONSTRAINTS:", cb)
 
+    def test_research_pro_rerank_penalizes_offtopic_and_matches_compound_subject(self):
+        from omega_core.research_pro import rrf_stage_aware_rerank
+        items = [
+            {"title": "Hip Abductor EMG During Single-Leg Landing", "url": "https://doi.org/10.3390/hip", "source": "crossref", "lane": "academic", "snippet": "EMG biomechanics landing"},
+            {"title": "My AI Worked Perfectly in Training", "url": "https://reddit.com/r/programming/1", "source": "reddit_arctic", "lane": "hostile", "snippet": "[removed]"},
+            {"title": "Biomechanical Assessment of Muscle Dominance through EMG in Arm Wrestling", "url": "https://doi.org/10.1109/aw2026", "source": "openalex_en", "lane": "academic", "snippet": "arm wrestling EMG"},
+        ]
+        ranked = rrf_stage_aware_rerank("armwrestling biomechanics EMG forearm pronation hook training 2025 2026", items)
+        self.assertEqual(ranked[0]["url"], "https://doi.org/10.1109/aw2026")
+        self.assertGreater(ranked[0]["final_score"], ranked[1]["final_score"] + 10.0)
+
 
     def test_shared_sqlite_helper_zero_leaks(self):
         import tempfile
