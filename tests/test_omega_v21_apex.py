@@ -273,5 +273,21 @@ class TestOmegaV21Apex(unittest.TestCase):
         self.assertEqual(data["lstrip_prefix_bugs"], [])
         self.assertEqual(data["broken_symlinks"], [])
 
+    def test_universal_cross_domain_gates(self):
+        from omega_core import gate_c_premise_killer as gc
+        from omega_core.v21_brain import audit_bespoke_specificity, audit_primary_research_depth
+
+        # Completely new domain: audio DSP / networking (unrelated to armwrestling or UK)
+        dsp_draft = (
+            "Design a $0 low-latency compressor at 48 kHz with threshold = -18 dB, "
+            "attack 4 ms, release 60 ms, O(N log N) FFT windowing per RFC 6716."
+        )
+        b = audit_bespoke_specificity(dsp_draft, profile_text="$0 POCO", goal="low-latency audio compressor DSP")
+        c = gc.audit_mechanistic_depth(dsp_draft)
+        a = audit_primary_research_depth("See https://www.rfc-editor.org/rfc/rfc6716 and https://ieee.org/document/12345")
+        self.assertTrue(a["passed"], a)
+        self.assertTrue(b["passed"], b)
+        self.assertTrue(c.passed, c)
+
 if __name__ == "__main__":
     unittest.main()

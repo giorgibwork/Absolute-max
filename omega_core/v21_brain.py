@@ -369,6 +369,10 @@ PRIMARY_SOURCE_MARKERS = (
     "mdpi.com", "sciencedirect", "springer", "nature.com", "gov.uk", ".gov/",
     "github.com", "ieee.org", "taml.", "hsr-journal", "tmfv.com.ua",
     "huggingface.co/papers", "openalex.org", "semanticscholar.org",
+    "rfc-editor.org", "ietf.org", "w3.org", "iso.org", "legislation.gov.uk",
+    "law.cornell.edu", "eur-lex.europa.eu", "nist.gov", "sec.gov", "who.int",
+    "thelancet.com", "bmj.com", "cell.com", "pnas.org", "acm.org", "usenix.org",
+    "kernel.org", "docs.python.org", "developer.mozilla.org", "patents.google.com",
 )
 
 
@@ -406,15 +410,32 @@ PROFILE_ANCHOR_TOKENS = (
 )
 
 
-def audit_bespoke_specificity(draft: str, profile_text: str = "") -> dict[str, Any]:
-    """Gate B: reject generic single-axis fluff; require quantitative density + user constraint fusion."""
+_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "into", "your", "build",
+    "make", "best", "most", "want", "need", "about", "how", "what", "plan", "system",
+    "engine", "using", "based", "over", "under", "more", "than", "very", "high", "low",
+})
+
+
+def audit_bespoke_specificity(draft: str, profile_text: str = "", goal: str = "") -> dict[str, Any]:
+    """Gate B: universal specificity gate across ANY domain (quantitative density + dynamic goal/profile fusion + zero fluff)."""
     text = draft or ""
     low = text.lower()
     prof_low = (profile_text or "").lower()
-    quant = re.findall(r"\b\d+(?:\.\d+)?\s*(?:%|kg|ms|s|°|deg|gel|gbp|£|\$|rir|sets?|reps?|min|h|hrs?|wks?|weeks?)\b", low)
+    quant = re.findall(
+        r"\b\d+(?:\.\d+)?\s*(?:%|°|deg|kg|g|mg|ms|us|s|hz|khz|mhz|db|v|a|w|kw|n/mm|nm|bar|psi|rpm|kb|mb|gb|tb|gel|gbp|usd|eur|rir|sets?|reps?|min|h|hrs?|wks?|weeks?)(?!\w)",
+        low,
+    )
     if len(quant) < 3:
         quant = re.findall(r"\b\d+(?:\.\d+)?\b", low)
-    active_anchors = [t for t in PROFILE_ANCHOR_TOKENS if (not prof_low) or (t in prof_low) or t in ("$0", "hook", "cable", "pronator", "tendon", "rfd")]
+    active_anchors = {
+        t for t in PROFILE_ANCHOR_TOKENS
+        if (not prof_low) or (t in prof_low) or t in ("$0", "poco", "georgia")
+    }
+    # Dynamically extract domain terms from the active goal so ANY new topic works seamlessly
+    for tok in re.findall(r"[a-z0-9_/-]{4,}", (goal or "").lower()):
+        if tok not in _STOPWORDS:
+            active_anchors.add(tok)
     profile_hits = sorted({t for t in active_anchors if t in low})
     generic_flags = [g for g in GENERIC_FLUFF_PHRASES if g in low]
     passed = (len(quant) >= 3) and (len(profile_hits) >= 2) and (len(generic_flags) == 0)
@@ -503,7 +524,7 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
         )
         critique = str(crit.get("text") or "")
 
-    specificity_gate = audit_bespoke_specificity(draft, profile_snip)
+    specificity_gate = audit_bespoke_specificity(draft, profile_snip, goal)
     auto_rewritten = False
     if draft and not specificity_gate["passed"]:
         auto_rewritten = True
@@ -519,7 +540,7 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
         rw_text = str(rw.get("text") or "").strip()
         if rw_text:
             draft = rw_text
-            specificity_gate = audit_bespoke_specificity(draft, profile_snip)
+            specificity_gate = audit_bespoke_specificity(draft, profile_snip, goal)
 
     gate_c_audit = audit_mechanistic_depth(draft)
     gate_c_rewrites = 0
@@ -558,7 +579,7 @@ def run_oneshot_max(goal: str, skip_research: bool = False, max_tokens: int = 70
         gate_c_audit = audit_mechanistic_depth(draft)
         if gate_c_rewrites:
             auto_rewritten = True
-            specificity_gate = audit_bespoke_specificity(draft, profile_snip)
+            specificity_gate = audit_bespoke_specificity(draft, profile_snip, goal)
 
     return {
         "ok": bool(tourn.get("ok")),

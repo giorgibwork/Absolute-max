@@ -18,15 +18,20 @@ EQUATION_RE = re.compile(
 )
 
 MECHANISTIC_PATTERNS = (
-    # Physical / biomechanical / hardware units & exact thresholds
+    # Universal STEM / engineering / finance / compute / physical units & thresholds
     re.compile(
-        r"\b\d+(?:\.\d+)?\s*(?:°|deg|ms|s|Hz|kHz|N/mm|N·m|Nm|kg|µV|uV|mm|cm|%|GEL|GBP|USD)(?!\w)",
+        r"\b\d+(?:\.\d+)?\s*(?:°[CF]?|deg|rad|ns|us|µs|ms|s|Hz|kHz|MHz|GHz|dB|"
+        r"mV|V|mA|A|mW|W|kW|Ω|ohm|N/mm|N·m|Nm|N|kPa|MPa|Pa|bar|psi|RPM|"
+        r"kg|mg|µg|g|mL|L|mmol|mol|µV|uV|mm|cm|km|px|fps|bps|kbps|Mbps|Gbps|"
+        r"KB|MB|GB|TB|%|GEL|GBP|USD|EUR)(?!\w)",
         re.IGNORECASE,
     ),
-    # Statutory / regulatory / API / schema references
+    # Universal statutory / standards / algorithmic / API / schema primitives
     re.compile(
         r"\b(?:Appendix\s+[A-Z0-9]+|Paragraph\s+[A-Z0-9.]+|Section\s+\d+|"
-        r"p\s*<\s*0\.\d+|HTTP\s+\d{3}|[a-z_]+\.[a-z_]+\(\)|/[a-z0-9_-]+/[a-z0-9_-]+)(?!\w)",
+        r"Article\s+\d+|Clause\s+\d+|RFC\s*\d+|ISO\s*\d+|IEEE\s*\d+|"
+        r"p\s*<\s*0\.\d+|O\([^)]{1,20}\)|HTTP\s+\d{3}|"
+        r"[a-z_]+\.[a-z_]+\(\)|/[a-z0-9_-]+/[a-z0-9_-]+)(?!\w)",
         re.IGNORECASE,
     ),
 )
