@@ -93,7 +93,7 @@ def _load_hard_user_constraints(prompt: str) -> str:
         try:
             data = json.loads(pc.read_text(encoding="utf-8"))
             if isinstance(data, list) and data:
-                lines = [str(x.get("rule") or x.get("text") or x)[:140] for x in data[:6]]
+                lines = [str((x.get("rule") or x.get("text") or x) if isinstance(x, dict) else x)[:140] for x in data[:6]]
                 chunks.append("PINNED CONSTRAINTS:\n" + "\n".join(f"- {ln}" for ln in lines if ln))
         except Exception as _exc:
             _omega_swallow('auto_intent', _exc)
@@ -119,6 +119,48 @@ def _load_hard_user_constraints(prompt: str) -> str:
     return "<omega_hard_constraints>\n" + "\n\n".join(chunks)[:2200] + "\n</omega_hard_constraints>"
 
 
+
+_GENERIC_PROMPT_STOPWORDS = frozenset({
+    "build", "ultimate", "plan", "from", "all", "existing", "docs", "doc",
+    "latest", "research", "best", "master", "design", "engineer", "strategy",
+    "routine", "protocol", "system", "engine", "blueprint", "architecture",
+    "optimize", "maximize", "create", "make", "full", "complete", "detailed",
+    "guide", "help", "with", "that", "this", "your", "into", "about", "using",
+    "based", "also", "more", "most", "very", "just", "only", "real", "deep",
+    "what", "when", "where", "which", "how", "why", "and", "the", "for", "my",
+})
+
+
+def _extract_domain_tokens(prompt: str) -> list[str]:
+    raw = re.findall(r"[a-zA-Z0-9一-鿿Ѐ-ӿ]{3,}", (prompt or "").lower())
+    out: list[str] = []
+    for tok in raw:
+        if tok in _GENERIC_PROMPT_STOPWORDS or tok.isdigit():
+            continue
+        if tok not in out:
+            out.append(tok)
+    return out
+
+
+def _filter_topical_hits(prompt: str, hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop off-topic local FTS5 hits (e.g. unrelated repos matching 1 generic word)."""
+    tokens = _extract_domain_tokens(prompt)
+    if not tokens:
+        return hits
+    min_matches = 2 if len(tokens) >= 2 else 1
+    kept: list[dict[str, Any]] = []
+    for h in hits:
+        hay = f"{h.get('title', '')} {h.get('url', '')} {h.get('snippet', '')}".lower()
+        matches = 0
+        for tok in tokens:
+            stem = tok[:6] if len(tok) >= 7 and tok.isascii() else tok
+            if stem in hay:
+                matches += 1
+        if matches >= min_matches:
+            kept.append(h)
+    return kept
+
+
 def _run_primary_discovery_bounded(prompt: str, timeout_sec: float = 12.0) -> dict[str, Any]:
     """Local-first FTS5 corpus search (<15ms, $0) with bounded live network fallback (never hangs)."""
     from .v21_brain import _oneshot_discover, audit_primary_research_depth
@@ -127,8 +169,9 @@ def _run_primary_discovery_bounded(prompt: str, timeout_sec: float = 12.0) -> di
     local_snip_parts: list[str] = []
     try:
         from .corpus_store import query_local_corpus
-        lc = query_local_corpus(prompt[:140], top_k=8)
-        for h in (lc.get("top_hits") or lc.get("hits") or []):
+        lc = query_local_corpus(prompt[:140], top_k=12)
+        raw_local = lc.get("top_hits") or lc.get("hits") or []
+        for h in _filter_topical_hits(prompt, raw_local):
             u = str(h.get("url") or "").strip()
             t = str(h.get("title") or "").strip()
             if u:
@@ -172,11 +215,10 @@ def _run_primary_discovery_bounded(prompt: str, timeout_sec: float = 12.0) -> di
             "hit_count": len(hits) + len(local_urls),
         }
 
-    ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    fut = ex.submit(_work)
+    from omega_core.daemon_pool import run_bounded
     try:
-        return fut.result(timeout=timeout_sec)
-    except concurrent.futures.TimeoutError:
+        return run_bounded(_work, timeout_sec=timeout_sec)
+    except TimeoutError:
         # Graceful degradation if local corpus had any hits; otherwise still surface explicit timeout note
         if local_urls:
             return {
@@ -189,8 +231,6 @@ def _run_primary_discovery_bounded(prompt: str, timeout_sec: float = 12.0) -> di
                 "hit_count": len(local_urls),
             }
         raise TimeoutError(f"primary_discovery_exceeded_{timeout_sec}s") from None
-    finally:
-        ex.shutdown(wait=False, cancel_futures=True)
 
 
 def run_auto_intent(

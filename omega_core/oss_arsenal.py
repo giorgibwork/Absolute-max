@@ -201,7 +201,7 @@ def code_metrics(root_dir: str = ".") -> dict[str, Any]:
                 break
 
     tokei_summary = _tokei_fut.result()
-    _tokei_ex.shutdown(wait=False)
+    _tokei_ex.shutdown(wait=True)
     return {
         "ok": True,
         "root": str(root),

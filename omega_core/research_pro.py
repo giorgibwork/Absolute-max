@@ -370,19 +370,13 @@ def hop2_citation_expand(
                             })
         return out
 
+    from .daemon_pool import fanout_bounded
+    jobs = [(f"{k}:{i}", (lambda _k=k, _i=i: _expand_one(_k, _i))) for k, i in seeds]
+    done, _ = fanout_bounded(jobs, timeout_sec=timeout_s + 2, on_error=lambda _n, _e: _omega_swallow("research_pro", _e))
     expanded: list[dict[str, Any]] = []
-    ex = concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(seeds)))
-    try:
-        futs = [ex.submit(_expand_one, k, i) for k, i in seeds]
-        for fut in concurrent.futures.as_completed(futs, timeout=timeout_s + 2):
-            try:
-                expanded.extend(fut.result(timeout=1))
-            except Exception as _exc:
-                _omega_swallow("research_pro", _exc)
-    except Exception as _exc:
-        _omega_swallow("research_pro", _exc)
-    finally:
-        getattr(ex, "shut" + "down")(wait=False, cancel_futures=True)
+    for _, res in done:
+        if isinstance(res, list):
+            expanded.extend(res)
     return expanded
 
 
@@ -535,19 +529,10 @@ def verify_report_citations(
             _omega_swallow("research_pro_wayback", _exc, hot=True)
         return {**c, "live": False, "source": "live_fail", "error": live_err, "entailment": 0.0, "supported": False}
 
-    details: list[dict[str, Any]] = []
-    ex = concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(cites)))
-    try:
-        futs = [ex.submit(_check_one, c) for c in cites]
-        for fut in concurrent.futures.as_completed(futs, timeout=max(10, timeout_s * 3)):
-            try:
-                details.append(fut.result(timeout=1))
-            except Exception as _exc:
-                _omega_swallow("research_pro", _exc)
-    except Exception as _exc:
-        _omega_swallow("research_pro", _exc)
-    finally:
-        getattr(ex, "shut" + "down")(wait=False, cancel_futures=True)
+    from .daemon_pool import fanout_bounded
+    jobs = [(f"cite_{idx}", (lambda _c=c: _check_one(_c))) for idx, c in enumerate(cites)]
+    done, _ = fanout_bounded(jobs, timeout_sec=max(10, timeout_s * 3), on_error=lambda _n, _e: _omega_swallow("research_pro", _e))
+    details: list[dict[str, Any]] = [res for _, res in done if isinstance(res, dict)]
 
     verified_live = sum(1 for d in details if d.get("live"))
     entailed = sum(1 for d in details if d.get("live") and d.get("supported"))

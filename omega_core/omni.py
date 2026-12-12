@@ -701,28 +701,15 @@ def ingest_ai_pulse(
             ("geeknews_kr", lambda: _pull_rss(cli, "geeknews_kr", "https://news.hada.io/rss/news", "multilingual", 10)),
             ("v2ex_cn_hot", lambda: _pull_v2ex(cli)),
         ]
-        ex = concurrent.futures.ThreadPoolExecutor(max_workers=8)
-        try:
-            fmap = {ex.submit(fn): name for name, fn in jobs}
-            try:
-                for f in concurrent.futures.as_completed(fmap, timeout=20):
-                    name = fmap[f]
-                    try:
-                        items = f.result(timeout=2)
-                        if items:
-                            sources_ok.append(name)
-                            rows.extend(items)
-                        else:
-                            sources_failed.append(name)
-                    except Exception:
-                        sources_failed.append(name)
-            except concurrent.futures.TimeoutError:
-                for f, name in fmap.items():
-                    if not f.done():
-                        f.cancel()
-                        sources_failed.append(name)
-        finally:
-            ex.shutdown(wait=False, cancel_futures=True)
+        from .daemon_pool import fanout_bounded
+        done, failed_names = fanout_bounded(jobs, timeout_sec=20.0)
+        for name, items in done:
+            if items:
+                sources_ok.append(name)
+                rows.extend(items)
+            else:
+                sources_failed.append(name)
+        sources_failed.extend(failed_names)
 
     unique_rows, collapsed = collapse_syndicated_mirrors(rows)
     now = int(time.time())

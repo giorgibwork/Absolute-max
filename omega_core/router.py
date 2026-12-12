@@ -791,7 +791,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         filtered: list[str] = []
         budget = 2800
         for part in parts:
-            is_anchor = "[Omega Lossless Anchor" in part or "[Omega Goal State" in part or "<omega_tools" in part or "<omega_drift_monitor" in part or "<omega_auto_intent" in part or "<omega_auto_error" in part
+            is_anchor = "[Omega Lossless Anchor" in part or "[Omega Goal State" in part or "<omega_goal_contract" in part or "<omega_tools" in part or "<omega_drift_monitor" in part or "<omega_auto_intent" in part or "<omega_auto_error" in part
             hsh = _hl.sha1(part.encode("utf-8", errors="ignore")).hexdigest()[:12]
             if not is_anchor and hsh in seen_hashes:
                 continue
