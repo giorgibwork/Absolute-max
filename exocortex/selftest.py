@@ -297,6 +297,38 @@ def main() -> int:
         t2_refused = True
     check("mission_queue.approve refuses tier-2", t2_refused)
 
+    # --- real mission_exec (rejects placeholder stubs, verifies real deliverable) ---
+    import mission_exec
+    import deadline_sync
+    os.environ["OMEGA_DELIVERABLES"] = os.path.join(TMP, "deliverables")
+    os.environ["OMEGA_MISSION_EXEC_OFFLINE"] = "1"
+    built = mission_exec.build_mission("m_real_1", "Build real audited script", domain="code-systems", context="pack rails")
+    ver_real = mission_exec.verify_mission("m_real_1", "Build real audited script")
+    check("mission_exec builds + verifies real deliverable with sha256",
+          ver_real["ok"] and len(ver_real["sha256"]) == 64 and built["deliverable_bytes"] >= 160,
+          json.dumps(ver_real))
+    stub_dir = os.path.join(os.environ["OMEGA_DELIVERABLES"], "m_fake_1")
+    os.makedirs(stub_dir, exist_ok=True)
+    with open(os.path.join(stub_dir, "DELIVERABLE.md"), "w") as f:
+        f.write("build output for m_fake_1: fake goal " + ("x" * 200))
+    with open(os.path.join(stub_dir, "manifest.json"), "w") as f:
+        f.write("{}")
+    ver_fake = mission_exec.verify_mission("m_fake_1", "fake goal")
+    check("mission_exec rejects placeholder stub deliverable",
+          not ver_fake["ok"] and any("placeholder" in e for e in ver_fake["errors"]),
+          json.dumps(ver_fake))
+
+    # --- F4 deadline_sync + OVERDUE rendering ---
+    dl_md = os.path.join(TMP, "today_test.md")
+    with open(dl_md, "w") as f:
+        f.write("- `[OVERDUE]` **2020-01-01** (OVERDUE) — Test overdue tax filing\n- [ ] Confirm UK docs by Dec 15 2026\n")
+    s1 = deadline_sync.sync_deadlines([dl_md])
+    s2 = deadline_sync.sync_deadlines([dl_md])
+    aq_txt = open(os.environ["OMEGA_ACTION_QUEUE"], encoding="utf-8").read()
+    check("deadline_sync imports + deduplicates + marks OVERDUE",
+          s1["added"] == 2 and s2["added"] == 0 and "OVERDUE" in aq_txt,
+          json.dumps({"s1": s1, "s2": s2}))
+
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print(f"\nSUMMARY: {passed}/{len(RESULTS)} checks passed")
     shutil.rmtree(TMP, ignore_errors=True)

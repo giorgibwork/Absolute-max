@@ -146,6 +146,24 @@ def next_queued(tier_max: int = 0) -> dict | None:
     return None
 
 
+def _deadline_tag(deadline: str | None) -> str:
+    if not deadline:
+        return ""
+    try:
+        import datetime as _dt
+        dl = _dt.date.fromisoformat(str(deadline)[:10])
+        days = (dl - _dt.date.today()).days
+        if days < 0:
+            return f" · **OVERDUE {-days}d** ({deadline})"
+        if days == 0:
+            return f" · **DUE TODAY** ({deadline})"
+        if days <= 3:
+            return f" · **DUE IN {days}d** ({deadline})"
+        return f" · deadline: {deadline}"
+    except ValueError:
+        return f" · deadline: {deadline}"
+
+
 def render_action_queue() -> str:
     """One card per Tier-1/2 mission that needs a human. This is the ONLY ask surface."""
     cards = [m for m in _load() if m["tier"] >= 1 and m["status"] in ("queued", "escalated")]
@@ -156,7 +174,7 @@ def render_action_queue() -> str:
         lines += [
             f"## [{TIER_NAMES[m['tier']]}] {m['goal'][:110]}",
             f"- id: `{m['id']}` · domain: {m['domain']} · source: {m['source']}"
-            + (f" · deadline: {m['deadline']}" if m.get("deadline") else ""),
+            + _deadline_tag(m.get("deadline")),
             f"- status: **{m['status']}**",
             "- [ ] Approve   - [ ] Reject   - [ ] Edit & approve",
             "",
