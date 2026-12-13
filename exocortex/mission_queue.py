@@ -75,8 +75,36 @@ def set_status(mission_id: str, status: str, note: str = None) -> dict:
                 m.setdefault("notes", []).append(
                     {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "note": note})
             _save(missions)
-            if status == "escalated":
+            if status in ("escalated", "rejected"):
                 render_action_queue()
+            return m
+    raise KeyError(f"no mission {mission_id}")
+
+
+def approve(mission_id: str, note: str = None) -> dict:
+    """Approve a Tier-1 mission for autonomous execution. Refuses Tier-2."""
+    missions = _load()
+    for m in missions:
+        if m["id"] == mission_id:
+            if m.get("tier", 0) >= 2:
+                raise PermissionError(
+                    f"refused: mission {mission_id} is Tier-2 (always-ask) and cannot be one-tap approved"
+                )
+            if m.get("status") not in ("queued", "escalated"):
+                raise ValueError(
+                    f"mission {mission_id} status is {m.get('status')}, not queued/escalated"
+                )
+            m["approved_from_tier"] = m.get("tier", 1)
+            m["approved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            m["tier"] = 0
+            m["status"] = "queued"
+            m["status_ts"] = time.time()
+            m.setdefault("notes", []).append({
+                "ts": m["approved_at"],
+                "note": note or "Approved via Tier-1 one-tap",
+            })
+            _save(missions)
+            render_action_queue()
             return m
     raise KeyError(f"no mission {mission_id}")
 
@@ -153,6 +181,9 @@ def main() -> int:
     p_set.add_argument("id")
     p_set.add_argument("status", choices=VALID_STATUS)
     p_set.add_argument("--note")
+    p_app = sub.add_parser("approve")
+    p_app.add_argument("id")
+    p_app.add_argument("--note")
     p_ev = sub.add_parser("evidence")
     p_ev.add_argument("id")
     p_ev.add_argument("claim_ids", nargs="+")
@@ -168,6 +199,8 @@ def main() -> int:
                              args.budget_minutes, args.deadline, args.source)))
     elif args.cmd == "set":
         print(json.dumps(set_status(args.id, args.status, args.note)))
+    elif args.cmd == "approve":
+        print(json.dumps(approve(args.id, args.note)))
     elif args.cmd == "evidence":
         print(json.dumps(attach_evidence(args.id, args.claim_ids)))
     elif args.cmd == "next":

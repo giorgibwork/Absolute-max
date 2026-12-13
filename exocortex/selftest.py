@@ -283,6 +283,20 @@ def main() -> int:
     check("decree parses explicit time budgets", dtime_saved["budget_minutes"] == 30,
           str(dtime_saved["budget_minutes"]))
 
+    # --- Tier-1 one-tap approve allowed; Tier-2 refused ---
+    mt1 = mission_queue.add("send draft email", tier=1, source="test")
+    approved_t1 = mission_queue.approve(mt1["id"], note="tap")
+    check("mission_queue.approve promotes tier-1 to tier-0",
+          approved_t1["tier"] == 0 and approved_t1.get("approved_from_tier") == 1,
+          json.dumps(approved_t1))
+    mt2 = mission_queue.add("irreversible action", tier=2, source="test")
+    t2_refused = False
+    try:
+        mission_queue.approve(mt2["id"])
+    except PermissionError:
+        t2_refused = True
+    check("mission_queue.approve refuses tier-2", t2_refused)
+
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print(f"\nSUMMARY: {passed}/{len(RESULTS)} checks passed")
     shutil.rmtree(TMP, ignore_errors=True)
