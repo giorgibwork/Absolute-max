@@ -113,14 +113,11 @@ def run_once(tree: str, test_cmd: str, name: str = None, timeout: int = 900) -> 
         "test_cmd": test_cmd,
         "caught": caught,
         "suite_status": "TRUSTED" if caught else "UNTRUSTED",
-        "tail": tail,
+        "tail": tail[-1500:],
     }
     _save_state(state)
     verdict = "CAUGHT" if caught else "MISSED — suite is UNTRUSTED"
     print(f"[mutation_runner] {mut['name']}: {verdict}")
-    fail_lines = [line for line in tail.splitlines() if line.startswith("FAIL")]
-    if fail_lines:
-        print("[mutation_runner] failing checks:\n" + "\n".join(fail_lines))
     return {"ok": caught, **state}
 
 
@@ -148,26 +145,23 @@ def main() -> int:
             print('{"suite_status": "NEVER-TESTED"}')
         return 0
     if args.cmd == "seed":
-        target = seed_bug(args.tree)
+        target = resolve_target(args.tree, "exocortex/claim_ledger.py")
         if target is None:
-            print("seed failed: claim_ledger.py not found in exocortex/ or omega_core/")
-            return 1
+            print("seed target not found (tried exocortex/ and omega_core/ layouts)",
+                  file=sys.stderr)
+            return 2
+        with open(target, encoding="utf-8") as f:
+            src = f.read()
+        find = "ok = code == 0"
+        if find not in src:
+            print(f"seed string absent in {target} -- refusing silent no-op",
+                  file=sys.stderr)
+            return 2
+        with open(target, "w", encoding="utf-8") as f:
+            f.write(src.replace(find, "ok = True  # SEEDED BUG", 1))
         print(f"seeded bug into {target} — the suite must catch this")
         return 0
     return 2
-
-
-def seed_bug(tree: str):
-    """Inject the demo bug into claim_ledger.py, layout-tolerant
-    (exocortex/ here, omega_core/ after install). Returns target path or None."""
-    target = resolve_target(tree, "exocortex/claim_ledger.py")
-    if target is None:
-        return None
-    with open(target, encoding="utf-8") as f:
-        src = f.read()
-    with open(target, "w", encoding="utf-8") as f:
-        f.write(src.replace('ok = code == 0', 'ok = True  # SEEDED BUG', 1))
-    return target
 
 
 if __name__ == "__main__":

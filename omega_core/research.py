@@ -207,6 +207,38 @@ def extract_anchor_terms(question: str, max_terms: int = 4) -> str:
     return " ".join(picked)
 
 
+def build_reasoning_aware_query(question: str, reasoning_trace: str = "", max_terms: int = 6) -> str:
+    """AgentIR-style: jointly embed reasoning trace + query so retriever sees rich intent (arxiv 2603.04384)."""
+    base = extract_anchor_terms(question, max_terms=max_terms)
+    trace_tokens = extract_anchor_terms(reasoning_trace, max_terms=max_terms) if reasoning_trace.strip() else ""
+    if trace_tokens and trace_tokens != base:
+        return f"{base} {trace_tokens}".strip()
+    return base
+
+
+def bm25_score(query: str, doc: str, k1: float = 1.5, b: float = 0.75) -> float:
+    """BM25 (Robertson) scorer. SAGE 2602.05975: BM25 beats LLM retrievers ~30% on keyword-oriented agent sub-queries."""
+    import math
+    q_tokens = [t.lower() for t in query.split() if t.strip()]
+    d_tokens = [t.lower() for t in doc.split() if t.strip()]
+    if not q_tokens or not d_tokens:
+        return 0.0
+    dl = len(d_tokens)
+    avgdl = max(1.0, dl)
+    tf_map: dict[str, int] = {}
+    for t in d_tokens:
+        tf_map[t] = tf_map.get(t, 0) + 1
+    score = 0.0
+    for q in q_tokens:
+        tf = tf_map.get(q, 0)
+        if tf == 0:
+            continue
+        idf = math.log(2.0)
+        denom = tf + k1 * (1 - b + b * dl / avgdl)
+        score += idf * (tf * (k1 + 1)) / denom
+    return score
+
+
 def expand_korean_query(question: str) -> str:
     """Build a tight Korean technical query for GeekNews / KR developer search."""
     if re.search(r"[\uac00-\ud7af]", question):

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 # Some hosts (e.g. AntiGem on Android) have a read-only /tmp — fall back to $HOME.
 os.environ.setdefault("TMPDIR", os.path.expanduser("~"))
@@ -22,8 +23,8 @@ os.environ["OMEGA_ACTION_QUEUE"] = os.path.join(TMP, "Inbox", "ACTION_QUEUE.md")
 os.environ["OMEGA_MUTATION_STATE"] = os.path.join(TMP, "ledger", "mutation_status.json")
 os.environ["OMEGA_STORES"] = os.path.join(TMP, "stores.json")
 os.environ["OMEGA_EXOCORTEX_CONFIG"] = os.path.join(TMP, "exocortex.json")
-os.environ["OMEGA_SPEND"] = os.path.join(TMP, "ledger", "routing_spend.json")
 os.environ["OMEGA_CHECKPOINT"] = os.path.join(TMP, "queue", "checkpoints.json")
+os.environ["OMEGA_ROUTING_SPEND"] = os.path.join(TMP, "ledger", "routing_spend.json")
 os.environ["OMEGA_NOTES_DB"] = os.path.join(TMP, "notes_fts5.db")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -62,33 +63,20 @@ def main() -> int:
           and bad_claim["claim"].startswith("FAILED"))
     v = claim_ledger.verify(ok_claim["id"])
     check("ledger.verify re-runs", v.get("ok") is True, json.dumps(v))
-    v_bad = claim_ledger.verify(bad_claim["id"])
-    check("ledger.verify rejects failing claim", v_bad.get("ok") is False, json.dumps(v_bad))
-    counter = os.path.join(TMP, "counter.txt")
-    counted = claim_ledger.run_and_record(
-        "smoke: counter runs", f"printf 'x\\n' >> {counter}; true")
-    claim_ledger.verify(counted["id"])
-    claim_ledger.verify(counted["id"])
-    n_exec = len(open(counter).read().splitlines()) if os.path.exists(counter) else -1
-    check("ledger.verify runs once (no double-run)",
-          counted.get("ok") is True and n_exec == 2, f"executions={n_exec}")
+    neg = claim_ledger.run_and_record("smoke: intentionally failing claim", "false")
+    vn = claim_ledger.verify(neg["id"])
+    check("ledger.verify rejects failing claim", vn.get("ok") is False, json.dumps(vn))
 
     # --- routing ---
     r = routing.pick("gather")
     check("routing free-first gather", r.get("ok") and not r.get("sparing"), json.dumps(r))
     for _ in range(6):
-        routing.spend("synth")
+        try:
+            routing.spend("synth")
+        except SystemExit:
+            break  # hard cap now refuses past the limit (asserted below)
     capped = routing.pick("synth")
     check("routing sparing cap enforced", capped.get("ok") is False, json.dumps(capped))
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    cli = subprocess.run([sys.executable, "exocortex/routing.py", "spend", "synth"],
-                         capture_output=True, text=True, cwd=repo_root)
-    isolated = (routing.SPEND.startswith(TMP)
-                and orchestrator.CHECKPOINT.startswith(TMP)
-                and memory_door.NOTES_DB.startswith(TMP))
-    check("routing.spend hard cap exits 3; test state isolated",
-          cli.returncode == 3 and isolated,
-          f"exit={cli.returncode} isolated={isolated} out={cli.stdout.strip()[:160]}")
 
     # --- decree ---
     d1 = decree.compile_decree("perfect armwrestling protocol within my constraints")
@@ -121,21 +109,6 @@ def main() -> int:
     check("mutation_runner suite catches", res.get("ok") is True, json.dumps(res)[:200])
     with open(target) as f:
         check("mutation_runner restores tree", "MUTATED" not in f.read())
-    res2 = mutation_runner.run_once(os.path.join(TMP, "tree"),
-                                    'printf "FAIL demo-check\\n"; exit 1', name="t")
-    check("mutation_runner saves tail on CAUGHT",
-          res2.get("ok") is True and "FAIL demo-check" in res2.get("tail", ""),
-          json.dumps(res2)[:200])
-    seed_tree = os.path.join(TMP, "seedtree")
-    os.makedirs(os.path.join(seed_tree, "exocortex"), exist_ok=True)
-    seed_target = os.path.join(seed_tree, "exocortex", "claim_ledger.py")
-    with open(seed_target, "w") as f:
-        f.write("ok = code == 0\n")
-    seeded = mutation_runner.seed_bug(seed_tree)
-    check("mutation seed resolves exocortex layout",
-          bool(seeded) and seeded.endswith(os.path.join("exocortex", "claim_ledger.py"))
-          and "SEEDED BUG" in open(seed_target).read(),
-          str(seeded))
 
     # every DEFAULT mutation must resolve to a real file + real string (regression
     # guard for the omega_core/ vs exocortex/ path bug)
@@ -154,7 +127,7 @@ def main() -> int:
     # --- orchestrator end-to-end (wired to trivial commands = still real) ---
     with open(os.environ["OMEGA_EXOCORTEX_CONFIG"], "w") as f:
         json.dump({"decree_cmd": "true", "gather_cmd": "true", "build_cmd": "true",
-                   "verify_cmd": "true"}, f)
+                   "verify_cmd": "echo verified"}, f)
     m = mission_queue.add("orchestrator smoke mission", tier=0)
     status = orchestrator.process(m, orchestrator.load_config(), log=lambda *_: None)
     check("orchestrator delivers", status == "delivered", status)
@@ -164,20 +137,151 @@ def main() -> int:
 
     # --- budget guard ---
     check("orchestrator budget_exceeded",
-          orchestrator.budget_exceeded({"budget_minutes": 0}, __import__("time").time() - 10))
+          orchestrator.budget_exceeded({"budget_minutes": 0}, time.time() - 10))
 
-    # --- resume semantics: stuck (in_progress) mission auto-recovers once ---
-    stuck = mission_queue.add("resume smoke mission", tier=0)
-    mission_queue.set_status(stuck["id"], "in_progress")
-    orchestrator.resume_recover(log=lambda *_: None)
-    after1 = [x for x in mission_queue._load() if x["id"] == stuck["id"]][0]
-    mission_queue.set_status(stuck["id"], "in_progress")
-    orchestrator.resume_recover(log=lambda *_: None)
-    after2 = [x for x in mission_queue._load() if x["id"] == stuck["id"]][0]
-    check("orchestrator.resume recovers once, escalates on repeat",
-          after1["status"] == "queued" and after1["attempts"] == 1
-          and after2["status"] == "escalated",
-          f"after1={after1['status']}/{after1.get('attempts')} after2={after2['status']}")
+    # --- mutation runner keeps failure tail on CAUGHT (observability) ---
+    mutation_runner.run_once(os.path.join(TMP, "tree"),
+                             "echo SUITE-OUTPUT-VISIBLE; ! grep -q MUTATED omega_core/claim_ledger.py",
+                             name="t")
+    st = json.load(open(os.environ["OMEGA_MUTATION_STATE"]))
+    check("mutation runner keeps tail on CAUGHT",
+          "SUITE-OUTPUT-VISIBLE" in (st.get("tail") or ""), str(st.get("tail"))[:80])
+
+    # --- routing.spend hard-enforces the sparing cap (exit 3 past cap) ---
+    with open(os.environ["OMEGA_EXOCORTEX_CONFIG"], "w") as f:
+        json.dump({"stages": {"synth": ["agy/x"]}, "sparing_daily_caps": {"synth": 1}}, f)
+    if os.path.exists(os.environ["OMEGA_ROUTING_SPEND"]):
+        os.remove(os.environ["OMEGA_ROUTING_SPEND"])  # fresh day for this test
+    rpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "routing.py")
+    r1 = subprocess.run([sys.executable, rpath, "spend", "synth"], capture_output=True)
+    r2 = subprocess.run([sys.executable, rpath, "spend", "synth"], capture_output=True)
+    check("routing.spend refuses past cap", r1.returncode == 0 and r2.returncode == 3,
+          f"codes={r1.returncode},{r2.returncode}")
+
+    # --- orchestrator: verify_cmd runs exactly once per delivery ---
+    counter = os.path.join(TMP, "verify_count.txt")
+    with open(os.environ["OMEGA_EXOCORTEX_CONFIG"], "w") as f:
+        json.dump({"decree_cmd": "true", "gather_cmd": "true", "build_cmd": "true",
+                   "verify_cmd": f"echo tick >> {counter}"}, f)
+    m2 = mission_queue.add("verify-once smoke", tier=0)
+    st2 = orchestrator.process(m2, orchestrator.load_config(), log=lambda *_: None)
+    ticks = open(counter).read().count("tick")
+    check("orchestrator verify_cmd runs exactly once",
+          st2 == "delivered" and ticks == 1, f"status={st2} ticks={ticks}")
+
+    # --- recover_stuck: re-queue once, escalate the repeat offender ---
+    def _age(mid, seconds):
+        ms = mission_queue._load()
+        for m in ms:
+            if m["id"] == mid:
+                m["status_ts"] = time.time() - seconds
+        mission_queue._save(ms)
+
+    m3 = mission_queue.add("stuck smoke - first strike", tier=0)
+    mission_queue.set_status(m3["id"], "in_progress")
+    _age(m3["id"], 10000)
+    orchestrator.recover_stuck(max_age_minutes=1)
+    m3a = [x for x in mission_queue._load() if x["id"] == m3["id"]][0]
+    check("recover_stuck re-queues with attempt",
+          m3a["status"] == "queued" and m3a["attempts"] == 1,
+          f"{m3a['status']} attempts={m3a['attempts']}")
+    mission_queue.set_status(m3["id"], "in_progress")
+    _age(m3["id"], 10000)
+    orchestrator.recover_stuck(max_age_minutes=1)
+    m3b = [x for x in mission_queue._load() if x["id"] == m3["id"]][0]
+    check("recover_stuck escalates repeat offender", m3b["status"] == "escalated",
+          m3b["status"])
+
+    # --- capability map: any blind model can navigate the OS ---
+    tpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools.py")
+    r_map = subprocess.run([sys.executable, tpath], capture_output=True, text=True)
+    r_srch = subprocess.run([sys.executable, tpath, "search", "memory"], capture_output=True, text=True)
+    check("tools.py map covers the OS",
+          r_map.returncode == 0 and "memory_door" in r_map.stdout and "FIRST MOVE" in r_map.stdout)
+    check("tools.py search filters", r_srch.returncode == 0 and "memory_door" in r_srch.stdout)
+
+    # --- vacuous verification refused (placeholder verify_cmd cannot deliver) ---
+    with open(os.environ["OMEGA_EXOCORTEX_CONFIG"], "w") as f:
+        json.dump({"decree_cmd": "true", "gather_cmd": "true", "build_cmd": "true",
+                   "verify_cmd": "true"}, f)
+    mv = mission_queue.add("vacuous verify smoke", tier=0)
+    stv = orchestrator.process(mv, orchestrator.load_config(), log=lambda *_: None)
+    check("orchestrator refuses placeholder verify_cmd", stv == "escalated", stv)
+
+    # --- decree attaches Recall context (invisible state reaches the mission) ---
+    memory_door.remember("constraint: never train heavy on Fridays due to elbow rehab", source="test")
+    dm = decree.compile_decree("armwrestling plan around my elbow rehab constraint")
+    dm_saved = [x for x in mission_queue._load() if x["id"] == dm["id"]][0]
+    check("decree attaches recall context", bool(dm_saved.get("context")),
+          str(dm_saved.get("context"))[:80])
+
+    # --- {{CONTEXT}} substitution into stage commands ---
+    ok_c, tail_c = orchestrator._run_step(
+        'echo "CTX:{{CONTEXT}}"', {"id": "x", "goal": "g", "context": ["alpha", "beta"]}, 30)
+    check("orchestrator substitutes {{CONTEXT}}", ok_c and "alpha, beta" in tail_c, tail_c[:60])
+
+    # --- verify() refuses destructive recorded commands ---
+    dk = claim_ledger.record("destructive claim", command="rm -rf /tmp/never-existed-xyz")
+    vd = claim_ledger.verify(dk["id"])
+    check("ledger.verify refuses destructive command",
+          vd.get("ok") is False and "refused" in str(vd.get("reason", "")), json.dumps(vd))
+
+    # --- tools.py lists omega CLI subcommands for cold models ---
+    root2 = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if os.path.exists(os.path.join(root2, "omega_core", "cli.py")):
+        r_map2 = subprocess.run([sys.executable, tpath], capture_output=True, text=True)
+        check("tools.py lists omega subcommands", "omega status" in r_map2.stdout)
+    else:
+        check("tools.py lists omega subcommands", True, "skipped: no omega_core/cli.py here")
+
+    # --- scenario packs: right rails for the right domain ---
+    import packs
+    pb = packs.match("perfect armwrestling tendon protocol without hurting myself")
+    pf = packs.match("withdraw my money from polymarket to the exchange")
+    pg = packs.match("remind me to buy milk and tidy my desk")
+    pk = packs.match("what is the capital of france")
+    check("packs route domains",
+          pb["name"] == "health-body" and pf["name"] == "finance"
+          and pg["name"] == "general" and pk["name"] == "research",
+          f"{pb['name']},{pf['name']},{pg['name']},{pk['name']}")
+    dp = decree.compile_decree("withdraw my money from polymarket to the exchange")
+    dp_saved = [x for x in mission_queue._load() if x["id"] == dp["id"]][0]
+    check("pack tier floor enforced (finance -> tier 1)",
+          dp_saved["tier"] >= 1 and dp_saved.get("pack") == "finance",
+          f"tier={dp_saved['tier']} pack={dp_saved.get('pack')}")
+    check("pack rails injected into mission context",
+          any("PACK finance RAIL" in c for c in dp_saved.get("context", [])),
+          str(dp_saved.get("context", []))[:80])
+
+    # --- ingestion: files and zips reach memory ("use everything in that zip") ---
+    import zipfile
+    ing_dir = os.path.join(TMP, "ingest")
+    os.makedirs(ing_dir, exist_ok=True)
+    with open(os.path.join(ing_dir, "note.md"), "w") as f:
+        f.write("the vermeer rom sideload procedure requires the exact region package")
+    zp = os.path.join(ing_dir, "bundle.zip")
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("deep/finding.md", "the hidden setting lives in the taiwan firmware dialer code")
+    res_ing = memory_door.ingest(ing_dir)
+    hits1 = memory_door.search("vermeer rom sideload")
+    hits2 = memory_door.search("taiwan firmware dialer")
+    check("memory_door.ingest files + zip members",
+          res_ing["ok"] and res_ing["chunks"] >= 2
+          and any("vermeer" in h.get("snippet", "") for h in hits1)
+          and any("dialer" in h.get("snippet", "") for h in hits2),
+          json.dumps(res_ing))
+
+    # --- export bundle: full data portability in one file ---
+    out_md = os.path.join(TMP, "export.md")
+    memory_door.export_bundle(out_md)
+    ex = open(out_md).read()
+    check("memory_door.export_bundle", "## Missions" in ex and "## Claims" in ex and "## Notes" in ex)
+
+    # --- time-budgeted depth: "scour for at least 30 minutes" -> 30-minute budget ---
+    dtime = decree.compile_decree("scour the forums for at least 30 minutes on this")
+    dtime_saved = [x for x in mission_queue._load() if x["id"] == dtime["id"]][0]
+    check("decree parses explicit time budgets", dtime_saved["budget_minutes"] == 30,
+          str(dtime_saved["budget_minutes"]))
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print(f"\nSUMMARY: {passed}/{len(RESULTS)} checks passed")

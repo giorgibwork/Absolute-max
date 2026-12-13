@@ -5,7 +5,8 @@ Stdlib-only. Two-stage compile:
   1. Sparring gate (pre-compile): XY-problem + premise check on the RAW intent.
      If the premise looks broken, the mission is queued as TIER-2 with the
      objection attached instead of silently executing a wrong plan.
-  2. Compile: goal -> {domain, tier, budget, deadline} via rule heuristics.
+  2. Compile: goal -> {domain, tier, budget, deadline} via deterministic rule
+     heuristics only (no model calls - compile stays free and predictable).
 
 Usage:
   decree.py "perfect armwrestling protocol within my constraints"
@@ -62,6 +63,9 @@ def _guess_tier(text: str, forced: int = None) -> int:
 
 
 def _guess_budget(text: str) -> int:
+    mins = re.search(r"(\d{1,3})\s*(?:minute|min)s?", text, re.I)
+    if mins:
+        return max(5, min(480, int(mins.group(1))))
     if len(text) < 20:
         return 30   # vague decrees get a SMALLER budget: fail fast, ask smart
     if any(w in text.lower() for w in ("research", "everything", "deep", "comprehensive")):
@@ -97,6 +101,31 @@ def compile_decree(raw: str, tier: int = None, domain: str = None,
         mission_queue.set_status(
             mission["id"], "escalated",
             note="PREMISE OBJECTIONS: " + " | ".join(objections))
+    context = []
+    try:
+        import memory_door
+        probe = " ".join(re.findall(r"\w+", raw))[:120]
+        context = [h.get("snippet", "")[:300] for h in memory_door.search(probe, limit=3)]
+    except Exception:
+        pass
+    pack = None
+    try:
+        import packs
+        pack = packs.match(raw)
+        context.extend(packs.rails_text(pack))
+    except Exception:
+        pass
+    fields = {"context": context}
+    if pack:
+        fields["pack"] = pack["name"]
+        if mission.get("tier", 0) < pack.get("tier_floor", 0):
+            fields["tier"] = pack["tier_floor"]
+            mission_queue.set_status(
+                mission["id"], "escalated",
+                note=f"pack {pack['name']} requires tier>={pack['tier_floor']} - awaiting tap")
+            mission["status"] = "escalated"
+    mission_queue.update(mission["id"], fields)
+    mission.update(fields)
     mission["premise_objections"] = objections
     return mission
 

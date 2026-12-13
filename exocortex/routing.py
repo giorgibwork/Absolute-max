@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import time
 
 CONFIG = os.environ.get(
@@ -31,7 +32,8 @@ CONFIG = os.environ.get(
     os.path.expanduser("~/.antigem/omega/exocortex.json"),
 )
 SPEND = os.environ.get(
-    "OMEGA_SPEND", os.path.expanduser("~/.antigem/omega/ledger/routing_spend.json")
+    "OMEGA_ROUTING_SPEND",
+    os.path.expanduser("~/.antigem/omega/ledger/routing_spend.json"),
 )
 
 DEFAULT_LADDER = {
@@ -58,7 +60,7 @@ def _load() -> dict:
 
 
 def _today() -> str:
-    return time.strftime("%Y-%m-%d", time.gmtime())
+    return time.strftime("%Y-%m-%d")  # local day: caps reset at the user's midnight
 
 
 def _spend_file() -> dict:
@@ -88,23 +90,19 @@ def pick(stage: str) -> dict:
 
 
 def spend(stage: str) -> dict:
-    """Count one sparing call. HARD cap: past the daily cap the call is
-    REFUSED (not counted) so `routing.py spend` can exit 3 — sparing is
-    enforced mechanically, not by pick()-time politeness."""
-    caps = _load().get("sparing_daily_caps", {})
+    cfg = _load()
+    caps = cfg.get("sparing_daily_caps", {})
     data = _spend_file()
     used = data["counts"].get(stage, 0)
     if stage in caps and used >= caps[stage]:
-        return {"ok": False, "refused": True, "stage": stage,
-                "used_today": used, "cap": caps[stage],
-                "reason": f"sparing cap reached for {stage} "
-                          f"({used}/{caps[stage]} today) — call refused"}
+        print(f"CAP REACHED for {stage}: {used}/{caps[stage]} today - call refused",
+              file=sys.stderr)
+        raise SystemExit(3)
     data["counts"][stage] = used + 1
     os.makedirs(os.path.dirname(SPEND) or ".", exist_ok=True)
     with open(SPEND, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
-    return {"ok": True, "stage": stage, "used_today": used + 1,
-            "cap": caps.get(stage), "day": data["day"], "counts": data["counts"]}
+    return data
 
 
 def report() -> dict:
@@ -123,9 +121,7 @@ def main() -> int:
     if args.cmd == "pick":
         print(json.dumps(pick(args.stage)))
     elif args.cmd == "spend":
-        result = spend(args.stage)
-        print(json.dumps(result))
-        return 3 if result.get("refused") else 0
+        print(json.dumps(spend(args.stage)))
     elif args.cmd == "report":
         print(json.dumps(report(), indent=2))
     return 0

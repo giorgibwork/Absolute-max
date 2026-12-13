@@ -31,7 +31,8 @@ CONFIG = os.environ.get(
     os.path.expanduser("~/.antigem/omega/exocortex.json"),
 )
 CHECKPOINT = os.environ.get(
-    "OMEGA_CHECKPOINT", os.path.expanduser("~/.antigem/omega/queue/checkpoints.json")
+    "OMEGA_CHECKPOINT",
+    os.path.expanduser("~/.antigem/omega/queue/checkpoints.json"),
 )
 MAX_ATTEMPTS = 2
 STATES = ("compiled", "gathering", "building", "verifying")
@@ -63,7 +64,8 @@ def _run_step(cmd: str, mission: dict, timeout: int) -> tuple:
     """Run one wired command. Returns (ok, tail). Fails loud, never silently."""
     full = cmd
     for key, val in (("GOAL", mission["goal"]), ("MISSION_ID", mission["id"]),
-                     ("DOMAIN", mission.get("domain", "general"))):
+                     ("DOMAIN", mission.get("domain", "general")),
+                     ("CONTEXT", ", ".join(mission.get("context", []))[:2000])):
         full = full.replace(f"{{{{{key}}}}}", val)
     try:
         proc = subprocess.run(full, shell=True, capture_output=True,
@@ -80,6 +82,11 @@ def budget_exceeded(mission: dict, started: float) -> bool:
 
 
 def process(mission: dict, cfg: dict, log=print) -> str:
+    if cfg.get("verify_cmd", "true").strip() in ("true", ":", ""):
+        mission_queue.set_status(
+            mission["id"], "escalated",
+            note="vacuous verification refused: verify_cmd is a placeholder - wire a real one")
+        return "escalated"
     started = time.time()
     timeout = int(mission.get("budget_minutes", 60) * 60 / 2)
     steps = (("compiled", cfg.get("decree_cmd", "true")),
@@ -87,6 +94,7 @@ def process(mission: dict, cfg: dict, log=print) -> str:
              ("building", cfg.get("build_cmd", "true")),
              ("verifying", cfg.get("verify_cmd", "true")))
     mission_queue.set_status(mission["id"], "in_progress")
+    verify_tail = ""
 
     for state, cmd in steps:
         ok, tail = False, ""
@@ -107,47 +115,41 @@ def process(mission: dict, cfg: dict, log=print) -> str:
                 mission["id"], "escalated",
                 note=f"{state} failed after {MAX_ATTEMPTS} attempts: {diagnosis[-400:]}")
             return "escalated"
+        if state == "verifying":
+            verify_tail = tail
 
-    # verifying passed for real -> attach a claim receipt to the mission
-    claim = claim_ledger.run_and_record(
+    # verifying passed for real -> attach a claim receipt to the mission,
+    # reusing the verify step's actual output (verify_cmd runs exactly once)
+    claim = claim_ledger.record(
         f"mission {mission['id']} verified: {mission['goal'][:60]}",
-        cfg.get("verify_cmd", "true"), session=f"orch:{mission['id']}")
+        command=cfg.get("verify_cmd", "true"), exit_code=0,
+        output=verify_tail, session=f"orch:{mission['id']}")
     mission_queue.attach_evidence(mission["id"], [claim.get("id", "?")])
     mission_queue.set_status(mission["id"], "delivered")
     log(f"[orch] {mission['id']} DELIVERED")
     return "delivered"
 
 
-def resume_recover(log=print) -> dict:
-    """Auto-recover stuck missions (crashed mid-flight = left in_progress).
-
-    First sighting: re-queue once (attempts -> 1) so the next run retries it.
-    Repeat sighting: escalate — a mission that gets stuck twice needs a human,
-    not a third silent retry. Returns {"recovered": [...], "escalated": [...]}.
-    """
-    missions = mission_queue._load()
-    recovered, escalated = [], []
-    ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    for m in missions:
-        if m["status"] != "in_progress":
+def recover_stuck(max_age_minutes: float = 180.0) -> list:
+    """Re-queue missions stuck in in_progress past the window; escalate repeat offenders."""
+    now = time.time()
+    actions = []
+    for m in mission_queue._load():
+        if m.get("status") != "in_progress":
             continue
-        if m.get("attempts", 0) < 1:
-            m["attempts"] = m.get("attempts", 0) + 1
-            m["status"] = "queued"
-            m.setdefault("notes", []).append(
-                {"ts": ts, "note": "auto-recovered by resume: re-queued once"})
-            recovered.append(m["id"])
-            log(f"[orch] {m['id']} RECOVERED -> queued (attempt {m['attempts']})")
+        ts = m.get("status_ts", 0.0)
+        if ts and (now - ts) < max_age_minutes * 60:
+            continue
+        if m.get("attempts", 0) + 1 < MAX_ATTEMPTS:
+            mission_queue.set_status(m["id"], "queued",
+                                     note=f"auto-recovered (stuck > {max_age_minutes}m)")
+            mission_queue.bump_attempt(m["id"])
+            actions.append((m["id"], "requeued"))
         else:
-            m["status"] = "escalated"
-            m.setdefault("notes", []).append(
-                {"ts": ts, "note": "stuck again after auto-recovery — escalated by resume"})
-            escalated.append(m["id"])
-            log(f"[orch] {m['id']} ESCALATED (stuck after recovery)")
-    mission_queue._save(missions)
-    if escalated:
-        mission_queue.render_action_queue()
-    return {"recovered": recovered, "escalated": escalated}
+            mission_queue.set_status(m["id"], "escalated",
+                                     note=f"stuck {m.get('attempts', 0) + 1}x - needs human")
+            actions.append((m["id"], "escalated"))
+    return actions
 
 
 def run_once(tier_max: int = 0, max_missions: int = 3) -> list:
@@ -171,13 +173,12 @@ def main() -> int:
     sub.add_parser("status")
     args = ap.parse_args()
 
-    if args.cmd == "run":
-        print(json.dumps(run_once(args.tier_max, args.max_missions)))
-        return 0
     if args.cmd == "resume":
-        recovery = resume_recover()
-        results = run_once(0, 5)
-        print(json.dumps({"recovery": recovery, "results": results}))
+        print(json.dumps(recover_stuck()))
+    if args.cmd in ("run", "resume"):
+        results = run_once(args.tier_max if args.cmd == "run" else 0,
+                           args.max_missions if args.cmd == "run" else 5)
+        print(json.dumps(results))
         return 0
     if args.cmd == "status":
         if os.path.exists(CHECKPOINT):

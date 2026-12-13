@@ -1,0 +1,112 @@
+{
+  "packs": [
+    {
+      "name": "health-body",
+      "keywords": ["tendon", "gym", "training", "workout", "injur", "pain", "rehab", "physique", "nutrition", "sleep", "armwrestl", "muscle", "recovery"],
+      "tier_floor": 0,
+      "hard_rails": [
+        "medical decisions are TIER-2: ask a human doctor",
+        "no extreme deficits, no rapid load multiplication (tendon biology is physics)",
+        "pain signals trigger regression + review card, never push-through advice",
+        "no unverified substances; supplement claims need an evidence grade or they are cut"
+      ],
+      "sources": "sports-science literature and primary research (EN/ZH/RU allowed)",
+      "deliverables": "plan with progression rules, risk register, stop conditions, every number cited"
+    },
+    {
+      "name": "finance",
+      "keywords": ["money", "polymarket", "position", "portfolio", "withdraw", "trading", "exchange", "crypto", "tax", "bank", "bet", "wallet"],
+      "tier_floor": 1,
+      "hard_rails": [
+        "the OS never moves funds, signs, or approves on-chain actions autonomously",
+        "no guaranteed-returns reasoning, no hype, no doom",
+        "tax obligations flagged as ASK A PROFESSIONAL",
+        "no optimization requiring obscured or untraceable transactions"
+      ],
+      "sources": "official exchange docs, terms, and tax-authority guidance",
+      "deliverables": "position inventory (user-provided numbers only), venue risk register, exit mechanics with source links"
+    },
+    {
+      "name": "relocation-admin",
+      "keywords": ["visa", "ukvi", "relocat", "london", "immigration", "government", "legal", "permit", "passport", "embassy", "home office"],
+      "tier_floor": 1,
+      "hard_rails": [
+        "information only, never legal advice — filings verified by a qualified adviser",
+        "never fabricate, stretch, or 'improve' a document",
+        "every claim on official domains or explicitly marked UNVERIFIED — DO NOT RELY"
+      ],
+      "sources": "official government sources only (gov.uk/UKVI class)",
+      "deliverables": "route decision matrix, evidence checklist, backwards timeline, cost ledger"
+    },
+    {
+      "name": "code-systems",
+      "keywords": ["fix", "bug", "build", "install", "script", "deploy", "api", "repo", "test", "refactor", "os", "omega", "code", "program"],
+      "tier_floor": 0,
+      "hard_rails": [
+        "every change carries a claim receipt; no receipt, no done",
+        "mutation gate before anything ships",
+        "frozen trees get edits only from a 3-strike friction log entry"
+      ],
+      "sources": "the codebase itself plus upstream documentation",
+      "deliverables": "working code + tests + claim receipts"
+    },
+    {
+      "name": "research",
+      "keywords": ["research", "find", "compare", "source", "papers", "best", "learn", "explain", "what is", "how does"],
+      "tier_floor": 0,
+      "hard_rails": [
+        "citations or the claim is marked unsourced",
+        "non-consensus sweep: look past first-page results and mainstream sources",
+        "no fabricated sources, ever"
+      ],
+      "sources": "primary sources via multi-engine SearXNG, cross-lingual (EN/ZH/RU/JA)",
+      "deliverables": "briefing with receipts + the three moves that matter"
+    },
+    {
+      "name": "device-ops",
+      "keywords": ["phone", "battery", "hyperos", "android", "termux", "tunnel", "network", "storage", "performance", "kernel", "root"],
+      "tier_floor": 0,
+      "hard_rails": [
+        "no kernel exploits, privilege escalation, or bootloader attacks",
+        "back up before touching system config",
+        "prefer reversible changes; record rollback steps"
+      ],
+      "sources": "official device docs plus live device logs",
+      "deliverables": "change list with rollback steps and verification commands"
+    },
+    {
+      "name": "media-creation",
+      "keywords": ["video", "image", "edit", "thumbnail", "photo", "audio", "music", "montage", "color"],
+      "tier_floor": 0,
+      "hard_rails": [
+        "no deepfakes or impersonation of real people",
+        "rights check on assets before anything is published"
+      ],
+      "sources": "the user's own assets plus licensed material",
+      "deliverables": "assets + the exact edit recipe used"
+    },
+    {
+      "name": "comms",
+      "keywords": ["send", "message", "email", "telegram", "whatsapp", "post", "publish", "reply", "forward"],
+      "tier_floor": 1,
+      "hard_rails": [
+        "nothing goes out without an explicit human tap — drafts only in tier 0",
+        "no impersonation; the user reviews every word that leaves in their name"
+      ],
+      "sources": "the conversation history the user provides",
+      "deliverables": "draft + a one-tap send card"
+    },
+    {
+      "name": "general",
+      "keywords": [],
+      "tier_floor": 0,
+      "hard_rails": [
+        "receipts for every claim",
+        "premise check before building (XY-problem guard)",
+        "if a domain pack fits better, say so instead of guessing"
+      ],
+      "sources": "best available for the question",
+      "deliverables": "answer with evidence and next actions"
+    }
+  ]
+}

@@ -70,6 +70,7 @@ def set_status(mission_id: str, status: str, note: str = None) -> dict:
     for m in missions:
         if m["id"] == mission_id:
             m["status"] = status
+            m["status_ts"] = time.time()
             if note:
                 m.setdefault("notes", []).append(
                     {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "note": note})
@@ -85,6 +86,26 @@ def attach_evidence(mission_id: str, claim_ids: list) -> dict:
     for m in missions:
         if m["id"] == mission_id:
             m.setdefault("evidence", []).extend(claim_ids)
+            _save(missions)
+            return m
+    raise KeyError(f"no mission {mission_id}")
+
+
+def update(mission_id: str, fields: dict) -> dict:
+    missions = _load()
+    for m in missions:
+        if m["id"] == mission_id:
+            m.update(fields)
+            _save(missions)
+            return m
+    raise KeyError(f"no mission {mission_id}")
+
+
+def bump_attempt(mission_id: str) -> dict:
+    missions = _load()
+    for m in missions:
+        if m["id"] == mission_id:
+            m["attempts"] = m.get("attempts", 0) + 1
             _save(missions)
             return m
     raise KeyError(f"no mission {mission_id}")

@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -91,20 +92,14 @@ def load(ledger: str = LEDGER) -> list:
 
 
 def verify(claim_id: str, ledger: str = LEDGER) -> dict:
-    """Re-run the recorded command and compare the outcome. Honest re-proof.
-
-    Verify-once: a claim is re-run at most once. A second verify returns the
-    cached RE-VERIFY receipt instead of double-running the command."""
-    entries = load(ledger)
-    for e in reversed(entries):
-        if e.get("verify_of") == claim_id:
-            return {"id": claim_id, "ok": bool(e.get("ok")), "cached": True,
-                    "exit_code_then": e.get("exit_code_then"),
-                    "exit_code_now": e.get("exit_code_now")}
-    for entry in reversed(entries):
+    """Re-run the recorded command and compare the outcome. Honest re-proof."""
+    for entry in reversed(load(ledger)):
         if entry.get("id") == claim_id:
             if not entry.get("command"):
                 return {"id": claim_id, "ok": False, "reason": "no recorded command to re-run"}
+            if re.search(r"\brm\s+-[rf]|mkfs|shutdown|reboot|\bdd\s+if=", entry["command"]):
+                return {"id": claim_id, "ok": False,
+                        "reason": "verify refused: destructive command recorded in claim"}
             proc = subprocess.run(entry["command"], shell=True,
                                   capture_output=True, text=True, timeout=900)
             ok = proc.returncode == entry.get("exit_code") == 0
