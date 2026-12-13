@@ -168,6 +168,7 @@ def render_action_queue() -> str:
     """One card per Tier-1/2 mission that needs a human. This is the ONLY ask surface."""
     cards = [m for m in _load() if m["tier"] >= 1 and m["status"] in ("queued", "escalated")]
     lines = ["# ACTION QUEUE", "",
+             "Hub: [[Today]] · [[OMEGA-APEX]]", "",
              f"_Auto-rendered {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())} — "
              f"{len(cards)} decision(s) waiting. Nothing here blocks Tier-0 work._", ""]
     for m in cards:
