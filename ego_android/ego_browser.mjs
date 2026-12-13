@@ -18,6 +18,9 @@ const PROFILE_DIR =
 const STATE_DIR =
   process.env.EGO_STATE_DIR || path.join(os.homedir(), ".ego-browser");
 const SPACES_FILE = path.join(STATE_DIR, "spaces.json");
+const SHARED_SPACES_FILE =
+  process.env.EGO_SHARED_SPACES ||
+  "/sdcard/Documents/OmegaVault/omega_shared/ego_android/spaces.json";
 const REFS_FILE = path.join(STATE_DIR, "refs.json");
 
 const DEFAULT_UA =
@@ -39,6 +42,22 @@ function readJson(file, fallback) {
 function writeJson(file, data) {
   ensureStateDir();
   fs.writeFileSync(file, JSON.stringify(data, null, 2));
+}
+
+function readSpaces() {
+  const shared = readJson(SHARED_SPACES_FILE, {});
+  const local = readJson(SPACES_FILE, {});
+  return { ...shared, ...local };
+}
+
+function writeSpaces(data) {
+  writeJson(SPACES_FILE, data);
+  try {
+    fs.mkdirSync(path.dirname(SHARED_SPACES_FILE), { recursive: true });
+    fs.writeFileSync(SHARED_SPACES_FILE, JSON.stringify(data, null, 2));
+  } catch {
+    // /sdcard may be unavailable in isolated sandboxes
+  }
 }
 
 async function fetchJson(url, opts = {}) {
@@ -178,7 +197,7 @@ class CdpSession {
 async function resolveSpaceTarget(spaceName = "default", createIfMissing = true) {
   await ensureChromiumRunning();
   const targets = await listPageTargets();
-  const spaces = readJson(SPACES_FILE, {});
+  const spaces = readSpaces();
   const existingId = spaces[spaceName];
   if (existingId) {
     const hit = targets.find((t) => t.id === existingId);
@@ -187,12 +206,12 @@ async function resolveSpaceTarget(spaceName = "default", createIfMissing = true)
   if (!createIfMissing) return null;
   if (spaceName === "default" && targets.length > 0) {
     spaces[spaceName] = targets[0].id;
-    writeJson(SPACES_FILE, spaces);
+    writeSpaces(spaces);
     return targets[0];
   }
   const created = await createTarget("about:blank");
   spaces[spaceName] = created.id;
-  writeJson(SPACES_FILE, spaces);
+  writeSpaces(spaces);
   return created;
 }
 
@@ -357,7 +376,7 @@ async function main() {
   if (cmd === "status") {
     const v = await getVersion();
     const targets = v ? await listPageTargets() : [];
-    const spaces = readJson(SPACES_FILE, {});
+    const spaces = readSpaces();
     console.log(
       JSON.stringify(
         {
@@ -382,19 +401,19 @@ async function main() {
   }
 
   if (cmd === "spaces") {
-    console.log(JSON.stringify(readJson(SPACES_FILE, {}), null, 2));
+    console.log(JSON.stringify(readSpaces(), null, 2));
     return;
   }
 
   if (cmd === "space") {
     const sub = pos[0];
     const name = pos[1] || "agent-1";
-    const spaces = readJson(SPACES_FILE, {});
+    const spaces = readSpaces();
     if (sub === "new") {
       await ensureChromiumRunning();
       const created = await createTarget(pos[2] || "about:blank");
       spaces[name] = created.id;
-      writeJson(SPACES_FILE, spaces);
+      writeSpaces(spaces);
       console.log(JSON.stringify({ ok: true, space: name, targetId: created.id, url: created.url }));
       return;
     }
@@ -403,7 +422,7 @@ async function main() {
       if (id) {
         await closeTarget(id).catch(() => {});
         delete spaces[name];
-        writeJson(SPACES_FILE, spaces);
+        writeSpaces(spaces);
       }
       console.log(JSON.stringify({ ok: true, closed: name }));
       return;
