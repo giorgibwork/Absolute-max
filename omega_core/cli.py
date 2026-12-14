@@ -96,19 +96,41 @@ def cmd_jury(args) -> None:
 
 
 def cmd_mem(args) -> None:
+    """Memory vault CLI — wired to the live KnowledgeFabric API (v10 rebuild).
+
+    The Dec-2026 rewrite removed the legacy add/search/revoke/grep/render_context
+    surface; this maps 1:1 to add_memory/search_memory/revoke_memory/grep_history/
+    compile_context so `omega mem` works again (was 5/5 AttributeError before).
+    """
     from omega_core.memory import KnowledgeFabric
     kf = KnowledgeFabric(get_paths())
     act = args.mem_cmd
     if act == "add":
-        _jprint(kf.add(" ".join(args.text), category=args.category, authority=args.authority))
+        _jprint(kf.add_memory(args.key, " ".join(args.text), task_family=args.category, authority=args.authority))
     elif act == "search":
-        _jprint({"ok": True, "hits": kf.search(" ".join(args.query), limit=args.limit)})
+        _jprint({"ok": True, "hits": kf.search_memory(" ".join(args.query), limit=args.limit)})
     elif act == "revoke":
-        _jprint({"ok": kf.revoke(args.id, reason=args.reason)})
+        r = kf.revoke_memory(args.id, superseded_by=args.reason)
+        _jprint({"ok": r.get("rows", 0) > 0, "status": r.get("status"), "key": r.get("key")})
     elif act == "grep":
-        _jprint({"ok": True, "hits": kf.grep(" ".join(args.query), limit=args.limit)})
+        # Literal substring scan over memory text (the live grep_history only audits the
+        # grepmem log, not stored memory text — a `grep` subcommand must grep the vault).
+        from omega_core.memory import connect_vault
+        pat = " ".join(args.query)
+        like = "%" + pat.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        conn = connect_vault(get_paths())
+        try:
+            rows = conn.execute(
+                "SELECT key, task_family, authority, status, substr(text,1,240) AS snip "
+                "FROM memories WHERE text LIKE ? ESCAPE '\\' ORDER BY updated_at DESC LIMIT ?",
+                (like, max(1, min(200, args.limit))),
+            ).fetchall()
+        finally:
+            conn.close()
+        _jprint({"ok": True, "hits": [dict(r) for r in rows]})
     elif act == "context":
-        print(kf.render_context(" ".join(args.query), limit=args.limit))
+        tf = " ".join(args.query) or "general"
+        _jprint({"task_family": tf, "context": kf.compile_context(task_family=tf).get("context", "")})
 
 
 def cmd_obsidian(args) -> None:
@@ -278,9 +300,10 @@ def build_parser() -> argparse.ArgumentParser:
     pm = sub.add_parser("mem", help="Local SQLite memory vault")
     msub = pm.add_subparsers(dest="mem_cmd", required=True)
     pma = msub.add_parser("add")
+    pma.add_argument("key")
     pma.add_argument("text", nargs="+")
     pma.add_argument("--category", default="general")
-    pma.add_argument("--authority", default="user")
+    pma.add_argument("--authority", default="user_explicit")
     pma.set_defaults(func=cmd_mem)
     pms = msub.add_parser("search")
     pms.add_argument("query", nargs="+")
