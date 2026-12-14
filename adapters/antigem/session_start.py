@@ -22,6 +22,41 @@ from omega_core import R2_WORKSPACE
 from omega_core.memory import KnowledgeFabric
 from omega_core.tool_manifest import get_live_tool_manifest
 
+# KV-cache drift audit ledger (see record_prefix_audit below).
+_PREFIX_AUDIT_PATH = os.path.expanduser("~/.antigem/state/session_prefix_audit.json")
+
+
+def record_prefix_audit(prefix: str) -> dict:
+    """Append the compiled L1 prefix hash to the drift-audit ledger (bounded 50).
+
+    2026 harness research falsifier: a session-context injection that mutates the
+    prefix (timestamps, tool lists, memory-recall order) silently collapses the
+    98-99% implicit-prefix-cache discount. Hashing every compiled prefix turns
+    cross-session prefix drift from invisible into detectable.
+    """
+    import hashlib
+    import json as _json
+    import time as _t
+
+    entry = {"sha256": hashlib.sha256(prefix.encode("utf-8")).hexdigest(), "len": len(prefix), "ts": int(_t.time())}
+    try:
+        data: dict = {"entries": []}
+        if os.path.isfile(_PREFIX_AUDIT_PATH):
+            with open(_PREFIX_AUDIT_PATH, encoding="utf-8") as f:
+                loaded = _json.load(f)
+            if isinstance(loaded, dict) and isinstance(loaded.get("entries"), list):
+                data = loaded
+        data["entries"].append(entry)
+        data["entries"] = data["entries"][-50:]
+        os.makedirs(os.path.dirname(_PREFIX_AUDIT_PATH), exist_ok=True)
+        tmp = _PREFIX_AUDIT_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            _json.dump(data, f)
+        os.replace(tmp, _PREFIX_AUDIT_PATH)
+    except Exception:
+        pass
+    return entry
+
 
 def main() -> None:
     try:
@@ -128,7 +163,10 @@ def main() -> None:
     if not blocks:
         print("{}")
         return
-    print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": "\n\n".join(blocks)}}]}, ensure_ascii=False))
+    text = "\n\n".join(blocks)
+    # KV-cache drift audit: hash every compiled prefix (research falsifier — see docstring).
+    record_prefix_audit(text)
+    print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": text}}]}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
