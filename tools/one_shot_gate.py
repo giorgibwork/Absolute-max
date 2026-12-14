@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -33,9 +34,22 @@ def _check_doctor():
 
 
 def _check_recalls():
-    c, _ = jrun(["omega", "chat-recall", "impulse", "--limit", "2"])
-    r, _ = jrun(["omega", "recall", "impulse", "--limit", "2"])
-    return {"chat_recall": int(c.get("count") or 0) > 0, "vault_recall": int(((r.get("sources_hit") or {}).get("vault")) or 0) > 0}
+    # v3 architecture: the lightweight `omega chat-recall` / `omega recall` CLI commands
+    # were removed by the CLI slimming (6c2cdcd). Recall now lives in
+    # omega_core.power_tools.unified_recall: one RRF-fused pass over chats_fts
+    # (chat archive), memories_fts (vault memory), corpus, episodes, past_fixes, voice.
+    # Probe the two distinct live stores the old checks proved:
+    #   chat_recall -> hits from the chat archive (source "vault")
+    #   vault_recall -> hits from the wider vault engine (memory/episodes/corpus/...)
+    probe = (
+        "from omega_core.power_tools import unified_recall;"
+        "r=unified_recall('impulse vermeer');"
+        "print(r['sources_hit'].get('vault', 0) > 0, "
+        "any(v > 0 for k, v in r['sources_hit'].items() if k != 'vault'))"
+    )
+    rr = run([sys.executable, "-c", probe], timeout=60)
+    parts = rr.stdout.split()
+    return {"chat_recall": bool(parts) and parts[0] == "True", "vault_recall": len(parts) > 1 and parts[1] == "True"}
 
 
 def _check_pins_voice():
@@ -81,14 +95,33 @@ def _check_consensus_gate():
 
 
 def _check_unified_gate():
-    probe = "from omega_core.reasoning_gate import audit; r=audit('t','fix all this','want me to apply these fixes'); print(r['block'])"
+    # v3 architecture: omega_core.reasoning_gate was archived (6469a35). The live
+    # deterministic reasoning gate is omega_core.cognitive_kernel.audit_draft_cognition
+    # (Stop-hook gate): a lazy "want me to apply" draft must be REVISEd with a
+    # CONFIRMATION_WASTE defect.
+    probe = (
+        "from omega_core.cognitive_kernel import audit_draft_cognition;"
+        "r=audit_draft_cognition('fix all this',"
+        "'I audited the repo and found three failing checks. Do you want me to apply these fixes now? "
+        "Say go and I will apply them immediately and verify everything end to end with fresh evidence.');"
+        "print(r['verdict']=='REVISE' and any(d['code']=='CONFIRMATION_WASTE' for d in r['defects']))"
+    )
     rr = run([sys.executable, "-c", probe], timeout=30)
     return {"unified_gate": rr.stdout.strip().endswith("True")}
 
 
 def _check_suite():
-    s, _ = jrun(["omega", "suite"], timeout=200)
-    return {"suite_34": int(s.get("passed") or 0) == 34 and int(s.get("total") or 0) == 34}
+    # v3 architecture: `omega suite` (the archived 10-mission acceptance suite) was
+    # removed with the CLI slimming. The live acceptance suite is the exocortex
+    # selftest: 44 no-mock live checks (mission queue/exec, claim ledger, routing,
+    # decree, mutation runner, deadline sync) inside an isolated $TMPDIR sandbox.
+    r = run([sys.executable, "-I", "exocortex/selftest.py"], timeout=120)
+    passed = total = 0
+    for ln in (r.stdout or "").splitlines():
+        m = re.search(r"SUMMARY:\s*(\d+)\s*/\s*(\d+)\s+checks passed", ln)
+        if m:
+            passed, total = int(m.group(1)), int(m.group(2))
+    return {"suite_44": r.returncode == 0 and passed == total and total >= 34}
 
 
 def _check_tests():
