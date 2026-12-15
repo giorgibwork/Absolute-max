@@ -137,9 +137,9 @@ def cmd_obsidian(args) -> None:
     from omega_core.obsidian import ObsidianSync
     obs = ObsidianSync(paths=get_paths())
     if args.obs_cmd == "sync":
-        _jprint(obs.sync())
+        _jprint(obs.sync_all())
     elif args.obs_cmd == "ingest":
-        _jprint(obs.ingest_inbox())
+        _jprint(obs.ingest_user_notes())
 
 
 def cmd_code(args) -> None:
@@ -339,6 +339,16 @@ def cmd_persist(args) -> None:
     _run_exocortex_script("persistent_runner.py", args.rest, "status")
 
 
+def cmd_build(args) -> None:
+    from omega_core.plan_build_loop import main as build_main
+    rest = list(getattr(args, "rest", None) or [])
+    if rest and rest[0] == "--":
+        rest = rest[1:]
+    rc = int(build_main(rest))
+    if rc != 0:
+        sys.exit(rc)
+
+
 def cmd_deepseek(args) -> None:
     from omega_core.free_compute import DEEPSEEK_V41_1214, run_deepseek_1214
     prompt = " ".join(args.prompt or []).strip()
@@ -498,6 +508,10 @@ def build_parser() -> argparse.ArgumentParser:
     pper.add_argument("rest", nargs=argparse.REMAINDER)
     pper.set_defaults(func=cmd_persist)
 
+    pbuild = sub.add_parser("build", help="Mechanical plan -> coder pool -> verify -> rebuild loop (selftest/--goal/--plan-json)")
+    pbuild.add_argument("rest", nargs=argparse.REMAINDER)
+    pbuild.set_defaults(func=cmd_build)
+
     pds = sub.add_parser("deepseek", help="Zero-cost DeepSeek-V4.1-Flash-1214 (opencode/deepseek-v4.1-flash-free)")
     pds.add_argument("prompt", nargs="*")
     pds.add_argument("--timeout", type=int, default=120)
@@ -506,9 +520,27 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+_PASSTHROUGH_DISPATCH = {
+    "arsenal": cmd_arsenal,
+    "hub": cmd_hub,
+    "mind": cmd_mind,
+    "sniper": cmd_sniper,
+    "ripper": cmd_ripper,
+    "evolve": cmd_evolve,
+    "vscreen": cmd_vscreen,
+    "persist": cmd_persist,
+    "build": cmd_build,
+}
+
+
 def main(argv: list[str] | None = None) -> None:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] in _PASSTHROUGH_DISPATCH and (len(raw) == 1 or raw[1] not in ("-h", "--help") or raw[0] == "build"):
+        ns = argparse.Namespace(cmd=raw[0], rest=raw[1:])
+        _PASSTHROUGH_DISPATCH[raw[0]](ns)
+        return
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw)
     args.func(args)
 
 
