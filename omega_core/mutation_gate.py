@@ -27,6 +27,8 @@ terminal ESCALATED/NEEDS_ARCHITECT_REVIEW state:
 """
 from __future__ import annotations
 
+import ast
+import io
 import json
 import os
 import re
@@ -34,6 +36,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import tokenize
 from pathlib import Path
 from typing import Any
 
@@ -131,6 +134,70 @@ def _line_mutations(line: str) -> list[tuple[str, str]]:
     return unique
 
 
+def _docstring_and_comment_lines(source: str, lines: list[str]) -> set[int]:
+    """Line numbers that are docstrings or whole-line comments (never mutate).
+
+    Docstrings are ``ast.Expr`` nodes whose value is ``ast.Constant(str)``
+    (module/function/class docstrings and bare string statements); their
+    full ``lineno..end_lineno`` span is skipped so text like ``<conv_id>``
+    inside a docstring can never spawn a noise mutant. Whole-line comments
+    are found via ``tokenize`` COMMENT tokens; trailing comments on code
+    lines do not skip the code line itself.
+    """
+    skip: set[int] = set()
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        tree = None
+    if tree is not None:
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Expr)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
+            ):
+                start = int(getattr(node, "lineno", 0) or 0)
+                end = int(getattr(node, "end_lineno", start) or start)
+                for lineno in range(start, end + 1):
+                    skip.add(lineno)
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.type == tokenize.COMMENT:
+                lineno = int(tok.start[0])
+                if 1 <= lineno <= len(lines) and lines[lineno - 1].lstrip().startswith("#"):
+                    skip.add(lineno)
+    except (SyntaxError, ValueError, tokenize.TokenError):
+        pass
+    return skip
+
+
+def _multiline_anchor_spans(source: str, lines: list[str]) -> dict[int, tuple[int, str]]:
+    """Map multiline ``is_anchor = (...)`` start line -> (end_lineno, indent).
+
+    Located via the ``ast.Assign`` node (``lineno..end_lineno``) so the
+    whole parenthesised span can be replaced by one valid line instead of
+    orphaning the continuation lines.
+    """
+    spans: dict[int, tuple[int, str]] = {}
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return spans
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Assign):
+            continue
+        if not any(isinstance(t, ast.Name) and t.id == "is_anchor" for t in node.targets):
+            continue
+        start = int(node.lineno)
+        end = int(getattr(node, "end_lineno", start) or start)
+        if end <= start or not (1 <= start <= len(lines)):
+            continue
+        first = lines[start - 1]
+        indent = first[: len(first) - len(first.lstrip())]
+        spans[start] = (end, indent)
+    return spans
+
+
 def generate_line_mutants(
     source: str,
     changed_lines: set[int] | None = None,
@@ -139,29 +206,67 @@ def generate_line_mutants(
     """Generate targeted mutants on ``changed_lines`` (or all candidate lines).
 
     Each mutant: ``{id, line_no, kind, before, after, mutated_source}``.
-    ``before``/``after`` are the full original/mutated line text.
+    ``before``/``after`` are the full original/mutated line text (for a
+    multiline anchor span, the full span and its one-line replacement).
+    Docstring/comment lines are never mutated, and every candidate mutant
+    must pass ``compile(mutated_source, "<mutant>", "exec")`` or it is
+    discarded, so only compilable mutants are ever returned.
     """
-    lines = str(source).splitlines()
+    text = str(source)
+    lines = text.splitlines()
     wanted = set(changed_lines) if changed_lines is not None else None
+    skip_lines = _docstring_and_comment_lines(text, lines)
+    anchor_spans = _multiline_anchor_spans(text, lines)
+    anchor_interior = {
+        lineno
+        for start, (end, _indent) in anchor_spans.items()
+        for lineno in range(start + 1, end + 1)
+    }
+    suffix = "\n" if text.endswith("\n") else ""
+    cap = max(0, int(max_mutants))
     mutants: list[dict] = []
     for idx, line in enumerate(lines, start=1):
-        if len(mutants) >= max(0, int(max_mutants)):
+        if len(mutants) >= cap:
             break
         if wanted is not None and idx not in wanted:
             continue
+        if idx in skip_lines or idx in anchor_interior:
+            continue
+        if idx in anchor_spans:
+            end, indent = anchor_spans[idx]
+            before = "\n".join(lines[idx - 1:end])
+            after = f"{indent}is_anchor = False  # mutant"
+            mutated_source = "\n".join(lines[: idx - 1] + [after] + lines[end:]) + suffix
+            try:
+                compile(mutated_source, "<mutant>", "exec")
+            except (SyntaxError, IndentationError):
+                continue
+            mutants.append({
+                "id": f"mut_{len(mutants) + 1:03d}",
+                "line_no": idx,
+                "kind": "is_anchor_flip",
+                "before": before,
+                "after": after,
+                "mutated_source": mutated_source,
+            })
+            continue
         for kind, mutated_line in _line_mutations(line):
-            if len(mutants) >= max(0, int(max_mutants)):
+            if len(mutants) >= cap:
                 break
             mutated_lines = list(lines)
             mutated_lines[idx - 1] = mutated_line
-            suffix = "\n" if str(source).endswith("\n") else ""
+            mutated_source = "\n".join(mutated_lines) + suffix
+            try:
+                compile(mutated_source, "<mutant>", "exec")
+            except (SyntaxError, IndentationError):
+                continue
             mutants.append({
                 "id": f"mut_{len(mutants) + 1:03d}",
                 "line_no": idx,
                 "kind": kind,
                 "before": line,
                 "after": mutated_line,
-                "mutated_source": "\n".join(mutated_lines) + suffix,
+                "mutated_source": mutated_source,
             })
     return mutants
 
@@ -175,6 +280,8 @@ def _farm(src_dir: Path, dst_dir: Path, rel_parts: list[str], mutated_source: st
         _swallow("mutation_gate_farm_list", exc, hot=True)
         return
     for entry in entries:
+        if entry.name == "__pycache__":
+            continue
         dst = dst_dir / entry.name
         try:
             if entry.name == head and len(rel_parts) == 1 and entry.is_file():
@@ -217,7 +324,9 @@ def run_mutation_gate(
     """Apply each mutant in an isolated ``$TMPDIR`` farm and re-run ``test_cmd``.
 
     The real ``target_file`` on disk is never modified. KILLED = test command
-    exits non-zero under the mutant; SURVIVED = still exits 0.
+    exits non-zero under the mutant; SURVIVED = still exits 0. A syntax
+    error in test stderr marks the mutant INVALID (never KILLED), because a
+    broken mutant proves nothing about the suite.
     """
     t0 = time.perf_counter()
     tmp_base = Path(os.environ.get("TMPDIR") or tempfile.gettempdir())
@@ -236,6 +345,7 @@ def run_mutation_gate(
     mutants = generate_line_mutants(original_source, changed_lines, max_mutants)
     root, rel_parts = _infer_root(target, cwd)
     killed = 0
+    invalid = 0
     survivors: list[dict[str, Any]] = []
     summaries: list[dict[str, Any]] = []
     for mutant in mutants:
@@ -246,22 +356,33 @@ def run_mutation_gate(
             if scratch.exists():
                 shutil.rmtree(scratch, ignore_errors=True)
             _farm(root, scratch, rel_parts, str(mutant["mutated_source"]))
-            env = dict(os.environ)
-            old_pp = env.get("PYTHONPATH", "")
-            env["PYTHONPATH"] = f"{scratch}:{root}" + (f":{old_pp}" if old_pp else "")
+            old_pp = os.environ.get("PYTHONPATH", "")
+            pythonpath = f"{scratch}:{root}" + (f":{old_pp}" if old_pp else "")
+            env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": pythonpath}
+            stderr_text = ""
             try:
                 proc = subprocess.run(
                     str(test_cmd), shell=True, cwd=str(scratch), env=env,
                     capture_output=True, text=True, timeout=int(timeout_s),
                 )
                 rc = int(proc.returncode)
+                stderr_text = proc.stderr or ""
             except subprocess.TimeoutExpired as exc:
                 rc = 124
+                raw_stderr = exc.stderr
+                stderr_text = (
+                    raw_stderr.decode("utf-8", "ignore")
+                    if isinstance(raw_stderr, (bytes, bytearray))
+                    else str(raw_stderr or "")
+                )
                 _swallow("mutation_gate_test_timeout", exc, hot=True)
             except OSError as exc:
                 rc = 127
                 _swallow("mutation_gate_test_spawn", exc, hot=True)
-            verdict = "KILLED" if (rc or 0) != 0 else "SURVIVED"
+            if "SyntaxError:" in stderr_text or "IndentationError:" in stderr_text:
+                verdict = "INVALID"
+            else:
+                verdict = "KILLED" if (rc or 0) != 0 else "SURVIVED"
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
         summary = {
@@ -272,6 +393,9 @@ def run_mutation_gate(
         summaries.append(summary)
         if verdict == "KILLED":
             killed += 1
+        elif verdict == "INVALID":
+            invalid += 1
+            survivors.append(summary)
         else:
             survivors.append(summary)
     total = len(mutants)
@@ -279,6 +403,7 @@ def run_mutation_gate(
     return {
         "ok": survived == 0 and total > 0,
         "killed": killed,
+        "invalid": invalid,
         "survived": survived,
         "total": total,
         "kill_rate_pct": round(100.0 * killed / total, 1) if total else 0.0,

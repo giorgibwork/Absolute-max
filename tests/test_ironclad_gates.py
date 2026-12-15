@@ -140,6 +140,99 @@ class MutationGateTests(unittest.TestCase):
         leftovers = list(Path(_tmpdir()).glob(f"omega_mut_mut_*_{os.getpid()}"))
         self.assertEqual(leftovers, [], f"mutation scratch farms leaked: {leftovers[:3]}")
 
+    def test_docstring_and_comment_lines_produce_zero_mutants(self) -> None:
+        from omega_core.mutation_gate import generate_line_mutants
+
+        src = (
+            '"""<conv_id> return True x <= 3"""\n'
+            "# return True x <= 3\n"
+            "def f():\n"
+            '    """<conv_id>"""\n'
+            "    return 42\n"
+        )
+        self.assertEqual(generate_line_mutants(src, None, max_mutants=8), [])
+        # Even when the caller explicitly targets the docstring/comment lines.
+        self.assertEqual(generate_line_mutants(src, {1, 2, 4}, max_mutants=8), [])
+
+    def test_multiline_is_anchor_produces_compilable_mutant(self) -> None:
+        from omega_core.mutation_gate import generate_line_mutants
+
+        src = (
+            "def check(a, b):\n"
+            "    is_anchor = (\n"
+            "        a\n"
+            "        or b\n"
+            "    )\n"
+            "    return is_anchor\n"
+        )
+        mutants = generate_line_mutants(src, None, max_mutants=8)
+        anchor_mutants = [m for m in mutants if m["kind"] == "is_anchor_flip"]
+        self.assertTrue(anchor_mutants, f"no is_anchor mutant generated: {mutants}")
+        for m in mutants:
+            compile(m["mutated_source"], "<mutant>", "exec")
+        for m in anchor_mutants:
+            self.assertIn("is_anchor = False", m["mutated_source"])
+            self.assertIn("is_anchor", m["before"])
+            self.assertIn("or b", m["before"])
+            self.assertNotIn("or b", m["mutated_source"])
+
+    def test_run_mutation_gate_leaves_pycache_untouched(self) -> None:
+        import time
+
+        from omega_core.mutation_gate import run_mutation_gate
+
+        proj = Path(tempfile.mkdtemp(prefix="omega_mut_cache_", dir=_tmpdir()))
+        self.addCleanup(lambda: __import__("shutil").rmtree(proj, ignore_errors=True))
+        target = proj / "calc.py"
+        target.write_text(
+            "def is_ready(n):\n    return n <= 3\n\n\ndef flag():\n    return True\n",
+            encoding="utf-8",
+        )
+        (proj / "test_calc.py").write_text(
+            "import unittest\n"
+            "from calc import flag, is_ready\n"
+            "\n"
+            "class CalcTests(unittest.TestCase):\n"
+            "    def test_ready_boundary(self):\n"
+            "        self.assertTrue(is_ready(2))\n"
+            "        self.assertFalse(is_ready(9))\n"
+            "    def test_flag(self):\n"
+            "        self.assertTrue(flag())\n"
+            "\n"
+            "if __name__ == '__main__':\n"
+            "    unittest.main()\n",
+            encoding="utf-8",
+        )
+        cache = proj / "__pycache__"
+        cache.mkdir()
+        sentinel = cache / "sentinel.txt"
+        sentinel.write_text("keep me\n", encoding="utf-8")
+        old = time.time() - 3600
+        os.utime(sentinel, (old, old))
+
+        def _snapshot() -> dict:
+            return {
+                str(p.relative_to(proj)): (
+                    p.stat().st_mtime_ns,
+                    hashlib.sha256(p.read_bytes()).hexdigest(),
+                )
+                for p in sorted(cache.rglob("*"))
+                if p.is_file()
+            }
+
+        before = _snapshot()
+        res = run_mutation_gate(
+            str(target),
+            f"{sys.executable} -m unittest test_calc -v",
+            max_mutants=2,
+            timeout_s=30,
+            cwd=str(proj),
+        )
+        after = _snapshot()
+        self.assertGreaterEqual(res["total"], 1, f"no mutants generated: {res}")
+        self.assertEqual(before, after, "__pycache__ inside target project was created or modified")
+        self.assertEqual(list(proj.rglob("*.pyc")), [], "mutation gate wrote bytecode into target project")
+
 
 class StateMachineLivenessTests(unittest.TestCase):
     def test_both_machines_live_and_bounded(self) -> None:

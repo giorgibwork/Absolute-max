@@ -229,5 +229,40 @@ class StripUiBoilerplateTests(unittest.TestCase):
         self.assertIn("open models", out0)
 
 
+class ConfigDriftWarningTests(unittest.TestCase):
+    """_config_drift_warning must fire when a watched config's mtime moves."""
+
+    def test_mutating_watched_config_mtime_triggers_drift_warning(self) -> None:
+        import tempfile
+        import time
+        from unittest.mock import patch
+
+        from omega_core import router
+
+        tmp_base = os.environ.get("TMPDIR") or tempfile.gettempdir()
+        fd, cfg_name = tempfile.mkstemp(prefix="omega_cfg_drift_", suffix=".md", dir=tmp_base)
+        os.close(fd)
+        cfg = Path(cfg_name)
+        self.addCleanup(lambda: cfg.unlink(missing_ok=True))
+        cfg.write_text("watched config v1\n", encoding="utf-8")
+        st: dict = {}
+        with patch.object(router, "KV_WATCHED_CONFIGS", (str(cfg),)):
+            # First call only snapshots mtimes; no warning yet.
+            first = router._config_drift_warning(st)
+            self.assertEqual(first, "")
+            self.assertIn(str(cfg), st["cfg_mtimes"])
+            # Mutate the watched config: content change + strictly newer mtime.
+            time.sleep(0.02)
+            cfg.write_text("watched config v2 mutated mid-chat\n", encoding="utf-8")
+            future = time.time() + 5
+            os.utime(cfg, (future, future))
+            second = router._config_drift_warning(st)
+            self.assertIn("config changed mid-chat", second)
+            self.assertIn(cfg.name, second)
+            # Warns once: an unchanged snapshot does not re-warn.
+            third = router._config_drift_warning(st)
+            self.assertEqual(third, "")
+
+
 if __name__ == "__main__":
     unittest.main()

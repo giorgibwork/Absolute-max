@@ -8,6 +8,7 @@ import collections
 import contextlib
 import concurrent.futures
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -59,11 +60,18 @@ BRANCH_PROFILES: dict[str, dict[str, Any]] = {
 
 
 def run_ironclad_gate(repo_root: Path | str | None = None) -> dict[str, Any]:
-    """Layer-2 wiring audit + Layer-4 state-machine liveness + bug-sweep in one call.
+    """All local Ironclad layers in one call: Layer-1 prod-shadow mirror,
+    Layer-2 wiring audit, Layer-3 blackbox surfaces, Layer-4 state-machine
+    liveness, plus the bug-sweep.
 
-    Backs ``omega v21 ironclad`` (fast JSON gate, target <5s on this device).
-    ``ok`` requires all three sub-gates green; failures are reported
-    inline, never raised, so the CLI can print one JSON verdict.
+    Backs ``omega v21 ironclad``. ``ok`` requires every sub-gate green;
+    failures are reported inline, never raised, so the CLI can print one
+    JSON verdict. Recursion guard: child unittest layers are spawned with
+    ``OMEGA_IRONCLAD_INNER=1`` in their environment, and when
+    ``OMEGA_IRONCLAD_INNER=1`` is already set on entry the
+    ``test_blackbox_surfaces`` layer is skipped (reported as skipped/ok),
+    so ``test_blackbox_surfaces`` calling ``omega v21 ironclad`` never
+    recurses infinitely.
     """
     t0 = time.perf_counter()
     root = Path(repo_root) if repo_root else REPO_ROOT
@@ -88,12 +96,78 @@ def run_ironclad_gate(repo_root: Path | str | None = None) -> dict[str, Any]:
     except Exception as _exc:
         _swallow("v21_ironclad_bug_sweep", _exc, hot=True)
         bug = {"ok": False, "error": f"{type(_exc).__name__}: {_exc}"}
-    ok = bool(wiring.get("ok") and liveness.get("ok") and bug.get("ok"))
+
+    def _run_unittest_layer(command: list[str], *, timeout: int) -> dict[str, Any]:
+        module = command[3] if len(command) > 3 else ""
+        layer_t0 = time.perf_counter()
+        try:
+            proc = subprocess.run(
+                command,
+                cwd=str(root),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env={
+                    **os.environ,
+                    "OMEGA_IRONCLAD_INNER": "1",
+                    "PYTHONDONTWRITEBYTECODE": "1",
+                },
+            )
+            return {
+                "ok": proc.returncode == 0,
+                "rc": int(proc.returncode),
+                "module": module,
+                "timeout_s": timeout,
+                "stdout_tail": (proc.stdout or "")[-2000:],
+                "stderr_tail": (proc.stderr or "")[-2000:],
+                "ms": round((time.perf_counter() - layer_t0) * 1000.0, 1),
+            }
+        except Exception as _exc:
+            _swallow("v21_ironclad_layer", _exc, hot=True)
+            return {
+                "ok": False,
+                "rc": None,
+                "module": module,
+                "timeout_s": timeout,
+                "error": f"{type(_exc).__name__}: {_exc}",
+                "ms": round((time.perf_counter() - layer_t0) * 1000.0, 1),
+            }
+
+    # Layer 1: python3 -m unittest tests.test_prod_shadow -q (timeout=30)
+    prod_shadow = _run_unittest_layer(
+        ["python3", "-m", "unittest", "tests.test_prod_shadow", "-q"], timeout=30
+    )
+    if os.environ.get("OMEGA_IRONCLAD_INNER") == "1":
+        blackbox_surfaces: dict[str, Any] = {
+            "ok": True,
+            "skipped": True,
+            "reason": "OMEGA_IRONCLAD_INNER=1 recursion guard",
+            "rc": 0,
+            "module": "tests.test_blackbox_surfaces",
+            "timeout_s": 45,
+            "stdout_tail": "",
+            "stderr_tail": "",
+            "ms": 0.0,
+        }
+    else:
+        # Layer 3: python3 -m unittest tests.test_blackbox_surfaces -q (timeout=45)
+        blackbox_surfaces = _run_unittest_layer(
+            ["python3", "-m", "unittest", "tests.test_blackbox_surfaces", "-q"], timeout=45
+        )
+    ok = bool(
+        wiring.get("ok")
+        and liveness.get("ok")
+        and bug.get("ok")
+        and prod_shadow.get("ok")
+        and blackbox_surfaces.get("ok")
+    )
     return {
         "ok": ok,
         "wiring_audit": wiring,
         "state_machine_liveness": liveness,
         "bug_sweep": bug,
+        "prod_shadow": prod_shadow,
+        "blackbox_surfaces": blackbox_surfaces,
         "ms": round((time.perf_counter() - t0) * 1000.0, 1),
     }
 
