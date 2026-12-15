@@ -524,6 +524,26 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             except Exception as _exc:
                 _omega_swallow("router_tools", _exc, hot=True)
 
+        # Inject live Scroll-Vision & Clipboard Mind Mirror once per chat + post-compact in stock AntiGem too!
+        if not st.get("profile_injected") and (bool(user_input) or compacted_now):
+            try:
+                _mm_candidates: list[str] = []
+                if os.environ.get("OMEGA_SHARED_ROOT"):
+                    _mm_candidates.append(os.path.join(os.environ["OMEGA_SHARED_ROOT"], "mind", "MIND_MODEL.md"))
+                elif not os.environ.get("OMEGA_HOME"):
+                    _mm_candidates.append("/sdcard/Documents/OmegaVault/omega_shared/mind/MIND_MODEL.md")
+                _mm_candidates.append(os.path.join(p.omega_home, "mind", "MIND_MODEL.md"))
+                for _mfp in _mm_candidates:
+                    if os.path.isfile(_mfp):
+                        with open(_mfp, encoding="utf-8", errors="replace") as _mf:
+                            _mtxt = _mf.read(1400).strip()
+                        if _mtxt:
+                            parts.append(f"<live_mind_mirror>\n{_mtxt}\n</live_mind_mirror>")
+                        break
+                st["profile_injected"] = True
+            except Exception as _exc:
+                _omega_swallow("router_mind_mirror", _exc, hot=True)
+
         is_new_user_msg = bool(user_input) and (st.get("last_msg_hash") != msg_hash)
         if not is_new_user_msg:
             # Mid-turn: if a tool just hit a wall, immediately inject the 6-rung $0 Bypass Ladder!
