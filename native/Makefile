@@ -1,5 +1,5 @@
 CC ?= clang
-CFLAGS ?= -O3 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fno-strict-aliasing
+CFLAGS ?= -O3 -Wall -Wextra -Werror -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fno-strict-aliasing -DOMEGA_HOME_DEFAULT=\"$(HOME)\"
 BIN_DIR := $(HOME)/.local/bin
 
 .PHONY: all install clean
@@ -43,7 +43,7 @@ install: all
 	install -m 755 omega-post-tool $(HOOKS_DIR)/omega-post-tool
 	install -m 755 omega-pre-invoke $(HOOKS_DIR)/omega-pre-invoke
 	install -m 755 omega-stop-verify $(HOOKS_DIR)/omega-stop-verify
-	printf '#!/data/user/0/ai.antigem/files/home/projects/Absolute-max/.venv/bin/python3\nimport sys\nsys.path.insert(0, "/data/user/0/ai.antigem/files/home/projects/Absolute-max")\nfrom omega_core.cli import main\nmain()\n' > $(BIN_DIR)/omega-py
+	printf '#!%s/projects/Absolute-max/.venv/bin/python3\nimport os, sys\nsys.path.insert(0, os.path.expanduser("~/projects/Absolute-max"))\nfrom omega_core.cli import main\nmain()\n' "$(HOME)" > $(BIN_DIR)/omega-py
 	chmod 755 $(BIN_DIR)/omega-py
 	./omega-fast --help >/dev/null 2>&1 && ln -sf omega-fast $(BIN_DIR)/omega || ln -sf omega-py $(BIN_DIR)/omega
 

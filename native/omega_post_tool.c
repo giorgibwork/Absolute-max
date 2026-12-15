@@ -23,14 +23,18 @@
 #include <unistd.h>
 
 #define MAX_FAST_BUF 262144
-#define AUDIT_SCRIPT_DEFAULT "/data/user/0/ai.antigem/files/home/projects/Absolute-max/adapters/antigem/post_tool_audit.py"
+#ifndef OMEGA_HOME_DEFAULT
+#define OMEGA_HOME_DEFAULT "/data/user/0/ai.antidev/files/home"
+#endif
 
-/* Env-overridable audit script path + delegation marker + env payload, so a
-   Python adapter can route through us without recursing. */
 static const char *audit_script(void) {
     const char *env = getenv("OMEGA_AUDIT_SCRIPT");
     if (env && env[0]) return env;
-    return AUDIT_SCRIPT_DEFAULT;
+    const char *h = getenv("HOME");
+    if (!h || !h[0]) h = OMEGA_HOME_DEFAULT;
+    static char path[512];
+    snprintf(path, sizeof(path), "%s/projects/Absolute-max/adapters/antigem/post_tool_audit.py", h);
+    return path;
 }
 
 #define HOOK_DELEGATED_ENV "OMEGA_NATIVE_HOOK_DELEGATED"

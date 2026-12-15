@@ -192,8 +192,8 @@ class TicketRegistry:
             if not row:
                 return None
             d = dict(row)
-            for field in ("deliverables", "acceptance_criteria", "scope", "exclusions"):
-                d[field] = json.loads(d.get(field, "[]"))
+            for col in ("deliverables", "acceptance_criteria", "scope", "exclusions"):
+                d[col] = json.loads(d.get(col, "[]"))
             return Ticket.from_dict(d)
         finally:
             conn.close()
@@ -208,8 +208,8 @@ class TicketRegistry:
             out = []
             for row in rows:
                 d = dict(row)
-                for field in ("deliverables", "acceptance_criteria", "scope", "exclusions"):
-                    d[field] = json.loads(d.get(field, "[]"))
+                for col in ("deliverables", "acceptance_criteria", "scope", "exclusions"):
+                    d[col] = json.loads(d.get(col, "[]"))
                 out.append(Ticket.from_dict(d))
             return out
         finally:

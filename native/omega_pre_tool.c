@@ -21,14 +21,21 @@
 #include <unistd.h>
 
 #define MAX_FAST_BUF 262144
-#define GUARD_SCRIPT_DEFAULT "/data/user/0/ai.antigem/files/home/projects/Absolute-max/adapters/antigem/pre_tool_guard.py"
+#ifndef OMEGA_HOME_DEFAULT
+#define OMEGA_HOME_DEFAULT "/data/user/0/ai.antidev/files/home"
+#endif
 
-/* Resolve the guard script: OMEGA_GUARD_SCRIPT env override, else build default.
-   Env-overridable so a moved/cloned repo does not silently break the hook. */
+static const char *omega_home(void) {
+    const char *h = getenv("HOME");
+    return (h && h[0]) ? h : OMEGA_HOME_DEFAULT;
+}
+
 static const char *guard_script(void) {
     const char *env = getenv("OMEGA_GUARD_SCRIPT");
     if (env && env[0]) return env;
-    return GUARD_SCRIPT_DEFAULT;
+    static char path[512];
+    snprintf(path, sizeof(path), "%s/projects/Absolute-max/adapters/antigem/pre_tool_guard.py", omega_home());
+    return path;
 }
 
 /* Set by us when delegating so a Python adapter that re-execs this binary knows
@@ -130,19 +137,22 @@ static bool extract_tool_name(const char *buf, char *out, size_t out_sz) {
     return false;
 }
 
+static bool under_sub(const char *p, const char *base, const char *sub) {
+    char root[512];
+    int n = snprintf(root, sizeof(root), "%s/%s", base, sub);
+    if (n <= 0 || (size_t)n >= sizeof(root)) return false;
+    return (strcmp(p, root) == 0) || (strncmp(p, root, (size_t)n) == 0 && p[n] == '/');
+}
+
 static bool path_in_safe_roots(const char *p) {
-    return (strncmp(p, "/data/user/0/ai.antigem/files/home/projects/", 44) == 0) ||
-           (strcmp(p, "/data/user/0/ai.antigem/files/home/projects") == 0) ||
-           (strncmp(p, "/data/user/0/ai.antigem/files/home/tools/", 41) == 0) ||
-           (strcmp(p, "/data/user/0/ai.antigem/files/home/tools") == 0) ||
-           (strncmp(p, "/data/user/0/ai.antigem/files/home/vermeer_opt/", 47) == 0) ||
-           (strcmp(p, "/data/user/0/ai.antigem/files/home/vermeer_opt") == 0) ||
-           (strncmp(p, "/data/user/0/ai.antigem/files/home/.local/bin/", 46) == 0) ||
-           (strcmp(p, "/data/user/0/ai.antigem/files/home/.local/bin") == 0) ||
+    const char *h = omega_home();
+    return under_sub(p, h, "projects") ||
+           under_sub(p, h, "tools") ||
+           under_sub(p, h, "vermeer_opt") ||
+           under_sub(p, h, ".local/bin") ||
+           under_sub(p, h, ".config/opencode") ||
            (strncmp(p, "/sdcard/Documents/OmegaVault/", 29) == 0) ||
-           (strcmp(p, "/sdcard/Documents/OmegaVault") == 0) ||
-           (strncmp(p, "/data/user/0/ai.antigem/files/home/.config/opencode/", 52) == 0) ||
-           (strcmp(p, "/data/user/0/ai.antigem/files/home/.config/opencode") == 0);
+           (strcmp(p, "/sdcard/Documents/OmegaVault") == 0);
 }
 
 static bool path_is_sensitive(const char *path) {

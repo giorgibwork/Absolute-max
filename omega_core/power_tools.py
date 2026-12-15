@@ -566,7 +566,16 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
         import importlib.machinery as _ilm
         site_dirs = _glob.glob(os.path.join(REPO_ROOT, ".venv", "lib", "python*", "site-packages"))
         if site_dirs:
+            import site as _site
             search_paths = list(site_dirs)
+            pyvenv_cfg = os.path.join(REPO_ROOT, ".venv", "pyvenv.cfg")
+            try:
+                if os.path.isfile(pyvenv_cfg) and "include-system-site-packages = true" in open(pyvenv_cfg, encoding="utf-8", errors="ignore").read().lower():
+                    for _sp in _site.getsitepackages():
+                        if os.path.isdir(_sp) and _sp not in search_paths:
+                            search_paths.append(_sp)
+            except OSError:
+                pass
             for sd in site_dirs:
                 for pth in _glob.glob(os.path.join(sd, "*.pth")):
                     try:

@@ -17,7 +17,16 @@
 #include <unistd.h>
 
 #define MAX_FAST_BUF 65536
-#define STOP_SCRIPT "/data/user/0/ai.antigem/files/home/projects/Absolute-max/adapters/antigem/stop_verify.py"
+#ifndef OMEGA_HOME_DEFAULT
+#define OMEGA_HOME_DEFAULT "/data/user/0/ai.antidev/files/home"
+#endif
+static const char *stop_script(void) {
+    const char *h = getenv("HOME");
+    if (!h || !h[0]) h = OMEGA_HOME_DEFAULT;
+    static char path[512];
+    snprintf(path, sizeof(path), "%s/projects/Absolute-max/adapters/antigem/stop_verify.py", h);
+    return path;
+}
 
 static bool match_json_bool(const char *buf, const char *key, const char *val) {
     char pat[64];
@@ -41,7 +50,7 @@ static int delegate_to_python(const char *buf, size_t len) {
         close(pipefd[1]);
         if (dup2(pipefd[0], STDIN_FILENO) < 0) _exit(126);
         close(pipefd[0]);
-        char *argv[] = {"python3", "-S", STOP_SCRIPT, NULL};
+        char *argv[] = {"python3", "-S", (char *)stop_script(), NULL};
         execvp("python3", argv);
         _exit(127);
     }

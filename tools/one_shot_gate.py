@@ -1,4 +1,4 @@
-#!/data/user/0/ai.antigem/files/usr/bin/python3
+#!/usr/bin/env python3
 """Acceptance gate: one-shot prompts are enough only when all of this is true."""
 from __future__ import annotations
 

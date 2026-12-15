@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # install-operator-v3.sh — Zero-drift single-source-of-truth Operator Manual installer.
 # Eliminates 5.9 KB duplicated copies by compiling ONE lean master file (~3.3 KB),
 # symlinking all 6 agent surfaces to it, verifying SHA-256 + symlinks, and auditing live pointers.

@@ -1,4 +1,4 @@
-#!/data/user/0/ai.antigem/files/usr/bin/bash
+#!/usr/bin/env bash
 # OMEGA refresh-lock — force 120Hz on POCO F6 Pro (vermeer) / HyperOS and defeat
 # the Joyose + PowerKeeper refresh-rate caps. Verified working 2026-12-01.
 #

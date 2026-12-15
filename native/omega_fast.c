@@ -32,7 +32,23 @@
 #include <unistd.h>
 
 #define MAX_PAYLOAD (4 * 1024 * 1024)
-#define REPO_ROOT "/data/user/0/ai.antigem/files/home/projects/Absolute-max"
+#ifndef OMEGA_HOME_DEFAULT
+#define OMEGA_HOME_DEFAULT "/data/user/0/ai.antidev/files/home"
+#endif
+
+static const char *get_home_dir(void) {
+    const char *h = getenv("HOME");
+    return (h && h[0]) ? h : OMEGA_HOME_DEFAULT;
+}
+
+static const char *get_repo_root(void) {
+    static char repo[512];
+    if (!repo[0]) {
+        snprintf(repo, sizeof(repo), "%s/projects/Absolute-max", get_home_dir());
+    }
+    return repo;
+}
+
 
 typedef struct {
     char *data;
@@ -158,7 +174,7 @@ static void get_socket_path(char *out, size_t sz) {
         return;
     }
     const char *home = getenv("HOME");
-    if (!home || !home[0]) home = "/data/user/0/ai.antigem/files/home";
+    home = get_home_dir();
     snprintf(out, sz, "%s/.antigem/state/omegactld.sock", home);
 }
 
@@ -189,7 +205,7 @@ static void trigger_daemon_autostart(void) {
             if (devnull > 2) close(devnull);
         }
         char daemon_script[512];
-        snprintf(daemon_script, sizeof(daemon_script), "%s/omega_core/daemon.py", REPO_ROOT);
+        snprintf(daemon_script, sizeof(daemon_script), "%s/omega_core/daemon.py", get_repo_root());
         char *args[] = {"python3", "-S", daemon_script, "serve", NULL};
         execvp("python3", args);
         _exit(127);
@@ -293,7 +309,7 @@ static void exec_python_fallback(const char *script_path, bool use_dash_s, int e
     char **args = (char **)calloc((size_t)max_args, sizeof(char *));
     if (!args) _exit(1);
     const char *py_bin = "python3";
-    const char *venv_py = REPO_ROOT "/.venv/bin/python3";
+    char venv_py[512]; snprintf(venv_py, sizeof(venv_py), "%s/.venv/bin/python3", get_repo_root());
     if (!use_dash_s && access(venv_py, X_OK) == 0) py_bin = venv_py;
     int idx = 0;
     args[idx++] = (char *)py_bin;
@@ -370,11 +386,12 @@ static bool is_daemon_fast_cli(int argc, char **argv) {
 }
 
 static const char *hook_script_for(const char *ev) {
-    if (strcmp(ev, "session_start") == 0) return REPO_ROOT "/adapters/antigem/session_start.py";
-    if (strcmp(ev, "pre_invocation") == 0) return REPO_ROOT "/adapters/antigem/pre_invocation_router.py";
-    if (strcmp(ev, "pre_tool") == 0) return REPO_ROOT "/adapters/antigem/pre_tool_guard.py";
-    if (strcmp(ev, "post_tool") == 0) return REPO_ROOT "/adapters/antigem/post_tool_audit.py";
-    if (strcmp(ev, "stop") == 0) return REPO_ROOT "/adapters/antigem/stop_verify.py";
+    static char ev_path[512];
+    if (strcmp(ev, "session_start") == 0) { snprintf(ev_path, sizeof(ev_path), "%s/adapters/antigem/session_start.py", get_repo_root()); return ev_path; }
+    if (strcmp(ev, "pre_invocation") == 0) { snprintf(ev_path, sizeof(ev_path), "%s/adapters/antigem/pre_invocation_router.py", get_repo_root()); return ev_path; }
+    if (strcmp(ev, "pre_tool") == 0) { snprintf(ev_path, sizeof(ev_path), "%s/adapters/antigem/pre_tool_guard.py", get_repo_root()); return ev_path; }
+    if (strcmp(ev, "post_tool") == 0) { snprintf(ev_path, sizeof(ev_path), "%s/adapters/antigem/post_tool_audit.py", get_repo_root()); return ev_path; }
+    if (strcmp(ev, "stop") == 0) { snprintf(ev_path, sizeof(ev_path), "%s/adapters/antigem/stop_verify.py", get_repo_root()); return ev_path; }
     return NULL;
 }
 
@@ -495,7 +512,7 @@ int main(int argc, char **argv) {
      * Args (e.g. `preflight <file>`, `--help`) intentionally stay on Python. */
     if (cli_argc == 1 && strcmp(cli_argv[0], "preflight") == 0) {
         char wall[4096];
-        int wn = snprintf(wall, sizeof(wall), "%s/native/omega_preflight_wall", REPO_ROOT);
+        int wn = snprintf(wall, sizeof(wall), "%s/native/omega_preflight_wall", get_repo_root());
         if (wn > 0 && (size_t)wn < sizeof(wall) && access(wall, X_OK) == 0) {
             char *wargv[2] = {wall, NULL};
             execv(wall, wargv);
@@ -504,6 +521,6 @@ int main(int argc, char **argv) {
     }
 
     /* Heavy/network/write CLI commands or offline daemon -> direct cli.py exec */
-    exec_python_fallback(REPO_ROOT "/omega_core/cli.py", false, cli_argc, cli_argv, NULL);
+    { char cli_py[512]; snprintf(cli_py, sizeof(cli_py), "%s/omega_core/cli.py", get_repo_root()); exec_python_fallback(cli_py, false, cli_argc, cli_argv, NULL); }
     return 1;
 }
