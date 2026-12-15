@@ -336,7 +336,15 @@ def cmd_vscreen(args) -> None:
 
 
 def cmd_persist(args) -> None:
-    _run_exocortex_script("persistent_runner.py", args.rest, "status")
+    rest = [a for a in (args.rest or [])]
+    if rest and rest[0] == "--":
+        rest = rest[1:]
+    # `omega persist oc-start|oc-status|oc-stop|oc-done` drives OpenCode Persistent Mode
+    # (omega-persist.js idle hook); everything else is the Phase-1 runner.
+    if rest and rest[0].startswith("oc-"):
+        _run_exocortex_script("oc_persist.py", [rest[0][3:], *rest[1:]], "status")
+        return
+    _run_exocortex_script("persistent_runner.py", rest, "status")
 
 
 def cmd_om(args) -> None:
