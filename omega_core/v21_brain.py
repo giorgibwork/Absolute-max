@@ -58,6 +58,46 @@ BRANCH_PROFILES: dict[str, dict[str, Any]] = {
 }
 
 
+def run_ironclad_gate(repo_root: Path | str | None = None) -> dict[str, Any]:
+    """Layer-2 wiring audit + Layer-4 state-machine liveness + bug-sweep in one call.
+
+    Backs ``omega v21 ironclad`` (fast JSON gate, target <5s on this device).
+    ``ok`` requires all three sub-gates green; failures are reported
+    inline, never raised, so the CLI can print one JSON verdict.
+    """
+    t0 = time.perf_counter()
+    root = Path(repo_root) if repo_root else REPO_ROOT
+    try:
+        from omega_core.wiring_audit import audit_wiring
+
+        wiring = audit_wiring(str(root))
+    except Exception as _exc:
+        _swallow("v21_ironclad_wiring", _exc, hot=True)
+        wiring = {"ok": False, "error": f"{type(_exc).__name__}: {_exc}"}
+    try:
+        from omega_core.mutation_gate import check_state_machine_liveness
+
+        liveness = check_state_machine_liveness()
+    except Exception as _exc:
+        _swallow("v21_ironclad_liveness", _exc, hot=True)
+        liveness = {"ok": False, "error": f"{type(_exc).__name__}: {_exc}"}
+    try:
+        from omega_core.bug_sweep import run_bug_sweep
+
+        bug = run_bug_sweep(root)
+    except Exception as _exc:
+        _swallow("v21_ironclad_bug_sweep", _exc, hot=True)
+        bug = {"ok": False, "error": f"{type(_exc).__name__}: {_exc}"}
+    ok = bool(wiring.get("ok") and liveness.get("ok") and bug.get("ok"))
+    return {
+        "ok": ok,
+        "wiring_audit": wiring,
+        "state_machine_liveness": liveness,
+        "bug_sweep": bug,
+        "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+    }
+
+
 def _kilo_call(prompt: str, model: str = "kilo-auto/free", system: str = "", max_tokens: int = 512, timeout: int = 25) -> dict[str, Any]:
     t0 = time.perf_counter()
     msgs: list[dict[str, str]] = []

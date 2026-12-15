@@ -188,6 +188,37 @@ def cmd_v21(args) -> None:
     elif act == "bug-sweep":
         from omega_core.bug_sweep import run_bug_sweep
         res = run_bug_sweep()
+    elif act == "wiring-audit":
+        from omega_core.wiring_audit import audit_wiring
+        res = audit_wiring()
+    elif act == "mutate":
+        from omega_core.mutation_gate import run_mutation_gate
+        try:
+            payload = json.loads(arg) if arg.strip().startswith("{") else {}
+            if not isinstance(payload, dict):
+                raise TypeError("mutate payload must be a JSON object")
+            target = str(payload.get("target_file") or payload.get("target") or ("" if payload else arg))
+            test_cmd = str(
+                payload.get("test_cmd") or payload.get("verify_cmd")
+                or "python3 -m unittest discover -s tests -q"
+            )
+            if not target:
+                res = {"ok": False, "action": act, "error": "mutate requires target_file (arg or JSON payload)"}
+            else:
+                _changed = payload.get("changed_lines")
+                res = run_mutation_gate(
+                    target,
+                    test_cmd,
+                    changed_lines=set(_changed) if isinstance(_changed, list) else None,
+                    max_mutants=int(payload.get("max_mutants", 4)),
+                    timeout_s=int(payload.get("timeout_s", 45)),
+                    cwd=str(payload["cwd"]) if payload.get("cwd") else None,
+                )
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            res = {"ok": False, "action": act, "error": f"{type(exc).__name__}: {exc}"}
+    elif act == "ironclad":
+        from omega_core import v21_brain as v21b
+        res = v21b.run_ironclad_gate()
     elif act == "dsh-check":
         from omega_core.dsh_contracts import run_dsh_check
         res = run_dsh_check(action=(arg or None))

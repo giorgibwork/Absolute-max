@@ -927,6 +927,8 @@ def record_test_run(
             "last_failed": int(parsed["failed"]),
             "last_skipped": int(parsed["skipped"]),
             "last_ok": bool(parsed["ok"] and ok),
+            "last_ts": float(now),
+            "last_seq": 0,
             "ts": now,
         }
         peaks[suite_key] = entry
@@ -980,8 +982,17 @@ def harvest_transcript_test_runs(
         _omega_swallow("session_monitor_harvest_read", _exc, hot=True)
         return _wrap(dict(st.get("test_peaks") or {}))
 
-    events: list[tuple[str, str, bool]] = []
+    # Chronology guard: every harvested event carries a timestamp hint
+    # (explicit ts/timestamp field when the transcript provides one, else
+    # the transcript file mtime) plus its transcript line order (seq).
+    # (ts, seq) is the run's position in time; `last_*` may only move
+    # forward to a strictly newer position, so replaying an older
+    # background log can never regress a newer completed peak
+    # (the 563 -> 550 stale-overwrite bug).
+    file_mtime = float(stat.st_mtime)
+    events: list[tuple[str, str, bool, float, int]] = []
     pending_cmd = ""
+    _seq = 0
     for line in raw.splitlines():
         line = line.strip()
         if not line:
@@ -998,7 +1009,10 @@ def harvest_transcript_test_runs(
         if "cmd" in obj and "output" in obj:
             c = str(obj.get("cmd") or "")
             if _TEST_CMD_RX.search(c) and not _READONLY_PREFIX_RX.match(c):
-                events.append((c, str(obj.get("output") or ""), bool(obj.get("ok", True))))
+                _ts_hint = obj.get("ts", obj.get("timestamp", obj.get("time")))
+                _ev_ts = float(_ts_hint) if isinstance(_ts_hint, (int, float)) and not isinstance(_ts_hint, bool) else file_mtime
+                events.append((c, str(obj.get("output") or ""), bool(obj.get("ok", True)), _ev_ts, _seq))
+                _seq += 1
             continue
 
         # Shape B: AntiGem transcript tool calls & tool responses
@@ -1033,7 +1047,10 @@ def harvest_transcript_test_runs(
             out_txt = _out_direct or blob.replace("\\r\\n", "\n").replace("\\n", "\n").replace('\\"', '"')
             ok_flag = "Command exited with code 0" in out_txt or "Command exited with code" not in out_txt
             if _out_direct or parse_test_counts(out_txt) is not None or not ok_flag:
-                events.append((pending_cmd, out_txt, ok_flag))
+                _ts_hint = obj.get("ts", obj.get("timestamp", obj.get("time")))
+                _ev_ts = float(_ts_hint) if isinstance(_ts_hint, (int, float)) and not isinstance(_ts_hint, bool) else file_mtime
+                events.append((pending_cmd, out_txt, ok_flag, _ev_ts, _seq))
+                _seq += 1
                 pending_cmd = ""
 
     sp = monitor_state_path(cid, paths)
@@ -1041,23 +1058,35 @@ def harvest_transcript_test_runs(
     def _op() -> dict[str, Any]:
         cur = load_monitor_state(cid, paths)
         peaks = dict(cur.get("test_peaks") or {})
-        now = int(time.time())
-        for cmd_s, out_s, ok_b in events:
+        for cmd_s, out_s, ok_b, ev_ts, ev_seq in events:
             parsed = parse_test_counts(out_s)
             if parsed is None:
                 continue
             sk = infer_suite_key(cmd_s)
             prev = dict(peaks.get(sk) or {})
+            # Strictly-newer rule: `last_*` moves only when this run's
+            # (ts, seq) is chronologically after the stored run's. Peaks
+            # (high-water marks) always update. Legacy entries without
+            # last_ts fall back to their harvest `ts`; a first-ever run
+            # for the suite (no last_passed yet) always applies.
+            _prev_ts_raw = prev.get("last_ts", prev.get("ts"))
+            _prev_ts = float(_prev_ts_raw) if isinstance(_prev_ts_raw, (int, float)) else 0.0
+            _prev_seq = int(prev.get("last_seq") or 0)
+            _has_prev = "last_passed" in prev
+            _is_newer = (not _has_prev) or ((float(ev_ts), int(ev_seq)) > (_prev_ts, _prev_seq))
             peaks[sk] = {
                 "suite_key": sk,
                 "peak_passed": max(int(prev.get("peak_passed") or 0), int(parsed["passed"])),
                 "peak_total": max(int(prev.get("peak_total") or 0), int(parsed["total"])),
-                "last_passed": int(parsed["passed"]),
-                "last_total": int(parsed["total"]),
-                "last_failed": int(parsed["failed"]),
-                "last_skipped": int(parsed["skipped"]),
-                "last_ok": bool(parsed["ok"] and ok_b),
-                "ts": now,
+                # Stale runs keep the newer completed run's last_* verbatim.
+                "last_passed": int(parsed["passed"]) if _is_newer else int(prev.get("last_passed") or 0),
+                "last_total": int(parsed["total"]) if _is_newer else int(prev.get("last_total") or 0),
+                "last_failed": int(parsed["failed"]) if _is_newer else int(prev.get("last_failed") or 0),
+                "last_skipped": int(parsed["skipped"]) if _is_newer else int(prev.get("last_skipped") or 0),
+                "last_ok": bool(parsed["ok"] and ok_b) if _is_newer else bool(prev.get("last_ok")),
+                "last_ts": float(ev_ts) if _is_newer else _prev_ts,
+                "last_seq": int(ev_seq) if _is_newer else _prev_seq,
+                "ts": float(ev_ts) if _is_newer else _prev_ts,
             }
         cur["test_peaks"] = peaks
         cur["last_harvest_sig"] = sig

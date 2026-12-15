@@ -1,0 +1,431 @@
+"""Diff-scoped mutation testing + state-machine liveness proof (Layer 4).
+
+Plain English: a test suite that still passes when production code is
+deliberately broken proves nothing. This module generates small, targeted
+mutants (flip an env default, flip a boolean return, flip a boundary
+comparison, force ``is_anchor = False``) on changed lines, applies each one
+inside an isolated symlink-farm worktree under ``$TMPDIR`` — the real repo
+file is never written — and re-runs the caller's test command there.
+
+A mutant is KILLED when the test command exits non-zero (the suite noticed
+the breakage) and SURVIVED when it still exits 0 (the suite is blind; that
+is a finding, not a pass).
+
+The worktree is a symlink farm mirroring the repo root: the mutated file is
+the only real copy; everything else is a symlink back to the live repo, so
+relative imports and test discovery keep working while ``cwd`` + the first
+``PYTHONPATH`` entry both point at the farm, guaranteeing the mutated
+module wins import resolution over the live file.
+
+Liveness: both state machines must reach DONE and must reach their bounded
+terminal ESCALATED/NEEDS_ARCHITECT_REVIEW state:
+
+* ``omega_core.plan_build_loop`` — in-memory 2-round fail->fix reaches DONE;
+* ``omega-persist.js`` — ``autoArmFromPrompt`` on a repo with ``tests/``
+  yields a non-empty ``verify_cmd``, ``decide()`` on rc=0 reaches DONE, and
+  three identical errors trip the circuit breaker to ESCALATED.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+try:
+    from .errors import swallow as _swallow
+except Exception:  # pragma: no cover - errors module is a leaf, always present
+    def _swallow(*_a: Any, **_k: Any) -> None:
+        return None
+
+
+__all__ = [
+    "check_state_machine_liveness",
+    "generate_line_mutants",
+    "run_mutation_gate",
+]
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PERSIST_PLUGIN = Path.home() / ".config" / "opencode" / "plugins" / "omega-persist.js"
+
+_ENV_DEFAULT_RE = re.compile(r"(os\.environ\.get\([^)]*?)([\"'])([01])([\"'])(\s*\))")
+_COMPARE_FLIP_RE = re.compile(r"(!=|==)(\s*)([\"'])([01])([\"'])")
+_BOUNDARY_RE = re.compile(r"(<=|>=|<|>)")
+_BOUNDARY_FLIP = {"<=": ">", ">=": "<", ">": "<=", "<": ">="}
+_BOOL_RE = re.compile(r"\b(True|False)\b")
+_BOOL_FLIP = {"True": "False", "False": "True"}
+_ANCHOR_ASSIGN_RE = re.compile(r"(is_anchor\s*=\s*)(True|False)\b")
+_ANCHOR_BARE_RE = re.compile(r"(is_anchor\s*=)(\s*)(\S.*)?$")
+
+
+def _flip_env_default(line: str) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+
+    def _sub_default(m: re.Match[str]) -> str:
+        flipped = "0" if m.group(3) == "1" else "1"
+        out.append(("env_default_flip", f"{m.group(2)}{m.group(3)}{m.group(4)}"))
+        return f"{m.group(1)}{m.group(2)}{flipped}{m.group(4)}{m.group(5)}"
+
+    new = _ENV_DEFAULT_RE.sub(_sub_default, line)
+    if new != line:
+        out.append(("env_default_flip", new))
+        return [out[-1]]
+    # Comparison form: `!= "0"` / `== "1"` on an env-derived value.
+    def _sub_cmp(m: re.Match[str]) -> str:
+        flipped = "0" if m.group(4) == "1" else "1"
+        return f"{m.group(1)}{m.group(2)}{m.group(3)}{flipped}{m.group(5)}"
+
+    new2 = _COMPARE_FLIP_RE.sub(_sub_cmp, line)
+    if new2 != line:
+        return [("compare_flip", new2)]
+    return []
+
+
+def _line_mutations(line: str) -> list[tuple[str, str]]:
+    """All (kind, mutated_line) candidates for one source line, in priority order."""
+    results: list[tuple[str, str]] = []
+    env_hits = _flip_env_default(line)
+    results.extend(env_hits)
+
+    anchor = _ANCHOR_ASSIGN_RE.search(line)
+    if anchor is not None:
+        flipped = _BOOL_FLIP[anchor.group(2)]
+        results.append(("is_anchor_flip", line[: anchor.start(2)] + flipped + line[anchor.end(2):]))
+    elif re.search(r"\bis_anchor\s*=", line):
+        m = _ANCHOR_BARE_RE.search(line)
+        if m is not None:
+            results.append(("is_anchor_flip", line[: m.start()] + "is_anchor = False # mutant"))
+
+    bool_ctx = bool(
+        re.search(r"\breturn\b[^#]*\b(True|False)\b", line)
+        or re.search(r"\b(active|allow_sparing_neon)\s*=", line)
+        or anchor is not None
+    )
+    if bool_ctx and anchor is None:
+        for m in _BOOL_RE.finditer(line):
+            flipped = _BOOL_FLIP[m.group(1)]
+            results.append(("bool_flip", line[: m.start(1)] + flipped + line[m.end(1):]))
+            break
+
+    for m in _BOUNDARY_RE.finditer(line):
+        # Skip `->` arrows and generic `>` in strings is over-engineering;
+        # boundary mutants are only generated on lines with a comparison op
+        # outside an arrow.
+        if m.group(1) == ">" and m.start() > 0 and line[m.start() - 1] == "-":
+            continue
+        flipped = _BOUNDARY_FLIP[m.group(1)]
+        results.append(("boundary_flip", line[: m.start(1)] + flipped + line[m.end(1):]))
+        break
+    # De-duplicate identical mutated lines, preserve order.
+    seen: set[str] = set()
+    unique: list[tuple[str, str]] = []
+    for kind, mutated in results:
+        if mutated != line and mutated not in seen:
+            seen.add(mutated)
+            unique.append((kind, mutated))
+    return unique
+
+
+def generate_line_mutants(
+    source: str,
+    changed_lines: set[int] | None = None,
+    max_mutants: int = 8,
+) -> list[dict]:
+    """Generate targeted mutants on ``changed_lines`` (or all candidate lines).
+
+    Each mutant: ``{id, line_no, kind, before, after, mutated_source}``.
+    ``before``/``after`` are the full original/mutated line text.
+    """
+    lines = str(source).splitlines()
+    wanted = set(changed_lines) if changed_lines is not None else None
+    mutants: list[dict] = []
+    for idx, line in enumerate(lines, start=1):
+        if len(mutants) >= max(0, int(max_mutants)):
+            break
+        if wanted is not None and idx not in wanted:
+            continue
+        for kind, mutated_line in _line_mutations(line):
+            if len(mutants) >= max(0, int(max_mutants)):
+                break
+            mutated_lines = list(lines)
+            mutated_lines[idx - 1] = mutated_line
+            suffix = "\n" if str(source).endswith("\n") else ""
+            mutants.append({
+                "id": f"mut_{len(mutants) + 1:03d}",
+                "line_no": idx,
+                "kind": kind,
+                "before": line,
+                "after": mutated_line,
+                "mutated_source": "\n".join(mutated_lines) + suffix,
+            })
+    return mutants
+
+
+def _farm(src_dir: Path, dst_dir: Path, rel_parts: list[str], mutated_source: str) -> None:
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    head = rel_parts[0]
+    try:
+        entries = sorted(src_dir.iterdir(), key=lambda p: p.name)
+    except OSError as exc:
+        _swallow("mutation_gate_farm_list", exc, hot=True)
+        return
+    for entry in entries:
+        dst = dst_dir / entry.name
+        try:
+            if entry.name == head and len(rel_parts) == 1 and entry.is_file():
+                dst.write_text(mutated_source, encoding="utf-8")
+            elif entry.name == head and len(rel_parts) > 1 and entry.is_dir():
+                _farm(entry, dst, rel_parts[1:], mutated_source)
+            else:
+                dst.symlink_to(entry, target_is_directory=entry.is_dir())
+        except OSError as exc:
+            _swallow("mutation_gate_farm_link", exc, hot=True)
+
+
+def _infer_root(target: Path, cwd: str | None) -> tuple[Path, list[str]]:
+    if cwd:
+        root = Path(cwd).expanduser().resolve()
+        try:
+            rel = target.resolve().relative_to(root)
+            return root, list(rel.parts)
+        except ValueError:
+            pass
+    resolved = target.resolve()
+    for ancestor in [resolved.parent, *resolved.parents]:
+        if (ancestor / "omega_core").is_dir() or (ancestor / "pyproject.toml").is_file():
+            try:
+                return ancestor, list(resolved.relative_to(ancestor).parts)
+            except ValueError:
+                break
+    return resolved.parent, [resolved.name]
+
+
+def run_mutation_gate(
+    target_file: str,
+    test_cmd: str,
+    *,
+    changed_lines: set[int] | None = None,
+    max_mutants: int = 4,
+    timeout_s: int = 45,
+    cwd: str | None = None,
+) -> dict:
+    """Apply each mutant in an isolated ``$TMPDIR`` farm and re-run ``test_cmd``.
+
+    The real ``target_file`` on disk is never modified. KILLED = test command
+    exits non-zero under the mutant; SURVIVED = still exits 0.
+    """
+    t0 = time.perf_counter()
+    tmp_base = Path(os.environ.get("TMPDIR") or tempfile.gettempdir())
+    target = Path(target_file).expanduser()
+    if not target.is_absolute():
+        target = (Path(cwd).expanduser() if cwd else Path.cwd()) / target
+    try:
+        original_source = target.read_text(encoding="utf-8")
+    except OSError as exc:
+        _swallow("mutation_gate_read_target", exc, hot=True)
+        return {
+            "ok": False, "killed": 0, "survived": 0, "total": 0, "kill_rate_pct": 0.0,
+            "survivors": [], "error": f"{type(exc).__name__}: {exc}",
+            "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        }
+    mutants = generate_line_mutants(original_source, changed_lines, max_mutants)
+    root, rel_parts = _infer_root(target, cwd)
+    killed = 0
+    survivors: list[dict[str, Any]] = []
+    summaries: list[dict[str, Any]] = []
+    for mutant in mutants:
+        scratch = tmp_base / f"omega_mut_{mutant['id']}_{os.getpid()}"
+        verdict = "SURVIVED"
+        rc: int | None = None
+        try:
+            if scratch.exists():
+                shutil.rmtree(scratch, ignore_errors=True)
+            _farm(root, scratch, rel_parts, str(mutant["mutated_source"]))
+            env = dict(os.environ)
+            old_pp = env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = f"{scratch}:{root}" + (f":{old_pp}" if old_pp else "")
+            try:
+                proc = subprocess.run(
+                    str(test_cmd), shell=True, cwd=str(scratch), env=env,
+                    capture_output=True, text=True, timeout=int(timeout_s),
+                )
+                rc = int(proc.returncode)
+            except subprocess.TimeoutExpired as exc:
+                rc = 124
+                _swallow("mutation_gate_test_timeout", exc, hot=True)
+            except OSError as exc:
+                rc = 127
+                _swallow("mutation_gate_test_spawn", exc, hot=True)
+            verdict = "KILLED" if (rc or 0) != 0 else "SURVIVED"
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        summary = {
+            "id": mutant["id"], "line_no": mutant["line_no"], "kind": mutant["kind"],
+            "before": mutant["before"], "after": mutant["after"],
+            "rc": rc, "verdict": verdict,
+        }
+        summaries.append(summary)
+        if verdict == "KILLED":
+            killed += 1
+        else:
+            survivors.append(summary)
+    total = len(mutants)
+    survived = total - killed
+    return {
+        "ok": survived == 0 and total > 0,
+        "killed": killed,
+        "survived": survived,
+        "total": total,
+        "kill_rate_pct": round(100.0 * killed / total, 1) if total else 0.0,
+        "survivors": survivors,
+        "mutants": summaries,
+        "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+    }
+
+
+def _check_plan_build_loop_liveness() -> dict[str, Any]:
+    """START -> DONE reachable in 2 rounds; bounded -> NEEDS_ARCHITECT_REVIEW."""
+    from omega_core.plan_build_loop import BuildPlan, execute_plan_build_loop
+
+    details: dict[str, Any] = {"done_reachable": False, "escalated_reachable": False, "bounded": False}
+    try:
+        with tempfile.TemporaryDirectory(prefix="omega_liveness_done_") as td:
+            base = Path(td)
+            calls: list[str] = []
+
+            def coder_fn(spec_text: str, model: str) -> dict[str, Any]:
+                calls.append(model)
+                (base / "demo.py").write_text(
+                    f"VALUE = {1 if len(calls) == 1 else 42}\n", encoding="utf-8"
+                )
+                return {"ok": True, "model": model}
+
+            def verify_fn(cmd: str, timeout: int) -> tuple[int, str]:
+                text = (base / "demo.py").read_text(encoding="utf-8")
+                return (0, "ok") if "VALUE = 42" in text else (1, "AssertionError")
+
+            plan = BuildPlan(
+                goal="liveness done", target_files=["demo.py"],
+                spec="VALUE = 42", verify_cmd="verify-demo",
+            )
+            done = execute_plan_build_loop(
+                plan, cwd=td, max_rounds=2, coder_fn=coder_fn, verify_fn=verify_fn,
+            )
+            details["done_status"] = done.get("status")
+            details["done_rounds"] = done.get("rounds")
+            details["done_reachable"] = bool(done.get("ok") and done.get("status") == "DONE")
+    except Exception as exc:
+        _swallow("mutation_liveness_done", exc, hot=True)
+        details["done_error"] = f"{type(exc).__name__}: {exc}"
+    try:
+        with tempfile.TemporaryDirectory(prefix="omega_liveness_esc_") as td:
+            base = Path(td)
+
+            def coder_bad(spec_text: str, model: str) -> dict[str, Any]:
+                (base / "demo.py").write_text("VALUE = 1\n", encoding="utf-8")
+                return {"ok": True, "model": model}
+
+            def verify_bad(cmd: str, timeout: int) -> tuple[int, str]:
+                return 1, "AssertionError: still wrong"
+
+            plan = BuildPlan(
+                goal="liveness escalated", target_files=["demo.py"],
+                spec="VALUE = 42", verify_cmd="verify-demo",
+            )
+            esc = execute_plan_build_loop(
+                plan, cwd=td, max_rounds=2, coder_fn=coder_bad, verify_fn=verify_bad,
+            )
+            details["escalated_status"] = esc.get("status")
+            details["escalated_rounds"] = esc.get("rounds")
+            details["escalated_reachable"] = esc.get("status") == "NEEDS_ARCHITECT_REVIEW"
+            details["bounded"] = int(esc.get("rounds") or 0) == 2
+    except Exception as exc:
+        _swallow("mutation_liveness_escalated", exc, hot=True)
+        details["escalated_error"] = f"{type(exc).__name__}: {exc}"
+    details["ok"] = bool(details["done_reachable"] and details["escalated_reachable"] and details["bounded"])
+    return details
+
+
+def _check_persist_js_liveness(repo_root: Path) -> dict[str, Any]:
+    """node harness: autoArm -> verify_cmd, decide rc=0 -> DONE, 3x error -> ESCALATED."""
+    details: dict[str, Any] = {"done_reachable": False, "escalated_reachable": False, "bounded": False}
+    plugin = PERSIST_PLUGIN
+    if not plugin.is_file():
+        details["error"] = f"persist plugin missing: {plugin}"
+        details["ok"] = False
+        return details
+    tmp_base = Path(os.environ.get("TMPDIR") or tempfile.gettempdir())
+    harness = tmp_base / f"omega_persist_harness_{os.getpid()}.mjs"
+    harness_src = (
+        f"import {{ autoArmFromPrompt, decide }} from {json.dumps(plugin.as_uri())};\n"
+        "const cwd = process.argv[2];\n"
+        "const arm = autoArmFromPrompt('/persist fix the failing tests', 'sess1', 1000, cwd);\n"
+        "const st0 = (arm && arm.state) ? arm.state : {};\n"
+        "const doneRes = decide({ ...st0 }, {}, 1001, () => ({ rc: 0, out: 'ok' }));\n"
+        "let st = { ...st0 };\n"
+        "let esc = null;\n"
+        "for (let i = 0; i < 5; i++) {\n"
+        "  const d = decide(st, {}, 1002 + i, () => ({ rc: 1, out: 'AssertionError boom 42 /some/path/x' }));\n"
+        "  if (d.action === 'finish') { esc = d; break; }\n"
+        "  st.pass_num = d.pass; st.last_error_norm = d.norm; st.same_error_count = d.same;\n"
+        "}\n"
+        "console.log(JSON.stringify({ action: arm && arm.action, verify_cmd: st0.verify_cmd || '', "
+        "done_mode: doneRes && doneRes.mode, esc_mode: esc && esc.mode, esc_same: esc && esc.same }));\n"
+    )
+    try:
+        harness.write_text(harness_src, encoding="utf-8")
+        proc = subprocess.run(
+            ["node", str(harness), str(repo_root)],
+            capture_output=True, text=True, timeout=30, cwd=str(repo_root),
+        )
+        lines = [ln for ln in (proc.stdout or "").splitlines() if ln.strip().startswith("{")]
+        payload: dict[str, Any] = {}
+        if lines:
+            try:
+                payload = json.loads(lines[-1])
+            except json.JSONDecodeError as exc:
+                _swallow("mutation_liveness_js_parse", exc, hot=True)
+                payload = {}
+        details["action"] = payload.get("action")
+        details["verify_cmd"] = payload.get("verify_cmd")
+        details["done_mode"] = payload.get("done_mode")
+        details["esc_mode"] = payload.get("esc_mode")
+        details["esc_same"] = payload.get("esc_same")
+        details["rc"] = int(proc.returncode)
+        details["done_reachable"] = payload.get("done_mode") == "DONE"
+        details["escalated_reachable"] = payload.get("esc_mode") == "ESCALATED"
+        details["bounded"] = bool(payload.get("esc_same")) and int(payload.get("esc_same") or 0) <= 3
+        details["verify_cmd_nonempty"] = bool(payload.get("verify_cmd"))
+    except Exception as exc:
+        _swallow("mutation_liveness_js", exc, hot=True)
+        details["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        try:
+            harness.unlink(missing_ok=True)
+        except OSError as exc:
+            _swallow("mutation_liveness_js_cleanup", exc, hot=True)
+    details["ok"] = bool(
+        details["done_reachable"] and details["escalated_reachable"]
+        and details["bounded"] and details.get("verify_cmd_nonempty")
+    )
+    return details
+
+
+def check_state_machine_liveness() -> dict:
+    """Verify START->DONE reachability and bounded ESCALATED termination for both machines."""
+    t0 = time.perf_counter()
+    plan_check = _check_plan_build_loop_liveness()
+    js_check = _check_persist_js_liveness(REPO_ROOT)
+    return {
+        "ok": bool(plan_check.get("ok") and js_check.get("ok")),
+        "machines": {
+            "plan_build_loop": plan_check,
+            "omega_persist_js": js_check,
+        },
+        "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+    }

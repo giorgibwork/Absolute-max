@@ -527,6 +527,66 @@ def _persist_build_trajectory(
     return traj_path
 
 
+def _normalize_critic_report(raw: Any) -> dict[str, Any]:
+    """Coerce any critic return shape into {model, ok, verdict, summary}."""
+    report: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    verdict = str(report.get("verdict") or "").strip().upper()
+    if verdict not in ("PASS", "FAIL"):
+        verdict = "PASS" if report.get("ok") else "FAIL"
+    ok = bool(report.get("ok")) if "ok" in report else verdict == "PASS"
+    if verdict == "PASS":
+        ok = bool(ok and verdict == "PASS")
+    summary = str(report.get("summary") or report.get("text") or report.get("critique") or "")
+    return {
+        "model": str(report.get("model") or report.get("model_used") or "injected-critic"),
+        "ok": ok,
+        "verdict": verdict,
+        "summary": summary[:1000],
+    }
+
+
+def _default_critic(plan: BuildPlan, result: dict[str, Any], timeout_s: int = 120) -> dict[str, Any]:
+    """Hostile clean-slate DeepSeek-1214 red-team review of a verified build.
+
+    The critic sees only the plan + claimed result (never the coder's
+    reasoning) and is instructed to hunt for unwired real-home surfaces,
+    skipped edge cases, and unverified claims. First PASS/FAIL token in the
+    reply is the verdict. Never mutates files.
+    """
+    from omega_core.free_compute import DEEPSEEK_V41_1214, run_deepseek_1214
+
+    prompt = (
+        "You are a hostile clean-slate red-team reviewer. You have no prior "
+        "context and you must not trust the coder. Reply with exactly one "
+        "verdict as the FIRST word: PASS or FAIL, then a short summary.\n"
+        "FAIL the build if any of these hold: (1) claimed files/symbols are "
+        "not actually wired into real-home production paths (check exact "
+        "file paths and function names in the claim), (2) an edge case or "
+        "error path is skipped (empty input, timeout, None stub, stale "
+        "state), (3) any claim is unverified (no test/command evidence), "
+        "(4) scope or invariant violations. PASS only with concrete "
+        "evidence the verify gate really exercised the changed code.\n\n"
+        f"GOAL: {plan.goal}\n"
+        f"SPEC: {plan.spec}\n"
+        f"TARGET FILES (only these may be edited): {', '.join(plan.target_files)}\n"
+        f"INVARIANTS: {', '.join(plan.invariants) or '(none)'}\n"
+        f"VERIFY CMD: {plan.verify_cmd}\n"
+        f"RESULT: status={result.get('status')} rounds={result.get('rounds')} "
+        f"coder={result.get('coder_used')} hashes={result.get('file_hashes')}\n"
+        f"VERIFY OUTPUT (tail): {str(result.get('verify_output') or '')[-1200:]}\n"
+    )
+    res = run_deepseek_1214(prompt, timeout_s=int(timeout_s))
+    text = str(res.get("text") or res.get("stdout") or res.get("stderr") or "")
+    m = re.search(r"\b(PASS|FAIL)\b", text)
+    verdict = m.group(1) if m else "FAIL"
+    return {
+        "model": str(res.get("model_used") or DEEPSEEK_V41_1214),
+        "ok": bool(res.get("ok")) and verdict == "PASS",
+        "verdict": verdict,
+        "summary": text.strip()[:1000],
+    }
+
+
 def execute_plan_build_loop(
     plan: BuildPlan,
     *,
@@ -538,6 +598,9 @@ def execute_plan_build_loop(
     timeout_s: int = 180,
     verify_timeout_s: int = 90,
     persist_trajectory: bool | None = None,
+    critic: bool = False,
+    critic_fn=None,
+    critic_timeout_s: int = 120,
 ) -> dict[str, Any]:
     """Run coder rounds (alternating the pool) until verify exits 0.
 
@@ -612,6 +675,29 @@ def execute_plan_build_loop(
             }
             if round_idx >= 2 and history:
                 success["trajectory_diff"] = _trajectory_diff(snapshots[0], snapshot)
+            if critic:
+                # Hostile clean-slate gate (Layer 5): only after verify_rc==0.
+                # Default off, so offline tests are never broken by the critic.
+                try:
+                    _fn = critic_fn or (lambda p, r: _default_critic(p, r, critic_timeout_s))
+                    _report = _normalize_critic_report(_fn(plan, success))
+                except Exception as _exc:
+                    try:
+                        from omega_core.errors import swallow as _swallow_critic
+                    except Exception as _imp_exc:
+                        _swallow_critic = lambda *_a, **_k: None  # noqa: E731
+                        _ = _imp_exc
+                    _swallow_critic("plan_build_critic", _exc, hot=True)
+                    _report = {
+                        "model": "critic-error",
+                        "ok": False,
+                        "verdict": "FAIL",
+                        "summary": f"{type(_exc).__name__}: {_exc}"[:1000],
+                    }
+                success["critic_report"] = _report
+                if _report.get("verdict") == "FAIL" or not _report.get("ok"):
+                    success["ok"] = False
+                    success["critic_failed"] = True
             _traj = _persist_build_trajectory(
                 plan, success, cwd=cwd, force=bool(persist_trajectory)
             )
@@ -720,6 +806,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--plan-json", default=None)
     parser.add_argument("--timeout-s", type=int, default=180)
     parser.add_argument("--verify-timeout-s", type=int, default=90)
+    parser.add_argument(
+        "--critic", action="store_true",
+        help="after verify passes, run hostile clean-slate DeepSeek-1214 red-team gate",
+    )
+    parser.add_argument("--critic-timeout-s", type=int, default=120)
     args = parser.parse_args(argv)
 
     if args.command == "selftest" or args.selftest:
@@ -752,6 +843,7 @@ def main(argv: list[str] | None = None) -> int:
     result = execute_plan_build_loop(
         plan, cwd=cwd, max_rounds=args.max_rounds,
         timeout_s=args.timeout_s, verify_timeout_s=args.verify_timeout_s,
+        critic=bool(args.critic), critic_timeout_s=int(args.critic_timeout_s),
     )
     print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
     return 0 if result.get("ok") else 1
