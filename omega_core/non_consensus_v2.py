@@ -6,8 +6,8 @@ Replaces broken keyword-chopping RSS lookups with a 4-stage ruthless Move-37 pip
    splits any goal across orthogonal Move-37 axes (Contract Dissolution, Control Inversion,
    Substrate/Incentive Subsidy, Geographic/Info Asymmetry) + authentic native CN/RU queries.
 3. Live Primary Discovery + Real Body Inspection (`ThreadPoolExecutor`):
-   queries live primary APIs & technical indexes (Superteam Grants/Bounties, Devpost
-   prize/registrant ratios, GitHub Issues/Repos, HN Algolia, arXiv, Habr/V2EX/Juejin),
+   queries live primary APIs & technical indexes (fresh GitHub repos/issues,
+   Arctic Shift urgent buyer demand, HN Algolia, arXiv, Habr/Juejin),
    filters out stale >3yr noise, fake API credits, and <30-star honeypots.
 4. Adversarial Kill Log + Fresh-Context `$0` "Average-ChatGPT Killer" Prosecutor:
    kills mathematically weak or mainstream options (auto-logging true walls to IMPOSSIBLE.md)
@@ -237,8 +237,11 @@ def _call_free_gemini(
             except Exception as _exc:  # timeout / URLError / decode failure: advance cleanly
                 _omega_swallow("nc_gemini_rest", _exc)
                 break
+            if not isinstance(data, dict):
+                break  # malformed 200 body (list/str/null): advance to next model, never throw
             cands = data.get("candidates") or []
-            parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+            first_cand = cands[0] if (isinstance(cands, list) and cands and isinstance(cands[0], dict)) else {}
+            parts = ((first_cand.get("content") or {}).get("parts") or []) if first_cand else []
             text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
             if text:
                 return text
@@ -390,11 +393,19 @@ def decompose_move37_axes(goal: str, *, use_llm: bool = True) -> dict[str, Any]:
             '}\n'
             "No clichés. Every query must target primary sources, live APIs, real code, or measured benchmarks."
         )
-        raw = _call_free_gemini(prompt, max_tokens=700, timeout_s=12)
+        try:
+            raw = _call_free_gemini(prompt, max_tokens=700, timeout_s=12)
+        except Exception as _exc:  # API/503/429/patch failure must never throw: deterministic fallback below
+            _omega_swallow("nc_decompose_llm", _exc)
+            raw = ""
         parsed = _extract_json_obj(raw)
-        if parsed and isinstance(parsed.get("axes"), list) and len(parsed["axes"]) >= 2:
-            parsed["source"] = "gemini_semantic_move37"
-            return parsed
+        if parsed and isinstance(parsed.get("axes"), list):
+            dict_axes = [a for a in parsed["axes"] if isinstance(a, dict)]
+            if len(dict_axes) >= 2:
+                parsed = dict(parsed)
+                parsed["axes"] = dict_axes
+                parsed["source"] = "gemini_semantic_move37"
+                return parsed
 
     # Deterministic high-leverage fallback (zero LLM / offline)
     low = g.lower()
@@ -411,13 +422,13 @@ def decompose_move37_axes(goal: str, *, use_llm: bool = True) -> dict[str, Any]:
                 "Assuming earning $3k requires an employer interview rather than shipping a funded prototype",
             ],
             "axes": [
-                {"axis": "contract_dissolution", "angle": "Non-dilutive regional foundation instagrants (zero interview)", "query_en": "Solana Foundation Superteam instagrant USDC"},
-                {"axis": "asymmetry_arbitrage", "angle": "Low-competitor sponsor sub-tracks on live online hackathons", "query_en": "Devpost online hackathon sponsor track prize"},
-                {"axis": "substrate_subsidy", "angle": "Protocol/AI engineering upfront micro-grants", "query_en": "Superteam agentic engineering grant USDG"},
-                {"axis": "control_inversion", "angle": "Paid OSS escrowed bounties with zero competing PRs", "query_en": "algora bounty github open source USDC"},
+                {"axis": "contract_dissolution", "angle": "Ship a paid automation prototype directly to urgent buyers (no job-board interview)", "query_en": "automation scraper urgent buyer github issues help wanted"},
+                {"axis": "asymmetry_arbitrage", "angle": "Fresh GitHub automation/scraper/AI-agent repos with unmet issue demand", "query_en": "ai agent automation scraper created recent github"},
+                {"axis": "substrate_subsidy", "angle": "Arctic Shift r/forhire urgent paid demand matching owned Python/arm64 skills", "query_en": "forhire python scraper automation paid urgent"},
+                {"axis": "control_inversion", "angle": "Buyer-initiated demands first: mine live forhire posts, then invert into a fixed-scope proof", "query_en": "freelance automation python script buyer demand"},
             ],
-            "native_zh": "黑客松 奖金 细分赛道 策略 实测 2026",
-            "native_ru": "гранты Solana Superteam хакатоны призы реальный опыт 2026",
+            "native_zh": "自动化 爬虫 AI智能体 订单 需求 实测 2026",
+            "native_ru": "автоматизация парсинг AI агент заказ оплата 2026",
         }
     try:
         from .research import native_chinese_query as _nc_zh, native_russian_query as _nc_ru
@@ -513,43 +524,208 @@ def _probe_arxiv_recent(query: str, limit: int = 4) -> list[dict[str, Any]]:
     return out
 
 
-def _probe_live_grant_and_hackathon_apis(goal: str) -> list[dict[str, Any]]:
-    """If goal touches money/grants/bounties/hackathons, pull LIVE primary JSON (zero RSS lag!)."""
-    low = goal.lower()
-    if not any(k in low for k in ("money", "gel", "usd", "grant", "bounty", "hackathon", "cash", "income", "10k", "10000", "uk")):
+def _probe_juejin_cn(query: str, limit: int = 3) -> list[dict[str, Any]]:
+    """Live Juejin (CN) technical search via POST; swallow-guarded, timeout=6s."""
+    q = (query or "").strip()
+    if not q:
         return []
     out: list[dict[str, Any]] = []
     try:
-        grants = _http_json("https://earn.superteam.fun/api/grants/?take=50", timeout_s=9)
-        if isinstance(grants, list):
-            for g in grants:
-                blob = f"{g.get('title','')} {(g.get('sponsor') or {}).get('name','')} {g.get('slug','')}".lower()
-                if any(k in blob for k in ("georgia", "agentic", "uk")) and "credit" not in blob and "webacy" not in blob:
-                    out.append({
-                        "source": "superteam_grants_api",
-                        "title": f"[GRANT up to ${g.get('maxReward')} {g.get('token','USDG')}] {g.get('title')}",
-                        "url": f"https://earn.superteam.fun/grants/{g.get('slug')}",
-                        "date": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d"),
-                        "snippet": str(g.get("shortDescription") or "")[:240],
-                    })
-    except Exception as _exc:
-        _omega_swallow("nc_superteam_api", _exc)
-    try:
-        dp = _http_json("https://devpost.com/api/hackathons?status[]=open&challenge_type[]=online&order_by=submission-deadline&per_page=20", timeout_s=9)
-        for h in (dp.get("hackathons") or []):
-            regs = int(h.get("registrations_count") or 0)
-            nums = [int(x.replace(",", "")) for x in re.findall(r"\d[\d,]*", str(h.get("prize_amount") or "0"))]
-            prize = max(nums) if nums else 0
-            if prize >= 10000 and regs <= 1500:
+        body = json.dumps({
+            "keyword": q,
+            "query": q,
+            "limit": max(1, int(limit)),
+            "search_type": 0,
+            "cursor": "0",
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.juejin.cn/search_api/v1/search",
+            data=body,
+            headers={
+                "User-Agent": "OMEGA-NonConsensus/15.0",
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        payload = json.loads(raw)
+        rows: list[Any] = []
+        if isinstance(payload, dict):
+            data = payload.get("data")
+            if isinstance(data, list):
+                rows = data
+            elif isinstance(data, dict):
+                for key in ("result", "items", "rows"):
+                    if isinstance(data.get(key), list):
+                        rows = data[key]
+                        break
+            if not rows and isinstance(payload.get("result"), list):
+                rows = payload["result"]
+        elif isinstance(payload, list):
+            rows = payload
+        for item in rows[: max(1, int(limit))]:
+            if not isinstance(item, dict):
+                continue
+            title = _strip_html(str(item.get("title") or item.get("content_title") or ""), 200)
+            url = str(item.get("url") or item.get("link") or item.get("original_url") or "")
+            snippet = _strip_html(str(item.get("snippet") or item.get("content") or item.get("description") or title), 320)
+            if title or url:
                 out.append({
-                    "source": "devpost_live_api",
-                    "title": f"[HACK ${prize:,} / {regs} regs] {h.get('title')}",
-                    "url": str(h.get("url") or ""),
-                    "date": str(h.get("submission_period_dates") or ""),
-                    "snippet": f"Prize=${prize:,}, only {regs} registrants (~{max(10, int(regs*0.1))} real subs).",
+                    "source": "juejin_cn",
+                    "title": title or snippet[:120],
+                    "url": url,
+                    "date": str(item.get("date") or item.get("created_at") or "")[:10],
+                    "snippet": snippet,
                 })
     except Exception as _exc:
-        _omega_swallow("nc_devpost_api", _exc)
+        _omega_swallow("nc_juejin_cn", _exc)
+    return out
+
+
+def _probe_habr_ru(query: str, limit: int = 3) -> list[dict[str, Any]]:
+    """Live Habr (RU) RSS search; swallow-guarded, timeout=6s."""
+    q = (query or "").strip()
+    if not q:
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        url = "https://habr.com/ru/rss/search/?q=" + urllib.parse.quote(q) + "&order_by=relevance&target_type=posts"
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "OMEGA-NonConsensus/15.0", "Accept": "application/rss+xml, application/xml"},
+        )
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            xml = resp.read().decode("utf-8", errors="replace")
+        for entry in re.findall(r"<item>([\s\S]*?)</item>", xml)[: max(1, int(limit))]:
+            tm = re.search(r"<title>([\s\S]*?)</title>", entry)
+            lm = re.search(r"<link>([\s\S]*?)</link>", entry)
+            dm = re.search(r"<description>([\s\S]*?)</description>", entry)
+            pm = re.search(r"<pubDate>([\s\S]*?)</pubDate>", entry)
+            title = _strip_html(html.unescape(tm.group(1) if tm else ""), 200)
+            link = html.unescape(lm.group(1).strip()) if lm else ""
+            snippet = _strip_html(html.unescape(dm.group(1) if dm else ""), 320)
+            date = ""
+            if pm:
+                mdate = re.search(r"(\d{4}-\d{2}-\d{2})", pm.group(1))
+                date = mdate.group(1) if mdate else ""
+                if not date:
+                    try:
+                        from email.utils import parsedate_to_datetime
+
+                        _dt = parsedate_to_datetime(pm.group(1).strip())
+                        date = _dt.strftime("%Y-%m-%d") if _dt else ""
+                    except Exception:
+                        date = ""
+            if title or link:
+                out.append({
+                    "source": "habr_ru",
+                    "title": title or snippet[:120],
+                    "url": link,
+                    "date": date,
+                    "snippet": snippet or title,
+                })
+    except Exception as _exc:
+        _omega_swallow("nc_habr_ru", _exc)
+    return out
+
+
+def _probe_live_grant_and_hackathon_apis(goal: str) -> list[dict[str, Any]]:
+    """Money/business goals: query real controllable live signals (legacy name kept).
+
+    Lottery/grant/hackathon polling is banned. Instead: fresh GitHub
+    automation/scraper/AI-agent repos + recent issues (timeout=6s) and live
+    Arctic Shift urgent buyer demand on r/forhire (timeout=6s).
+    """
+    low = (goal or "").lower()
+    if not any(k in low for k in (
+        "money", "gel", "usd", "income", "business", "revenue", "cash", "earn",
+        "freelance", "client", "buyer", "paid", "grant", "bounty", "10k", "10000",
+    )):
+        return []
+    out: list[dict[str, Any]] = []
+    # 1a. Fresh GitHub automation/scraper/AI-agent repositories.
+    try:
+        gh_terms = "automation scraper ai-agent"
+        u = (
+            "https://api.github.com/search/repositories?q="
+            + urllib.parse.quote(gh_terms)
+            + "&sort=updated&order=desc&per_page=5"
+        )
+        payload = _http_json(u, timeout_s=6)
+        items = payload.get("items") if isinstance(payload, dict) else []
+        for r in (items or [])[:5]:
+            if not isinstance(r, dict):
+                continue
+            out.append({
+                "source": "github_fresh_repos",
+                "title": f"{r.get('full_name')} automation/scraper signal",
+                "url": str(r.get("html_url") or ""),
+                "date": str(r.get("pushed_at") or r.get("updated_at") or "")[:10],
+                "snippet": str(r.get("description") or "")[:280],
+            })
+    except Exception as _exc:
+        _omega_swallow("nc_github_fresh_repos", _exc)
+    # 1b. Fresh GitHub issues seeking help on automation/scraper/agent work.
+    try:
+        since = (datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=30)).strftime("%Y-%m-%d")
+        issue_q = f"automation scraper ai agent created:>={since}"
+        u = (
+            "https://api.github.com/search/issues?q="
+            + urllib.parse.quote(issue_q)
+            + "&sort=created&order=desc&per_page=5"
+        )
+        payload = _http_json(u, timeout_s=6)
+        items = payload.get("items") if isinstance(payload, dict) else []
+        for r in (items or [])[:5]:
+            if not isinstance(r, dict):
+                continue
+            out.append({
+                "source": "github_fresh_issues",
+                "title": str(r.get("title") or "fresh github issue")[:160],
+                "url": str(r.get("html_url") or ""),
+                "date": str(r.get("created_at") or "")[:10],
+                "snippet": _strip_html(str(r.get("body") or r.get("title") or ""), 280),
+            })
+    except Exception as _exc:
+        _omega_swallow("nc_github_fresh_issues", _exc)
+    # 2. Live Arctic Shift urgent buyer demand (r/forhire).
+    try:
+        after_ts = int(time.time() - 7 * 24 * 3600)
+        u = (
+            "https://arctic-shift.photon-reddit.com/api/posts/search"
+            f"?subreddit=forhire&after={after_ts}&limit=10&sort=desc"
+        )
+        payload = _http_json(u, timeout_s=6)
+        rows = payload if isinstance(payload, list) else []
+        if isinstance(payload, dict):
+            rows = payload.get("data") or payload.get("posts") or []
+        for row in (rows or [])[:10]:
+            if not isinstance(row, dict):
+                continue
+            title = str(row.get("title") or "")
+            body = str(row.get("selftext") or row.get("body") or title)
+            permalink = str(row.get("permalink") or row.get("url") or "")
+            if permalink and not permalink.startswith("http"):
+                permalink = "https://www.reddit.com/" + permalink.lstrip("/")
+            created = row.get("created_utc") or row.get("created_ts") or row.get("created")
+            date = ""
+            try:
+                date = datetime.datetime.fromtimestamp(float(created), tz=datetime.UTC).strftime("%Y-%m-%d") if created else ""
+            except (TypeError, ValueError, OSError, OverflowError):
+                date = str(created or "")[:10]
+            blob = f"{title} {body}".lower()
+            if any(k in blob for k in ("python", "scrap", "automation", "api", "script", "bot", "ai", "data", "pay")):
+                out.append({
+                    "source": "arctic_forhire",
+                    "title": title[:160] or body[:120],
+                    "url": permalink,
+                    "date": date,
+                    "snippet": _strip_html(body, 280),
+                })
+    except Exception as _exc:
+        _omega_swallow("nc_arctic_forhire", _exc)
     return out
 
 
@@ -568,13 +744,41 @@ def run_non_consensus_v2(
     evidence: list[dict[str, Any]] = []
     tasks: list[tuple[str, Any]] = [("live_apis", lambda: _probe_live_grant_and_hackathon_apis(goal))]
     for ax in axes[:4]:
+        if not isinstance(ax, dict):
+            continue  # malformed LLM axis entry: skip it, never throw
         q = str(ax.get("query_en") or goal[:50])
         aname = str(ax.get("axis") or "axis")
         tasks.append((f"hn:{aname}", lambda q=q: _probe_hn_live(q, 3)))
         tasks.append((f"gh:{aname}", lambda q=q: _probe_github_primary(q, 3)))
     # Only query arXiv for technical/scientific/AI/quant/biomechanics topics (never grants/finance -> kills radiology noise!)
-    if axes and any(k in goal.lower() for k in ("ai", "llm", "agent", "kernel", "android", "algorithm", "quant", "biomech", "training", "compiler", "cache", "paper", "benchmark")):
-        tasks.append(("arxiv", lambda: _probe_arxiv_recent(str(axes[0].get("query_en") or goal[:50]), 3)))
+    _arxiv_keywords = (
+        "ai", "llm", "agent", "kernel", "android", "algorithm", "quant", "biomech",
+        "training", "compiler", "cache", "paper", "benchmark",
+    )
+    if axes and any(k in goal.lower() for k in _arxiv_keywords):
+        _first_ax = axes[0] if isinstance(axes[0], dict) else {}
+        _arxiv_q = str(_first_ax.get("query_en") or goal[:50])
+        tasks.append(("arxiv", lambda _q=_arxiv_q: _probe_arxiv_recent(_q, 3)))
+
+    # Native CN/RU live probes: whenever axes carry query_cn/query_ru, or the
+    # goal is technical/device/AI-flavoured (native practitioner sources win).
+    _axis_keys = {str(k) for a in axes if isinstance(a, dict) for k in a}
+    _axis_cn_q = ""
+    _axis_ru_q = ""
+    for _a in axes:
+        if isinstance(_a, dict):
+            _axis_cn_q = _axis_cn_q or str(_a.get("query_cn") or "")
+            _axis_ru_q = _axis_ru_q or str(_a.get("query_ru") or "")
+    _tech_goal = any(k in goal.lower() for k in (
+        "ai", "llm", "agent", "kernel", "android", "device", "algorithm", "technical",
+        "compiler", "benchmark", "api", "scraper", "automation", "python", "code", "model",
+    ))
+    if "query_cn" in _axis_keys or _axis_cn_q or _tech_goal:
+        _cn_q = _axis_cn_q or str(decomp.get("native_zh") or goal[:50])
+        tasks.append(("juejin_cn", lambda _q=_cn_q: _probe_juejin_cn(_q, 3)))
+    if "query_ru" in _axis_keys or _axis_ru_q or _tech_goal:
+        _ru_q = _axis_ru_q or str(decomp.get("native_ru") or goal[:50])
+        tasks.append(("habr_ru", lambda _q=_ru_q: _probe_habr_ru(_q, 3)))
 
     with ThreadPoolExecutor(max_workers=6) as ex:
         futs = {ex.submit(fn): name for name, fn in tasks}
@@ -587,7 +791,7 @@ def run_non_consensus_v2(
 
     # Deduplicate by URL, drop stale >3yr noise, and enforce topical relevance on non-API search hits
     stop = {"the", "and", "for", "with", "into", "from", "that", "this", "without", "turn", "days", "make", "best", "how", "can", "foundation"}
-    anchor_words = {w for w in re.findall(r"[a-z0-9]{3,}", (goal + " " + " ".join(str(a.get("query_en","")) for a in axes)).lower()) if w not in stop}
+    anchor_words = {w for w in re.findall(r"[a-z0-9]{3,}", (goal + " " + " ".join(str(a.get("query_en", "")) if isinstance(a, dict) else "" for a in axes)).lower()) if w not in stop}
     seen: set[str] = set()
     clean_ev: list[dict[str, Any]] = []
     for e in evidence:
@@ -597,7 +801,7 @@ def run_non_consensus_v2(
         src = str(e.get("source") or "")
         if _YEAR_RX.search(str(e.get("title") or "")) and "arxiv" not in src:
             continue
-        if src not in ("superteam_grants_api", "devpost_live_api"):
+        if src not in ("github_fresh_repos", "github_fresh_issues", "arctic_forhire", "juejin_cn", "habr_ru"):
             blob_words = set(re.findall(r"[a-z0-9]{3,}", f"{e.get('title','')} {e.get('snippet','')}".lower()))
             if len(anchor_words & blob_words) < 2:
                 continue

@@ -1,0 +1,1020 @@
+#!/usr/bin/env python3
+"""self_evolve — overnight Sleep-Mode R&D pipeline (Wave 3).
+
+Stdlib-only. Implements Scout -> Builder -> Hostile Prosecutor:
+  * Scout pulls REPO/AI_TECH signals from mind_mirror outputs (+ custom).
+  * Builder benchmarks candidates in a throwaway TMPDIR sandbox (never
+    the literal system temp root), shallow-cloning online or copying a
+    local repo for deterministic offline evaluation.
+  * Hostile Prosecutor KILLs anything that fails compile/tests, needs
+    native x86/Rust-only toolchains on arm64, has no tests/entrypoint,
+    or shows no measurable delta. PASS only stages a candidate as
+    STAGED_FOR_APPROVAL — nothing is ever force-merged to a main branch.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import difflib
+import hashlib
+import importlib.util
+import json
+import os
+import py_compile
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+# Make ``omega_core`` importable when run as a plain script from exocortex/.
+for _cand in (
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    os.path.expanduser("~/projects/Absolute-max"),
+):
+    if _cand and os.path.isdir(os.path.join(_cand, "omega_core")) and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+        break
+
+_GITHUB_RE = re.compile(r"github\.com/([A-Za-z0-9_.\-]+)/([A-Za-z0-9_.\-]+)")
+
+
+def singularity_root() -> str:
+    shared = os.environ.get("OMEGA_SHARED_ROOT")
+    if shared:
+        return shared
+    queue = os.environ.get("OMEGA_QUEUE")
+    if queue:
+        return os.path.dirname(os.path.dirname(os.path.abspath(queue)))
+    sdcard = "/sdcard/Documents/OmegaVault/omega_shared"
+    if os.path.exists(sdcard):
+        return sdcard
+    return os.path.expanduser("~/.antigem/omega")
+
+
+def evolution_dir() -> str:
+    return os.path.join(singularity_root(), "evolution")
+
+
+def candidates_path() -> str:
+    return os.path.join(evolution_dir(), "candidates.json")
+
+
+def runs_path() -> str:
+    return os.path.join(evolution_dir(), "runs.jsonl")
+
+
+def _tmp_base() -> str:
+    return os.environ.get("TMPDIR") or os.path.expanduser("~")
+
+
+def _ensure_dir(path: str) -> None:
+    os.makedirs(path, exist_ok=True)
+
+
+def _atomic_write_text(path: str, text: str) -> None:
+    _ensure_dir(os.path.dirname(path) or ".")
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".tmp-", suffix=".part")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
+def _atomic_write_json(path: str, data) -> None:
+    _atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True))
+
+
+def _append_jsonl(path: str, record: dict) -> None:
+    _ensure_dir(os.path.dirname(path) or ".")
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def _read_json(path: str, default):
+    if not os.path.exists(path):
+        return default
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (json.JSONDecodeError, ValueError, OSError):
+        return default
+
+
+def _read_jsonl(path: str) -> list:
+    if not os.path.exists(path):
+        return []
+    rows = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                try:
+                    rows.append(json.loads(line))
+                except (json.JSONDecodeError, ValueError):
+                    continue
+    return rows
+
+
+def _load_candidates() -> list:
+    data = _read_json(candidates_path(), [])
+    if isinstance(data, dict):
+        data = data.get("candidates") or []
+    return [c for c in data if isinstance(c, dict)] if isinstance(data, list) else []
+
+
+def _save_candidates(rows: list) -> None:
+    _atomic_write_json(candidates_path(), rows)
+
+
+def _candidate_id(key: str) -> str:
+    return "evo-" + hashlib.sha256((key or "candidate").encode("utf-8")).hexdigest()[:12]
+
+
+def _load_sibling(name: str):
+    """Load a sibling exocortex module by file path (works as script or package)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(here, f"{name}.py")
+    if not os.path.exists(path):
+        return None
+    mod_name = f"_evolve_{name}"
+    spec = importlib.util.spec_from_file_location(mod_name, path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _slug_from_value(value: str) -> str:
+    text = (value or "").strip()
+    m = _GITHUB_RE.search(text)
+    if m:
+        repo = m.group(2)
+        repo = repo[:-4] if repo.endswith(".git") else repo
+        return f"{m.group(1)}/{repo}"
+    if re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+", text):
+        return text[:-4] if text.endswith(".git") else text
+    return ""
+
+
+def normalize_candidate(value) -> dict:
+    """Normalize a str (slug / git URL / local path) or dict into a candidate dict."""
+    now = time.time()
+    if isinstance(value, dict):
+        cand = dict(value)
+        repo = str(cand.get("repo") or cand.get("slug") or "")
+        if not repo and cand.get("url"):
+            repo = _slug_from_value(str(cand.get("url")))
+        cand.setdefault("repo", repo)
+        cand.setdefault("url", str(cand.get("url") or (f"https://github.com/{repo}" if repo else "")))
+        cand.setdefault("local_path", str(cand.get("local_path") or cand.get("path") or ""))
+        cand.setdefault("title", str(cand.get("title") or repo or cand.get("local_path") or "candidate"))
+        key = str(cand.get("id") or cand["repo"] or cand["local_path"] or cand["title"])
+        cand.setdefault("id", str(cand.get("id") or _candidate_id(key)))
+        cand.setdefault("source_signal", str(cand.get("source_signal") or cand.get("signal") or "custom"))
+        cand.setdefault("created_ts", float(cand.get("created_ts") or now))
+        return cand
+    text = str(value or "").strip()
+    if text and os.path.isdir(text):
+        title = os.path.basename(os.path.abspath(text)) or text
+        return {
+            "id": _candidate_id(os.path.abspath(text)), "repo": "", "url": "",
+            "local_path": text, "title": title, "source_signal": "custom", "created_ts": now,
+        }
+    slug = _slug_from_value(text)
+    if slug:
+        return {
+            "id": _candidate_id(slug), "repo": slug, "url": f"https://github.com/{slug}",
+            "local_path": "", "title": slug, "source_signal": "custom", "created_ts": now,
+        }
+    return {
+        "id": _candidate_id(text or "candidate"), "repo": "", "url": text,
+        "local_path": text if text else "", "title": text or "candidate",
+        "source_signal": "custom", "created_ts": now,
+    }
+
+
+def scout_candidates(custom=None, limit: int = 10) -> list:
+    """Scout un-evaluated REPO/AI_TECH signals from mind outputs (+ optional custom repo/path)."""
+    root = singularity_root()
+    mind = os.path.join(root, "mind")
+    found: list[dict] = []
+    seen_keys: set[str] = set()
+
+    def add(cand: dict) -> None:
+        key = cand.get("repo") or cand.get("local_path") or cand.get("id") or ""
+        if key and key in seen_keys:
+            return
+        if key:
+            seen_keys.add(key)
+        found.append(cand)
+
+    for card in _read_jsonl(os.path.join(mind, "scout_cards.jsonl")):
+        if not isinstance(card, dict) or not card.get("repo"):
+            continue
+        repo = str(card["repo"])
+        cand = normalize_candidate({"repo": repo, "title": repo, "source_signal": "scout_card",
+                                    "stars": card.get("stars"), "verdict": card.get("verdict")})
+        stars = card.get("stars")
+        cand["novelty_score"] = 80 if isinstance(stars, int) and stars >= 500 else 55 if isinstance(stars, int) and stars >= 50 else 40
+        if card.get("sandbox_recommended"):
+            cand["novelty_score"] = 90
+            cand["sandbox_recommended"] = True
+        cand["compatibility_score"] = 70
+        add(cand)
+
+    for ev in _read_jsonl(os.path.join(mind, "events.jsonl")):
+        if not isinstance(ev, dict):
+            continue
+        signal = ev.get("signal") or ev.get("classification") or ev.get("kind")
+        if signal not in ("REPO", "AI_TECH"):
+            continue
+        repos = ev.get("github_repos") or []
+        if repos:
+            for repo in repos:
+                cand = normalize_candidate({"repo": str(repo), "title": str(repo), "source_signal": signal,
+                                            "snippet": str(ev.get("text") or "")[:200]})
+                cand["novelty_score"] = 60
+                cand["compatibility_score"] = 70
+                add(cand)
+        elif signal == "AI_TECH":
+            cand = normalize_candidate({"repo": "", "title": str(ev.get("text") or "AI signal")[:80],
+                                        "source_signal": signal, "snippet": str(ev.get("text") or "")[:200]})
+            cand["novelty_score"] = 45
+            cand["compatibility_score"] = 50
+            # Key AI_TECH text candidates by event id so distinct signals are kept.
+            cand["id"] = _candidate_id(str(ev.get("id") or cand["title"]))
+            add(cand)
+
+    if custom:
+        add(normalize_candidate(custom))
+
+    # Novelty/compat defaults for any candidate missing them.
+    for cand in found:
+        cand.setdefault("novelty_score", 50)
+        cand.setdefault("compatibility_score", 60 if ".py" in json.dumps(cand).lower() or cand.get("local_path") else 45)
+        cand.setdefault("status", "scouted")
+    return found[: max(0, int(limit))]
+
+
+def _detect_language(repo_dir: str) -> str:
+    """Detect python / node / c / rust / go from manifests and source files."""
+    has_py = False
+    has_node = os.path.exists(os.path.join(repo_dir, "package.json"))
+    has_c = False
+    has_rust = os.path.exists(os.path.join(repo_dir, "Cargo.toml"))
+    has_go = os.path.exists(os.path.join(repo_dir, "go.mod"))
+    for _root, dirs, files in os.walk(repo_dir):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "node_modules")]
+        if any(f.endswith(".py") for f in files):
+            has_py = True
+        if any(f.endswith((".js", ".mjs")) for f in files):
+            has_node = True
+        if any(f.endswith((".c", ".cc", ".cpp")) for f in files):
+            has_c = True
+    if has_py:
+        return "python"
+    if has_node:
+        return "node"
+    if has_c:
+        return "c"
+    if has_rust:
+        return "rust"
+    if has_go:
+        return "go"
+    return "unknown"
+
+
+def _toolchain_for(language: str) -> str:
+    """Real host toolchain path for a runtime ('' when genuinely missing)."""
+    if language == "python":
+        return sys.executable or shutil.which("python3") or ""
+    if language == "node":
+        return shutil.which("node") or ""
+    if language == "c":
+        return shutil.which("clang") or shutil.which("gcc") or ""
+    if language == "rust":
+        return shutil.which("cargo") or shutil.which("rustc") or ""
+    if language == "go":
+        return shutil.which("go") or ""
+    return ""
+
+
+_TOOLCHAIN_MISSING_BLOCKERS = {
+    "rust": "rust_native_toolchain_unavailable_on_arm64_termux",
+    "go": "go_toolchain_required_not_pure_python",
+    "node": "node_runtime_required_not_pure_python",
+    "c": "c_toolchain_missing_clang_gcc_required",
+}
+
+
+def _native_blockers(repo_dir: str, language: str) -> list:
+    """Blockers ONLY when the required toolchain is genuinely missing or x86-only binaries exist."""
+    blockers = []
+    if language in ("python", "node", "c", "rust", "go") and not _toolchain_for(language):
+        blockers.append(_TOOLCHAIN_MISSING_BLOCKERS.get(language, f"{language}_toolchain_missing"))
+    # x86-only signals: prebuilt .dll artifacts or explicit x86_64/amd64 binaries/wheels.
+    for _root, dirs, files in os.walk(repo_dir):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+        for name in files:
+            low = name.lower()
+            if low.endswith(".dll") or (
+                ("x86_64" in low or "amd64" in low)
+                and (low.endswith(".whl") or low.endswith(".so") or low.endswith(".dll"))
+            ):
+                blockers.append(f"x86_only_artifact:{name}")
+                return blockers
+    return blockers
+
+
+def _py_files(repo_dir: str) -> list:
+    out = []
+    for root, dirs, files in os.walk(repo_dir):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "node_modules", ".venv")]
+        for name in sorted(files):
+            if name.endswith(".py"):
+                out.append(os.path.join(root, name))
+    return sorted(out)
+
+
+def _js_files(repo_dir: str) -> list:
+    out = []
+    for root, dirs, files in os.walk(repo_dir):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "node_modules", ".venv")]
+        for name in sorted(files):
+            if name.endswith((".js", ".mjs")):
+                out.append(os.path.join(root, name))
+    return sorted(out)
+
+
+def _c_files(repo_dir: str) -> list:
+    out = []
+    for root, dirs, files in os.walk(repo_dir):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", "node_modules", ".venv")]
+        for name in sorted(files):
+            if name.endswith((".c", ".cc", ".cpp")):
+                out.append(os.path.join(root, name))
+    return sorted(out)
+
+
+def _find_entrypoint(repo_dir: str) -> str:
+    for name in ("main.py", "app.py", "run.py", "__main__.py", "main.js", "index.js", "app.js", "main.c"):
+        candidate = os.path.join(repo_dir, name)
+        if os.path.exists(candidate):
+            return name
+    for path in _py_files(repo_dir):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                if 'if __name__ == "__main__"' in f.read() or "if __name__ == '__main__'" in f.read():
+                    return os.path.relpath(path, repo_dir)
+        except OSError:
+            continue
+    return ""
+
+
+def _run_unittests(repo_dir: str, test_files: list, timeout: int = 60) -> tuple[int, int, str]:
+    """Return (tests_ran, exit_code, tail)."""
+    if not test_files:
+        return 0, -1, ""
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "unittest", "discover", "-s", repo_dir, "-p", "test_*.py"],
+            cwd=repo_dir, capture_output=True, text=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        tail = ""
+        if exc.stdout:
+            tail += exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else str(exc.stdout)
+        if exc.stderr:
+            tail += exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else str(exc.stderr)
+        return 0, -1, tail[-2000:]
+    out = (proc.stdout or "") + (proc.stderr or "")
+    m = re.search(r"Ran (\d+) test", out)
+    ran = int(m.group(1)) if m else 0
+    if proc.returncode == 0 and ran == 0:
+        # Discovery can miss *_test.py naming; fall back to explicit module run.
+        mods = []
+        for path in test_files:
+            rel = os.path.relpath(path, repo_dir)
+            if os.sep in rel:
+                continue
+            mods.append(os.path.splitext(rel.replace(os.sep, "."))[0])
+        if mods:
+            try:
+                proc2 = subprocess.run([sys.executable, "-m", "unittest"] + mods,
+                                       cwd=repo_dir, capture_output=True, text=True, timeout=timeout)
+                out2 = (proc2.stdout or "") + (proc2.stderr or "")
+                m2 = re.search(r"Ran (\d+) test", out2)
+                if m2:
+                    return int(m2.group(1)), proc2.returncode, out2[-2000:]
+            except Exception:
+                pass
+    return ran, proc.returncode, out[-2000:]
+
+
+def _run_node_tests(repo_dir: str, js_files: list, timeout: int = 60) -> tuple[int, int, str]:
+    """Run safe node tests: discovered test files via `node --test`, else package.json test script."""
+    node = shutil.which("node") or ""
+    if not node:
+        return 0, -1, "node_missing"
+    test_files = [
+        p for p in js_files
+        if ".test." in os.path.basename(p) or os.path.basename(p).startswith("test_")
+        or os.path.basename(p).endswith("_test.js") or "/tests/" in p.replace(os.sep, "/")
+        or "/test/" in p.replace(os.sep, "/")
+    ]
+    # Exclude the entrypoint itself from accidental test discovery.
+    test_files = [p for p in test_files if os.path.basename(p) not in ("main.js", "index.js", "app.js")]
+    try:
+        if test_files:
+            proc = subprocess.run(
+                [node, "--test", *test_files],
+                cwd=repo_dir, capture_output=True, text=True, timeout=timeout,
+            )
+        else:
+            pkg_path = os.path.join(repo_dir, "package.json")
+            has_test_script = False
+            if os.path.exists(pkg_path):
+                try:
+                    with open(pkg_path, encoding="utf-8") as f:
+                        pkg = json.load(f)
+                    has_test_script = bool((pkg.get("scripts") or {}).get("test"))
+                except (json.JSONDecodeError, ValueError, OSError):
+                    has_test_script = False
+            if not has_test_script:
+                return 0, -1, ""
+            npm = shutil.which("npm") or ""
+            if not npm:
+                return 0, -1, "npm_missing"
+            proc = subprocess.run(
+                [npm, "test", "--silent"],
+                cwd=repo_dir, capture_output=True, text=True, timeout=timeout,
+            )
+    except subprocess.TimeoutExpired as exc:
+        tail = ""
+        if exc.stdout:
+            tail += exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else str(exc.stdout)
+        if exc.stderr:
+            tail += exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else str(exc.stderr)
+        return 0, -1, tail[-2000:]
+    except Exception as exc:
+        return 0, -1, f"{type(exc).__name__}: {exc}"
+    out = (proc.stdout or "") + (proc.stderr or "")
+    passed = 0
+    m = re.search(r"# pass (\d+)", out)
+    if m:
+        passed = int(m.group(1))
+    elif proc.returncode == 0:
+        # No TAP summary: a clean exit with a test script/files counts as one passing suite.
+        passed = 1
+    return passed, proc.returncode, out[-2000:]
+
+
+def sandbox_benchmark(candidate, offline: bool = False) -> dict:
+    """Clone/copy candidate into a throwaway TMPDIR sandbox, py_compile + run tests, always clean up."""
+    started = time.time()
+    cand = normalize_candidate(candidate)
+    scratch = tempfile.mkdtemp(prefix="omega-evolve-", dir=_tmp_base())
+    errors: list[str] = []
+    result: dict = {
+        "ok": False,
+        "candidate_id": cand.get("id"),
+        "repo": cand.get("repo") or "",
+        "title": cand.get("title") or "",
+        "url": cand.get("url") or "",
+        "local_path": cand.get("local_path") or "",
+        "language": "unknown",
+        "files_checked": 0,
+        "tests_found": 0,
+        "tests_passed": 0,
+        "test_exit": None,
+        "runnable_entrypoint": "",
+        "compile_ok": False,
+        "arm64_viable": False,
+        "native_blockers": [],
+        "errors": errors,
+        "duration_ms": 0,
+        "runtime_used": "",
+        "runtime_tool": "",
+        "delta_summary": "",
+        "integration_plan": _integration_plan(cand),
+        "entrypoint_content_preview": "",
+        "measurable_delta": "",
+        "scratch_dir": scratch,
+        "scratch_cleaned": False,
+        "offline": bool(offline),
+    }
+    repo_dir = os.path.join(scratch, "repo")
+    try:
+        local_path = str(cand.get("local_path") or "")
+        repo_slug = str(cand.get("repo") or "")
+        url = str(cand.get("url") or "")
+        is_local = bool(local_path and os.path.isdir(local_path))
+        if is_local:
+            shutil.copytree(local_path, repo_dir, ignore=shutil.ignore_patterns(".git", "__pycache__", ".venv"))
+        elif repo_slug or url:
+            if offline:
+                errors.append("offline_no_source: cannot clone/benchmark a remote candidate offline")
+                return result
+            clone_url = url
+            if repo_slug and not clone_url.startswith("http"):
+                clone_url = f"https://github.com/{repo_slug}.git"
+            if not clone_url.startswith("http"):
+                errors.append(f"invalid_clone_url:{clone_url}")
+                return result
+            try:
+                proc = subprocess.run(
+                    ["git", "clone", "--depth", "1", clone_url, repo_dir],
+                    capture_output=True, text=True, timeout=20,
+                )
+            except Exception as exc:
+                errors.append(f"clone_failed:{type(exc).__name__}: {exc}")
+                return result
+            if proc.returncode != 0:
+                errors.append(f"clone_failed_exit_{proc.returncode}: {(proc.stderr or proc.stdout or '')[-500:]}")
+                return result
+        else:
+            errors.append("no_source: candidate has neither a local path nor a repo/url")
+            return result
+
+        language = _detect_language(repo_dir)
+        result["language"] = language
+        result["runtime_used"] = language
+        result["runtime_tool"] = _toolchain_for(language)
+        result["integration_plan"] = _integration_plan(cand)
+        blockers = _native_blockers(repo_dir, language)
+        result["native_blockers"] = blockers
+        result["runnable_entrypoint"] = _find_entrypoint(repo_dir)
+
+        py_files = _py_files(repo_dir) if language == "python" else []
+        js_files = _js_files(repo_dir) if language == "node" else []
+        c_files = _c_files(repo_dir) if language == "c" else []
+        checked_files = py_files or js_files or c_files
+        result["files_checked"] = len(checked_files)
+        compile_ok = True
+        tail = ""
+        test_exit = -1
+        if language == "python":
+            result["runtime_used"] = "python"
+            for path in py_files:
+                try:
+                    py_compile.compile(path, doraise=True, quiet=2)
+                except Exception as exc:
+                    compile_ok = False
+                    errors.append(f"syntax_error:{os.path.relpath(path, repo_dir)}:{exc}")
+                    break
+            result["compile_ok"] = compile_ok
+            result["arm64_viable"] = bool(compile_ok and not blockers)
+        elif language == "node":
+            result["runtime_used"] = "node"
+            node_bin = shutil.which("node") or ""
+            if not node_bin:
+                errors.append("node_runtime_missing: shutil.which('node') empty")
+                compile_ok = False
+            else:
+                for path in js_files:
+                    try:
+                        proc = subprocess.run(
+                            [node_bin, "--check", path],
+                            cwd=repo_dir, capture_output=True, text=True, timeout=30,
+                        )
+                    except Exception as exc:
+                        compile_ok = False
+                        errors.append(f"node_check_error:{os.path.relpath(path, repo_dir)}:{type(exc).__name__}: {exc}")
+                        break
+                    if proc.returncode != 0:
+                        compile_ok = False
+                        errors.append(f"node_syntax_error:{os.path.relpath(path, repo_dir)}:{(proc.stderr or proc.stdout or '')[-400:]}")
+                        break
+            result["compile_ok"] = compile_ok
+            result["arm64_viable"] = bool(compile_ok and node_bin and not blockers)
+        elif language == "c":
+            result["runtime_used"] = "c"
+            cc_bin = shutil.which("clang") or shutil.which("gcc") or ""
+            result["runtime_tool"] = cc_bin
+            if not cc_bin:
+                errors.append("c_toolchain_missing: no clang/gcc via shutil.which")
+                compile_ok = False
+            else:
+                for path in c_files:
+                    try:
+                        proc = subprocess.run(
+                            [cc_bin, "-fsyntax-only", path],
+                            cwd=repo_dir, capture_output=True, text=True, timeout=30,
+                        )
+                    except Exception as exc:
+                        compile_ok = False
+                        errors.append(f"c_syntax_check_error:{os.path.relpath(path, repo_dir)}:{type(exc).__name__}: {exc}")
+                        break
+                    if proc.returncode != 0:
+                        compile_ok = False
+                        errors.append(f"c_syntax_error:{os.path.relpath(path, repo_dir)}:{(proc.stderr or proc.stdout or '')[-400:]}")
+                        break
+            result["compile_ok"] = compile_ok
+            result["arm64_viable"] = bool(compile_ok and cc_bin and not blockers)
+        elif language == "unknown":
+            errors.append("unknown_language:no_python_node_c_rust_or_go_detected")
+            result["compile_ok"] = False
+            result["arm64_viable"] = False
+            compile_ok = False
+        else:  # rust / go: viable only with a real toolchain; no sandbox compile orchestrator here.
+            result["compile_ok"] = False
+            result["arm64_viable"] = bool(_toolchain_for(language) and not blockers)
+            if blockers:
+                errors.append("toolchain_blocked:" + ",".join(blockers))
+            else:
+                errors.append(f"no_sandbox_compile_for:{language}")
+            compile_ok = False
+
+        # Entrypoint preview captured before the scratch wipe (for optional patch previews).
+        entrypoint = str(result.get("runnable_entrypoint") or "")
+        if entrypoint:
+            entry_path = os.path.join(repo_dir, entrypoint)
+            try:
+                if os.path.isfile(entry_path) and os.path.getsize(entry_path) <= 8000:
+                    with open(entry_path, encoding="utf-8", errors="replace") as f:
+                        result["entrypoint_content_preview"] = f.read()
+            except OSError:
+                result["entrypoint_content_preview"] = ""
+
+        if language == "python":
+            test_files = [p for p in py_files if os.path.basename(p).startswith("test_") or os.path.basename(p).endswith("_test.py")]
+            result["tests_found"] = len(test_files)
+            if compile_ok and test_files:
+                tests_ran, test_exit, tail = _run_unittests(repo_dir, test_files)
+                result["test_exit"] = test_exit
+                if test_exit == 0:
+                    result["tests_passed"] = tests_ran
+                else:
+                    errors.append(f"tests_failed_exit_{test_exit}:{tail[-500:]}")
+            elif compile_ok:
+                result["test_exit"] = -1
+        elif language == "node":
+            node_test_files = [
+                p for p in js_files
+                if ".test." in os.path.basename(p) or os.path.basename(p).startswith("test_")
+                or os.path.basename(p).endswith("_test.js")
+            ]
+            result["tests_found"] = len(node_test_files)
+            if compile_ok:
+                node_passed, test_exit, tail = _run_node_tests(repo_dir, js_files)
+                result["test_exit"] = test_exit if node_test_files or tail else -1
+                if test_exit == 0 and node_passed:
+                    result["tests_passed"] = node_passed
+                elif test_exit not in (0, -1):
+                    errors.append(f"node_tests_failed_exit_{test_exit}:{tail[-500:]}")
+        else:
+            result["tests_found"] = 0
+            result["test_exit"] = -1
+
+        runtime_label = {"python": "arm64-python", "node": "arm64-node", "c": "arm64-c"}.get(language, f"arm64-{language}")
+        if result["tests_passed"] > 0:
+            if language == "node":
+                result["measurable_delta"] = f"{result['tests_passed']} node test(s) pass in sandbox on {runtime_label}"
+            elif language == "python":
+                result["measurable_delta"] = f"{result['tests_passed']} unit test(s) pass in sandbox on {runtime_label}"
+            else:
+                result["measurable_delta"] = f"{result['tests_passed']} test(s) pass in sandbox on {runtime_label}"
+        elif compile_ok and result["runnable_entrypoint"]:
+            result["measurable_delta"] = f"entrypoint {result['runnable_entrypoint']} compiles clean (0 tests) on {runtime_label}"
+        elif compile_ok and language in ("python", "node", "c") and result["files_checked"] > 0:
+            result["measurable_delta"] = f"{result['files_checked']} file(s) compile clean on {runtime_label} (0 tests)"
+        result["delta_summary"] = str(result["measurable_delta"] or "")
+        result["test_tail"] = tail[-800:] if tail else ""
+
+        python_tests_ok = language != "python" or not [p for p in py_files if os.path.basename(p).startswith("test_")] or test_exit == 0
+        node_tests_ok = language != "node" or test_exit in (0, -1)
+        result["ok"] = bool(
+            compile_ok and language in ("python", "node", "c") and not blockers
+            and result["files_checked"] > 0
+            and (result["tests_passed"] > 0 or bool(result["runnable_entrypoint"]))
+            and python_tests_ok and node_tests_ok
+        )
+        return result
+    except Exception as exc:
+        errors.append(f"benchmark_exception:{type(exc).__name__}: {exc}")
+        return result
+    finally:
+        result["duration_ms"] = int((time.time() - started) * 1000)
+        # Throwaway sandbox: always cleaned up (incl. every failed run).
+        shutil.rmtree(scratch, ignore_errors=True)
+        result["scratch_cleaned"] = not os.path.exists(scratch)
+
+
+def _integration_plan(cand: dict, bench: dict | None = None) -> str:
+    label = cand.get("repo") or cand.get("local_path") or cand.get("title") or "candidate"
+    bench = bench if isinstance(bench, dict) else {}
+    runtime = bench.get("runtime_used") or bench.get("language") or cand.get("language") or "python"
+    return (
+        f"After human approval: create a git worktree, vendor {label} into exocortex/ as an isolated "
+        f"module, re-run its {runtime} compile + tests in TMPDIR (worktree diff reviewed before merge), "
+        "then wire a CLI/status entry. Never auto-merge to main branches."
+    )
+
+
+def _patch_preview(bench: dict, target_file: str) -> str:
+    """Optional unified patch preview when a target file is specified (entrypoint preview vs current)."""
+    if not target_file:
+        return ""
+    preview = str(bench.get("entrypoint_content_preview") or bench.get("patch_preview") or "")
+    if bench.get("patch_preview") and not preview:
+        return str(bench["patch_preview"])[:4000]
+    if not preview:
+        return ""
+    current = ""
+    try:
+        if os.path.isfile(target_file):
+            with open(target_file, encoding="utf-8", errors="replace") as f:
+                current = f.read()
+    except OSError:
+        current = ""
+    diff = difflib.unified_diff(
+        current.splitlines(keepends=True), preview.splitlines(keepends=True),
+        fromfile=str(target_file), tofile=f"{target_file} (candidate)",
+    )
+    return "".join(diff)[:4000]
+
+
+def prosecute(candidate, bench_result: dict, target_file: str = "") -> dict:
+    """Hostile gates + VeriHarness BS-check. PASS only with verified sandbox proof.
+
+    Persists to candidates.json; ONLY ``VERDICT="PASS"`` records are staged
+    (``STAGED_FOR_APPROVAL``). Failed/killed sandboxes were already wiped by
+    ``sandbox_benchmark``. Measures duration_ms, files_checked, tests_passed
+    and runtime_used, and produces a concrete delta_summary + integration_plan
+    (plus an optional unified patch preview when ``target_file`` is given).
+    """
+    cand = normalize_candidate(candidate)
+    bench = bench_result if isinstance(bench_result, dict) else {}
+    kill_reasons: list[str] = []
+    if not bench.get("ok"):
+        kill_reasons.append("sandbox_benchmark_failed")
+    if int(bench.get("files_checked") or 0) <= 0:
+        kill_reasons.append("no_files_checked_compile_failed")
+    if bench.get("native_blockers"):
+        kill_reasons.append("native_arm64_blocker:" + ",".join(str(b) for b in bench["native_blockers"]))
+    # Multi-runtime bench sets arm64_viable; non-viable languages are blockers too.
+    if not bench.get("arm64_viable") and bench.get("language") not in (None,):
+        kill_reasons.append(f"not_arm64_viable:{bench.get('language')}")
+    if int(bench.get("tests_passed") or 0) <= 0 and not bench.get("runnable_entrypoint"):
+        kill_reasons.append("zero_tests_and_no_entrypoint")
+    delta = str(bench.get("measurable_delta") or bench.get("delta_summary") or "")
+    if not delta or delta.lower() == "none":
+        kill_reasons.append("zero_measurable_delta")
+    errs = bench.get("errors") or []
+    if errs:
+        kill_reasons.append("bench_errors:" + ";".join(str(e)[:120] for e in errs[:3]))
+
+    # VeriHarness BS-check on candidate claims (deterministic, offline).
+    runtime_used = str(bench.get("runtime_used") or bench.get("language") or cand.get("language") or "unknown")
+    vh_audit: dict = {"claims_count": 0, "challenge_count": 0, "high_severity": 0, "challenges": [], "refuted": False}
+    try:
+        from omega_core import veriharness as _vh
+
+        claim_text = " ".join(str(x or "") for x in (
+            cand.get("repo") or "", cand.get("title") or "", delta,
+        )).strip()
+        claims = _vh.extract_claims(claim_text)
+        _ws = str(cand.get("local_path") or "")
+        workspace = _ws if _ws and os.path.isdir(_ws) else None
+        challenge = _vh.challenge_consensus(claim_text, claims, workspace, use_llm=False)
+        challenges = challenge.get("challenges") or []
+        _entry_base = os.path.basename(str(bench.get("runnable_entrypoint") or ""))
+        refuted = any(
+            isinstance(ch, dict)
+            and str(ch.get("probe_status") or "") == "REFUTED"
+            and os.path.basename(str((ch.get("claim") or {}).get("file_path") or "")) != _entry_base
+            for ch in challenges
+        )
+        vh_audit = {
+            "claims": claims,
+            "claims_count": len(claims),
+            "challenges": challenges[:10],
+            "challenge_count": len(challenges),
+            "high_severity": int(challenge.get("high_severity") or 0),
+            "refuted": bool(refuted),
+        }
+        if refuted:
+            kill_reasons.append("veriharness_refuted_claim")
+    except Exception:
+        vh_audit["error"] = "veriharness_unavailable"
+
+    verdict = "KILL" if kill_reasons else "PASS"
+    duration_ms = int(bench.get("duration_ms") or 0)
+    files_checked = int(bench.get("files_checked") or 0)
+    tests_passed = int(bench.get("tests_passed") or 0)
+    delta_summary = str(bench.get("delta_summary") or delta or "").strip() or (
+        f"{runtime_used}: {files_checked} file(s) checked, {tests_passed} test(s) passed "
+        f"in {duration_ms}ms — {delta}"
+    )
+    if delta and delta not in delta_summary:
+        delta_summary = f"{delta_summary} ({runtime_used}: {files_checked} file(s), {tests_passed} test(s), {duration_ms}ms)"
+    patch_preview = _patch_preview(bench, str(target_file or "")) if target_file else ""
+    record = {
+        **cand,
+        "verdict": verdict,
+        "VERDICT": verdict,
+        "status": "STAGED_FOR_APPROVAL" if verdict == "PASS" else "KILLED",
+        "kill_reasons": kill_reasons,
+        "files_checked": files_checked,
+        "tests_passed": tests_passed,
+        "tests_found": int(bench.get("tests_found") or 0),
+        "duration_ms": duration_ms,
+        "runtime_used": runtime_used,
+        "language": bench.get("language") or cand.get("language") or "unknown",
+        "measurable_delta": delta,
+        "delta_summary": delta_summary,
+        "integration_plan": _integration_plan(cand, bench),
+        "patch_preview": patch_preview,
+        "target_file": str(target_file or ""),
+        "veriharness": vh_audit,
+        "bs_check": vh_audit,
+        "bench_result": bench,
+        "prosecuted_ts": time.time(),
+    }
+    rows = [r for r in _load_candidates() if r.get("id") != record.get("id")]
+    rows.append(record)
+    _save_candidates(rows)
+    return record
+
+
+def list_candidates() -> list:
+    return _load_candidates()
+
+
+def _find_candidate(cand_id: str) -> tuple[list, dict]:
+    rows = _load_candidates()
+    for row in rows:
+        if row.get("id") == cand_id:
+            return rows, row
+    raise KeyError(f"no candidate {cand_id}")
+
+
+def _queue_mission_for(record: dict):
+    """Best-effort Tier-0 mission_queue hook. Never fails the approval."""
+    try:
+        module = _load_sibling("mission_queue")
+        if module is None:
+            return None, "mission_queue_unavailable"
+        queue_env = os.environ.get("OMEGA_QUEUE")
+        if queue_env and getattr(module, "QUEUE", None) != queue_env:
+            module.QUEUE = queue_env
+        label = record.get("repo") or record.get("local_path") or record.get("title") or record.get("id")
+        mission = module.add(f"Install approved evolution candidate {label}", tier=0, source="self_evolve")
+        return mission.get("id"), ""
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def approve_candidate(cand_id: str) -> dict:
+    """Mark APPROVED_READY_TO_INSTALL and queue a Tier-0 mission (never force-pushes)."""
+    rows, record = _find_candidate(cand_id)
+    mission_id, queue_error = _queue_mission_for(record)
+    record["status"] = "APPROVED_READY_TO_INSTALL"
+    record["decided_ts"] = time.time()
+    if mission_id:
+        record["mission_id"] = mission_id
+    if queue_error:
+        record["mission_queue_error"] = queue_error
+    _save_candidates(rows)
+    return {**record, "ok": True}
+
+
+def reject_candidate(cand_id: str) -> dict:
+    rows, record = _find_candidate(cand_id)
+    record["status"] = "REJECTED"
+    record["decided_ts"] = time.time()
+    _save_candidates(rows)
+    return {**record, "ok": True}
+
+
+def sleep_run(offline: bool = False, max_candidates: int = 3) -> dict:
+    """Full overnight cycle: distill -> scan deals -> scout/benchmark/prosecute -> morning summary."""
+    errors: list[str] = []
+    mind = _load_sibling("mind_mirror")
+    if mind is not None:
+        try:
+            mind.distill()
+        except Exception as exc:
+            errors.append(f"mind_distill_failed:{type(exc).__name__}: {exc}")
+    sniper = _load_sibling("deal_sniper")
+    if sniper is not None:
+        try:
+            sniper.scan_sources(offline=offline)
+        except Exception as exc:
+            errors.append(f"deal_scan_failed:{type(exc).__name__}: {exc}")
+
+    candidates = scout_candidates(limit=int(max_candidates))
+    records = []
+    passed = 0
+    killed = 0
+    for cand in candidates:
+        bench = sandbox_benchmark(cand, offline=offline)
+        record = prosecute(cand, bench)
+        records.append(record)
+        if record.get("verdict") == "PASS":
+            passed += 1
+        else:
+            killed += 1
+
+    passed_titles = [str(r.get("title") or r.get("repo") or r.get("id")) for r in records if r.get("verdict") == "PASS"]
+    lines = [
+        f"Sleep run complete: scouted {len(records)} candidate(s), {passed} PASS, {killed} KILLED.",
+    ]
+    if passed_titles:
+        lines.append("Staged for your 1-tap approval: " + ", ".join(passed_titles) + ".")
+    else:
+        lines.append("No candidate passed the hostile prosecutor this run.")
+    if errors:
+        lines.append("Errors (honest): " + "; ".join(errors))
+    summary = " ".join(lines)
+    run_record = {
+        "ts": time.time(),
+        "offline": bool(offline),
+        "scouted": len(records),
+        "passed": passed,
+        "killed": killed,
+        "candidate_ids": [r.get("id") for r in records],
+        "verdicts": {str(r.get("id")): r.get("verdict") for r in records},
+        "morning_summary": summary,
+        "summary": summary,
+        "errors": errors,
+    }
+    _append_jsonl(runs_path(), run_record)
+    return {
+        "ok": True, "morning_summary": summary, "summary": summary, "run": run_record,
+        "candidates": records, "records": records,
+        "scouted": len(records), "passed": passed, "killed": killed, "errors": errors,
+    }
+
+
+def status() -> dict:
+    rows = _load_candidates()
+    runs = _read_jsonl(runs_path())
+    by_status: dict[str, int] = {}
+    for row in rows:
+        by_status[str(row.get("status") or "?")] = by_status.get(str(row.get("status") or "?"), 0) + 1
+    return {
+        "ok": True, "root": singularity_root(), "evolution_dir": evolution_dir(),
+        "candidates": len(rows), "count": len(rows),
+        "staged": by_status.get("STAGED_FOR_APPROVAL", 0),
+        "passed": sum(1 for r in rows if r.get("verdict") == "PASS"),
+        "killed": sum(1 for r in rows if r.get("verdict") == "KILL"),
+        "approved": by_status.get("APPROVED_READY_TO_INSTALL", 0),
+        "rejected": by_status.get("REJECTED", 0),
+        "by_status": by_status,
+        "runs": len(runs), "runs_count": len(runs),
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="self_evolve — Scout/Builder/Prosecutor pipeline")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p_run = sub.add_parser("sleep-run")
+    p_run.add_argument("--offline", action="store_true")
+    p_run.add_argument("--max-candidates", type=int, default=3)
+
+    p_bench = sub.add_parser("benchmark")
+    p_bench.add_argument("candidate")
+    p_bench.add_argument("--offline", action="store_true")
+
+    sub.add_parser("list")
+    p_app = sub.add_parser("approve")
+    p_app.add_argument("candidate_id", nargs="?", default="")
+    p_app.add_argument("--id", "--candidate-id", dest="cand_id_opt", default="")
+    p_rej = sub.add_parser("reject")
+    p_rej.add_argument("candidate_id", nargs="?", default="")
+    p_rej.add_argument("--id", "--candidate-id", dest="cand_id_opt", default="")
+    sub.add_parser("status")
+    args = ap.parse_args()
+
+    try:
+        if args.cmd == "sleep-run":
+            result = sleep_run(offline=args.offline, max_candidates=args.max_candidates)
+        elif args.cmd == "benchmark":
+            result = sandbox_benchmark(args.candidate, offline=args.offline)
+        elif args.cmd == "list":
+            rows = list_candidates()
+            result = {"ok": True, "candidates": rows, "count": len(rows)}
+        elif args.cmd == "approve":
+            result = approve_candidate(args.cand_id_opt or args.candidate_id)
+        elif args.cmd == "reject":
+            result = reject_candidate(args.cand_id_opt or args.candidate_id)
+        else:
+            result = status()
+    except KeyError as exc:
+        result = {"ok": False, "error": str(exc)}
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

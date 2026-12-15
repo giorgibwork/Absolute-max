@@ -258,6 +258,46 @@ def cmd_v21(args) -> None:
 
 
 
+def _load_arsenal():
+    """Import exocortex/omega_arsenal.py (exocortex is a plain dir, not a package)."""
+    exocortex_dir = os.path.join(_REPO, "exocortex")
+    if exocortex_dir not in sys.path:
+        sys.path.insert(0, exocortex_dir)
+    import omega_arsenal
+
+    return omega_arsenal
+
+
+def cmd_nc(args) -> None:
+    arsenal = _load_arsenal()
+    res = arsenal.alien(" ".join(args.goal), offline=bool(args.offline))
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
+def cmd_apex(args) -> None:
+    arsenal = _load_arsenal()
+    goal = (getattr(args, "goal_opt", "") or "").strip() or " ".join(getattr(args, "goal_pos", []) or [])
+    res = arsenal.apex(goal, offline=bool(args.offline))
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
+def cmd_bayes(args) -> None:
+    arsenal = _load_arsenal()
+    res = arsenal.bayes(args.topic, priors=args.priors, evidence=args.evidence, options=args.options)
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
+def cmd_arsenal(args) -> None:
+    arsenal = _load_arsenal()
+    sys.exit(int(arsenal.main(list(args.rest or []))))
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="omega", description="OMEGA APEX Sovereign Personal OS")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -354,6 +394,28 @@ def build_parser() -> argparse.ArgumentParser:
     pv.add_argument("arg", nargs="?", default="")
     pv.add_argument("--dry-run", action="store_true")
     pv.set_defaults(func=cmd_v21)
+
+    pnc = sub.add_parser("nc", help="Alien Space / Move-37 non-consensus discovery (omega_arsenal alien)")
+    pnc.add_argument("goal", nargs="+")
+    pnc.add_argument("--offline", action="store_true")
+    pnc.set_defaults(func=cmd_nc)
+
+    pb = sub.add_parser("bayes", help="Bayesian belief update (+ minimax/Kelly) via omega_arsenal")
+    pb.add_argument("--topic", required=True)
+    pb.add_argument("--priors", default=None)
+    pb.add_argument("--evidence", default=None)
+    pb.add_argument("--options", default=None)
+    pb.set_defaults(func=cmd_bayes)
+
+    papx = sub.add_parser("apex", help="Chained Apex Oracle: Alien Space -> Bayesian/EIG/ruin-floor -> VeriHarness")
+    papx.add_argument("goal_pos", nargs="*")
+    papx.add_argument("--goal", dest="goal_opt", default="")
+    papx.add_argument("--offline", action="store_true")
+    papx.set_defaults(func=cmd_apex)
+
+    pa = sub.add_parser("arsenal", help="Unified arsenal door: health/apex/alien/bayes/decide/verify/status")
+    pa.add_argument("rest", nargs=argparse.REMAINDER)
+    pa.set_defaults(func=cmd_arsenal)
 
     return p
 
