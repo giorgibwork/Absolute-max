@@ -191,6 +191,12 @@ class MindMirrorTests(IsolatedSingularityTest):
         self.assertFalse(result["accepted"])
         self.assertEqual(result["reason"], "dwell_too_short")
 
+    def test_x_instant_capture_accepted_at_short_dwell(self):
+        # X captures instantly on-device (350ms settle, user choice 2026-12-15): short dwell must pass for X only.
+        result = mind_mirror.ingest_event("scroll", "com.twitter.android", LONG_REPO_TEXT, dwell_ms=350)
+        self.assertTrue(result["accepted"], result)
+        self.assertEqual(result["event"]["dwell_ms"], 350)
+
     def test_dwell_over_45s_clamped_not_rejected(self):
         result = mind_mirror.ingest_event("scroll", "com.android.chrome", LONG_REPO_TEXT, dwell_ms=60000)
         self.assertTrue(result["accepted"], result)

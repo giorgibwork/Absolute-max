@@ -288,7 +288,8 @@ def ingest_event(source: str, package: str, text: str, url: str = "", dwell_ms: 
         return reject("too_short")
     dwell = int(dwell_ms)
     _explicit_reject = str(action or "").lower() in ("reject", "dismiss", "dismissed", "rejected")
-    if src == "scroll" and not _explicit_reject:
+    if src == "scroll" and not _explicit_reject and pkg != "com.twitter.android":
+        # X captures instantly on-device (350ms settle, user choice 2026-12-15): short dwell is expected there.
         if dwell < 4000:
             return reject("dwell_too_short")
         if dwell > 45000:
