@@ -46,7 +46,9 @@ _MOVE37_RX = re.compile(
     re.IGNORECASE,
 )
 _SUPERINTELLIGENT_RX = re.compile(
-    r"\b(?:be[- ]?superintelligent|divide\s+by\s+30|÷30|why\s+not\s+tomorrow|in\s+\d+\s+(?:days?|weeks?|months?)|"
+    r"\b(?:be[- ]?superintelligent|divide\s+by\s+30|÷30|why\s+not\s+tomorrow|"
+    r"(?:ship|deliver|launch|reach|hit|make|earn|grow|turn|finish|complete|build|get|roadmap|plan|goal|target|scale|cut|lose|ready)[^.\n]{0,60}\bin\s+\d+\s+(?:days?|weeks?|months?)|"
+    r"in\s+\d+\s+(?:days?|weeks?|months?)\s+(?:to|before|for\s+(?:the\s+)?(?:launch|release|ship|deadline|goal|target|revenue|profit|10k|10000))|"
     r"roadmap|timeline|deadline|2\s+months?|60\s+days?|10000|10,000|10k\s+gel|sprint\s+plan)\b",
     re.IGNORECASE,
 )
@@ -56,8 +58,9 @@ _DELUSIONAL_RX = re.compile(
     re.IGNORECASE,
 )
 _AMBITIOUS_RX = re.compile(
-    r"\b(?:be[- ]?ambitious|deeper\s+version|deep\s+dive|expert|audit|architect|benchmark|optimize|"
-    r"implement|integrate|build|upgrade|fix\s+root\s+cause)\b",
+    r"\b(?:be[- ]?ambitious|deeper\s+version|deep\s+dive|expert|audit|architect\w*|benchmark|optimize|"
+    r"implement|integrate|upgrade|fix\s+root\s+cause|"
+    r"build\s+(?:and\s+(?:fix|ship|test|wire|deploy)|(?:the\s+|this\s+|a\s+|an\s+|out\s+)?(?:app|api|backend|bot|cli|code|command|daemon|dashboard|database|db|engine|feature|file|fix|frontend|harness|hook|kernel|model|module|os|pipeline|plugin|project|router|runner|script|server|service|skill|strategy|suite|system|test|tool|ui|workflow)))\b",
     re.IGNORECASE,
 )
 # Systems/OS/coding coverage: architecture, OS wiring, autonomous agents,
@@ -68,7 +71,7 @@ _SYSTEMS_RX = re.compile(
     r"system\s+design|os\s+wiring|wire\s+the\s+os|coding|debugg\w*|debug|"
     r"make\s+everything\s+perfect|everything\s+perfect|"
     r"autonomous\s+agent\w*|subagent\w*|harness|kernel)\b"
-    r"|\bos\b|\bagent\b|\bagents\b",
+    r"|(?<!\.)\bos\b(?!\.)|\bagent\b|\bagents\b",
     re.IGNORECASE,
 )
 _FULL_STACK_RX = re.compile(
@@ -85,8 +88,9 @@ _OBVIOUS_CLICHE_RX = re.compile(
     re.IGNORECASE,
 )
 _ORTHOGONAL_PROOF_RX = re.compile(
-    r"\b(?:kill\s+log|hidden\s+default|move\s*37|orthogonal|control\s+inversion|substrate|"
-    r"binding\s+time|contract\s+dissolution|÷30|divide\s+by\s+30|triage|anti[- ]?slop|ceiling|impossible\.md)\b",
+    r"\b(?:kill\s+log|hidden\s+defaults?|move\s*37|orthogonal|control\s+inversion|"
+    r"binding\s+time|contract\s+dissolution|÷30|divide\s+by\s+30|anti[- ]?slop|impossible\.md|"
+    r"(?:substrate|triage)\s+(?:shift|swap|arbitrage|pile|real\s*\||inherited|verification))\b",
     re.IGNORECASE,
 )
 
@@ -176,11 +180,11 @@ def audit_attention_heads_stop(user_request: str, draft_response: str) -> list[d
     route = routed.get("route", "none")
     defects: list[dict[str, str]] = []
 
-    if route in ("move-37", "full_stack"):
-        # Strip short quoted/backticked meta-examples before checking for cliché recommendations
-        unquoted = re.sub(r'`[^`]{1,80}`|"[^"]{1,60}"|\'[^\']{1,60}\'', " ", resp)
+    if route in ("move-37", "full_stack", "be-superintelligent", "be-delusional"):
+        # Strip short quoted/backticked meta-examples before checking clichés & proof
+        unquoted = re.sub(r'`[^`]{1,80}`|"[^"]{1,60}"|\x27[^\x27]{1,60}\x27', " ", resp)
         cm = _OBVIOUS_CLICHE_RX.search(unquoted)
-        has_orthogonal = bool(_ORTHOGONAL_PROOF_RX.search(resp))
+        has_orthogonal = bool(_ORTHOGONAL_PROOF_RX.search(unquoted))
         if cm and not has_orthogonal:
             defects.append({
                 "severity": "P1",

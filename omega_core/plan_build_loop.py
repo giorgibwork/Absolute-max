@@ -27,11 +27,24 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-__all__ = ["BuildPlan", "diagnose_failure", "execute_plan_build_loop", "main"]
+__all__ = [
+    "BuildPlan",
+    "DEFAULT_CODERS",
+    "FAILOVER_CODER_POOL",
+    "diagnose_failure",
+    "execute_plan_build_loop",
+    "main",
+]
 
 DEFAULT_CODERS: tuple[str, ...] = (
     "opencode/muse-ember-1.1-free",
     "opencode/deepseek-v4.1-flash-free",
+)
+FAILOVER_CODER_POOL: tuple[str, ...] = (
+    "opencode/deepseek-v4.1-flash-free",
+    "opencode/mimo-v2.6-flash-free",
+    "opencode/muse-ember-1.1-free",
+    "opencode/subq-savant-1.4-free",
 )
 
 _FILE_LINE_RE = re.compile(r'File "([^"]+)", line (\d+)')
@@ -587,6 +600,65 @@ def _default_critic(plan: BuildPlan, result: dict[str, Any], timeout_s: int = 12
     }
 
 
+_CODER_RATE_LIMIT_RE = re.compile(
+    r"(?:free\s+usage\s+limit\s+reached|connect\s+a\s+provider\s+or\s+subscribe|"
+    r"subscribe\s+to\s+opencode|rate[\s_-]*limit(?:ed|ing)?|too\s+many\s+requests|"
+    r"quota[\s_-]*exceeded|usage\s+limit\s+(?:reached|exceeded)|"
+    r"(?:http|status|code|error|returned)[^\n]{0,36}\b429\b|\b429\b[^\n]{0,36}(?:too\s+many|rate|limit|quota|error))",
+    re.IGNORECASE,
+)
+
+
+def _has_rate_limit_text(*texts: Any) -> bool:
+    try:
+        from omega_core.free_compute import is_rate_limit_error
+
+        if is_rate_limit_error(*texts):
+            return True
+    except (ImportError, AttributeError, TypeError) as _exc:
+        from .errors import swallow
+
+        swallow("plan_build_loop.rate_limit_import", _exc, hot=True)
+    return any(bool(raw and _CODER_RATE_LIMIT_RE.search(str(raw))) for raw in texts)
+
+
+def _parse_coder_result(res: Any) -> dict[str, Any]:
+    """Normalize coder_fn return shape into {ok, rc, rate_limited, error}."""
+    if res is None:
+        return {"ok": True, "rc": 0, "rate_limited": False, "error": ""}
+    if isinstance(res, bool):
+        return {"ok": res, "rc": 0 if res else 1, "rate_limited": False, "error": "" if res else "coder_returned_false"}
+    if isinstance(res, int):
+        return {"ok": res == 0, "rc": int(res), "rate_limited": False, "error": "" if res == 0 else f"coder_rc={res}"}
+    if isinstance(res, str):
+        rl = _has_rate_limit_text(res)
+        return {"ok": not rl, "rc": 1 if rl else 0, "rate_limited": rl, "error": "rate_limit" if rl else ""}
+    if isinstance(res, dict):
+        ok_raw = res.get("ok")
+        rc_raw = res.get("rc", res.get("returncode"))
+        try:
+            rc = (0 if ok_raw is not False else 1) if rc_raw is None else int(rc_raw)
+        except (TypeError, ValueError):
+            rc = 1
+        texts = [res.get("stdout"), res.get("stderr"), res.get("text"), res.get("error"), res.get("message")]
+        rl = bool(res.get("rate_limited")) or _has_rate_limit_text(*texts)
+        payload_err = False
+        txt_s = str(res.get("text") or "").strip()
+        if txt_s.startswith("{"):
+            try:
+                parsed = json.loads(txt_s)
+                if isinstance(parsed, dict) and "error" in parsed and len(parsed) <= 3:
+                    payload_err = True
+            except ValueError:
+                pass
+        has_err = bool(res.get("error")) or payload_err
+        coder_ok = (ok_raw is not False) and (rc == 0) and (not rl) and (not has_err)
+        eff_rc = rc if rc != 0 else (0 if coder_ok else 1)
+        err_msg = str(res.get("error") or ("rate_limit" if rl else "") or res.get("stderr") or "")[:300]
+        return {"ok": coder_ok, "rc": eff_rc, "rate_limited": rl, "error": err_msg}
+    return {"ok": True, "rc": 0, "rate_limited": False, "error": ""}
+
+
 def execute_plan_build_loop(
     plan: BuildPlan,
     *,
@@ -601,6 +673,7 @@ def execute_plan_build_loop(
     critic: bool = False,
     critic_fn=None,
     critic_timeout_s: int = 120,
+    backoff_fn=None,
 ) -> dict[str, Any]:
     """Run coder rounds (alternating the pool) until verify exits 0.
 
@@ -633,34 +706,92 @@ def execute_plan_build_loop(
     last_rc = 1
     last_coder = coders[-1]
     cur_spec = plan.spec
+    unhealthy_coders: set[str] = set()
+    rounds_run = 0
 
     for round_idx in range(1, rounds_total + 1):
-        coder = coders[(round_idx - 1) % len(coders)]
-        last_coder = coder
+        rounds_run = round_idx
+        primary = coders[(round_idx - 1) % len(coders)]
+        round_candidates: list[str] = []
+        for cand in (primary, *coders, *FAILOVER_CODER_POOL):
+            if cand not in unhealthy_coders and cand not in round_candidates:
+                round_candidates.append(cand)
+        if not round_candidates:
+            round_candidates = [primary]
+
         _round_t0 = time.perf_counter()
-        try:
-            coder_fn(cur_spec, coder)
-        except Exception as exc:
-            verify_rc, verify_out = 1, f"{type(exc).__name__}: {exc} (coder raised)"
-        else:
+        coder = round_candidates[0]
+        coder_attempts: list[dict[str, Any]] = []
+        coders_failed: list[str] = []
+        hashes_changed = False
+        ran_verify = False
+        verify_rc = 1
+        verify_out = ""
+        post_hashes = _file_hashes(plan, cwd)
+
+        for cand_idx, cand_coder in enumerate(round_candidates):
+            coder = cand_coder
+            last_coder = cand_coder
+            pre_hashes = _file_hashes(plan, cwd)
+            coder_exc = ""
+            try:
+                raw_coder_res = coder_fn(cur_spec, cand_coder)
+                parsed_coder = _parse_coder_result(raw_coder_res)
+            except Exception as exc:
+                coder_exc = f"{type(exc).__name__}: {exc} (coder raised)"
+                parsed_coder = {"ok": False, "rc": 1, "rate_limited": False, "error": coder_exc}
+
+            post_hashes = _file_hashes(plan, cwd)
+            hashes_changed = post_hashes != pre_hashes
+            coder_attempts.append({
+                "coder_model": cand_coder,
+                "coder_ok": bool(parsed_coder["ok"]),
+                "coder_rc": int(parsed_coder["rc"]),
+                "rate_limited": bool(parsed_coder["rate_limited"]),
+                "hashes_changed": hashes_changed,
+            })
+
+            if (not parsed_coder["ok"]) and (not hashes_changed):
+                unhealthy_coders.add(cand_coder)
+                coders_failed.append(cand_coder)
+                verify_rc = int(parsed_coder["rc"]) or 1
+                verify_out = (
+                    coder_exc
+                    or f"coder_zero_edit_failure: {cand_coder} failed ({parsed_coder['error'] or 'rc=' + str(verify_rc)}) with unchanged file hashes"
+                )
+                if cand_idx + 1 < len(round_candidates):
+                    if callable(backoff_fn):
+                        backoff_fn(len(coders_failed), cand_coder)
+                    else:
+                        time.sleep(min(0.05 * len(coders_failed), 0.25))
+                    continue
+                break
+
             verify_rc, verify_out = _coerce_verify(verify_fn(plan.verify_cmd, verify_timeout_s))
-            if verify_rc == 124 and round_idx < rounds_total:
+            if verify_rc == 124:
                 # Ambiguous timeout: the write may have landed. Re-verify
                 # once with a doubled budget before any rebuild (Mansoor 2026).
                 verify_rc, verify_out = _coerce_verify(
                     verify_fn(plan.verify_cmd, verify_timeout_s * 2)
                 )
+            ran_verify = True
+            post_hashes = _file_hashes(plan, cwd)
+            break
+
         last_rc = int(verify_rc)
         snapshot = {
             "round": round_idx,
             "coder_model": coder,
             "verify_rc": int(verify_rc),
-            "file_hashes": _file_hashes(plan, cwd),
+            "file_hashes": post_hashes,
+            "hashes_changed": hashes_changed,
+            "coder_attempts": coder_attempts,
+            "coders_failed": coders_failed,
             "duration_ms": int(round((time.perf_counter() - _round_t0) * 1000)),
         }
         snapshots.append(snapshot)
 
-        if verify_rc == 0:
+        if ran_verify and verify_rc == 0:
             success: dict[str, Any] = {
                 "ok": True,
                 "status": "DONE",
@@ -697,6 +828,7 @@ def execute_plan_build_loop(
                 success["critic_report"] = _report
                 if _report.get("verdict") == "FAIL" or not _report.get("ok"):
                     success["ok"] = False
+                    success["status"] = "NEEDS_ARCHITECT_REVIEW"
                     success["critic_failed"] = True
             _traj = _persist_build_trajectory(
                 plan, success, cwd=cwd, force=bool(persist_trajectory)
@@ -714,10 +846,13 @@ def execute_plan_build_loop(
         last_diag = diag
         cur_spec = str(diag["perfected_spec"])
 
+        if not ran_verify and set(coders).union(FAILOVER_CODER_POOL).issubset(unhealthy_coders):
+            break
+
     failure: dict[str, Any] = {
         "ok": False,
         "status": "NEEDS_ARCHITECT_REVIEW",
-        "rounds": rounds_total,
+        "rounds": rounds_run,
         "coder_used": last_coder,
         "verify_rc": last_rc,
         "last_diagnosis": last_diag,

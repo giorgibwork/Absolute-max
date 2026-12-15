@@ -24,12 +24,13 @@ it fully offline; no network is touched at import time.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
 from datetime import UTC
+from typing import Any
 
 try:
     from .decisions import decide as _decide_impl
@@ -45,12 +46,14 @@ _ORIG_DECIDE = _decide_impl
 __all__ = [
     "ALL_FREE_MODELS",
     "DEEPSEEK_V41_1214",
+    "OPENCODE_FREE_POOL",
     "ROLE_CHAINS",
     "active_role_chain",
     "benchmark_free_models",
     "code_and_verify",
     "council_vote",
     "dispatch_parallel",
+    "is_rate_limit_error",
     "run_deepseek_1214",
     "run_free",
     # Kilo Gateway free tier (2026-12-11)
@@ -94,18 +97,29 @@ ROLE_CHAINS: dict[str, tuple[str, ...]] = {
 }
 
 DEEPSEEK_V41_1214 = "opencode/deepseek-v4.1-flash-free"
+MIMO_V26_FLASH_FREE = "opencode/mimo-v2.6-flash-free"
+OPENCODE_FREE_POOL: tuple[str, ...] = (
+    DEEPSEEK_V41_1214,
+    MIMO_V26_FLASH_FREE,
+    "opencode/muse-ember-1.1-free",
+    "opencode/subq-savant-1.4-free",
+    "opencode/nemotron-3.5-lightning-free",
+)
 
 
 def active_role_chain(role: str, today_iso: str | None = None) -> list[str]:
     """Return live role chain; after 2026-12-15 promotes DeepSeek V4.1 Flash (1214) to #1 coder."""
     from datetime import datetime
     day = today_iso or datetime.now(UTC).strftime("%Y-%m-%d")
-    base_chain = ROLE_CHAINS.get(role) or ROLE_CHAINS["code"]
+    effective_role = "audit" if role == "critic" else role
+    base_chain = ROLE_CHAINS.get(effective_role) or ROLE_CHAINS["code"]
     if day > "2026-12-15":
         filtered = [m for m in base_chain if "muse-ember-1.1-free" not in m]
-        if role in ("code", "fast") and DEEPSEEK_V41_1214 not in filtered[:1]:
+        if effective_role in ("code", "fast") and DEEPSEEK_V41_1214 not in filtered[:1]:
             filtered = [DEEPSEEK_V41_1214] + [m for m in filtered if m != DEEPSEEK_V41_1214]
-        return filtered or [DEEPSEEK_V41_1214]
+        if effective_role in ("code", "reason") and MIMO_V26_FLASH_FREE not in filtered:
+            filtered.append(MIMO_V26_FLASH_FREE)
+        return filtered or [DEEPSEEK_V41_1214, MIMO_V26_FLASH_FREE]
     return list(base_chain)
 
 
@@ -205,6 +219,60 @@ def _coerce_text(value: Any) -> str:
     return str(value)
 
 
+_RATE_LIMIT_RX = re.compile(
+    r"(?:"
+    r"free\s+usage\s+limit\s+reached"
+    r"|connect\s+a\s+provider\s+or\s+subscribe"
+    r"|subscribe\s+to\s+opencode"
+    r"|rate[\s_-]*limit(?:ed|ing)?"
+    r"|too\s+many\s+requests"
+    r"|quota[\s_-]*exceeded"
+    r"|usage\s+limit\s+(?:reached|exceeded)"
+    r"|resource[\s_-]*exhausted"
+    r"|insufficient[\s_-]*quota"
+    r"|(?:http|status|code|error|returned|got|received|throttl\w*|limit|quota|too\s+many)[^\n]{0,40}\b429\b"
+    r"|\b429\b[^\n]{0,40}(?:too\s+many|rate|limit|quota|error|throttl\w*|exceeded)"
+    r"|^\s*429\s*$"
+    r")",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def is_rate_limit_error(*texts: Any) -> bool:
+    """Return True if any text chunk contains an OpenCode/API rate-limit or quota banner."""
+    for raw in texts:
+        txt = _coerce_text(raw).strip()
+        if not txt:
+            continue
+        cleaned = _ANSI_RE.sub("", txt)
+        if _RATE_LIMIT_RX.search(cleaned):
+            return True
+        parsed = _extract_json_object(cleaned)
+        if isinstance(parsed, dict) and "error" in parsed:
+            err_blob = json.dumps(parsed.get("error"), ensure_ascii=False)
+            if _RATE_LIMIT_RX.search(err_blob) or "429" in err_blob:
+                return True
+    return False
+
+
+def _is_provider_error_payload(cleaned: str) -> bool:
+    """Return True when cleaned output is a pure JSON error object without valid payload."""
+    parsed = _extract_json_object(cleaned)
+    return isinstance(parsed, dict) and "error" in parsed and len(parsed) <= 3
+
+
+def _demote_rate_limited(model: str, reason: str) -> None:
+    """Best-effort short-TTL drift demotion for rate-limited models."""
+    try:
+        from .drift_state import demote_model
+
+        demote_model(model, reason, hard_fail=True, ttl=7200)
+    except Exception as _exc:
+        from .errors import swallow
+
+        swallow("free_compute.demote_model", _exc, hot=True)
+
+
 def _active_drift_demotions() -> set[str]:
     """Models demoted by omega_core.model_drift (soft OCEAN drift / hard fail).
 
@@ -271,7 +339,7 @@ def run_free(
             fallback=fallback, private=private,
         )
     t0 = time.perf_counter()
-    candidates = _candidate_models(role, model, fallback)
+    queue = list(_candidate_models(role, model, fallback))
     models_tried: list[str] = []
     last: dict[str, Any] = {
         "ok": False,
@@ -283,9 +351,14 @@ def run_free(
         "text": "",
         "stdout": "",
         "stderr": "no candidate models",
+        "models_tried": [],
     }
     winner: dict[str, Any] | None = None
-    for cand in candidates:
+    demoted = _active_drift_demotions() if fallback else set()
+    idx = 0
+    while idx < len(queue):
+        cand = queue[idx]
+        idx += 1
         models_tried.append(cand)
         stdout_raw = ""
         stderr_raw = ""
@@ -312,22 +385,53 @@ def run_free(
             rc = 1
             stderr_raw = f"{type(exc).__name__}: {exc}"
         cleaned = _clean_opencode_output(stdout_raw)
+        rate_limited = is_rate_limit_error(stdout_raw, stderr_raw, cleaned)
+        payload_err = _is_provider_error_payload(cleaned)
+        if rate_limited or payload_err:
+            eff_rc = rc if rc != 0 else 1
+            ok = False
+            if rate_limited:
+                _demote_rate_limited(cand, "rate_limit")
+                if fallback and role != "private":
+                    added_pool = False
+                    for pool_m in OPENCODE_FREE_POOL:
+                        if pool_m not in queue and pool_m not in demoted:
+                            queue.append(pool_m)
+                            added_pool = True
+                    if not added_pool:
+                        for pool_m in OPENCODE_FREE_POOL:
+                            if pool_m not in queue:
+                                queue.append(pool_m)
+        else:
+            eff_rc = rc
+            ok = bool(rc == 0 and cleaned)
         last = {
-            "ok": bool(rc == 0 and cleaned),
+            "ok": ok,
             "model_used": cand,
             "role": role,
             "attempts": len(models_tried),
-            "rc": rc,
+            "rc": eff_rc,
             "ms": 0.0,
-            "text": cleaned,
+            "text": "" if (rate_limited or payload_err) else cleaned,
             "stdout": stdout_raw,
-            "stderr": stderr_raw,
+            "stderr": stderr_raw or (cleaned if (rate_limited or payload_err) else ""),
+            "models_tried": list(models_tried),
         }
-        if rc == 0 and cleaned:
+        if rate_limited:
+            last["rate_limited"] = True
+            last["retryable"] = True
+            last["error"] = "rate_limit"
+        elif payload_err:
+            last["retryable"] = True
+            last["error"] = "provider_error"
+        if ok:
             winner = last
             break
+        if rate_limited and idx < len(queue) and not os.environ.get("OMEGA_HOME"):
+            time.sleep(min(0.15 * len(models_tried), 0.5))
     result = winner if winner is not None else last
     result["attempts"] = len(models_tried)
+    result["models_tried"] = list(models_tried)
     result["ms"] = round((time.perf_counter() - t0) * 1000, 2)
     return result
 
@@ -445,9 +549,22 @@ def code_and_verify(
     cur_prompt = str(prompt)
     for attempt in range(1, budget + 1):
         last_res = run_free(cur_prompt, role=role, model=model, cwd=cwd, timeout=timeout)
-        tried = _candidate_models(role, model, True)
-        n_tried = int(last_res.get("attempts") or 1)
-        models_tried.extend(tried[:n_tried])
+        res_tried = last_res.get("models_tried")
+        if isinstance(res_tried, list) and res_tried:
+            models_tried.extend(str(m) for m in res_tried)
+        else:
+            tried = _candidate_models(role, model, True)
+            n_tried = int(last_res.get("attempts") or 1)
+            models_tried.extend(tried[:n_tried])
+        if not last_res.get("ok"):
+            verify_rc = int(last_res.get("rc") or 1) or 1
+            verify_combined = str(last_res.get("stderr") or last_res.get("text") or "coder failed")
+            if attempt <= int(max_retries):
+                cur_prompt = (
+                    f"{prompt}\n\nPrevious coder attempt failed ({verify_combined[:400]}). "
+                    f"Apply the smallest correct fix and ensure verify passes: {verify_cmd}"
+                )
+            continue
         verify_rc, verify_combined = _run_verify(verify_cmd, cwd=cwd, timeout=verify_timeout)
         _reverified = False
         if verify_rc == 124 and attempt < budget:
@@ -990,7 +1107,13 @@ def run_kilo_free(
             model_used = str(parsed.get("model") or model)
             if not text:
                 stderr = stderr or "kilo gateway: empty content"
-    ok = rc == 0 and status == "200" and bool(text)
+    rate_limited = is_rate_limit_error(text, body, stderr)
+    if rate_limited:
+        ok = False
+        stderr = stderr or text or "rate_limit"
+        text = ""
+    else:
+        ok = rc == 0 and status == "200" and bool(text)
     return {
         "ok": ok,
         "model_used": model_used if ok else str(model),

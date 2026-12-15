@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import math
 import os
 import re
 import tempfile
@@ -24,8 +25,13 @@ FREE_POOL = ["opencode/muse-ember-1.1-free", "opencode/deepseek-v4.1-flash-free"
 _FRUSTRATION_PHRASES = (
     "what the fuck", "wtf", "still broken", "bro no", "not good enough",
     "why are you", "shittest", "shit test", "stop building", "you broke",
-    "you are lazy", "lazy", "useless", "waste of time", "are you serious",
-    "fix it already", "this is broken", "stop it", "enough is enough",
+    "you are lazy", "you're lazy", "so lazy", "being lazy", "useless",
+    "waste of time", "are you serious", "fix it already", "this is broken",
+    "stop it", "enough is enough",
+)
+_FRUSTRATION_PHRASE_RXS = tuple(
+    (p, re.compile(r"\b" + re.escape(p) + r"\b", re.IGNORECASE))
+    for p in _FRUSTRATION_PHRASES
 )
 _CORRECTION_RX = re.compile(
     r"\b(no\b|wrong|not that|i said|stop|again|still|don't|do not|incorrect)\b",
@@ -72,56 +78,73 @@ def quota_paths(root: str | None = None) -> list[str]:
     return _quota_candidates(root)
 
 
+def _finite_float(val) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
 def _compute_min_pct(payload) -> float | None:
     if not isinstance(payload, dict):
         return None
-    if payload.get("min_remaining_pct") is not None:
-        try:
-            return float(payload["min_remaining_pct"])
-        except (TypeError, ValueError):
-            pass
-    buckets = payload.get("buckets")
     pcts: list[float] = []
-    items = []
+    items: list = []
+    buckets = payload.get("buckets")
     if isinstance(buckets, dict):
-        items = list(buckets.values())
+        items.extend(buckets.values())
     elif isinstance(buckets, list):
-        items = buckets
-    elif isinstance(payload.get("quota"), dict):
-        items = list(payload["quota"].values())
+        items.extend(buckets)
+    if isinstance(payload.get("quota"), dict):
+        items.extend(payload["quota"].values())
     for bucket in items:
         if not isinstance(bucket, dict):
             continue
-        if bucket.get("remaining_fraction") is not None:
-            try:
-                pcts.append(float(bucket["remaining_fraction"]) * 100.0)
-            except (TypeError, ValueError):
-                continue
-        elif bucket.get("remaining_pct") is not None:
-            try:
-                pcts.append(float(bucket["remaining_pct"]))
-            except (TypeError, ValueError):
-                continue
-    if payload.get("remaining_fraction") is not None:
-        with contextlib.suppress(TypeError, ValueError):
-            pcts.append(float(payload["remaining_fraction"]) * 100.0)
-    elif payload.get("remaining_pct") is not None:
-        with contextlib.suppress(TypeError, ValueError):
-            pcts.append(float(payload["remaining_pct"]))
-    return min(pcts) if pcts else None
+        frac = _finite_float(bucket.get("remaining_fraction"))
+        if frac is not None:
+            pcts.append(frac * 100.0)
+            continue
+        rpct = _finite_float(bucket.get("remaining_pct"))
+        if rpct is not None:
+            pcts.append(rpct)
+    top_frac = _finite_float(payload.get("remaining_fraction"))
+    if top_frac is not None:
+        pcts.append(top_frac * 100.0)
+    else:
+        top_pct = _finite_float(payload.get("remaining_pct"))
+        if top_pct is not None:
+            pcts.append(top_pct)
+    mrp = _finite_float(payload.get("min_remaining_pct"))
+    if pcts:
+        # Stale higher min_remaining_pct must never mask a lower live bucket.
+        return min(pcts) if mrp is None else min(min(pcts), mrp)
+    return mrp
 
 
 def _read_snapshot(root: str | None = None) -> tuple[dict | None, str | None]:
+    best_data: dict | None = None
+    best_path: str | None = None
+    best_ts = -1.0
     for path in _quota_candidates(root):
         if os.path.isfile(path):
             try:
                 with open(path, encoding="utf-8") as f:
                     data = json.load(f)
-                if isinstance(data, dict):
-                    return data, path
+                if not isinstance(data, dict):
+                    continue
+                ts = _finite_float(data.get("ts"))
+                if ts is None or ts <= 0:
+                    ts = os.path.getmtime(path)
+                if best_data is None or ts > best_ts:
+                    best_data = data
+                    best_path = path
+                    best_ts = ts
             except (OSError, ValueError):
                 continue
-    return None, None
+    return best_data, best_path
 
 
 def _atomic_write_json(path: str, data: dict) -> None:
@@ -155,7 +178,7 @@ def record_quota_snapshot(payload: dict, *, root: str | None = None) -> dict:
 
 
 def check_quota_floor(
-    *, floor_pct: float = 5.0, warn_pct: float = 8.0, root: str | None = None
+    *, floor_pct: float = 5.0, warn_pct: float = 8.0, root: str | None = None, max_age_sec: float = 21600.0
 ) -> dict:
     floor = float(floor_pct)
     warn = float(warn_pct)
@@ -176,6 +199,18 @@ def check_quota_floor(
             "allow_sparing_neon": True,
             "router_banner": "",
             "metered": False,
+        }
+    snap_ts = _finite_float(snapshot.get("ts"))
+    if snap_ts is not None and snap_ts > 0 and max_age_sec > 0 and (time.time() - snap_ts) > max_age_sec:
+        return {
+            **base,
+            "min_remaining_pct": None,
+            "action": "ALLOW_NEON_UNMETERED_FALLBACK_READY",
+            "allow_sparing_neon": True,
+            "router_banner": "",
+            "metered": False,
+            "stale": True,
+            "ts": snapshot.get("ts"),
         }
     min_pct = _compute_min_pct(snapshot)
     if min_pct is None:
@@ -219,12 +254,27 @@ def check_quota_floor(
     }
 
 
+def _strip_code_and_regex(text: str) -> str:
+    """Remove fenced/inline code, URLs, regex literals, ALL_CAPS_CONSTS, and UPPER_FILENAMES."""
+    s = re.sub(r"```[\s\S]*?```", " ", text)
+    s = re.sub(r"`[^`\n]*`", " ", s)
+    s = re.sub(r"https?://\S+", " ", s)
+    # Strip regex groups/lookarounds like (?<!\w)...(?!\w) or standalone regex patterns
+    s = re.sub(r"\(\?[<!=:][^)]*\)", " ", s)
+    s = re.sub(r"(?:\\[wWdDsSbB]|\[\^?[^\]]+\])\S*", " ", s)
+    # Strip uppercase filenames (STOP_VERIFY.PY) and ALL_CAPS_CONSTANTS (OMEGA_SHARED_ROOT)
+    s = re.sub(r"\b[A-Z][A-Z0-9_]*\.[A-Z0-9]{1,5}\b", " ", s)
+    s = re.sub(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b", " ", s)
+    return s
+
+
 def detect_frustration(text: str, recent_user_turns: list[str] | None = None) -> dict:
     raw = str(text or "")
     low = raw.lower()
+    prose = _strip_code_and_regex(raw)
     signals: list[str] = []
     score = 0
-    letters = [c for c in raw if c.isalpha()]
+    letters = [c for c in prose if c.isalpha()]
     if len(letters) >= 10:
         caps_ratio = sum(1 for c in letters if c.isupper()) / len(letters)
         if caps_ratio > 0.6:
@@ -233,17 +283,17 @@ def detect_frustration(text: str, recent_user_turns: list[str] | None = None) ->
         elif caps_ratio > 0.4:
             signals.append("caps_high")
             score += 15
-    if "?!" in raw or "!?" in raw:
+    if re.search(r"(?<!\()\?!|!\?", prose):
         signals.append("bang_question_burst")
         score += 25
-    bangs = raw.count("!!")
+    bangs = prose.count("!!")
     if bangs >= 2:
         signals.append("double_bang_burst")
         score += 20
     elif bangs == 1:
         signals.append("double_bang")
         score += 10
-    matched_phrases = [p for p in _FRUSTRATION_PHRASES if p in low]
+    matched_phrases = [p for p, rx in _FRUSTRATION_PHRASE_RXS if rx.search(prose)]
     if matched_phrases:
         signals.append("frustration_phrases:" + ",".join(matched_phrases[:4]))
         score += min(50, 25 * len(matched_phrases))
@@ -264,12 +314,16 @@ def detect_frustration(text: str, recent_user_turns: list[str] | None = None) ->
         score += 5
     if turns and raw.strip() and len(raw.strip()) >= 10:
         last = turns[-1].strip()
-        if last and last != raw.strip():
-            a = {w for w in re.findall(r"[a-z0-9]+", low) if len(w) >= 3}
-            b = {w for w in re.findall(r"[a-z0-9]+", last.lower()) if len(w) >= 3}
-            if a and b and len(a & b) / len(a | b) > 0.85:
+        if last:
+            if last.lower() == raw.strip().lower():
                 signals.append("repeated_message")
                 score += 15
+            else:
+                a = {w for w in re.findall(r"[a-z0-9]+", low) if len(w) >= 3}
+                b = {w for w in re.findall(r"[a-z0-9]+", last.lower()) if len(w) >= 3}
+                if a and b and len(a & b) / len(a | b) > 0.85:
+                    signals.append("repeated_message")
+                    score += 15
     score = max(0, min(100, int(score)))
     if score >= 70:
         level = "CRITICAL_HALT"
@@ -470,17 +524,30 @@ VIBE_LEXICON = [
 ]
 
 
+def _compile_lexicon_rx(term: str) -> re.Pattern[str]:
+    esc = re.escape(term)
+    if term == "leads":
+        return re.compile(r"(?<!\w)leads(?!\w)(?!\s+to\b)", re.IGNORECASE)
+    return re.compile(r"(?<!\w)" + esc + r"(?!\w)", re.IGNORECASE)
+
+
+_LEXICON_RX_CACHE: dict[str, re.Pattern[str]] = {}
+
+
 def translate_vibe_to_spec(vibe_text: str, *, target_hint: list[str] | None = None) -> dict:
     text = str(vibe_text or "")
-    low = text.lower()
     matched_entries: list[dict] = []
     matched_terms: list[str] = []
     hits: list[tuple[int, dict, str]] = []
     for entry in VIBE_LEXICON:
         for term in entry["terms"]:
-            pos = low.find(term.lower())
-            if pos >= 0:
-                hits.append((pos, entry, term))
+            rx = _LEXICON_RX_CACHE.get(term)
+            if rx is None:
+                rx = _compile_lexicon_rx(term)
+                _LEXICON_RX_CACHE[term] = rx
+            m = rx.search(text)
+            if m:
+                hits.append((m.start(), entry, term))
                 break
     hits.sort(key=lambda h: h[0])
     seen_entries: set[int] = set()
@@ -500,7 +567,10 @@ def translate_vibe_to_spec(vibe_text: str, *, target_hint: list[str] | None = No
         for inv in [i for e in matched_entries for i in e["invariants"]]:
             if inv not in invariants:
                 invariants.append(inv)
-        verify_cmd = str(matched_entries[0]["verify_cmd"])
+        verify_cmds = list(dict.fromkeys(
+            str(e["verify_cmd"]).strip() for e in matched_entries if e.get("verify_cmd")
+        ))
+        verify_cmd = " && ".join(verify_cmds)
         saved_pct = int(max(int(e.get("saved_pct") or 70) for e in matched_entries))
         spec_lines = [f"Vibe: {text.strip()}"]
         spec_lines += [f"- {m}" for m in mechanisms]

@@ -38,6 +38,10 @@ _ISO_RX = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
 _IN_N_RX = re.compile(
     r"\bin\s+(\d+)\s+(day|days|week|weeks|month|months)\b", re.IGNORECASE
 )
+_DAY_MONTH_YY_RX = re.compile(
+    r"\b(\d{1,2})\s+" + _MONTH_RX + r"\s+(\d{2}|\d{4})\b",
+    re.IGNORECASE,
+)
 _MONTH_DAY_RX = re.compile(
     _MONTH_RX + r"\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s|,?\s*(20\d{2}))?",
     re.IGNORECASE,
@@ -118,6 +122,8 @@ def scrub_secrets(text: str) -> str:
 redact_secrets = scrub_secrets
 
 _UI_CHROME_RXS = (
+    re.compile(r"(?is)@Starlink\b.*?Order\s+(?:online\s+in\s+minutes|now)\.?"),
+    re.compile(r"(?is)\bGet\s+fast,?\s+reliable\s+home\s+internet\b.*?Order\s+(?:online\s+in\s+minutes|now)\.?"),
     re.compile(r"(?i)You must be signed in to change notification settings"),
     re.compile(r"(?i)You must be signed in to fork a repository"),
     re.compile(r"(?i)Star\s*\(\d+\)"),
@@ -130,32 +136,37 @@ _UI_CHROME_RXS = (
     re.compile(r"(?i)Stars\s+Watchers\s+Forks"),
     re.compile(r"(?i)Report repository"),
     re.compile(r"(?i)Latest commit"),
+    re.compile(r"(?i)\bGo\s+back\s+More\s+options\s+Reader\s+mode\s+Refresh\b"),
+    re.compile(r"(?i)\bBottom\s+sheet\s+Send\s+to\b.*?\bWrite\s+a\s+message(?:\.{3})?"),
+    re.compile(r"(?i)\b(?:Facebook\s+WhatsApp|WhatsApp\s+Copy\s+link)\b.*?\bWrite\s+a\s+message(?:\.{3})?"),
+    re.compile(r"(?i)\bRead\s+or\s+add\s+comments\.?"),
+    re.compile(r"(?i)\bAdd\s+or\s+remove\s+this\s+from\s+favorites\.?"),
+    re.compile(r"(?i)\bSound:\s*original\s+sound\s*-[^\n]*"),
+    re.compile(r"(?i)\bOrder\s+online\s+in\s+minutes\.?"),
     re.compile(r"(?i)\bExplain this post with Grok\b"),
     re.compile(r"(?i)\bPost options\b"),
     re.compile(r"(?i)\bView quotes\b"),
     re.compile(r"(?i)\bShow more\b"),
-    re.compile(r"(?i)\bImpressions(?:\s+\d+[KMB]?)?\b"),
+    re.compile(r"(?i)\bImpressions(?:\s+\d+(?:,\d{3})*(?:\.\d+)?[KMB]?)?\b"),
+    re.compile(r"(?i)\b\d+(?:,\d{3})*(?:\.\d+)?[KMB]?\s+Views\b"),
     re.compile(r"(?i)\bVideo\b"),
     re.compile(r"(?i)\bUnmute\b"),
     re.compile(r"(?i)\bVerified\b"),
 )
 
-_MIND_MIRROR_STRIP_FN = None
-_MIND_MIRROR_STRIP_TRIED = False
+_MIND_MIRROR_MOD = None
+_MIND_MIRROR_TRIED = False
 
 
-def _mind_mirror_strip_fn():
-    global _MIND_MIRROR_STRIP_FN, _MIND_MIRROR_STRIP_TRIED
-    if _MIND_MIRROR_STRIP_TRIED:
-        return _MIND_MIRROR_STRIP_FN
-    _MIND_MIRROR_STRIP_TRIED = True
+def _mind_mirror_mod():
+    global _MIND_MIRROR_MOD, _MIND_MIRROR_TRIED
+    if _MIND_MIRROR_TRIED:
+        return _MIND_MIRROR_MOD
+    _MIND_MIRROR_TRIED = True
     try:
         import mind_mirror as _mm
-
-        fn = getattr(_mm, "strip_social_ui_chrome", None)
-        if callable(fn):
-            _MIND_MIRROR_STRIP_FN = fn
-            return fn
+        _MIND_MIRROR_MOD = _mm
+        return _mm
     except Exception:
         pass
     try:
@@ -168,16 +179,20 @@ def _mind_mirror_strip_fn():
                 mod = importlib.util.module_from_spec(spec)
                 sys.modules.setdefault("_om_mind_mirror", mod)
                 spec.loader.exec_module(mod)
-                fn = getattr(mod, "strip_social_ui_chrome", None)
-                if callable(fn):
-                    _MIND_MIRROR_STRIP_FN = fn
+                _MIND_MIRROR_MOD = mod
     except Exception:
         pass
-    return _MIND_MIRROR_STRIP_FN
+    return _MIND_MIRROR_MOD
+
+
+def _mind_mirror_strip_fn():
+    mod = _mind_mirror_mod()
+    fn = getattr(mod, "strip_social_ui_chrome", None) if mod is not None else None
+    return fn if callable(fn) else None
 
 
 def strip_ui_boilerplate(text: str) -> str:
-    """Strip X/TikTok/GitHub UI chrome, leaving only meaningful observation text."""
+    """Strip X/TikTok/GitHub/Chrome UI boilerplate, preserving newlines during line-strip."""
     out = str(text or "")
     fn = _mind_mirror_strip_fn()
     if fn is not None:
@@ -188,6 +203,43 @@ def strip_ui_boilerplate(text: str) -> str:
     out = re.sub(r"\s+", " ", out).strip()
     out = re.sub(r"\s+[·•|]\s+", " ", out).strip()
     return out.strip(" ·|-•")
+
+
+def _is_pure_ad_or_stub(raw_text: str, cleaned: str) -> bool:
+    mod = _mind_mirror_mod()
+    fn = getattr(mod, "is_pure_ad", None) if mod is not None else None
+    if callable(fn):
+        with contextlib.suppress(Exception):
+            if fn(raw_text, cleaned):
+                return True
+    if not cleaned:
+        return bool(str(raw_text or "").strip())
+    if re.match(r"(?i)^(?:order\s+now|order\s+online\s+in\s+minutes|promoted|sponsored)\b", cleaned):
+        return True
+    if re.fullmatch(r"(?:https?://)?[a-z0-9.-]+\.[a-z]{2,}/?", cleaned, re.IGNORECASE):
+        return True
+    return bool(
+        re.search(
+            r"(?i)(?:@starlink|order\s+online\s+in\s+minutes|get\s+fast,?\s+reliable\s+home\s+internet)",
+            raw_text,
+        )
+        and _meaningful_len(cleaned) < 24
+    )
+
+
+def _sanitize_and_gate(raw_text: str) -> str:
+    """Scrub secrets, strip chrome/ads on newline-preserving text, then normalize and gate."""
+    scrubbed = scrub_secrets(str(raw_text or ""))
+    raw_norm = re.sub(r"\s+", " ", scrubbed).strip()
+    if not raw_norm:
+        return ""
+    cleaned = strip_ui_boilerplate(scrubbed)
+    if not cleaned or _is_pure_ad_or_stub(scrubbed, cleaned):
+        return ""
+    words = re.findall(r"[A-Za-z0-9]+", cleaned)
+    if cleaned != raw_norm and (_meaningful_len(cleaned) < 24 or len(words) <= 2):
+        return ""
+    return cleaned
 
 
 def _add_months(d: date, months: int) -> date:
@@ -244,25 +296,40 @@ def resolve_three_dates(text: str, now_ts: float | None = None) -> dict:
         elif re.search(r"\btoday\b", low):
             kind, phrase = "today", "today"
         else:
-            m = _MONTH_DAY_RX.search(raw)
-            if m:
-                month = _MONTHS.get(m.group(1).lower().strip("."))
+            m_dmy = _DAY_MONTH_YY_RX.search(raw)
+            if m_dmy:
+                day = int(m_dmy.group(1))
+                month = _MONTHS.get(m_dmy.group(2).lower().strip("."))
+                yr_raw = int(m_dmy.group(3))
+                year = 2000 + yr_raw if yr_raw < 100 else yr_raw
                 if month:
-                    day = int(m.group(2))
-                    year = int(m.group(3)) if m.group(3) else observed.year
                     try:
                         candidate = date(year, month, day)
                     except ValueError:
                         candidate = None
                     if candidate is not None:
-                        if not m.group(3) and (month, day) < (observed.month, observed.day):
-                            try:
-                                candidate = date(year + 1, month, day)
-                            except ValueError:
-                                candidate = None
+                        referenced = candidate
+                        kind, phrase = "day_month_year", m_dmy.group(0)
+            if kind != "day_month_year":
+                m = _MONTH_DAY_RX.search(raw)
+                if m:
+                    month = _MONTHS.get(m.group(1).lower().strip("."))
+                    if month:
+                        day = int(m.group(2))
+                        year = int(m.group(3)) if m.group(3) else observed.year
+                        try:
+                            candidate = date(year, month, day)
+                        except ValueError:
+                            candidate = None
                         if candidate is not None:
-                            referenced = candidate
-                            kind, phrase = "month_day", m.group(0)
+                            if not m.group(3) and (month, day) < (observed.month, observed.day):
+                                try:
+                                    candidate = date(year + 1, month, day)
+                                except ValueError:
+                                    candidate = None
+                            if candidate is not None:
+                                referenced = candidate
+                                kind, phrase = "month_day", m.group(0)
     delta = (referenced - observed).days
     label = "today" if delta == 0 else f"{delta:+d}d"
     expansion = ""
@@ -471,6 +538,29 @@ def _events_path(root: str | None = None) -> str:
     return os.path.join(_root(root), "mind", "events.jsonl")
 
 
+def _norm_key(text: str) -> str:
+    return " ".join(str(text or "").lower().split())
+
+
+def _is_near_dup_text(candidate: str, existing_texts: list[str]) -> bool:
+    cand_key = _norm_key(candidate)
+    if not cand_key:
+        return True
+    cand_assign = _assigned_value(candidate)
+    cand_toks = _tokens(candidate)
+    for ex in existing_texts:
+        if _norm_key(ex) == cand_key:
+            return True
+        if len(cand_toks) >= 4:
+            ex_assign = _assigned_value(ex)
+            if cand_assign and ex_assign and cand_assign[0] == ex_assign[0] and cand_assign[1] != ex_assign[1]:
+                continue
+            ex_toks = _tokens(ex)
+            if _jaccard(cand_toks, ex_toks) >= 0.78:
+                return True
+    return False
+
+
 def _rebuild_fts(root: str | None = None) -> dict:
     p = _ensure_files(root)
     conn = sqlite3.connect(p["db"])
@@ -482,8 +572,11 @@ def _rebuild_fts(root: str | None = None) -> dict:
         conn.execute("DELETE FROM om_fts")
         rows: list[tuple] = []
         for row in _all_observation_rows(p):
+            cleaned_obs = _sanitize_and_gate(row["text"])
+            if not cleaned_obs:
+                continue
             rows.append((
-                row["text"], "observations", row["emoji"], row["category"],
+                cleaned_obs, "observations", row["emoji"], row["category"],
                 row["observed_date"], row["referenced_date"], row["relative_label"],
             ))
         ev_path = _events_path(root)
@@ -497,8 +590,8 @@ def _rebuild_fts(root: str | None = None) -> dict:
                         ev = json.loads(line)
                     except ValueError:
                         continue
-                    text = _clean_text(_item_text(ev)) if isinstance(ev, dict) else _clean_text(str(ev))
-                    text = strip_ui_boilerplate(text)
+                    raw_ev = _item_text(ev) if isinstance(ev, dict) else str(ev)
+                    text = _sanitize_and_gate(raw_ev)
                     if text:
                         emoji, category, _ = classify_observation(text)
                         rows.append((text, "mind/events", emoji, category, "", "", ""))
@@ -512,8 +605,8 @@ def _rebuild_fts(root: str | None = None) -> dict:
                         rec = json.loads(line)
                     except ValueError:
                         continue
-                    text = str(rec.get("text") or "") if isinstance(rec, dict) else ""
-                    text = strip_ui_boilerplate(text)
+                    raw_buf = str(rec.get("text") or "") if isinstance(rec, dict) else ""
+                    text = _sanitize_and_gate(raw_buf)
                     if text:
                         rows.append((
                             text, "raw_buffer", str(rec.get("emoji") or ""),
@@ -538,22 +631,34 @@ def observe(items, *, root: str | None = None, threshold_chars: int = 30000, for
     p = _ensure_files(root)
     cleaned: list[str] = []
     for item in list(items or []):
-        raw_text = _clean_text(_item_text(item))
-        if not raw_text:
-            continue
-        text = strip_ui_boilerplate(raw_text)
-        if not text:
-            continue
-        # Pure UI chrome leaves < 24 meaningful chars — skip observing it.
-        # (Short legitimate notes with no chrome stripped are preserved.)
-        if text != raw_text and _meaningful_len(text) < 24:
-            continue
-        cleaned.append(text)
+        text = _sanitize_and_gate(_item_text(item))
+        if text:
+            cleaned.append(text)
     now = time.time()
+    existing_rows = _all_observation_rows(p)
+    existing_all_keys = {_norm_key(r["text"]) for r in existing_rows}
+    existing_by_day: dict[str, list[str]] = {}
+    for r in existing_rows:
+        existing_by_day.setdefault(r["observed_date"], []).append(r["text"])
+
     records = []
+    skipped = 0
+    batch_keys: set[str] = set()
+    batch_by_day: dict[str, list[str]] = {}
     for text in cleaned:
         emoji, category, subject_key = classify_observation(text)
         dates = resolve_three_dates(text, now)
+        day = dates["observed_date"]
+        key = _norm_key(text)
+        if key in existing_all_keys or key in batch_keys:
+            skipped += 1
+            continue
+        day_candidates = existing_by_day.get(day, []) + batch_by_day.get(day, [])
+        if _is_near_dup_text(text, day_candidates):
+            skipped += 1
+            continue
+        batch_keys.add(key)
+        batch_by_day.setdefault(day, []).append(text)
         records.append({
             "ts": now, "text": text, "emoji": emoji, "category": category,
             "subject_key": subject_key, **dates,
@@ -568,7 +673,6 @@ def observe(items, *, root: str | None = None, threshold_chars: int = 30000, for
         raw_chars = 0
     flushed = bool(force or raw_chars >= int(threshold_chars))
     added = 0
-    skipped = 0
     if flushed and records:
         with open(p["observations"], encoding="utf-8") as f:
             existing = f.read()
@@ -586,13 +690,6 @@ def observe(items, *, root: str | None = None, threshold_chars: int = 30000, for
             )
             if expansion:
                 line = f"{line} {expansion}"
-            if line_text and line_text in existing:
-                skipped += 1
-                continue
-            # Also skip exact duplicate lines within this batch.
-            if any(line in existing_lines for existing_lines in grouped.values()):
-                skipped += 1
-                continue
             day = rec["observed_date"]
             if day not in grouped:
                 grouped[day] = []
@@ -602,12 +699,8 @@ def observe(items, *, root: str | None = None, threshold_chars: int = 30000, for
         if grouped:
             # Append strictly at END (prefix bytes unchanged => KV-cache hit).
             suffix_parts: list[str] = []
-            # If the file's last heading already is a grouped date, extend it.
             headings = re.findall(r"^## Date: (.+)$", existing, flags=re.MULTILINE)
             last_heading = headings[-1].strip() if headings else ""
-            body = existing
-            if not body.endswith("\n"):
-                body += "\n"
             for day in order:
                 if day == last_heading and grouped[day]:
                     suffix_parts.append("\n".join(grouped[day]) + "\n")
@@ -638,7 +731,7 @@ def _jaccard(a: set[str], b: set[str]) -> float:
 
 
 def reflect(*, root: str | None = None, threshold_chars: int = 40000, force: bool = False) -> dict:
-    """Supersede contradicted/stale observations; write clean file atomically."""
+    """Supersede contradicted/stale/noisy observations; write clean file atomically."""
     p = _ensure_files(root)
     with open(p["observations"], encoding="utf-8") as f:
         content = f.read()
@@ -646,13 +739,63 @@ def reflect(*, root: str | None = None, threshold_chars: int = 40000, force: boo
     if not force and chars_before < int(threshold_chars):
         return {
             "ok": True, "reflected": False, "reason": "below_threshold",
-            "superseded": 0, "superseded_count": 0, "chars_before": chars_before,
+            "superseded": 0, "superseded_count": 0, "dropped_green": 0,
+            "chars_before": chars_before, "chars_after": chars_before, "chars_saved": 0,
         }
     rows = _all_observation_rows(p)
     superseded_idx: dict[int, dict] = {}
-    # Group by subject key, file order = oldest..newest.
+    # 1. Re-clean historical rows through _sanitize_and_gate (drop chrome/ads).
+    for idx, row in enumerate(rows):
+        cleaned = _sanitize_and_gate(row["text"])
+        if not cleaned:
+            superseded_idx[idx] = {
+                "superseded_line": row["line"],
+                "superseded_by": "",
+                "reason": "ui_chrome_or_ad_cleaned",
+                "ts": time.time(),
+            }
+            continue
+        if cleaned != row["text"]:
+            row["text"] = cleaned
+            row["line"] = (
+                f"- {row['emoji']} {row['hm']} "
+                f"[obs={row['observed_date']}|ref={row['referenced_date']}|rel={row['relative_label']}] "
+                f"({row['category']}) {cleaned}"
+            )
+
+    # 2. Collapse near-duplicate rows on the same day (keeping longest/newest).
+    by_day: dict[str, list[int]] = {}
+    for idx, row in enumerate(rows):
+        if idx in superseded_idx:
+            continue
+        by_day.setdefault(row["observed_date"], []).append(idx)
+    for _day, day_idxs in by_day.items():
+        for pos, idx in enumerate(day_idxs):
+            if idx in superseded_idx:
+                continue
+            row = rows[idx]
+            for later_idx in day_idxs[pos + 1:]:
+                if later_idx in superseded_idx:
+                    continue
+                later = rows[later_idx]
+                if _is_near_dup_text(row["text"], [later["text"]]):
+                    # Keep the longer / newer observation.
+                    drop_idx = later_idx if len(row["text"]) > len(later["text"]) else idx
+                    keep_idx = idx if drop_idx == later_idx else later_idx
+                    superseded_idx[drop_idx] = {
+                        "superseded_line": rows[drop_idx]["line"],
+                        "superseded_by": rows[keep_idx]["line"],
+                        "reason": "near_duplicate_collapsed",
+                        "ts": time.time(),
+                    }
+                    if drop_idx == idx:
+                        break
+
+    # 3. Group by subject key, file order = oldest..newest; supersede conflicts.
     by_subject: dict[str, list[int]] = {}
     for idx, row in enumerate(rows):
+        if idx in superseded_idx:
+            continue
         _, _, subject_key = classify_observation(row["text"])
         row["_subject"] = subject_key
         row["_assign"] = _assigned_value(row["text"])
@@ -679,7 +822,7 @@ def reflect(*, root: str | None = None, threshold_chars: int = 40000, force: boo
                     "reason": f"superseded_assignment:{subject_key}",
                     "ts": time.time(),
                 }
-    # Drop stale greens only when over threshold.
+    # 4. Drop stale greens only when over threshold.
     dropped_green = 0
     if chars_before >= int(threshold_chars):
         remaining_chars = chars_before
@@ -709,11 +852,6 @@ def reflect(*, root: str | None = None, threshold_chars: int = 40000, force: boo
             grouped[day] = []
             order.append(day)
         grouped[day].append(row["line"])
-    parts = [OBS_HEADER]
-    for day in order:
-        parts.append(f"## Date: {day}\n")
-        parts.append("\n".join(grouped[day]) + "\n")
-    new_content = "\n".join(parts) if parts else OBS_HEADER
     # Normalise: header, blank line, sections.
     lines_out = [OBS_HEADER.rstrip("\n")]
     for day in order:
@@ -724,15 +862,40 @@ def reflect(*, root: str | None = None, threshold_chars: int = 40000, force: boo
     _atomic_write_text(p["observations"], new_content)
     _rebuild_fts(root)
     meta = _update_meta(root, last_reflected_ts=time.time())
+    chars_after = len(new_content)
     return {
         "ok": True, "reflected": True, "root": _root(root),
         "superseded": len(superseded_idx), "superseded_count": len(superseded_idx),
         "dropped_green": dropped_green,
         "superseded_reasons": [superseded_idx[i]["reason"] for i in sorted(superseded_idx)],
         "observations_remaining": len(kept),
-        "chars_before": chars_before, "chars_after": len(new_content),
+        "chars_before": chars_before, "chars_after": chars_after,
+        "chars_saved": max(0, chars_before - chars_after),
         "meta": meta,
     }
+
+
+def _merge_scroll_events(cleaned_events: list[tuple[float, str]]) -> list[str]:
+    """Merge near-duplicate scroll frames within 60s (Jaccard >= 0.60), keeping longest."""
+    merged: list[dict] = []
+    for ts, text in sorted(cleaned_events, key=lambda pair: pair[0]):
+        toks = set(re.findall(r"[a-z0-9_]{2,}", text.lower()))
+        target = None
+        if toks:
+            for cand in reversed(merged):
+                if abs(ts - cand["ts"]) > 60:
+                    continue
+                cand_toks = cand["toks"]
+                union = toks | cand_toks
+                if union and len(toks & cand_toks) / len(union) >= 0.60:
+                    target = cand
+                    break
+        if target is None:
+            merged.append({"ts": ts, "text": text, "toks": toks})
+        elif len(text) > len(target["text"]):
+            target["text"] = text
+            target["toks"] = toks
+    return [m["text"] for m in merged]
 
 
 def sync_sources(*, root: str | None = None, max_events: int = 120) -> dict:
@@ -741,7 +904,7 @@ def sync_sources(*, root: str | None = None, max_events: int = 120) -> dict:
     meta = _read_meta(p)
     cursor = int(meta.get("last_sync_cursor") or 0)
     ev_path = _events_path(root)
-    items: list[str] = []
+    cleaned_events: list[tuple[float, str]] = []
     total_lines = 0
     if os.path.exists(ev_path):
         with open(ev_path, encoding="utf-8") as f:
@@ -753,18 +916,19 @@ def sync_sources(*, root: str | None = None, max_events: int = 120) -> dict:
                 ev = json.loads(line)
             except ValueError:
                 continue
-            raw_text = _clean_text(_item_text(ev))
-            if not raw_text:
-                continue
-            text = strip_ui_boilerplate(raw_text)
+            raw_text = _item_text(ev)
+            text = _sanitize_and_gate(raw_text)
             if not text:
                 continue
-            if text != raw_text and _meaningful_len(text) < 24:
-                continue
-            items.append(text)
+            try:
+                ts = float(ev.get("ts") or ev.get("created_ts") or 0.0) if isinstance(ev, dict) else 0.0
+            except (TypeError, ValueError):
+                ts = 0.0
+            cleaned_events.append((ts, text))
         consumed = len(new_lines)
     else:
         consumed = 0
+    items = _merge_scroll_events(cleaned_events)
     result = observe(items, root=root, force=True) if items else {"ok": True, "added": 0}
     new_cursor = cursor + consumed
     _update_meta(root, last_sync_cursor=new_cursor, mind_events_total=total_lines)
@@ -780,12 +944,20 @@ def _safe_match(query: str) -> str:
     return " OR ".join(f'"{tok}"' for tok in tokens)
 
 
+_SOURCE_PRIORITY = {"observations": 0, "raw_buffer": 1, "mind/events": 2}
+
+
+def _escape_like(token: str) -> str:
+    return token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def query_fs(query: str, *, root: str | None = None, limit: int = 8) -> dict:
-    """FTS5 MATCH query (LIKE fallback) over observations + events + raw log."""
+    """FTS5 MATCH query (LIKE fallback) with cross-source deduplication & priority."""
     p = _ensure_files(root)
     if not os.path.exists(p["db"]):
         _rebuild_fts(root)
     lim = max(1, int(limit))
+    fetch_limit = max(lim * 10, 100)
     hits: list[dict] = []
     conn = sqlite3.connect(p["db"])
     try:
@@ -803,22 +975,35 @@ def query_fs(query: str, *, root: str | None = None, limit: int = 8) -> dict:
                         "SELECT text, source, emoji, category, observed_date, "
                         "referenced_date, relative_label, bm25(om_fts) AS score "
                         "FROM om_fts WHERE om_fts MATCH ? ORDER BY score LIMIT ?",
-                        (match, lim),
+                        (match, fetch_limit),
                     ).fetchall()
                 except sqlite3.OperationalError:
                     used_like = True
             if used_like or not match:
                 tokens = re.findall(r"[A-Za-z0-9_]+", str(query or ""))
-                like = "%" + (tokens[0] if tokens else str(query or "")) + "%"
+                if tokens:
+                    where = " AND ".join("text LIKE ? ESCAPE '\\'" for _ in tokens)
+                    params = [f"%{_escape_like(tok)}%" for tok in tokens]
+                else:
+                    where = "text LIKE ? ESCAPE '\\'"
+                    params = [f"%{_escape_like(str(query or ''))}%"]
                 rows = conn.execute(
                     "SELECT text, source, emoji, category, observed_date, "
                     "referenced_date, relative_label, 0.0 AS score "
-                    "FROM om_fts WHERE text LIKE ? LIMIT ?",
-                    (like.replace("\\", "\\\\"), lim),
+                    f"FROM om_fts WHERE {where} LIMIT ?",
+                    (*params, fetch_limit),
                 ).fetchall()
+            dedup: dict[str, tuple[int, dict]] = {}
             for r in rows:
-                hits.append({
-                    "source": r["source"], "text": r["text"], "emoji": r["emoji"],
+                text = str(r["text"] or "")
+                key = _norm_key(text)
+                if not key:
+                    continue
+                src = str(r["source"] or "")
+                prio = _SOURCE_PRIORITY.get(src, 99)
+                score = float(r["score"] if r["score"] is not None else 0.0)
+                hit = {
+                    "source": src, "text": text, "emoji": r["emoji"],
                     "category": r["category"],
                     "three_dates": {
                         "observed_date": r["observed_date"],
@@ -828,8 +1013,23 @@ def query_fs(query: str, *, root: str | None = None, limit: int = 8) -> dict:
                     "observed_date": r["observed_date"],
                     "referenced_date": r["referenced_date"],
                     "relative_label": r["relative_label"],
-                    "score": r["score"],
-                })
+                    "score": score,
+                }
+                if key not in dedup:
+                    dedup[key] = (prio, hit)
+                else:
+                    cur_prio, cur_hit = dedup[key]
+                    best_score = min(float(cur_hit["score"]), score)
+                    if prio < cur_prio:
+                        hit["score"] = best_score
+                        dedup[key] = (prio, hit)
+                    else:
+                        cur_hit["score"] = best_score
+            ranked = sorted(
+                dedup.values(),
+                key=lambda item: (float(item[1]["score"]), item[0]),
+            )
+            hits = [item[1] for item in ranked[:lim]]
     finally:
         conn.close()
     return {"ok": True, "query": query, "hits": hits, "count": len(hits), "root": _root(root)}
@@ -842,13 +1042,27 @@ def render_cache_stable_block(*, root: str | None = None, max_chars: int = 1200)
     if not picked:
         return ""
     lines: list[str] = []
+    budget = int(max_chars)
     used = len("<observational_memory>\n</observational_memory>")
     for row in picked:
         line = row["line"]
-        if used + len(line) + 1 > int(max_chars):
+        if used + len(line) + 1 <= budget:
+            lines.append(line)
+            used += len(line) + 1
             continue
-        lines.append(line)
-        used += len(line) + 1
+        # Deterministic excerpt when full line exceeds remaining budget.
+        avail = budget - used - 1
+        if avail >= 80:
+            header = (
+                f"- {row['emoji']} {row['hm']} "
+                f"[obs={row['observed_date']}|ref={row['referenced_date']}|rel={row['relative_label']}] "
+                f"({row['category']}) "
+            )
+            body_budget = min(220, avail - len(header) - 3)
+            if body_budget >= 24:
+                excerpt = header + row["text"][:body_budget].rstrip() + "..."
+                lines.append(excerpt)
+                used += len(excerpt) + 1
     if not lines:
         return ""
     lines.reverse()
@@ -951,7 +1165,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "sync":
         result = sync_sources()
     elif args.cmd == "query":
-        result = query_fs(args.q or " ".join(args.query_pos or ""))
+        result = query_fs(args.q or " ".join(args.query_pos or ""), limit=args.limit)
     elif args.cmd == "block":
         print(render_cache_stable_block())
         return 0

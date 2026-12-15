@@ -89,41 +89,124 @@ def _flip_env_default(line: str) -> list[tuple[str, str]]:
     return []
 
 
-def _line_mutations(line: str) -> list[tuple[str, str]]:
-    """All (kind, mutated_line) candidates for one source line, in priority order."""
+_STRING_TOK_TYPES = {
+    getattr(tokenize, name)
+    for name in ("STRING", "COMMENT", "FSTRING_START", "FSTRING_MIDDLE", "FSTRING_END")
+    if hasattr(tokenize, name)
+}
+
+
+def _tokenize_line_map(source: str) -> dict[int, list[tokenize.TokenInfo]]:
+    by_line: dict[int, list[tokenize.TokenInfo]] = {}
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline):
+            if tok.start[0] == tok.end[0]:
+                by_line.setdefault(tok.start[0], []).append(tok)
+    except (SyntaxError, ValueError, tokenize.TokenError):
+        pass
+    return by_line
+
+
+def _single_line_tokens(line: str) -> list[tuple[int, str, int, int]]:
+    stripped = line.lstrip()
+    offset = len(line) - len(stripped)
+    out: list[tuple[int, str, int, int]] = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(stripped).readline):
+            if tok.type in (tokenize.ENDMARKER, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT):
+                continue
+            if tok.start[0] == tok.end[0] == 1:
+                out.append((tok.type, tok.string, tok.start[1] + offset, tok.end[1] + offset))
+    except (SyntaxError, ValueError, tokenize.TokenError):
+        pass
+    return out
+
+
+def _line_mutations(
+    line: str,
+    *,
+    line_tokens: list[tokenize.TokenInfo] | None = None,
+) -> list[tuple[str, str]]:
+    """All (kind, mutated_line) candidates for one source line, token-aware."""
+    if line_tokens is not None:
+        toks = [
+            (t.type, t.string, t.start[1], t.end[1])
+            for t in line_tokens
+            if t.type not in (tokenize.ENDMARKER, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT)
+        ]
+    else:
+        toks = _single_line_tokens(line)
+
+    protected_spans = [
+        (s, e) for ttype, _tstr, s, e in toks if ttype in _STRING_TOK_TYPES
+    ]
+
+    def _in_protected(col: int) -> bool:
+        return any(s <= col < e for s, e in protected_spans)
+
     results: list[tuple[str, str]] = []
     env_hits = _flip_env_default(line)
     results.extend(env_hits)
 
     anchor = _ANCHOR_ASSIGN_RE.search(line)
-    if anchor is not None:
+    if anchor is not None and not _in_protected(anchor.start(1)):
         flipped = _BOOL_FLIP[anchor.group(2)]
         results.append(("is_anchor_flip", line[: anchor.start(2)] + flipped + line[anchor.end(2):]))
     elif re.search(r"\bis_anchor\s*=", line):
         m = _ANCHOR_BARE_RE.search(line)
-        if m is not None:
+        if m is not None and not _in_protected(m.start()):
             results.append(("is_anchor_flip", line[: m.start()] + "is_anchor = False # mutant"))
 
-    bool_ctx = bool(
-        re.search(r"\breturn\b[^#]*\b(True|False)\b", line)
-        or re.search(r"\b(active|allow_sparing_neon)\s*=", line)
-        or anchor is not None
-    )
-    if bool_ctx and anchor is None:
-        for m in _BOOL_RE.finditer(line):
-            flipped = _BOOL_FLIP[m.group(1)]
-            results.append(("bool_flip", line[: m.start(1)] + flipped + line[m.end(1):]))
+    code_toks = [t for t in toks if t[0] not in _STRING_TOK_TYPES]
+    has_bool_ctx = any(
+        (tt == tokenize.NAME and ts == "return")
+        for tt, ts, _s, _e in code_toks
+    ) or bool(re.search(r"\b(active|allow_sparing_neon)\s*=", line))
+    if has_bool_ctx and anchor is None:
+        paren_depth = 0
+        for i, (tt, ts, s, e) in enumerate(code_toks):
+            if ts in ("(", "[", "{"):
+                paren_depth += 1
+            elif ts in (")", "]", "}"):
+                paren_depth = max(0, paren_depth - 1)
+            elif tt == tokenize.NAME and ts in _BOOL_FLIP:
+                is_kwarg = (
+                    paren_depth > 0
+                    and i >= 2
+                    and code_toks[i - 1][1] == "="
+                    and code_toks[i - 2][0] == tokenize.NAME
+                )
+                if not is_kwarg:
+                    results.append(("bool_flip", line[:s] + _BOOL_FLIP[ts] + line[e:]))
+                    break
+
+    # Token-gated boundary flip (OP tokens only; never inside regex strings/comments/arrows).
+    for tt, ts, s, e in code_toks:
+        if tt == tokenize.OP and ts in _BOUNDARY_FLIP:
+            results.append(("boundary_flip", line[:s] + _BOUNDARY_FLIP[ts] + line[e:]))
             break
 
-    for m in _BOUNDARY_RE.finditer(line):
-        # Skip `->` arrows and generic `>` in strings is over-engineering;
-        # boundary mutants are only generated on lines with a comparison op
-        # outside an arrow.
-        if m.group(1) == ">" and m.start() > 0 and line[m.start() - 1] == "-":
-            continue
-        flipped = _BOUNDARY_FLIP[m.group(1)]
-        results.append(("boundary_flip", line[: m.start(1)] + flipped + line[m.end(1):]))
-        break
+    # Token-gated empty-string guard flip: `== ""` <-> `!= ""`
+    for i in range(len(toks) - 1):
+        tt, ts, s, e = toks[i]
+        nt, ns, _ns, _ne = toks[i + 1]
+        if tt == tokenize.OP and ts in ("==", "!=") and nt == tokenize.STRING and ns in ('""', "''"):
+            flipped_op = "!=" if ts == "==" else "=="
+            results.append(("noop_guard_flip", line[:s] + flipped_op + line[e:]))
+            break
+
+    # Token-gated membership flip: `in` <-> `not in` (excluding `for ... in`)
+    has_for = any(tt == tokenize.NAME and ts == "for" for tt, ts, _s, _e in code_toks)
+    if not has_for:
+        for i, (tt, ts, s, e) in enumerate(code_toks):
+            if tt == tokenize.NAME and ts == "in":
+                if i > 0 and code_toks[i - 1][0] == tokenize.NAME and code_toks[i - 1][1] == "not":
+                    ns = code_toks[i - 1][2]
+                    results.append(("membership_flip", line[:ns] + "in" + line[e:]))
+                else:
+                    results.append(("membership_flip", line[:s] + "not in" + line[e:]))
+                break
+
     # De-duplicate identical mutated lines, preserve order.
     seen: set[str] = set()
     unique: list[tuple[str, str]] = []
@@ -216,6 +299,7 @@ def generate_line_mutants(
     lines = text.splitlines()
     wanted = set(changed_lines) if changed_lines is not None else None
     skip_lines = _docstring_and_comment_lines(text, lines)
+    tok_map = _tokenize_line_map(text)
     anchor_spans = _multiline_anchor_spans(text, lines)
     anchor_interior = {
         lineno
@@ -250,7 +334,7 @@ def generate_line_mutants(
                 "mutated_source": mutated_source,
             })
             continue
-        for kind, mutated_line in _line_mutations(line):
+        for kind, mutated_line in _line_mutations(line, line_tokens=tok_map.get(idx)):
             if len(mutants) >= cap:
                 break
             mutated_lines = list(lines)
@@ -271,9 +355,15 @@ def generate_line_mutants(
     return mutants
 
 
-def _farm(src_dir: Path, dst_dir: Path, rel_parts: list[str], mutated_source: str) -> None:
+_SYMLINK_DIRS = {
+    ".git", ".venv", "venv", "node_modules", ".mypy_cache",
+    ".pytest_cache", ".ruff_cache", "legacy", "docs",
+}
+
+
+def _farm(src_dir: Path, dst_dir: Path, rel_parts: list[str], mutated_source: str | None) -> None:
     dst_dir.mkdir(parents=True, exist_ok=True)
-    head = rel_parts[0]
+    head = rel_parts[0] if rel_parts else None
     try:
         entries = sorted(src_dir.iterdir(), key=lambda p: p.name)
     except OSError as exc:
@@ -284,12 +374,22 @@ def _farm(src_dir: Path, dst_dir: Path, rel_parts: list[str], mutated_source: st
             continue
         dst = dst_dir / entry.name
         try:
-            if entry.name == head and len(rel_parts) == 1 and entry.is_file():
-                dst.write_text(mutated_source, encoding="utf-8")
-            elif entry.name == head and len(rel_parts) > 1 and entry.is_dir():
+            if head is not None and entry.name == head and len(rel_parts) == 1 and entry.is_file():
+                if mutated_source is not None:
+                    dst.write_text(mutated_source, encoding="utf-8")
+                else:
+                    shutil.copy2(entry, dst)
+            elif head is not None and entry.name == head and len(rel_parts) > 1 and entry.is_dir():
                 _farm(entry, dst, rel_parts[1:], mutated_source)
+            elif entry.is_dir():
+                if entry.name in _SYMLINK_DIRS or entry.name.startswith("."):
+                    dst.symlink_to(entry, target_is_directory=True)
+                else:
+                    _farm(entry, dst, [], None)
+            elif entry.suffix == ".py":
+                shutil.copy2(entry, dst)
             else:
-                dst.symlink_to(entry, target_is_directory=entry.is_dir())
+                dst.symlink_to(entry, target_is_directory=False)
         except OSError as exc:
             _swallow("mutation_gate_farm_link", exc, hot=True)
 
@@ -344,22 +444,18 @@ def run_mutation_gate(
         }
     mutants = generate_line_mutants(original_source, changed_lines, max_mutants)
     root, rel_parts = _infer_root(target, cwd)
-    killed = 0
-    invalid = 0
-    survivors: list[dict[str, Any]] = []
-    summaries: list[dict[str, Any]] = []
-    for mutant in mutants:
-        scratch = tmp_base / f"omega_mut_{mutant['id']}_{os.getpid()}"
-        verdict = "SURVIVED"
-        rc: int | None = None
+
+    def _run_in_farm(farm_id: str, mut_src: str | None) -> tuple[int, str]:
+        scratch = tmp_base / f"omega_mut_{farm_id}_{os.getpid()}"
+        rc = 127
+        stderr_text = ""
         try:
             if scratch.exists():
                 shutil.rmtree(scratch, ignore_errors=True)
-            _farm(root, scratch, rel_parts, str(mutant["mutated_source"]))
+            _farm(root, scratch, rel_parts if mut_src is not None else [], mut_src)
             old_pp = os.environ.get("PYTHONPATH", "")
             pythonpath = f"{scratch}:{root}" + (f":{old_pp}" if old_pp else "")
             env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": pythonpath}
-            stderr_text = ""
             try:
                 proc = subprocess.run(
                     str(test_cmd), shell=True, cwd=str(scratch), env=env,
@@ -379,12 +475,29 @@ def run_mutation_gate(
             except OSError as exc:
                 rc = 127
                 _swallow("mutation_gate_test_spawn", exc, hot=True)
-            if "SyntaxError:" in stderr_text or "IndentationError:" in stderr_text:
-                verdict = "INVALID"
-            else:
-                verdict = "KILLED" if (rc or 0) != 0 else "SURVIVED"
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
+        return rc, stderr_text
+
+    base_rc, base_err = _run_in_farm("baseline", None)
+    if base_rc != 0:
+        return {
+            "ok": False, "killed": 0, "invalid": 0, "survived": 0, "total": 0,
+            "kill_rate_pct": 0.0, "baseline_rc": base_rc,
+            "error": f"baseline_failed_rc_{base_rc}: {base_err[:300]}",
+            "survivors": [], "mutants": [],
+            "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        }
+    killed = 0
+    invalid = 0
+    survivors: list[dict[str, Any]] = []
+    summaries: list[dict[str, Any]] = []
+    for mutant in mutants:
+        rc, stderr_text = _run_in_farm(str(mutant["id"]), str(mutant["mutated_source"]))
+        if "SyntaxError:" in stderr_text or "IndentationError:" in stderr_text:
+            verdict = "INVALID"
+        else:
+            verdict = "KILLED" if (rc or 0) != 0 else "SURVIVED"
         summary = {
             "id": mutant["id"], "line_no": mutant["line_no"], "kind": mutant["kind"],
             "before": mutant["before"], "after": mutant["after"],

@@ -226,22 +226,43 @@ def _normalize_hypotheses(
             labels[hid] = label
             order.append(hid)
 
-    if append_other and order and H_OTHER_ID not in raw:
-        raw[H_OTHER_ID] = H_OTHER_PRIOR
-        labels[H_OTHER_ID] = "Other / none of the above"
-        order.append(H_OTHER_ID)
-
     if not order:
         return [], {}, {}, []
 
     clamped = {hid: max(raw.get(hid, 0.0), 0.0) for hid in order}
-    total_raw = sum(clamped.values())
-    if total_raw <= 0.0:
-        clamped = {hid: 1.0 for hid in order}
-        total_raw = float(len(order))
-    floored = {hid: max(clamped[hid], _EPS) for hid in order}
-    floor_total = sum(floored.values())
-    priors = {hid: floored[hid] / floor_total for hid in order}
+
+    if append_other:
+        user_ids = [hid for hid in order if hid != H_OTHER_ID]
+        if not user_ids:
+            priors = {H_OTHER_ID: 1.0}
+        else:
+            user_sum = sum(clamped[hid] for hid in user_ids)
+            if user_sum <= 0.0:
+                user_norm = {hid: 1.0 / len(user_ids) for hid in user_ids}
+            else:
+                user_norm = {hid: clamped[hid] / user_sum for hid in user_ids}
+            if H_OTHER_ID in clamped:
+                explicit_other = clamped[H_OTHER_ID]
+                total_all = user_sum + explicit_other
+                explicit_prop = (explicit_other / total_all) if total_all > 0.0 else 0.0
+                other_mass = min(max(explicit_prop, H_OTHER_PRIOR), 1.0 - _EPS)
+            else:
+                labels[H_OTHER_ID] = "Other / none of the above"
+                order.append(H_OTHER_ID)
+                other_mass = H_OTHER_PRIOR
+            user_mass = 1.0 - other_mass
+            user_floored = {hid: max(user_norm[hid], _EPS) for hid in user_ids}
+            uf_total = sum(user_floored.values())
+            priors = {hid: (user_floored[hid] / uf_total) * user_mass for hid in user_ids}
+            priors[H_OTHER_ID] = other_mass
+    else:
+        total_raw = sum(clamped.values())
+        if total_raw <= 0.0:
+            clamped = {hid: 1.0 for hid in order}
+        floored = {hid: max(clamped[hid], _EPS) for hid in order}
+        floor_total = sum(floored.values())
+        priors = {hid: floored[hid] / floor_total for hid in order}
+
     records = [
         {"id": hid, "label": labels.get(hid, hid), "prior": priors[hid]} for hid in order
     ]
@@ -839,6 +860,7 @@ def minimax_regret_and_kelly(
     bankroll: float = 0.0,
     ruin_floor: float = 0.0,
     kelly_fraction: float = 0.25,
+    payoff_mode: str = "amount",
 ) -> dict[str, Any]:
     """Savage minimax-regret table with hard ruin-floor veto and Kelly stakes."""
     t0 = time.perf_counter()
@@ -899,8 +921,9 @@ def minimax_regret_and_kelly(
         worst_case = min((payoffs[opt][st] for st in sts), default=0.0)
         worst_state = min(sts, key=lambda st: payoffs[opt][st]) if sts else None
 
+        worst_capital = bankroll_f * (1.0 + worst_case) if payoff_mode == "multiplier" else bankroll_f + worst_case
         vetoed = bool(
-            bankroll_f > 0.0 and ruin_f > 0.0 and (bankroll_f + worst_case) < ruin_f
+            bankroll_f > 0.0 and ruin_f > 0.0 and (bankroll_f < ruin_f or worst_capital < ruin_f)
         )
         veto_reason = "RUIN_FLOOR_BREACH" if vetoed else ""
 
@@ -921,7 +944,11 @@ def minimax_regret_and_kelly(
                 odds_b = avg_win / avg_loss
                 kelly_full = _clamp((odds_b * pos_mass - neg_mass) / odds_b, 0.0, 1.0)
         kelly_frac_used = _clamp(kelly_full * kelly_multiplier, 0.0, 1.0)
-        kelly_stake = 0.0 if vetoed else (bankroll_f * kelly_frac_used if bankroll_f > 0.0 else 0.0)
+        if vetoed or bankroll_f <= 0.0:
+            kelly_stake = 0.0
+        else:
+            raw_stake = bankroll_f * kelly_frac_used
+            kelly_stake = min(raw_stake, max(0.0, bankroll_f - ruin_f)) if ruin_f > 0.0 else raw_stake
 
         entry: dict[str, Any] = {
             "id": opt,

@@ -15,12 +15,15 @@ Stdlib-only. Two pieces:
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import time
+import contextlib
 
 __all__ = ["WorktreeSandbox", "supervise_pass"]
 
@@ -34,7 +37,7 @@ def _run_git(args, cwd=None, timeout=30):
             timeout=max(1, int(timeout)))
         return proc.returncode, (proc.stdout or ""), (proc.stderr or "")
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return 1, "", "{}: {}".format(type(exc).__name__, exc)
+        return 1, "", f"{type(exc).__name__}: {exc}"
 
 
 def _sanitize_branch(branch: str) -> str:
@@ -46,9 +49,14 @@ class WorktreeSandbox:
     class or via an instance, e.g. WorktreeSandbox().create(...))."""
 
     @classmethod
-    def _worktree_path(cls, branch_name: str) -> str:
+    def _worktree_path(cls, branch_name: str, repo_dir: str = None) -> str:
         tmp = os.environ.get("TMPDIR") or tempfile.gettempdir()
-        return os.path.join(tmp, "omega_wt_" + _sanitize_branch(branch_name))
+        safe_branch = _sanitize_branch(branch_name)
+        if repo_dir:
+            real_repo = os.path.realpath(os.path.expanduser(str(repo_dir)))
+            repo_hash = hashlib.sha256(real_repo.encode("utf-8")).hexdigest()[:8]
+            return os.path.join(tmp, f"omega_wt_{repo_hash}_{safe_branch}")
+        return os.path.join(tmp, "omega_wt_" + safe_branch)
 
     @classmethod
     def create(cls, repo_dir, branch_name, base_ref="HEAD") -> str:
@@ -58,15 +66,14 @@ class WorktreeSandbox:
         A pre-existing branch is reused (second attempt without -b).
         """
         repo_dir = os.path.expanduser(str(repo_dir))
-        path = cls._worktree_path(branch_name)
+        path = cls._worktree_path(branch_name, repo_dir=repo_dir)
         if os.path.exists(path):
-            try:
+            with contextlib.suppress(Exception):
                 _run_git(["-C", repo_dir, "worktree", "remove", "--force", path],
                          timeout=30)
-            except Exception:
-                pass
             if os.path.exists(path):
                 shutil.rmtree(path, ignore_errors=True)
+        _run_git(["-C", repo_dir, "worktree", "prune"], timeout=30)
         parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)
@@ -81,7 +88,7 @@ class WorktreeSandbox:
                     timeout=60)
             if rc != 0:
                 raise RuntimeError(
-                    "git worktree add failed: {}".format((out + err)[-500:].strip()))
+                    f"git worktree add failed: {(out + err)[-500:].strip()}")
         return path
 
     @classmethod
@@ -122,7 +129,14 @@ class WorktreeSandbox:
         rc2, patch, _e2 = _run_git(["-C", wp, "diff", "HEAD"], timeout=30)
         if rc2 != 0:
             rc2, patch, _e2 = _run_git(["-C", wp, "diff"], timeout=30)
-        text = (stat.strip() + "\n" + patch)[-4000:] if (stat.strip() or patch) else ""
+        stat_s = stat.strip()
+        patch_s = patch or ""
+        if stat_s and patch_s:
+            stat_head = stat_s[:1200]
+            avail = max(400, 4000 - len(stat_head) - 1)
+            text = stat_head + "\n" + patch_s[-avail:]
+        else:
+            text = (stat_s or patch_s)[-4000:]
         return files, text.strip()
 
     @classmethod
@@ -152,10 +166,7 @@ class WorktreeSandbox:
 def _steer_messages(steers) -> list:
     msgs = []
     for s in steers or []:
-        if isinstance(s, dict):
-            text = s.get("message") or s.get("goal") or s.get("text") or ""
-        else:
-            text = s
+        text = s.get("message") or s.get("goal") or s.get("text") or "" if isinstance(s, dict) else s
         text = str(text or "").strip()
         if text:
             msgs.append(text)
@@ -186,11 +197,10 @@ def _heuristic(goal, pass_num, verify_ok, verify_tail, diff_text,
     if not verify_ok and same >= cap:
         return {
             "action": "ESCALATE",
-            "diagnosis": "circuit-breaker: same error {}x (circuit breaker "
-                         "at {}x)".format(same, cap),
+            "diagnosis": f"circuit-breaker: same error {same}x (circuit breaker "
+                         f"at {cap}x)",
             "next_spec": "escalate to human; do not retry the same hypothesis",
-            "branch_reason": "repeated identical error {}x: {}".format(
-                same, tail_line),
+            "branch_reason": f"repeated identical error {same}x: {tail_line}",
         }
     if verify_ok and not msgs:
         return {"action": "APPROVE",
@@ -203,15 +213,6 @@ def _heuristic(goal, pass_num, verify_ok, verify_tail, diff_text,
             "next_spec": "Apply steer: " + steer_text,
             "branch_reason": "",
         }
-    if same >= cap:
-        return {
-            "action": "ESCALATE",
-            "diagnosis": "circuit-breaker: same error {}x (circuit breaker "
-                         "at {}x)".format(same, cap),
-            "next_spec": "escalate to human; do not retry the same hypothesis",
-            "branch_reason": "repeated identical error {}x: {}".format(
-                same, tail_line),
-        }
     if same >= 2:
         nxt = ("Abandon this hypothesis and try a fresh approach. "
                "Do not repeat: " + (tail_line or "the failing step") + ".")
@@ -221,9 +222,9 @@ def _heuristic(goal, pass_num, verify_ok, verify_tail, diff_text,
             nxt += " Steer: " + steer_text
         return {
             "action": "BRANCH",
-            "diagnosis": "same error {}x on same hypothesis; branching to a "
+            "diagnosis": f"same error {same}x on same hypothesis; branching to a "
                          "fresh hypothesis instead of repeating the dead "
-                         "end".format(same),
+                         "end",
             "next_spec": nxt,
             "branch_reason": "same error repeated {}x: {}".format(
                 same, tail_line or "verification failed"),
@@ -240,25 +241,29 @@ def _heuristic(goal, pass_num, verify_ok, verify_tail, diff_text,
 
 def _parse_model_decision(stdout: str):
     text = str(stdout or "")
-    start = text.find("{")
-    end = text.rfind("}")
-    if start < 0 or end <= start:
-        return None
-    try:
-        obj = json.loads(text[start:end + 1])
-    except ValueError:
-        return None
-    if not isinstance(obj, dict):
-        return None
-    action = str(obj.get("action") or "").strip().upper()
-    if action not in _ALLOWED_ACTIONS:
-        return None
-    return {
-        "action": action,
-        "diagnosis": str(obj.get("diagnosis") or "")[:1000],
-        "next_spec": str(obj.get("next_spec") or "")[:2000],
-        "branch_reason": str(obj.get("branch_reason") or "")[:1000],
-    }
+    decoder = json.JSONDecoder()
+    best = None
+    idx = 0
+    while idx < len(text):
+        pos = text.find("{", idx)
+        if pos < 0:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, pos)
+        except ValueError:
+            idx = pos + 1
+            continue
+        if isinstance(obj, dict):
+            action = str(obj.get("action") or "").strip().upper()
+            if action in _ALLOWED_ACTIONS:
+                best = {
+                    "action": action,
+                    "diagnosis": str(obj.get("diagnosis") or "")[:1000],
+                    "next_spec": str(obj.get("next_spec") or "")[:2000],
+                    "branch_reason": str(obj.get("branch_reason") or "")[:1000],
+                }
+        idx = max(pos + 1, end)
+    return best
 
 
 def _run_model_cmd(cmd, context: dict):
@@ -267,6 +272,15 @@ def _run_model_cmd(cmd, context: dict):
         timeout = int(os.environ.get("OMEGA_SUPERVISOR_TIMEOUT", "60"))
     except ValueError:
         timeout = 60
+    dl = context.get("deadline_ts")
+    if dl is not None and dl != "":
+        try:
+            remaining = float(dl) - time.time()
+            if remaining <= 0:
+                return None
+            timeout = min(timeout, max(1, int(remaining)))
+        except (TypeError, ValueError):
+            pass
     env = dict(os.environ)
     env.update({
         "OMEGA_SUPERVISOR_GOAL": str(context.get("goal", "")),
@@ -313,6 +327,7 @@ def supervise_pass(goal, pass_num, verify_ok, verify_tail, diff_text,
         "tree_brief": tree_brief, "steers": list(steers or []),
         "same_error_count": same_error_count,
         "max_same_error": max_same_error,
+        "deadline_ts": _kw.get("deadline_ts"),
     }
     cmd = model_cmd
     if cmd is None and os.environ.get("OMEGA_MISSION_EXEC_OFFLINE") != "1":

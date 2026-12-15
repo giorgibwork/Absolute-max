@@ -22,6 +22,7 @@ import json
 import os
 import py_compile
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -201,15 +202,30 @@ def normalize_candidate(value) -> dict:
     }
 
 
-def scout_candidates(custom=None, limit: int = 10) -> list:
+def scout_candidates(custom=None, limit: int = 10, *, include_evaluated: bool = False) -> list:
     """Scout un-evaluated REPO/AI_TECH signals from mind outputs (+ optional custom repo/path)."""
     root = singularity_root()
     mind = os.path.join(root, "mind")
+    evaluated_ids: set[str] = set()
+    evaluated_keys: set[str] = set()
+    if not include_evaluated:
+        for row in _load_candidates():
+            if row.get("id"):
+                evaluated_ids.add(str(row["id"]))
+            for field in ("repo", "local_path"):
+                if row.get(field):
+                    evaluated_keys.add(str(row[field]))
     found: list[dict] = []
     seen_keys: set[str] = set()
 
-    def add(cand: dict) -> None:
+    def add(cand: dict, *, force_include: bool = False) -> None:
         key = cand.get("repo") or cand.get("local_path") or cand.get("id") or ""
+        if (
+            not force_include
+            and not include_evaluated
+            and (str(cand.get("id") or "") in evaluated_ids or (key and key in evaluated_keys))
+        ):
+            return
         if key and key in seen_keys:
             return
         if key:
@@ -254,7 +270,7 @@ def scout_candidates(custom=None, limit: int = 10) -> list:
             add(cand)
 
     if custom:
-        add(normalize_candidate(custom))
+        add(normalize_candidate(custom), force_include=True)
 
     # Novelty/compat defaults for any candidate missing them.
     for cand in found:
@@ -380,43 +396,66 @@ def _find_entrypoint(repo_dir: str) -> str:
 
 
 def _run_unittests(repo_dir: str, test_files: list, timeout: int = 60) -> tuple[int, int, str]:
-    """Return (tests_ran, exit_code, tail)."""
+    """Return (tests_ran, exit_code, tail) covering both test_*.py and *_test.py (incl. nested)."""
     if not test_files:
         return 0, -1, ""
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-m", "unittest", "discover", "-s", repo_dir, "-p", "test_*.py"],
-            cwd=repo_dir, capture_output=True, text=True, timeout=timeout,
-        )
-    except subprocess.TimeoutExpired as exc:
-        tail = ""
-        if exc.stdout:
-            tail += exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else str(exc.stdout)
-        if exc.stderr:
-            tail += exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else str(exc.stderr)
-        return 0, -1, tail[-2000:]
-    out = (proc.stdout or "") + (proc.stderr or "")
-    m = re.search(r"Ran (\d+) test", out)
-    ran = int(m.group(1)) if m else 0
-    if proc.returncode == 0 and ran == 0:
-        # Discovery can miss *_test.py naming; fall back to explicit module run.
-        mods = []
-        for path in test_files:
-            rel = os.path.relpath(path, repo_dir)
-            if os.sep in rel:
-                continue
-            mods.append(os.path.splitext(rel.replace(os.sep, "."))[0])
-        if mods:
-            try:
-                proc2 = subprocess.run([sys.executable, "-m", "unittest"] + mods,
-                                       cwd=repo_dir, capture_output=True, text=True, timeout=timeout)
-                out2 = (proc2.stdout or "") + (proc2.stderr or "")
-                m2 = re.search(r"Ran (\d+) test", out2)
-                if m2:
-                    return int(m2.group(1)), proc2.returncode, out2[-2000:]
-            except Exception:
-                pass
-    return ran, proc.returncode, out[-2000:]
+    has_prefix = any(os.path.basename(p).startswith("test_") for p in test_files)
+    has_suffix = any(os.path.basename(p).endswith("_test.py") for p in test_files)
+    patterns: list[str] = []
+    if has_prefix:
+        patterns.append("test_*.py")
+    if has_suffix:
+        patterns.append("*_test.py")
+    if not patterns:
+        patterns = ["test_*.py"]
+
+    total_ran = 0
+    worst_rc = 0
+    tails: list[str] = []
+    for pat in patterns:
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-m", "unittest", "discover", "-s", repo_dir, "-p", pat],
+                cwd=repo_dir, capture_output=True, text=True, timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as exc:
+            tail = ""
+            if exc.stdout:
+                tail += exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else str(exc.stdout)
+            if exc.stderr:
+                tail += exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else str(exc.stderr)
+            return total_ran, -1, tail[-2000:]
+        out = (proc.stdout or "") + (proc.stderr or "")
+        m = re.search(r"Ran (\d+) test", out)
+        ran = int(m.group(1)) if m else 0
+        if proc.returncode == 0 and ran == 0 and pat == "*_test.py":
+            # Fallback if a nested folder lacks __init__.py
+            suffix_files = [p for p in test_files if os.path.basename(p).endswith("_test.py")]
+            for sf in suffix_files:
+                rel = os.path.relpath(sf, repo_dir)
+                mod = os.path.splitext(rel.replace(os.sep, "."))[0]
+                try:
+                    proc2 = subprocess.run(
+                        [sys.executable, "-m", "unittest", mod],
+                        cwd=repo_dir, capture_output=True, text=True, timeout=timeout,
+                    )
+                    out2 = (proc2.stdout or "") + (proc2.stderr or "")
+                    m2 = re.search(r"Ran (\d+) test", out2)
+                    if m2:
+                        ran += int(m2.group(1))
+                    if proc2.returncode != 0 and worst_rc == 0:
+                        worst_rc = proc2.returncode
+                    tails.append(out2)
+                except Exception:
+                    pass
+        else:
+            total_ran += ran
+            if proc.returncode != 0 and worst_rc == 0:
+                worst_rc = proc.returncode
+            tails.append(out)
+            continue
+        total_ran += ran
+    return total_ran, worst_rc, "\n".join(tails)[-2000:]
 
 
 def _run_node_tests(repo_dir: str, js_files: list, timeout: int = 60) -> tuple[int, int, str]:
@@ -478,14 +517,22 @@ def _run_node_tests(repo_dir: str, js_files: list, timeout: int = 60) -> tuple[i
 
 
 def sandbox_benchmark(candidate, offline: bool = False) -> dict:
-    """Clone/copy candidate into a throwaway TMPDIR sandbox, py_compile + run tests, always clean up."""
+    """Execute candidate acquire/compile/test inside ArtifactSandbox; emit SHA-256 trajectory."""
     started = time.time()
     cand = normalize_candidate(candidate)
-    scratch = tempfile.mkdtemp(prefix="omega-evolve-", dir=_tmp_base())
+    sb_mod = _load_sibling("artifact_sandbox")
+    run_id = f"evo-{cand.get('id') or 'cand'}-{int(time.time() * 1000)}"
+    if sb_mod is not None:
+        sandbox = sb_mod.ArtifactSandbox(run_id=run_id, root=singularity_root())
+        scratch = sandbox.scratch_dir
+    else:
+        sandbox = None
+        scratch = tempfile.mkdtemp(prefix="omega-evolve-", dir=_tmp_base())
     errors: list[str] = []
     result: dict = {
         "ok": False,
         "candidate_id": cand.get("id"),
+        "run_id": run_id,
         "repo": cand.get("repo") or "",
         "title": cand.get("title") or "",
         "url": cand.get("url") or "",
@@ -509,6 +556,8 @@ def sandbox_benchmark(candidate, offline: bool = False) -> dict:
         "measurable_delta": "",
         "scratch_dir": scratch,
         "scratch_cleaned": False,
+        "trajectory_path": "",
+        "artifact_handoff": {},
         "offline": bool(offline),
     }
     repo_dir = os.path.join(scratch, "repo")
@@ -518,7 +567,28 @@ def sandbox_benchmark(candidate, offline: bool = False) -> dict:
         url = str(cand.get("url") or "")
         is_local = bool(local_path and os.path.isdir(local_path))
         if is_local:
-            shutil.copytree(local_path, repo_dir, ignore=shutil.ignore_patterns(".git", "__pycache__", ".venv"))
+            if sandbox is not None:
+                copy_py = (
+                    "import shutil; "
+                    f"shutil.copytree({local_path!r}, 'repo', "
+                    "ignore=shutil.ignore_patterns('.git', '__pycache__', '.venv'), "
+                    "ignore_dangling_symlinks=True)"
+                )
+                step_acq = sandbox.run_step(
+                    "acquire",
+                    f"{shlex.quote(sys.executable)} -c {shlex.quote(copy_py)}",
+                    timeout_s=30,
+                    artifact_globs=["repo/**"],
+                )
+                if step_acq["rc"] != 0:
+                    errors.append(f"copy_failed_exit_{step_acq['rc']}:{step_acq.get('stderr_tail', '')[-400:]}")
+                    return result
+            else:
+                shutil.copytree(
+                    local_path, repo_dir,
+                    ignore=shutil.ignore_patterns(".git", "__pycache__", ".venv"),
+                    ignore_dangling_symlinks=True,
+                )
         elif repo_slug or url:
             if offline:
                 errors.append("offline_no_source: cannot clone/benchmark a remote candidate offline")
@@ -529,17 +599,30 @@ def sandbox_benchmark(candidate, offline: bool = False) -> dict:
             if not clone_url.startswith("http"):
                 errors.append(f"invalid_clone_url:{clone_url}")
                 return result
-            try:
-                proc = subprocess.run(
-                    ["git", "clone", "--depth", "1", clone_url, repo_dir],
-                    capture_output=True, text=True, timeout=20,
+            if sandbox is not None:
+                step_acq = sandbox.run_step(
+                    "acquire",
+                    f"GIT_TERMINAL_PROMPT=0 git clone --depth 1 {shlex.quote(clone_url)} repo",
+                    timeout_s=20,
+                    artifact_globs=["repo/**"],
                 )
-            except Exception as exc:
-                errors.append(f"clone_failed:{type(exc).__name__}: {exc}")
-                return result
-            if proc.returncode != 0:
-                errors.append(f"clone_failed_exit_{proc.returncode}: {(proc.stderr or proc.stdout or '')[-500:]}")
-                return result
+                if step_acq["rc"] != 0:
+                    err_tail = (step_acq.get("stderr_tail") or step_acq.get("stdout_tail") or "")[-500:]
+                    errors.append(f"clone_failed_exit_{step_acq['rc']}: {err_tail}")
+                    return result
+            else:
+                try:
+                    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+                    proc = subprocess.run(
+                        ["git", "clone", "--depth", "1", clone_url, repo_dir],
+                        capture_output=True, text=True, timeout=20, env=env,
+                    )
+                except Exception as exc:
+                    errors.append(f"clone_failed:{type(exc).__name__}: {exc}")
+                    return result
+                if proc.returncode != 0:
+                    errors.append(f"clone_failed_exit_{proc.returncode}: {(proc.stderr or proc.stdout or '')[-500:]}")
+                    return result
         else:
             errors.append("no_source: candidate has neither a local path nor a repo/url")
             return result
@@ -563,6 +646,13 @@ def sandbox_benchmark(candidate, offline: bool = False) -> dict:
         test_exit = -1
         if language == "python":
             result["runtime_used"] = "python"
+            if sandbox is not None:
+                sandbox.run_step(
+                    "compile_check",
+                    f"{shlex.quote(sys.executable)} -m compileall -q repo",
+                    timeout_s=30,
+                    artifact_globs=["repo/**/*.py", "repo/*.py"],
+                )
             for path in py_files:
                 try:
                     py_compile.compile(path, doraise=True, quiet=2)
@@ -579,6 +669,14 @@ def sandbox_benchmark(candidate, offline: bool = False) -> dict:
                 errors.append("node_runtime_missing: shutil.which('node') empty")
                 compile_ok = False
             else:
+                if sandbox is not None and js_files:
+                    rels = " ".join(shlex.quote(os.path.relpath(p, scratch)) for p in js_files)
+                    sandbox.run_step(
+                        "compile_check",
+                        f"for f in {rels}; do {shlex.quote(node_bin)} --check \"$f\" || exit 1; done",
+                        timeout_s=30,
+                        artifact_globs=["repo/**/*.js", "repo/**/*.mjs", "repo/*.js", "repo/*.mjs"],
+                    )
                 for path in js_files:
                     try:
                         proc = subprocess.run(
@@ -603,6 +701,14 @@ def sandbox_benchmark(candidate, offline: bool = False) -> dict:
                 errors.append("c_toolchain_missing: no clang/gcc via shutil.which")
                 compile_ok = False
             else:
+                if sandbox is not None and c_files:
+                    rels = " ".join(shlex.quote(os.path.relpath(p, scratch)) for p in c_files)
+                    sandbox.run_step(
+                        "compile_check",
+                        f"for f in {rels}; do {shlex.quote(cc_bin)} -fsyntax-only \"$f\" || exit 1; done",
+                        timeout_s=30,
+                        artifact_globs=["repo/**/*.c", "repo/*.c"],
+                    )
                 for path in c_files:
                     try:
                         proc = subprocess.run(
@@ -644,10 +750,17 @@ def sandbox_benchmark(candidate, offline: bool = False) -> dict:
             except OSError:
                 result["entrypoint_content_preview"] = ""
 
+        test_files: list[str] = []
         if language == "python":
             test_files = [p for p in py_files if os.path.basename(p).startswith("test_") or os.path.basename(p).endswith("_test.py")]
             result["tests_found"] = len(test_files)
             if compile_ok and test_files:
+                if sandbox is not None:
+                    sandbox.run_step(
+                        "test_suite",
+                        f"cd repo && {shlex.quote(sys.executable)} -m unittest discover -s . -p 'test_*.py'",
+                        timeout_s=60,
+                    )
                 tests_ran, test_exit, tail = _run_unittests(repo_dir, test_files)
                 result["test_exit"] = test_exit
                 if test_exit == 0:
@@ -689,7 +802,7 @@ def sandbox_benchmark(candidate, offline: bool = False) -> dict:
         result["delta_summary"] = str(result["measurable_delta"] or "")
         result["test_tail"] = tail[-800:] if tail else ""
 
-        python_tests_ok = language != "python" or not [p for p in py_files if os.path.basename(p).startswith("test_")] or test_exit == 0
+        python_tests_ok = language != "python" or not test_files or test_exit == 0
         node_tests_ok = language != "node" or test_exit in (0, -1)
         result["ok"] = bool(
             compile_ok and language in ("python", "node", "c") and not blockers
@@ -702,9 +815,26 @@ def sandbox_benchmark(candidate, offline: bool = False) -> dict:
         errors.append(f"benchmark_exception:{type(exc).__name__}: {exc}")
         return result
     finally:
-        result["duration_ms"] = int((time.time() - started) * 1000)
-        # Throwaway sandbox: always cleaned up (incl. every failed run).
-        shutil.rmtree(scratch, ignore_errors=True)
+        result["duration_ms"] = max(1, int((time.time() - started) * 1000))
+        if sandbox is not None:
+            try:
+                handoff = sandbox.finalize()
+                result["trajectory_path"] = str(handoff.get("trajectory_path") or "")
+                result["artifact_handoff"] = {
+                    "ok": bool(handoff.get("ok")),
+                    "run_id": handoff.get("run_id"),
+                    "steps_count": handoff.get("steps_count"),
+                    "total_ms": handoff.get("total_ms"),
+                    "artifacts": (handoff.get("artifacts") or [])[:25],
+                    "trajectory_path": result["trajectory_path"],
+                    "summary": handoff.get("summary"),
+                }
+            except Exception:
+                pass
+            finally:
+                sandbox.cleanup()
+        else:
+            shutil.rmtree(scratch, ignore_errors=True)
         result["scratch_cleaned"] = not os.path.exists(scratch)
 
 
@@ -723,9 +853,9 @@ def _patch_preview(bench: dict, target_file: str) -> str:
     """Optional unified patch preview when a target file is specified (entrypoint preview vs current)."""
     if not target_file:
         return ""
-    preview = str(bench.get("entrypoint_content_preview") or bench.get("patch_preview") or "")
-    if bench.get("patch_preview") and not preview:
+    if bench.get("patch_preview"):
         return str(bench["patch_preview"])[:4000]
+    preview = str(bench.get("entrypoint_content_preview") or "")
     if not preview:
         return ""
     current = ""
@@ -817,6 +947,10 @@ def prosecute(candidate, bench_result: dict, target_file: str = "") -> dict:
     if delta and delta not in delta_summary:
         delta_summary = f"{delta_summary} ({runtime_used}: {files_checked} file(s), {tests_passed} test(s), {duration_ms}ms)"
     patch_preview = _patch_preview(bench, str(target_file or "")) if target_file else ""
+    compact_bench = {
+        k: v for k, v in bench.items()
+        if k not in ("scratch_dir", "entrypoint_content_preview")
+    }
     record = {
         **cand,
         "verdict": verdict,
@@ -834,9 +968,11 @@ def prosecute(candidate, bench_result: dict, target_file: str = "") -> dict:
         "integration_plan": _integration_plan(cand, bench),
         "patch_preview": patch_preview,
         "target_file": str(target_file or ""),
+        "trajectory_path": str(bench.get("trajectory_path") or ""),
+        "artifact_handoff": bench.get("artifact_handoff") or {},
         "veriharness": vh_audit,
         "bs_check": vh_audit,
-        "bench_result": bench,
+        "bench_result": compact_bench,
         "prosecuted_ts": time.time(),
     }
     rows = [r for r in _load_candidates() if r.get("id") != record.get("id")]
@@ -873,9 +1009,13 @@ def _queue_mission_for(record: dict):
         return None, f"{type(exc).__name__}: {exc}"
 
 
-def approve_candidate(cand_id: str) -> dict:
-    """Mark APPROVED_READY_TO_INSTALL and queue a Tier-0 mission (never force-pushes)."""
+def approve_candidate(cand_id: str, *, force: bool = False) -> dict:
+    """Mark APPROVED_READY_TO_INSTALL and queue a Tier-0 mission (blocks KILLED unless force=True)."""
     rows, record = _find_candidate(cand_id)
+    if not force and (record.get("verdict") != "PASS" or record.get("status") == "KILLED"):
+        raise ValueError(
+            f"cannot approve candidate {cand_id}: verdict={record.get('verdict')} status={record.get('status')}"
+        )
     mission_id, queue_error = _queue_mission_for(record)
     record["status"] = "APPROVED_READY_TO_INSTALL"
     record["decided_ts"] = time.time()
@@ -885,6 +1025,35 @@ def approve_candidate(cand_id: str) -> dict:
         record["mission_queue_error"] = queue_error
     _save_candidates(rows)
     return {**record, "ok": True}
+
+
+def replay_candidate(
+    cand_id_or_run_id: str,
+    *,
+    start_step: int = 2,
+    override_cmd: str | None = None,
+) -> dict:
+    """Replay a candidate's ArtifactSandbox trajectory from `start_step` with optional override."""
+    sb_mod = _load_sibling("artifact_sandbox")
+    if sb_mod is None:
+        raise RuntimeError("artifact_sandbox module unavailable")
+    run_ref = str(cand_id_or_run_id or "")
+    for row in _load_candidates():
+        if row.get("id") == run_ref:
+            run_ref = str(
+                row.get("trajectory_path")
+                or (row.get("artifact_handoff") or {}).get("run_id")
+                or (row.get("bench_result") or {}).get("trajectory_path")
+                or (row.get("bench_result") or {}).get("run_id")
+                or run_ref
+            )
+            break
+    return sb_mod.replay_from_step(
+        run_ref,
+        start_step=int(start_step),
+        override_cmd=override_cmd,
+        root=singularity_root(),
+    )
 
 
 def reject_candidate(cand_id: str) -> dict:

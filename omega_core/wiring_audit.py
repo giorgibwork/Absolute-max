@@ -27,8 +27,10 @@ No ``subprocess``/network/SQLite use: pure ``ast`` + file reads.
 from __future__ import annotations
 
 import ast
+import io
 import re
 import time
+import tokenize
 from pathlib import Path
 from typing import Any
 
@@ -44,7 +46,7 @@ _SWALLOW_HINTS = ("swallow", "log", "warn", "error", "print")
 
 # Cheap pre-filter: only files with a module-level `Name = None` line are
 # AST-parsed at all (7 of ~84 files on this repo), keeping the scan ~200ms.
-_NONE_LINE_RE = re.compile(r"(?m)^[A-Za-z_][A-Za-z0-9_]*\s*(?::[^=\n]+)?=\s*None\s*$")
+_NONE_LINE_RE = re.compile(r"(?m)^[A-Za-z_][A-Za-z0-9_]*\s*(?::[^=\n]+)?=\s*None\s*(?:#.*)?$")
 
 
 def _is_none_const(node: ast.AST | None) -> bool:
@@ -80,36 +82,85 @@ def _module_none_stubs(tree: ast.AST) -> dict[str, int]:
     return stubs
 
 
-def _revived_names(tree: ast.AST) -> set[str]:
-    """Names bound to anything other than literal ``None`` anywhere in the file.
-
-    Covers module-level rebinding, lazy-loader globals (``_MOD = import...``
-    inside a helper), function-local ``from x import name`` revival, and
-    parameters shadowing the stub.
-    """
+def _module_revived_names(tree: ast.AST) -> set[str]:
+    """Names revived at module scope or via explicit ``global`` rebinding."""
     revived: set[str] = set()
+
+    def _walk_module_stmts(stmts: list[ast.stmt]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.Assign) and not _is_none_const(stmt.value):
+                for tgt in stmt.targets:
+                    revived.update(_target_names(tgt))
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None and not _is_none_const(stmt.value):
+                revived.update(_target_names(stmt.target))
+            elif isinstance(stmt, ast.Import):
+                for alias in stmt.names:
+                    revived.add((alias.asname or alias.name).split(".")[0])
+            elif isinstance(stmt, ast.ImportFrom):
+                for alias in stmt.names:
+                    if alias.name != "*":
+                        revived.add(alias.asname or alias.name)
+            elif isinstance(stmt, (ast.If, ast.Try, ast.With, ast.AsyncWith)):
+                for attr in ("body", "orelse", "finalbody"):
+                    sub = getattr(stmt, attr, None)
+                    if isinstance(sub, list):
+                        _walk_module_stmts(sub)
+                for h in getattr(stmt, "handlers", []) or []:
+                    _walk_module_stmts(getattr(h, "body", []))
+
+    _walk_module_stmts(list(getattr(tree, "body", [])))
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and not _is_none_const(node.value):
-            for tgt in node.targets:
-                revived.update(_target_names(tgt))
-        elif isinstance(node, ast.AnnAssign) and node.value is not None and not _is_none_const(node.value):
-            revived.update(_target_names(node.target))
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                revived.add((alias.asname or alias.name).split(".")[0])
-        elif isinstance(node, ast.ImportFrom):
-            for alias in node.names:
-                if alias.name != "*":
-                    revived.add(alias.asname or alias.name)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            args = node.args
-            for arg in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs):
-                revived.add(arg.arg)
-            if args.vararg is not None:
-                revived.add(args.vararg.arg)
-            if args.kwarg is not None:
-                revived.add(args.kwarg.arg)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            globals_in_fn: set[str] = set()
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Global):
+                    globals_in_fn.update(sub.names)
+            if not globals_in_fn:
+                continue
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Assign) and not _is_none_const(sub.value):
+                    for tgt in sub.targets:
+                        for nm in _target_names(tgt):
+                            if nm in globals_in_fn:
+                                revived.add(nm)
+                elif isinstance(sub, ast.AnnAssign) and sub.value is not None and not _is_none_const(sub.value):
+                    for nm in _target_names(sub.target):
+                        if nm in globals_in_fn:
+                            revived.add(nm)
     return revived
+
+
+def _fn_local_bindings(fn: ast.AST | None) -> set[str]:
+    """Names bound locally (parameter, assignment, import) inside ``fn``."""
+    if fn is None or not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return set()
+    bound: set[str] = set()
+    globals_in_fn: set[str] = set()
+    args = fn.args
+    for arg in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs):
+        bound.add(arg.arg)
+    if args.vararg is not None:
+        bound.add(args.vararg.arg)
+    if args.kwarg is not None:
+        bound.add(args.kwarg.arg)
+    for sub in ast.walk(fn):
+        if isinstance(sub, ast.Global):
+            globals_in_fn.update(sub.names)
+        elif isinstance(sub, ast.Assign) and not _is_none_const(sub.value):
+            for tgt in sub.targets:
+                bound.update(_target_names(tgt))
+        elif isinstance(sub, ast.AnnAssign) and sub.value is not None and not _is_none_const(sub.value):
+            bound.update(_target_names(sub.target))
+        elif isinstance(sub, ast.Import):
+            for alias in sub.names:
+                bound.add((alias.asname or alias.name).split(".")[0])
+        elif isinstance(sub, ast.ImportFrom):
+            for alias in sub.names:
+                if alias.name != "*":
+                    bound.add(alias.asname or alias.name)
+        elif isinstance(sub, (ast.For, ast.AsyncFor)):
+            bound.update(_target_names(sub.target))
+    return bound - globals_in_fn
 
 
 def _test_guards_name(test: ast.AST, name: str) -> bool:
@@ -255,19 +306,31 @@ def _scan_file(path: Path) -> list[dict[str, Any]]:
     stubs = _module_none_stubs(tree)
     if not stubs:
         return []
-    revived = _revived_names(tree)
+    revived = _module_revived_names(tree)
     dead = {name: line for name, line in stubs.items() if name not in revived}
     if not dead:
         return []
     hits: list[dict[str, Any]] = []
     parents = _parent_map(tree)
+    local_cache: dict[int, set[str]] = {}
+
+    def _is_dead_unguarded_call(call_node: ast.Call, sym: str) -> bool:
+        if sym not in dead:
+            return False
+        fn = _enclosing_function(call_node, parents)
+        if fn is not None:
+            fid = id(fn)
+            if fid not in local_cache:
+                local_cache[fid] = _fn_local_bindings(fn)
+            if sym in local_cache[fid]:
+                return False
+        return not _call_is_guarded(call_node, sym, tree)
+
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
             continue
         name = node.func.id
-        if name not in dead:
-            continue
-        if _call_is_guarded(node, name, tree):
+        if not _is_dead_unguarded_call(node, name):
             continue
         hits.append({
             "file": path.name,
@@ -279,48 +342,65 @@ def _scan_file(path: Path) -> list[dict[str, Any]]:
             "severity": "error",
             "message": f"{name} assigned None at line {dead[name]} is called unguarded at line {getattr(node, 'lineno', 0)}",
         })
-    # Silent-swallow returns paired with a dead-stub call in the same function.
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.ExceptHandler):
+    # Silent-swallow returns paired with an unguarded dead-stub call inside the try block.
+    for try_node in ast.walk(tree):
+        if not isinstance(try_node, ast.Try):
             continue
-        if _handler_body_swallows(node) or not _handler_returns_empty(node):
+        bad_handlers = [
+            h for h in try_node.handlers
+            if not _handler_body_swallows(h) and _handler_returns_empty(h)
+        ]
+        if not bad_handlers:
             continue
-        fn = _enclosing_function(node, parents)
-        if fn is None:
+        try_calls: list[str] = []
+        for sub_stmt in list(try_node.body) + list(try_node.orelse):
+            for sub in ast.walk(sub_stmt):
+                if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name):
+                    sym = sub.func.id
+                    if _is_dead_unguarded_call(sub, sym) and sym not in try_calls:
+                        try_calls.append(sym)
+        if not try_calls:
             continue
-        for name in dead:
-            if _function_calls_name(fn, name):
-                hits.append({
-                    "file": path.name,
-                    "path": str(path),
-                    "line": int(getattr(node, "lineno", 0)),
-                    "symbol": name,
-                    "stub_line": dead[name],
-                    "kind": "silent_swallow",
-                    "severity": "error",
-                    "message": (
-                        f"except block at line {getattr(node, 'lineno', 0)} silently returns empty "
-                        f"while calling None-stubbed {name} (stub at line {dead[name]})"
-                    ),
-                })
-                break
+        for handler in bad_handlers:
+            sym = try_calls[0]
+            hits.append({
+                "file": path.name,
+                "path": str(path),
+                "line": int(getattr(handler, "lineno", 0)),
+                "symbol": sym,
+                "stub_line": dead[sym],
+                "kind": "silent_swallow",
+                "severity": "error",
+                "message": (
+                    f"except block at line {getattr(handler, 'lineno', 0)} silently returns empty "
+                    f"while calling None-stubbed {sym} (stub at line {dead[sym]})"
+                ),
+            })
     return hits
+
+
+def _iter_scanned_py_files(root: Path) -> list[Path]:
+    paths: list[Path] = []
+    for sub in ("omega_core", "exocortex"):
+        directory = root / sub
+        if directory.is_dir():
+            paths.extend(sorted(directory.glob("*.py")))
+    adapters_dir = root / "adapters"
+    if adapters_dir.is_dir():
+        paths.extend(sorted(adapters_dir.rglob("*.py")))
+    return paths
 
 
 def scan_dead_null_calls(repo_root: str) -> list[dict]:
     """Find unguarded calls to never-revived ``Name = None`` module stubs.
 
-    Scans ``omega_core/*.py`` and ``exocortex/*.py`` under ``repo_root``.
+    Scans ``omega_core/*.py``, ``exocortex/*.py``, and ``adapters/**/*.py``.
     Returns error hits only; ``[]`` means clean.
     """
     root = Path(repo_root)
     hits: list[dict[str, Any]] = []
-    for sub in ("omega_core", "exocortex"):
-        directory = root / sub
-        if not directory.is_dir():
-            continue
-        for path in sorted(directory.glob("*.py")):
-            hits.extend(_scan_file(path))
+    for path in _iter_scanned_py_files(root):
+        hits.extend(_scan_file(path))
     hits.sort(key=lambda h: (h.get("path", ""), int(h.get("line", 0)), h.get("kind", "")))
     return hits
 
@@ -371,6 +451,15 @@ _CONTRACTS: list[dict[str, Any]] = [
             ("~/.gemini/antigravity-cli/statusline.py", ["live_quota.json"]),
         ],
     },
+    {
+        "artifact": "veriharness.verify_output",
+        "producer": "omega_core/veriharness.py",
+        "producer_tokens": ["verify_output"],
+        "callers": [
+            ("adapters/antigem/stop_verify.py", ["veriharness", "verify_output"]),
+            ("omega_core/goal_drive.py", ["veriharness", "verify_output"]),
+        ],
+    },
 ]
 
 
@@ -380,11 +469,40 @@ def _resolve(root: Path, rel: str) -> Path:
     return root / rel
 
 
+def _py_live_code_text(src: str) -> str:
+    """Return live Python code/string tokens with comments and docstrings stripped."""
+    doc_spans: set[tuple[int, int]] = set()
+    try:
+        tree = ast.parse(src)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Expr)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)
+            ):
+                doc_spans.add((int(node.value.lineno), int(node.value.col_offset)))
+    except (SyntaxError, ValueError):
+        pass
+    parts: list[str] = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+            if tok.type == tokenize.COMMENT:
+                continue
+            if tok.type == tokenize.STRING and tok.start in doc_spans:
+                continue
+            if tok.string.strip():
+                parts.append(tok.string)
+        return " ".join(parts)
+    except (SyntaxError, ValueError, tokenize.TokenError):
+        return src
+
+
 def _file_has_token(path: Path, tokens: list[str]) -> bool:
     try:
-        text = path.read_text(encoding="utf-8", errors="ignore").lower()
+        raw = path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return False
+    text = (_py_live_code_text(raw) if path.suffix == ".py" else raw).lower()
     return any(tok.lower() in text for tok in tokens)
 
 
@@ -415,20 +533,17 @@ def audit_producer_consumer_contracts(repo_root: str) -> list[dict]:
                 "detail": f"producer {producer_rel} no longer references {artifact}",
             })
             continue
-        caller_ok = False
-        caller_detail = ""
+        missing_callers: list[str] = []
         for caller_rel, tokens in contract["callers"]:
             caller_path = _resolve(root, str(caller_rel))
-            if caller_path.is_file() and _file_has_token(caller_path, list(tokens)):
-                caller_ok = True
-                break
-            caller_detail = f"caller {caller_rel} missing or does not reference {artifact}"
-        if not caller_ok:
+            if not (caller_path.is_file() and _file_has_token(caller_path, list(tokens))):
+                missing_callers.append(f"caller {caller_rel} missing or does not reference {artifact}")
+        if missing_callers:
             broken.append({
                 "artifact": artifact,
                 "producer": producer_rel,
                 "reason": "caller_missing",
-                "detail": caller_detail,
+                "detail": "; ".join(missing_callers),
             })
     return broken
 
@@ -439,11 +554,7 @@ def audit_wiring(repo_root: str | None = None) -> dict:
     root = Path(repo_root) if repo_root else REPO_ROOT
     dead = scan_dead_null_calls(str(root))
     broken = audit_producer_consumer_contracts(str(root))
-    files_scanned = 0
-    for sub in ("omega_core", "exocortex"):
-        directory = root / sub
-        if directory.is_dir():
-            files_scanned += len(list(directory.glob("*.py")))
+    files_scanned = len(_iter_scanned_py_files(root))
     errors = [h for h in dead if h.get("severity") == "error"]
     return {
         "ok": len(errors) == 0 and len(broken) == 0,

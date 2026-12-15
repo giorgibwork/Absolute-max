@@ -163,25 +163,37 @@ def _config_drift_warning(st: dict[str, Any]) -> str:
     return ""
 
 
-def _kv_switch_warning(conv_id: str, st: dict[str, Any]) -> str:
-    """One-time per-conversation check: warn if the transcript shows a mid-chat model switch."""
-    st["kv_checked"] = True
-    tfile = os.path.expanduser(
+def _kv_switch_warning(conv_id: str, st: dict[str, Any], *, transcript_path: str = "") -> str:
+    """Byte-cursor check: warn whenever transcript shows a mid-chat model switch."""
+    tfile = transcript_path or os.path.expanduser(
         f"~/.gemini/antigravity-cli/brain/{conv_id}/.system_generated/logs/transcript.jsonl"
     )
-    if not os.path.isfile(tfile):
+    if not tfile or not os.path.isfile(tfile):
         return ""
     try:
-        with open(tfile, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            size = f.tell()
-            f.seek(max(0, size - 200_000))
-            tail = f.read().decode("utf-8", "ignore")
-        models = set(re.findall(r'"model"\s*:\s*"([^"]+)"', tail))
-        if len(models) > 1:
+        size = os.path.getsize(tfile)
+        offset = int(st.get("kv_transcript_offset") or 0)
+        seen_models: set[str] = set(st.get("kv_models_seen") or [])
+        warned_models: set[str] = set(st.get("kv_warned_models") or [])
+        if size < offset:
+            offset = 0
+            seen_models = set()
+            warned_models = set()
+        if size > offset:
+            read_from = max(offset, size - 400_000) if offset == 0 else offset
+            with open(tfile, "rb") as f:
+                f.seek(read_from)
+                delta = f.read().decode("utf-8", "ignore")
+                new_pos = f.tell()
+            seen_models.update(re.findall(r'"model"\s*:\s*"([^"]+)"', delta))
+            st["kv_transcript_offset"] = new_pos
+            st["kv_models_seen"] = sorted(seen_models)
+        st["kv_checked"] = True
+        if len(seen_models) > 1 and seen_models != warned_models:
+            st["kv_warned_models"] = sorted(seen_models)
             return (
                 "[Omega->KV] WARNING: mid-chat model switch detected ("
-                + ", ".join(sorted(models)[:4])
+                + ", ".join(sorted(seen_models)[:4])
                 + ") - each switch wipes KV cache to 0%. Pin ONE model/effort for the session."
             )
     except OSError:
@@ -410,27 +422,32 @@ def infer_task_family(user_input: str) -> str | None:
     return max(scores, key=lambda f: (scores[f], list(scores).index(f)))
 
 
-def _match_installed_skills(user_input: str, *, limit: int = 3) -> list[dict[str, Any]]:
-    """Lightweight live skill matcher over installed ``~/.gemini/config/skills/``.
+def _tokenize_words(text: str) -> set[str]:
+    words: set[str] = set()
+    for tok in re.findall(r"[a-z0-9][a-z0-9_-]*", text.lower()):
+        if len(tok) >= 2:
+            words.add(tok)
+        for part in re.split(r"[-_]+", tok):
+            if len(part) >= 3:
+                words.add(part)
+    return words
 
-    Replaces the dead ``SkillForge(paths).match_skills(...)`` call (SkillForge
-    was ``None`` at module bottom, so every call raised a silent TypeError
-    swallowed by the surrounding try/except). Deterministic: scores each
-    installed skill's name + SKILL.md head by token overlap with the input,
-    returns matching cards (``skill_id``/``utility_score``/``procedure``)
-    sorted by ``(-score, skill_id)``. Zero ``NoneType`` TypeError possible:
-    missing/unreadable skill dirs simply yield no cards.
-    """
-    skills_root = os.path.expanduser("~/.gemini/config/skills")
-    if not os.path.isdir(skills_root):
+
+def _match_installed_skills(
+    user_input: str,
+    *,
+    limit: int = 3,
+    exclude_skills: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Word-boundary + frontmatter-weighted skill matcher over installed skill roots."""
+    roots = (
+        os.path.expanduser("~/.gemini/config/skills"),
+        os.path.expanduser("~/.config/opencode/skills"),
+    )
+    tokens = _tokenize_words(user_input or "") - JIT_STOP
+    if not tokens:
         return []
-    raw = (user_input or "").lower()
-    tokens: set[str] = set(re.findall(r"[a-z0-9][a-z0-9_-]*", raw))
-    for tok in list(tokens):
-        tokens.update(p for p in tok.split("-") if len(p) >= 3)
-    tokens.discard("")
-    # Keyword bridges for the three installed umbrella skills, so everyday
-    # phrasing matches even when SKILL.md wording differs.
+    ex = exclude_skills or set()
     keyword_bridge: dict[str, set[str]] = {
         "attentionheads-full": {
             "attention", "heads", "move", "37", "ambitious", "delusional",
@@ -446,41 +463,50 @@ def _match_installed_skills(user_input: str, *, limit: int = 3) -> list[dict[str
         },
     }
     scored: list[tuple[int, str, dict[str, Any]]] = []
-    try:
-        entries = sorted(os.listdir(skills_root))
-    except OSError:
-        return []
-    for name in entries:
-        skill_dir = os.path.join(skills_root, name)
-        if not os.path.isdir(skill_dir):
+    seen_names: set[str] = set()
+    for skills_root in roots:
+        if not os.path.isdir(skills_root):
             continue
-        head = ""
-        md_path = os.path.join(skill_dir, "SKILL.md")
-        if os.path.isfile(md_path):
+        try:
+            entries = sorted(os.listdir(skills_root))
+        except OSError:
+            continue
+        for name in entries:
+            if name in seen_names or name in ex:
+                continue
+            skill_dir = os.path.join(skills_root, name)
+            md_path = os.path.join(skill_dir, "SKILL.md")
+            if not os.path.isdir(skill_dir) or not os.path.isfile(md_path):
+                continue
+            seen_names.add(name)
+            head = ""
             try:
                 with open(md_path, encoding="utf-8", errors="ignore") as fh:
                     head = fh.read(3000)
             except OSError as _exc:
                 _omega_swallow(f"router_match_skill_{name}", _exc, hot=True)
                 head = ""
-        searchable = f"{name} {name.replace('-', ' ')} {head}".lower()
-        score = sum(1 for t in tokens if len(t) >= 3 and t in searchable)
-        score += 2 * sum(1 for t in tokens if t in keyword_bridge.get(name, set()))
-        score += 3 * sum(1 for t in name.split("-") if t in tokens)
-        if score <= 0:
-            continue
-        description = ""
-        for line in head.splitlines():
-            stripped = line.strip()
-            if stripped.lower().startswith("description:"):
-                description = stripped.split(":", 1)[1].strip().strip('"').strip("'")
-                break
-        procedure = (description or " ".join(head.split())[:240] or name)[:240]
-        scored.append((score, name, {
-            "skill_id": name,
-            "utility_score": min(0.99, 0.55 + 0.08 * score),
-            "procedure": procedure,
-        }))
+            description = ""
+            for line in head.splitlines():
+                stripped = line.strip()
+                if stripped.lower().startswith("description:"):
+                    description = stripped.split(":", 1)[1].strip().strip('"').strip("'")
+                    break
+            name_words = _tokenize_words(name.replace("-", " "))
+            desc_words = _tokenize_words(description)
+            body_words = _tokenize_words(head)
+            score = 3 * sum(1 for t in tokens if t in name_words)
+            score += 2 * sum(1 for t in tokens if t in keyword_bridge.get(name, set()))
+            score += 2 * sum(1 for t in tokens if len(t) >= 3 and t in desc_words)
+            score += sum(1 for t in tokens if len(t) >= 3 and t in body_words and t not in desc_words)
+            if score <= 0:
+                continue
+            procedure = (description or " ".join(head.split())[:240] or name)[:240]
+            scored.append((score, name, {
+                "skill_id": name,
+                "utility_score": min(0.99, 0.55 + 0.08 * score),
+                "procedure": procedure,
+            }))
     scored.sort(key=lambda item: (-item[0], item[1]))
     cap = max(0, int(limit))
     return [card for _, _, card in scored[:cap]]
@@ -514,11 +540,21 @@ def jit_hydrate_memories(
     query = safe_fts_query(" ".join(terms[:5]), mode="OR", max_terms=5)
     try:
         kf = KnowledgeFabric(paths)
-        hits = kf.graph_search(query, task_family=inferred_fam, caller_ring=R2_WORKSPACE, hops=1, limit=4)
+        hits = kf.graph_search(
+            query,
+            task_family=inferred_fam,
+            caller_ring=R2_WORKSPACE,
+            hops=1,
+            limit=max(6, 4 + len(ex_keys)),
+        )
     except Exception:
         hits = []
     try:
-        skills = _match_installed_skills(user_input, limit=3)
+        skills = _match_installed_skills(
+            user_input,
+            limit=max(6, 3 + len(ex_skills)),
+            exclude_skills=ex_skills,
+        )
     except Exception:
         skills = []
 
@@ -567,8 +603,8 @@ def jit_hydrate_memories(
         slines = ["<jit_forged_skills>"]
         sused = len(slines[0]) + len("</jit_forged_skills>") + 2
         for s in skills:
-            entry = f"- [{s['skill_id']}|u={s['utility_score']:.2f}] {s['procedure'].replace(chr(10), ' ')[:160]}"
-            if sused + len(entry) + 1 > 380:
+            entry = f"- [{s['skill_id']}|u={s['utility_score']:.2f}] {s['procedure'].replace(chr(10), ' ')[:140]}"
+            if sused + len(entry) + 1 > 480:
                 break
             slines.append(entry)
             sused += len(entry) + 1
@@ -590,11 +626,103 @@ def jit_hydrate_memories(
     return "\n".join(blocks), added_keys, added_skills
 
 
+_TRIVIAL_GREETING_RX = re.compile(
+    r"^(?:hi+|hello+|hey+|yo+|ok(?:ay)?|k|thx|thanks|thank\s+you|yes|no|yep|nope|"
+    r"cool|nice|got\s+it|sounds\s+good|continue|go\s+ahead|gm|gn|ping|test)[!.?\s]*$",
+    re.IGNORECASE,
+)
+
+
+def _allocate_thinking(user_input: str) -> dict[str, str]:
+    """Deterministic <0.1ms complexity tierer (replaces archived thinking_allocator=None)."""
+    txt = (user_input or "").strip()
+    if not txt:
+        return {"tier": "trivial"}
+    if len(txt) < 16 and _TRIVIAL_GREETING_RX.match(txt):
+        return {"tier": "trivial"}
+    has_substantive_rx = any(
+        rx.search(txt)
+        for rx in (
+            CODING_RX,
+            APEX_STRATEGY_RX,
+            DEEP_RESEARCH_RX,
+            FAST_RESEARCH_RX,
+            ANDROID_UID2000_RX,
+            CRITIC_RX,
+            PERSIST_RX,
+            DEBUG_RX,
+            EXPERT_RX,
+            CODEGRAPH_RX,
+            OM_MEMORY_RX,
+        )
+    )
+    if len(txt) <= 10 and not has_substantive_rx and "/" not in txt:
+        return {"tier": "trivial"}
+    low = txt.lower()
+    if "/goal" in low or "/boost" in low or "voice note" in low:
+        return {"tier": "max"}
+    axes = sum(
+        bool(rx.search(txt))
+        for rx in (CODING_RX, APEX_STRATEGY_RX, DEEP_RESEARCH_RX, ANDROID_UID2000_RX, CRITIC_RX, DEBUG_RX)
+    )
+    if axes >= 3 or (axes >= 2 and len(txt) >= 180):
+        return {"tier": "max"}
+    if axes >= 2 or DEEP_RESEARCH_RX.search(txt) or CRITIC_RX.search(txt) or ANDROID_UID2000_RX.search(txt):
+        return {"tier": "deep"}
+    if len(txt) >= 200 and has_substantive_rx:
+        return {"tier": "deep"}
+    return {"tier": "standard"}
+
+
+def _trim_xml_item_block(block: str, budget: int) -> tuple[str, list[str]]:
+    """Trim an XML item block (<tag>\n- [...]\n</tag>) at line boundaries without breaking XML."""
+    lines = block.splitlines()
+    if len(lines) < 3 or not lines[0].startswith("<") or not lines[-1].startswith("</"):
+        return "", []
+    header = lines[0]
+    footer = lines[-1]
+    wrapper_len = len(header) + len(footer) + 2
+    if budget < wrapper_len:
+        return "", []
+    kept = [header]
+    kept_entries: list[str] = []
+    used = wrapper_len
+    for ln in lines[1:-1]:
+        if used + len(ln) + 1 > budget:
+            break
+        kept.append(ln)
+        kept_entries.append(ln)
+        used += len(ln) + 1
+    if not kept_entries:
+        return "", []
+    kept.append(footer)
+    return "\n".join(kept), kept_entries
+
+
+def _split_jit_blocks(jit_txt: str) -> list[tuple[str, str]]:
+    """Split jit_hydrate_memories output into (tag_name, whole_xml_block) pairs."""
+    out: list[tuple[str, str]] = []
+    for tag in ("jit_hydrated_context", "jit_forged_skills", "jit_scar_tissue"):
+        start_tok = f"<{tag}>"
+        end_tok = f"</{tag}>"
+        s_idx = jit_txt.find(start_tok)
+        if s_idx < 0:
+            continue
+        e_idx = jit_txt.find(end_tok, s_idx)
+        if e_idx < 0:
+            continue
+        out.append((tag, jit_txt[s_idx : e_idx + len(end_tok)]))
+    return out
+
+
 def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -> dict[str, Any]:
     """Stateful KV-cache-safe hook router + Lossless Post-Compact Anchor + Scoped JIT Hydrator."""
     p = paths or get_paths()
     user_input = strip_expansion_blocks(str(payload.get("lastUserInput") or ""))
-    conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"
+    raw_cid = str(payload.get("conversationId") or "default")
+    conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", raw_cid)[:48] or "default"
+    if conv_id != raw_cid:
+        conv_id = f"{conv_id}-{hashlib.sha256(raw_cid.encode('utf-8')).hexdigest()[:8]}"
     ensure_dirs(p)
 
     # Resolve cached spoken voice transcript (<1ms) even when slash commands are glued ("/goal/boostVoice Note (1:06)")
@@ -615,24 +743,24 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         except Exception as _exc:
             _omega_swallow("router_voice_resolve", _exc, hot=True)
 
-    # P0 FIX: ALWAYS check post-compact anchor BEFORE user_input dedup!
-    # Compaction happens mid-turn while lastUserInput is unchanged; previously dedup skipped restore!
-    anchor_msg = maybe_post_compact_message(conv_id, p)
-    compacted_now = bool(anchor_msg)
-
-    if not user_input and not compacted_now:
-        return {}
-
     msg_hash = hashlib.sha256(user_input.encode("utf-8")).hexdigest()[:16] if user_input else ""
     st_path = os.path.join(p.state_dir, f"{conv_id}_router.json")
+    tpath_hint = str(payload.get("transcriptPath") or "").strip()
 
     def _run_locked() -> dict[str, Any]:
+        # P0 FIX: Check post-compact anchor inside lock BEFORE user_input dedup!
+        anchor_msg = maybe_post_compact_message(conv_id, p)
+        compacted_now = bool(anchor_msg)
+        if not user_input and not compacted_now:
+            return {}
+
         st: dict[str, Any] = {
             "last_msg_hash": "",
             "injected_keys": [],
             "injected_skills": [],
             "injected_intents": [],
             "injected_crystals": [],
+            "recent_user_turns": [],
         }
         if os.path.exists(st_path):
             try:
@@ -658,36 +786,64 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             st["self_model_injected"] = False
             st["thinking_allocated"] = False
             st["depth_injected"] = False
+            st["dsh_prospective_injected"] = False
             st["kv_checked"] = False
+            st["kv_warned_models"] = []
 
-        parts: list[str] = []
+        is_new_user_msg = bool(user_input) and (st.get("last_msg_hash") != msg_hash)
+        _alloc = thinking_allocator.allocate_thinking(user_input) if thinking_allocator else _allocate_thinking(user_input)
+        tier = str(_alloc.get("tier") or "standard")
+        is_trivial = (tier == "trivial") and (not compacted_now)
+
+        # Two-Lane KV-Prefix Architecture:
+        # Lane A = 100% cache-static session anchors (byte 0 preserved across turns)
+        # Lane B = volatile / per-turn steering appended AFTER Lane A
+        # Entry tuple: (text, is_anchor, kind, commit_meta)
+        lane_a: list[tuple[str, bool, str, Any]] = []
+        lane_b: list[tuple[str, bool, str, Any]] = []
+
         if anchor_msg:
-            parts.append(anchor_msg)
+            lane_a.append((anchor_msg, True, "anchor", None))
 
-        # Vibe shield (every turn, <2ms): frustration halt + hard 5% quota floor.
+        # Lane A: Static <omega_tools> on Turn 1 / post-compact (skip on trivial greetings)
+        tools_just_injected = False
+        if not is_trivial and not st.get("tools_injected") and (bool(user_input) or compacted_now):
+            try:
+                _tm = get_live_tool_manifest(p)
+                if _tm:
+                    def _commit_tools(_kept: str) -> None:
+                        st["tools_injected"] = True
+                    lane_a.append((_tm, True, "tools", _commit_tools))
+                    tools_just_injected = True
+            except Exception as _exc:
+                _omega_swallow("router_tools", _exc, hot=True)
+
+        # Lane B: Vibe shield (only detect frustration on new user messages; pass recent_user_turns)
         try:
             _vibe_mod = _load_exocortex_sibling("vibe_shield")
-            if _vibe_mod is not None and user_input:
-                _fr = _vibe_mod.detect_frustration(user_input)
+            if _vibe_mod is not None and is_new_user_msg:
+                _recent_turns = list(st.get("recent_user_turns") or [])
+                _fr = _vibe_mod.detect_frustration(user_input, recent_user_turns=_recent_turns)
                 if isinstance(_fr, dict) and _fr.get("halt_blind_edits"):
                     _sigs = ", ".join(str(s) for s in (_fr.get("signals") or []))
-                    parts.insert(0, (
+                    lane_b.append((
                         f"<vibe_frustration_halt>Frustration score {_fr.get('score')} "
                         f"({_fr.get('level')}): halt blind edits — restate the spec and "
-                        f"confirm before editing. Signals: {_sigs}</vibe_frustration_halt>"
+                        f"confirm before editing. Signals: {_sigs}</vibe_frustration_halt>",
+                        True,
+                        "vibe_halt",
+                        None,
                     ))
             if _vibe_mod is not None and _om_guard_ok():
                 _quota = _vibe_mod.check_quota_floor()
                 _banner = str(_quota.get("router_banner") or "") if isinstance(_quota, dict) else ""
                 if _banner:
-                    parts.insert(0, _banner)
+                    lane_b.append((_banner, True, "quota", None))
         except Exception as _exc:
             _omega_swallow("router_vibe_shield", _exc, hot=True)
 
-        # Critical runtime alerts BEFORE optional background mirror blocks:
-        # <self_heal_alert> (with <vibe_frustration_halt> / <quota_floor_guard> above)
-        # must never be truncated by <live_mind_mirror> or <observational_memory>.
-        if bool(user_input) and (st.get("last_msg_hash") != msg_hash):
+        # Lane B: Friction alert + KV drift / model-switch warnings
+        if is_new_user_msg:
             try:
                 from .self_heal import build_friction_alert as _early_friction
 
@@ -697,26 +853,22 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                     paths=p,
                 )
                 if _alert_txt:
-                    parts.append(_alert_txt)
-                    st["last_friction_ts"] = _new_fts
+                    def _commit_friction(_kept: str, _fts: int = _new_fts) -> None:
+                        st["last_friction_ts"] = _fts
+                    lane_b.append((_alert_txt, True, "self_heal", _commit_friction))
             except Exception as _exc:
                 _omega_swallow("router_self_heal_early", _exc, hot=True)
 
-        # Always guarantee live tool visibility on Turn 1 and immediately after every /compact (KV-cache static!)
-        tools_just_injected = False
-        if not st.get("tools_injected") and (bool(user_input) or compacted_now):
-            try:
-                _tm = get_live_tool_manifest(p)
-                if _tm:
-                    parts.append(_tm)
-                    st["tools_injected"] = True
-                    tools_just_injected = True
-            except Exception as _exc:
-                _omega_swallow("router_tools", _exc, hot=True)
+            _cfg_warn = _config_drift_warning(st)
+            if _cfg_warn:
+                lane_b.append((_cfg_warn, True, "kv_cfg", None))
 
-        # Inject live Scroll-Vision & Clipboard Mind Mirror once per chat + post-compact in stock AntiGem too!
-        # Only for the real live state dir (never custom OmegaPaths tests without OMEGA_HOME).
-        if not st.get("profile_injected") and (bool(user_input) or compacted_now) and _live_background_ok(p):
+        _kv_warn = _kv_switch_warning(conv_id, st, transcript_path=tpath_hint)
+        if _kv_warn:
+            lane_b.append((_kv_warn, True, "kv_switch", None))
+
+        # Lane B (non-anchor): Live Scroll-Vision Mind Mirror & Observational Memory
+        if not is_trivial and not st.get("profile_injected") and (bool(user_input) or compacted_now) and _live_background_ok(p):
             try:
                 _mm_candidates: list[str] = []
                 if os.environ.get("OMEGA_SHARED_ROOT"):
@@ -724,63 +876,68 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 elif not os.environ.get("OMEGA_HOME"):
                     _mm_candidates.append("/sdcard/Documents/OmegaVault/omega_shared/mind/MIND_MODEL.md")
                 _mm_candidates.append(os.path.join(p.omega_home, "mind", "MIND_MODEL.md"))
+                _mm_txt = ""
                 for _mfp in _mm_candidates:
                     if os.path.isfile(_mfp):
                         with open(_mfp, encoding="utf-8", errors="replace") as _mf:
-                            _mtxt = _mf.read(800).strip()
-                        if _mtxt:
-                            parts.append(f"<live_mind_mirror>\n{_mtxt}\n</live_mind_mirror>")
+                            _mm_txt = _mf.read(800).strip()
                         break
-                st["profile_injected"] = True
+                if _mm_txt:
+                    def _commit_mirror(_kept: str) -> None:
+                        st["profile_injected"] = True
+                    lane_b.append((f"<live_mind_mirror>\n{_mm_txt}\n</live_mind_mirror>", False, "xml_atomic", _commit_mirror))
+                else:
+                    st["profile_injected"] = True
             except Exception as _exc:
                 _omega_swallow("router_mind_mirror", _exc, hot=True)
 
-        # Observational memory block on Turn 1 / post-compact (isolated-test guarded).
-        if not st.get("om_injected") and (bool(user_input) or compacted_now) and _live_background_ok(p):
+        if not is_trivial and not st.get("om_injected") and (bool(user_input) or compacted_now) and _live_background_ok(p):
             try:
                 _om_mod = _load_exocortex_sibling("observational_memory")
                 if _om_mod is not None:
                     _om_block = _om_mod.render_cache_stable_block(max_chars=550)
                     if _om_block:
-                        parts.append(_om_block)
-                        st["om_injected"] = True
+                        def _commit_om(_kept: str) -> None:
+                            st["om_injected"] = True
+                        lane_b.append((_om_block, False, "xml_atomic", _commit_om))
             except Exception as _exc:
                 _omega_swallow("router_om_block", _exc, hot=True)
 
-        is_new_user_msg = bool(user_input) and (st.get("last_msg_hash") != msg_hash)
         if not is_new_user_msg:
-            # Mid-turn: if a tool just hit a wall, immediately inject the 6-rung $0 Bypass Ladder!
             try:
                 from .cognitive_kernel import render_bypass_ladder
                 _bl = render_bypass_ladder(conv_id, paths=p)
                 if _bl:
-                    parts.append(_bl)
+                    lane_b.append((_bl, False, "text", None))
             except Exception as _exc:
                 _omega_swallow("router_bypass_ladder", _exc, hot=True)
-            # Mid-turn compaction recovery: re-inject profile + open commitments even when lastUserInput is unchanged!
             if compacted_now:
                 if not st.get("profile_injected"):
-                    pass  # user_profile archived
                     st["profile_injected"] = True
                 try:
                     from .cognitive_kernel import render_open_commitments
                     _oc_mid = render_open_commitments(conv_id, paths=p)
                     if _oc_mid:
-                        parts.append(_oc_mid)
+                        lane_b.append((_oc_mid, False, "text", None))
                 except Exception as _exc:
                     _omega_swallow("router_compact_commitments", _exc, hot=True)
+
         # Deliver pending background semantic intent-drift steer even mid-turn (one-shot, 0ms cost)
         try:
             from .session_monitor import consume_drift_alert as _consume_drift
 
             _drift_msg = _consume_drift(conv_id, paths=p)
             if _drift_msg:
-                parts.append(_drift_msg)
+                lane_b.append((_drift_msg, True, "drift", None))
         except Exception as _exc:
             _omega_swallow("router_drift_alert", _exc, hot=True)
 
         if is_new_user_msg:
             st["last_msg_hash"] = msg_hash
+            _hist_turns = list(st.get("recent_user_turns") or [])
+            _hist_turns.append(user_input[:500])
+            st["recent_user_turns"] = _hist_turns[-4:]
+
             try:
                 from .compact_anchor import record_user_principles as _rec_principles
 
@@ -800,17 +957,22 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 )
                 reset_turn_cognition(conv_id, msg_hash, paths=p)
                 _oc = render_open_commitments(conv_id, paths=p)
-                if _oc:
-                    parts.append(_oc)
+                if _oc and not is_trivial:
+                    lane_b.append((_oc, False, "text", None))
             except Exception as _exc:
                 _omega_swallow("router_cog_reset", _exc, hot=True)
+
             _verbose = os.environ.get("OMEGA_VERBOSE_ROUTER", "1") != "0"
-            if _verbose:
+            if _verbose and not is_trivial:
                 seen_intents = set(st.get("injected_intents") or [])
                 routes = [r for r in classify_user_intent(user_input) if r["intent"] not in seen_intents][:2]
-                if routes:
-                    parts.append("\n".join(r["directive"] for r in routes))
-                    st["injected_intents"] = list(seen_intents | {r["intent"] for r in routes})[-20:]
+                for _rt in routes:
+                    def _commit_intent(_kept: str, _intent: str = _rt["intent"]) -> None:
+                        cur = list(st.get("injected_intents") or [])
+                        if _intent not in cur:
+                            cur.append(_intent)
+                        st["injected_intents"] = cur[-20:]
+                    lane_b.append((_rt["directive"], False, "text", _commit_intent))
 
                 jit_txt, new_keys, new_skills = jit_hydrate_memories(
                     user_input,
@@ -819,50 +981,64 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                     exclude_skills=set(st.get("injected_skills") or []),
                 )
                 if jit_txt:
-                    parts.append(jit_txt)
-                    st["injected_keys"] = list(dict.fromkeys(list(st.get("injected_keys") or []) + new_keys))[-40:]
-                    st["injected_skills"] = list(dict.fromkeys(list(st.get("injected_skills") or []) + new_skills))[-20:]
+                    for _tag, _blk in _split_jit_blocks(jit_txt):
+                        if _tag == "jit_hydrated_context":
+                            def _commit_keys(kept_text: str) -> None:
+                                kept_k = re.findall(r"^- \[([^|\]]+)\|", kept_text, re.MULTILINE)
+                                if kept_k:
+                                    st["injected_keys"] = list(dict.fromkeys(list(st.get("injected_keys") or []) + kept_k))[-40:]
+                            lane_b.append((_blk, False, "xml_items", _commit_keys))
+                        elif _tag == "jit_forged_skills":
+                            def _commit_skills(kept_text: str) -> None:
+                                kept_s = re.findall(r"^- \[([^|\]]+)\|", kept_text, re.MULTILINE)
+                                if kept_s:
+                                    st["injected_skills"] = list(dict.fromkeys(list(st.get("injected_skills") or []) + kept_s))[-20:]
+                            lane_b.append((_blk, False, "xml_items", _commit_skills))
+                        elif _tag == "jit_scar_tissue":
+                            _scar_keys = [k for k in new_keys if k.startswith("scar/")]
+                            def _commit_scars(_kept: str, _sk: list[str] = _scar_keys) -> None:
+                                if _sk:
+                                    st["injected_keys"] = list(dict.fromkeys(list(st.get("injected_keys") or []) + _sk))[-40:]
+                            lane_b.append((_blk, False, "xml_atomic", _commit_scars))
 
-            # Executable procedural crystals: surface on trigger match (always, not only _verbose),
-            # de-duped per compaction window via st["injected_crystals"] (<2ms warm regex match).
-            try:
-                from .skill_crystal import match_crystals, render_crystal_injection
+            if not is_trivial:
+                try:
+                    from .skill_crystal import match_crystals, render_crystal_injection
 
-                _seen_crystals = set(st.get("injected_crystals") or [])
-                _cm = match_crystals(user_input, limit=2, paths=p, exclude_keys=_seen_crystals)
-                if _cm:
-                    _ct = render_crystal_injection(user_input, limit=2, paths=p, exclude_keys=_seen_crystals)
-                    if _ct:
-                        parts.append(_ct)
-                        st["injected_crystals"] = list(
-                            dict.fromkeys(list(_seen_crystals) + [str(c["key"]) for c in _cm])
-                        )[-20:]
-            except Exception as _exc:
-                _omega_swallow("router_crystals", _exc, hot=True)
+                    _seen_crystals = set(st.get("injected_crystals") or [])
+                    _cm = match_crystals(user_input, limit=2, paths=p, exclude_keys=_seen_crystals)
+                    if _cm:
+                        _ct = render_crystal_injection(user_input, limit=2, paths=p, exclude_keys=_seen_crystals)
+                        if _ct:
+                            _ckeys = [str(c["key"]) for c in _cm]
+                            def _commit_crystals(_kept: str, _ck: list[str] = _ckeys) -> None:
+                                st["injected_crystals"] = list(dict.fromkeys(list(st.get("injected_crystals") or []) + _ck))[-20:]
+                            lane_b.append((_ct, False, "xml_atomic", _commit_crystals))
+                except Exception as _exc:
+                    _omega_swallow("router_crystals", _exc, hot=True)
 
-            # Meta AI Proactive Memory Sidecar + ACE bi-temporal playbook (<2ms warm FTS5, deduped per compaction window)
-            try:
-                from .ace_sidecar import proactive_check as _ace_check
+                try:
+                    from .ace_sidecar import proactive_check as _ace_check
 
-                _seen_ace = set(st.get("injected_ace_bullets") or [])
-                _ace_res = _ace_check([user_input], current_intent=user_input, limit=2, max_chars=280)
-                _fresh_alerts = [
-                    a for a in (_ace_res.get("alerts") or [])
-                    if str(a.get("bullet_id") or "") not in _seen_ace
-                ]
-                if _fresh_alerts:
-                    _ace_lines = [
-                        f"[ACE:{a.get('domain', 'general')}] {a.get('rule', '')}"
-                        for a in _fresh_alerts[:2]
-                        if a.get("rule")
+                    _seen_ace = set(st.get("injected_ace_bullets") or [])
+                    _ace_res = _ace_check([user_input], current_intent=user_input, limit=2, max_chars=280)
+                    _fresh_alerts = [
+                        a for a in (_ace_res.get("alerts") or [])
+                        if str(a.get("bullet_id") or "") not in _seen_ace
                     ]
-                    if _ace_lines:
-                        parts.append("<omega_ace_sidecar>\n" + "\n".join(_ace_lines)[:280] + "\n</omega_ace_sidecar>")
-                        st["injected_ace_bullets"] = list(
-                            dict.fromkeys(list(_seen_ace) + [str(a["bullet_id"]) for a in _fresh_alerts[:2]])
-                        )[-20:]
-            except Exception as _exc:
-                _omega_swallow("router_ace_sidecar", _exc, hot=True)
+                    if _fresh_alerts:
+                        _ace_lines = [
+                            f"[ACE:{a.get('domain', 'general')}] {a.get('rule', '')}"
+                            for a in _fresh_alerts[:2]
+                            if a.get("rule")
+                        ]
+                        if _ace_lines:
+                            _bids = [str(a["bullet_id"]) for a in _fresh_alerts[:2]]
+                            def _commit_ace(_kept: str, _ab: list[str] = _bids) -> None:
+                                st["injected_ace_bullets"] = list(dict.fromkeys(list(st.get("injected_ace_bullets") or []) + _ab))[-20:]
+                            lane_b.append(("<omega_ace_sidecar>\n" + "\n".join(_ace_lines)[:280] + "\n</omega_ace_sidecar>", False, "xml_atomic", _commit_ace))
+                except Exception as _exc:
+                    _omega_swallow("router_ace_sidecar", _exc, hot=True)
 
             # DSH v5.23 GrepMem Lossless Log: append raw user turn for 95%+ exact post-compaction recall
             if len(user_input.strip()) >= 4:
@@ -873,67 +1049,75 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                     _omega_swallow("router_grepmem", _exc, hot=True)
 
             # DSH v5.23 Prospective Deadline Radar + Obsidian Two-Way Action Queue (once per session)
-            if not st.get("dsh_prospective_injected"):
+            if not is_trivial and not st.get("dsh_prospective_injected"):
+                _prosp_parts: list[str] = []
                 try:
                     from .dsh_contracts import format_prospective_injection as _dsh_prosp
                     _pi = _dsh_prosp(window_days=14)
                     if _pi:
-                        parts.append(_pi)
+                        _prosp_parts.append(_pi)
                 except Exception as _exc:
                     _omega_swallow("router_dsh_prospective", _exc, hot=True)
                 try:
                     from .obsidian import format_action_queue_injection as _obs_q
                     _oq = _obs_q()
                     if _oq:
-                        parts.append(_oq)
+                        _prosp_parts.append(_oq)
                 except Exception as _exc:
                     _omega_swallow("router_obsidian_queue", _exc, hot=True)
-                st["dsh_prospective_injected"] = True
+                if _prosp_parts:
+                    def _commit_prosp(_kept: str) -> None:
+                        st["dsh_prospective_injected"] = True
+                    lane_b.append(("\n".join(_prosp_parts), False, "xml_atomic", _commit_prosp))
+                else:
+                    st["dsh_prospective_injected"] = True
 
-            # One-time user profile + shared OpenCode/AGY pinned_constraints digest (never repeated turns 2+)
-            if not st.get("profile_injected"):
-                pass  # user_profile archived
-                st["profile_injected"] = True
-            if not st.get("pinned_injected"):
-                _pc_path = os.path.expanduser("~/.antigem/memory/pinned_constraints.json")
-                if os.path.isfile(_pc_path):
-                    try:
-                        with open(_pc_path, encoding="utf-8") as _pcf:
-                            _pc_list = json.load(_pcf)
-                        if isinstance(_pc_list, list) and _pc_list:
-                            parts.append(f"<pinned_constraints count={len(_pc_list)} path=~/.antigem/memory/pinned_constraints.json />")
-                    except Exception as _exc:
-                        _omega_swallow("router_pinned", _exc, hot=True)
-                st["pinned_injected"] = True
-
-            # /goal 5-Gate contract: inject compact requirements + persist the full
-            # objective in conversation state so stop_verify can audit GOAL_COMPLETE.
+            # Lane A: Goal contract & pinned constraints (static session anchors)
             if "/goal" in user_input.lower():
                 try:
                     from .goal_drive import format_goal_contract_injection as _goal_inject
 
                     _gi = _goal_inject(user_input)
                     if _gi:
-                        parts.append(_gi)
+                        lane_a.append((_gi, True, "goal_contract", None))
                     st["goal_active"] = True
                     st["goal_req"] = user_input[:1200]
                 except Exception as _exc:
                     _omega_swallow("router_goal_contract", _exc, hot=True)
 
-            if _verbose:
+            if not is_trivial and not st.get("pinned_injected"):
+                _pc_path = os.path.expanduser("~/.antigem/memory/pinned_constraints.json")
+                if os.path.isfile(_pc_path):
+                    try:
+                        with open(_pc_path, encoding="utf-8") as _pcf:
+                            _pc_list = json.load(_pcf)
+                        if isinstance(_pc_list, list) and _pc_list:
+                            def _commit_pinned(_kept: str) -> None:
+                                st["pinned_injected"] = True
+                            lane_a.append((f"<pinned_constraints count={len(_pc_list)} path=~/.antigem/memory/pinned_constraints.json />", True, "pinned", _commit_pinned))
+                    except Exception as _exc:
+                        _omega_swallow("router_pinned", _exc, hot=True)
+                else:
+                    st["pinned_injected"] = True
+
+            if _verbose and not is_trivial:
                 if not st.get("thinking_allocated"):
                     _ta = thinking_allocator.thinking_directive(user_input) if thinking_allocator else ""
                     if _ta:
-                        parts.append(_ta)
-                        st["thinking_allocated"] = True
+                        def _commit_ta(_kept: str) -> None:
+                            st["thinking_allocated"] = True
+                        lane_b.append((_ta, False, "text", _commit_ta))
                 if not st.get("self_model_injected"):
                     _sm = self_model.render_injection(limit=3, p=p)
                     if _sm:
-                        parts.append(_sm)
+                        def _commit_sm(_kept: str) -> None:
+                            st["self_model_injected"] = True
+                        lane_b.append((_sm, False, "xml_atomic", _commit_sm))
+                    else:
                         st["self_model_injected"] = True
                 _syn = synthesis_ledger.render_running(conv_id, limit=3, p=p)
                 if _syn:
-                    parts.append(_syn)
+                    lane_b.append((_syn, False, "xml_atomic", None))
 
             # Personal Palantir Active Veto/Contradiction Radar (fires ONLY on high-stakes device/money proposals!)
             if re.search(r"\b(?:speed_mode|POWER_PERFORMANCE_MODE|perf_lock|device_config|pm\s+uninstall|pm\s+disable|real\s+money|live\s+trade|fund\s+wallet)\b", user_input, re.IGNORECASE):
@@ -943,33 +1127,31 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                     _traps = _pc.get("contradictions_and_traps") or []
                     if _traps:
                         _t_txt = " | ".join(f"[{x['kind']}] {x['title']}" for x in _traps[:2])
-                        parts.append(f"<palantir_alert risk=\"{_pc.get('risk_level','WARN')}\">{_t_txt}</palantir_alert>")
+                        lane_b.append((f'<palantir_alert risk="{_pc.get("risk_level", "WARN")}">{_t_txt}</palantir_alert>', False, "xml_atomic", None))
                 except Exception as _exc:
                     _omega_swallow("router_palantir", _exc, hot=True)
 
-            # Minimal uncaged harness (ETH Zurich / MSRA Freehand): keep noisy XML cages opt-in only!
-            if _verbose:
-                _alloc = thinking_allocator.allocate_thinking(user_input) if thinking_allocator else {}
-                if _alloc.get("tier") != "trivial" and not st.get("depth_injected"):
-                    parts.append(depth_gate.depth_directive(user_input[:180]))
-                    st["depth_injected"] = True
-                if _alloc.get("tier") != "trivial":
-                    try:
-                        from .attention_heads import route_attention_heads
-                        _ah = route_attention_heads(user_input, tier=str(_alloc.get("tier") or "standard"))
-                        if _ah.get("active") and _ah.get("directive"):
-                            parts.append(str(_ah["directive"]))
-                    except Exception as _exc:
-                        _omega_swallow("router_attention_heads", _exc, hot=True)
+            if _verbose and not is_trivial:
+                if not st.get("depth_injected"):
+                    def _commit_depth(_kept: str) -> None:
+                        st["depth_injected"] = True
+                    lane_b.append((depth_gate.depth_directive(user_input[:180]), True, "depth", _commit_depth))
+                try:
+                    from .attention_heads import route_attention_heads
+                    _ah = route_attention_heads(user_input, tier=tier)
+                    if _ah.get("active") and _ah.get("directive"):
+                        lane_b.append((str(_ah["directive"]), True, "attention_heads", None))
+                except Exception as _exc:
+                    _omega_swallow("router_attention_heads", _exc, hot=True)
+
             # Still silently record explicit user pushbacks to negative_constraints.json (zero prompt spam)
             try:
                 from .non_consensus_v2 import auto_capture_pushback
-                if is_new_user_msg:
-                    auto_capture_pushback(user_input, paths=p)
+                auto_capture_pushback(user_input, paths=p)
             except Exception as _exc:
                 _omega_swallow("router_hard_vetoes", _exc, hot=True)
 
-            if is_new_user_msg:
+            if not is_trivial:
                 try:
                     from pathlib import Path as _Path
                     from .auto_intent import run_auto_intent
@@ -980,27 +1162,22 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                         timeout_sec=9.0,
                     )
                     if _ai.get("context_block"):
-                        parts.append(str(_ai["context_block"]))
+                        lane_b.append((str(_ai["context_block"]), True, "auto_intent", None))
                 except Exception as _ai_exc:
                     _omega_swallow("router_auto_intent", _ai_exc, hot=True)
-                    parts.append(
-                        f'<omega_auto_error intent="router_hook">[OMEGA_AUTO_ERROR] auto_intent crashed: {type(_ai_exc).__name__}: {_ai_exc}</omega_auto_error>'
-                    )
-
-            # <self_heal_alert> is built early (before mirror blocks) — see above.
-
-        if is_new_user_msg or compacted_now or tools_just_injected:
-            try:
-                atomic_json_write(st_path, st)
-            except Exception as _exc:
-                _omega_swallow("router", _exc, hot=True)
+                    lane_b.append((
+                        f'<omega_auto_error intent="router_hook">[OMEGA_AUTO_ERROR] auto_intent crashed: {type(_ai_exc).__name__}: {_ai_exc}</omega_auto_error>',
+                        True,
+                        "auto_error",
+                        None,
+                    ))
 
         import hashlib as _hl
         seen_hashes = list(st.get("injected_hashes") or [])
         filtered: list[str] = []
         budget = 2800
-        for part in parts:
-            is_anchor = (
+        for part, flagged_anchor, kind, commit_cb in lane_a + lane_b:
+            is_anchor = flagged_anchor or (
                 "[Omega Lossless Anchor" in part
                 or "[Omega Goal State" in part
                 or "<omega_goal_contract" in part
@@ -1012,20 +1189,40 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 or "<attention_heads_max" in part
                 or "<vibe_frustration_halt" in part
                 or "<quota_floor_guard" in part
+                or "<self_heal_alert" in part
             )
             hsh = _hl.sha1(part.encode("utf-8", errors="ignore")).hexdigest()[:12]
             if not is_anchor and hsh in seen_hashes:
                 continue
+            emitted = part
             if not is_anchor:
                 if budget <= 0:
                     continue
                 if len(part) > budget:
-                    part = part[: max(64, budget - 3)].rstrip() + "..."
-                budget -= len(part)
-                seen_hashes.append(hsh)
-            filtered.append(part)
-        if seen_hashes != list(st.get("injected_hashes") or []):
-            st["injected_hashes"] = seen_hashes[-32:]
+                    if kind == "xml_items":
+                        trimmed, _ = _trim_xml_item_block(part, budget)
+                        if not trimmed:
+                            continue
+                        emitted = trimmed
+                    elif kind == "xml_atomic":
+                        # Never slice XML mid-tag; defer whole block to a future turn.
+                        continue
+                    else:
+                        if budget < 16:
+                            continue
+                        emitted = part[: max(0, budget - 3)].rstrip() + "..."
+                        if not emitted or len(emitted) > budget:
+                            continue
+                budget -= len(emitted)
+                emitted_hsh = _hl.sha1(emitted.encode("utf-8", errors="ignore")).hexdigest()[:12]
+                if emitted_hsh not in seen_hashes:
+                    seen_hashes.append(emitted_hsh)
+            filtered.append(emitted)
+            if callable(commit_cb):
+                commit_cb(emitted)
+
+        st["injected_hashes"] = seen_hashes[-32:]
+        if is_new_user_msg or compacted_now or tools_just_injected or _kv_warn or filtered:
             try:
                 atomic_json_write(st_path, st)
             except Exception as _exc:
@@ -1035,4 +1232,6 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         return {"injectSteps": [{"systemMessage": {"systemMessage": "\n".join(filtered)}}]}
 
     return locked_file_op(st_path + ".lock", _run_locked)
-thinking_allocator = None  # archived to legacy
+
+
+thinking_allocator = None  # optional test override; _allocate_thinking is primary

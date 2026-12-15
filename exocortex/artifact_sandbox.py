@@ -13,6 +13,7 @@ from a step with an optional override command (the fix).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import hashlib
 import json
@@ -22,6 +23,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+import weakref
 
 
 def singularity_root() -> str:
@@ -125,13 +127,17 @@ class ArtifactSandbox:
         self.baseline_hashes = _snapshot(self.scratch_dir)
         self._started_ts = time.time()
         self._finalized: dict | None = None
+        self._finalizer = weakref.finalize(self, shutil.rmtree, self.scratch_dir, True)
 
     def _stage_one(self, src: str) -> None:
         src_path = src if os.path.isabs(src) else os.path.join(self.base_cwd, src)
         if not os.path.isfile(src_path):
             return
-        rel = os.path.relpath(src_path, self.base_cwd).replace(os.sep, "/") if not os.path.isabs(src) else os.path.basename(src_path)
-        if rel.startswith(".."):
+        try:
+            rel = os.path.relpath(src_path, self.base_cwd).replace(os.sep, "/")
+        except ValueError:
+            rel = os.path.basename(src_path)
+        if not rel or rel == "." or rel.startswith("..") or os.path.isabs(rel):
             rel = os.path.basename(src_path)
         dest = os.path.join(self.scratch_dir, rel)
         os.makedirs(os.path.dirname(dest) or self.scratch_dir, exist_ok=True)
@@ -224,8 +230,33 @@ class ArtifactSandbox:
             r for r, h in final_hashes.items() if self.baseline_hashes.get(r) != h
         )
 
+    def _export_artifacts(self, export_dir: str, artifacts: list[dict]) -> list[str]:
+        if not os.path.isdir(self.scratch_dir):
+            raise RuntimeError(
+                f"cannot export artifacts to {export_dir!r}: sandbox scratch_dir already cleaned"
+            )
+        exported: list[str] = []
+        os.makedirs(str(export_dir), exist_ok=True)
+        for art in artifacts:
+            rel = str(art.get("relpath") or "")
+            if not rel:
+                continue
+            src = os.path.join(self.scratch_dir, rel)
+            dest = os.path.join(str(export_dir), rel)
+            os.makedirs(os.path.dirname(dest) or str(export_dir), exist_ok=True)
+            if os.path.isfile(src):
+                shutil.copyfile(src, dest)
+                exported.append(rel)
+        return exported
+
     def finalize(self, export_dir: str | None = None, *, keep_scratch: bool = False) -> dict:
-        if self._finalized is not None and not export_dir:
+        if self._finalized is not None:
+            if export_dir:
+                exported = self._export_artifacts(str(export_dir), self._finalized.get("artifacts") or [])
+                self._finalized["exported"] = exported
+                if not keep_scratch:
+                    self.cleanup()
+                    self._finalized["scratch_cleaned"] = not os.path.exists(self.scratch_dir)
             return dict(self._finalized)
         final_hashes = _snapshot(self.scratch_dir)
         artifacts: list[dict] = []
@@ -242,6 +273,9 @@ class ArtifactSandbox:
             f"{self.run_id}: {len(self.steps)} step(s), ok={ok}, "
             f"{total_ms}ms, {len(artifacts)} artifact(s)"
         )
+        tdir = trajectory_dir(self.root)
+        os.makedirs(tdir, exist_ok=True)
+        tpath = trajectory_path(self.run_id, self.root)
         trajectory = {
             "ok": ok,
             "run_id": self.run_id,
@@ -258,34 +292,24 @@ class ArtifactSandbox:
             "baseline_files": dict(self._baseline_text),
             "artifacts": artifacts,
             "summary": summary,
+            "trajectory_path": tpath,
         }
-        tdir = trajectory_dir(self.root)
-        os.makedirs(tdir, exist_ok=True)
-        tpath = trajectory_path(self.run_id, self.root)
         fd, tmp = tempfile.mkstemp(dir=tdir, prefix=".tmp-", suffix=".part")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(json.dumps(trajectory, indent=2, ensure_ascii=False, sort_keys=True))
             os.replace(tmp, tpath)
         except BaseException:
-            with os.suppress(OSError):
+            with contextlib.suppress(OSError):
                 os.unlink(tmp)
             raise
         exported: list[str] = []
         if export_dir:
-            os.makedirs(str(export_dir), exist_ok=True)
-            for art in artifacts:
-                src = os.path.join(self.scratch_dir, art["relpath"])
-                dest = os.path.join(str(export_dir), art["relpath"])
-                os.makedirs(os.path.dirname(dest) or str(export_dir), exist_ok=True)
-                if os.path.isfile(src):
-                    shutil.copyfile(src, dest)
-                    exported.append(art["relpath"])
+            exported = self._export_artifacts(str(export_dir), artifacts)
         scratch_cleaned = False
         if not keep_scratch:
-            shutil.rmtree(self.scratch_dir, ignore_errors=True)
+            self.cleanup()
             scratch_cleaned = not os.path.exists(self.scratch_dir)
-        trajectory["trajectory_path"] = tpath
         handoff = {
             "ok": ok,
             "run_id": self.run_id,
@@ -303,7 +327,11 @@ class ArtifactSandbox:
         return dict(handoff)
 
     def cleanup(self) -> None:
-        shutil.rmtree(self.scratch_dir, ignore_errors=True)
+        finalizer = getattr(self, "_finalizer", None)
+        if finalizer is not None and finalizer.alive:
+            finalizer()
+        else:
+            shutil.rmtree(self.scratch_dir, ignore_errors=True)
 
     def __enter__(self) -> ArtifactSandbox:
         return self
@@ -361,10 +389,18 @@ def _artifact_map(traj: dict) -> dict[str, str]:
     return _final_hashes(traj)
 
 
+def _step_rc(step: dict) -> int | None:
+    rc = step.get("rc")
+    if rc is None:
+        rc = step.get("returncode")
+    return None if rc is None else int(rc)
+
+
 def _step_key(step: dict) -> tuple:
+    rc = _step_rc(step)
     return (
         str(step.get("cmd") or ""),
-        int(step.get("rc", step.get("returncode", -1)) or 0),
+        -1 if rc is None else rc,
         str(step.get("stdout_sha256") or ""),
         json.dumps(step.get("file_hashes") or {}, sort_keys=True),
     )
@@ -386,8 +422,8 @@ def diff_trajectories(run_a: dict | str, run_b: dict | str, *, root: str | None 
             break
     rc_deltas = []
     for i in range(max(len(a_steps), len(b_steps))):
-        a_rc = int(a_steps[i].get("rc", -1)) if i < len(a_steps) else None
-        b_rc = int(b_steps[i].get("rc", -1)) if i < len(b_steps) else None
+        a_rc = _step_rc(a_steps[i]) if i < len(a_steps) else None
+        b_rc = _step_rc(b_steps[i]) if i < len(b_steps) else None
         if a_rc != b_rc:
             rc_deltas.append({"step": i + 1, "index": i, "a_rc": a_rc, "b_rc": b_rc})
     a_final = _final_hashes(a)
@@ -401,7 +437,7 @@ def diff_trajectories(run_a: dict | str, run_b: dict | str, *, root: str | None 
             })
     a_arts = _artifact_map(a)
     b_arts = _artifact_map(b)
-    bit_exact = bool(a_arts == b_arts) and bool(a_arts or b_arts or a_final == b_final)
+    bit_exact = bool(a_arts == b_arts) and bool(a_arts or b_arts or (a_final and a_final == b_final))
     a_ms = _total_ms(a)
     b_ms = _total_ms(b)
     speedup = round(a_ms / max(0.1, float(b_ms)), 6) if (a_ms or b_ms) else 1.0
@@ -445,40 +481,50 @@ def replay_from_step(
     root: str | None = None,
 ) -> dict:
     original = load_trajectory(run_id, root=root)
+    steps = list(original.get("steps") or [])
+    if not steps:
+        raise ValueError(f"cannot replay trajectory {original.get('run_id') or run_id!r}: no recorded steps")
     resolved_root = _root(root or original.get("root"))
     sandbox = ArtifactSandbox(
         run_id=_new_run_id(prefix=f"{original.get('run_id') or 'run'}-replay"),
         root=resolved_root,
     )
-    baseline_files = original.get("baseline_files")
-    if isinstance(baseline_files, dict) and baseline_files:
-        sandbox.restore_baseline_files(
-            {str(k): str(v) for k, v in baseline_files.items()}
-        )
-    steps = list(original.get("steps") or [])
-    start = max(1, int(start_step))
-    for idx, step in enumerate(steps, start=1):
-        if idx < start:
-            continue
-        cmd = str(override_cmd) if (idx == start and override_cmd) else str(step.get("cmd") or "")
-        sandbox.run_step(
-            str(step.get("name") or f"step{idx}") + "-replay",
-            cmd,
-            artifact_globs=list(step.get("artifact_globs") or []) or None,
-        )
-    handoff = sandbox.finalize()
-    replay_traj = load_trajectory(handoff["trajectory_path"], root=resolved_root)
-    diff = diff_trajectories(original, replay_traj, root=resolved_root)
-    return {
-        "ok": bool(handoff.get("ok")),
-        "run_id": sandbox.run_id,
-        "original_run_id": original.get("run_id") or str(run_id),
-        "start_step": start,
-        "replay_handoff": handoff,
-        "handoff": handoff,
-        "diff": diff,
-        "trajectory_path": handoff.get("trajectory_path"),
-    }
+    try:
+        baseline_files = original.get("baseline_files")
+        if isinstance(baseline_files, dict) and baseline_files:
+            sandbox.restore_baseline_files(
+                {str(k): str(v) for k, v in baseline_files.items()}
+            )
+        start = max(1, int(start_step))
+        for idx, step in enumerate(steps, start=1):
+            # Re-run steps < start so start_step > 1 sees prior step filesystem state
+            # and step indices align 1:1 with the original trajectory in diff_trajectories().
+            if idx < start:
+                cmd = str(step.get("cmd") or "")
+                step_name = str(step.get("name") or f"step{idx}")
+            else:
+                cmd = str(override_cmd) if (idx == start and override_cmd) else str(step.get("cmd") or "")
+                step_name = str(step.get("name") or f"step{idx}") + "-replay"
+            sandbox.run_step(
+                step_name,
+                cmd,
+                artifact_globs=list(step.get("artifact_globs") or []) or None,
+            )
+        handoff = sandbox.finalize()
+        replay_traj = load_trajectory(handoff["trajectory_path"], root=resolved_root)
+        diff = diff_trajectories(original, replay_traj, root=resolved_root)
+        return {
+            "ok": bool(handoff.get("ok")),
+            "run_id": sandbox.run_id,
+            "original_run_id": original.get("run_id") or str(run_id),
+            "start_step": start,
+            "replay_handoff": handoff,
+            "handoff": handoff,
+            "diff": diff,
+            "trajectory_path": handoff.get("trajectory_path"),
+        }
+    finally:
+        sandbox.cleanup()
 
 
 def list_trajectories(*, root: str | None = None) -> list[dict]:
@@ -554,7 +600,7 @@ def run_selftest() -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="artifact_sandbox — isolated steps + replay/diff")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="subcmd", required=True)
     p_run = sub.add_parser("run")
     p_run.add_argument("--cmd", required=True)
     p_run.add_argument("--name", default="step1")
@@ -570,21 +616,24 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("status")
     sub.add_parser("selftest")
     args = ap.parse_args(argv)
-    if args.cmd == "run":
+    if args.subcmd == "run":
         sandbox = ArtifactSandbox()
-        sandbox.run_step(args.name, args.cmd)
-        result = sandbox.finalize(export_dir=args.export_dir)
+        try:
+            sandbox.run_step(args.name, args.cmd)
+            result = sandbox.finalize(export_dir=args.export_dir)
+        finally:
+            sandbox.cleanup()
         print(json.dumps({k: result[k] for k in ("ok", "run_id", "steps_count", "total_ms", "artifacts", "trajectory_path", "summary")}, indent=2, ensure_ascii=False))
         return 0 if result.get("ok") else 1
-    if args.cmd == "diff":
+    if args.subcmd == "diff":
         result = diff_trajectories(args.run_a, args.run_b)
-    elif args.cmd == "replay":
+    elif args.subcmd == "replay":
         result = replay_from_step(args.run_id, start_step=args.start_step, override_cmd=args.override_cmd)
         print(json.dumps(result, indent=2, ensure_ascii=False, default=str)[:8000])
         return 0 if result.get("ok") else 1
-    elif args.cmd == "list":
+    elif args.subcmd == "list":
         result = {"ok": True, "trajectories": list_trajectories()}
-    elif args.cmd == "selftest":
+    elif args.subcmd == "selftest":
         result = run_selftest()
         print(json.dumps(result, indent=2, ensure_ascii=False, default=str)[:8000])
         return 0 if result.get("ok") else 1

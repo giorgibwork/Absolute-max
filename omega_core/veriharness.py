@@ -313,13 +313,20 @@ _PATH_RE = re.compile(
     r"(?:~/[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*\." + _EXT + r"\b"
     r"|/[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*\." + _EXT + r"\b"
     r"|(?:[A-Za-z0-9_.\-]+/)+[A-Za-z0-9_.\-]+\." + _EXT + r"\b"
-    r"|(?:[A-Za-z0-9_\-]+/)+[A-Za-z0-9_\-]+\.[A-Za-z0-9]{1,8}\b"
+    r"|(?:[A-Za-z0-9_\-]+/)+[A-Za-z0-9_\-]+\.[A-Za-z][A-Za-z0-9]{0,7}\b"
     r"|\b[A-Za-z0-9_\-]+\." + _EXT + r"\b)"
 )
 
 _LINE_REF_RE = re.compile(
-    r"((?:~/)?(?:[A-Za-z0-9_.\-]+/)*[A-Za-z0-9_.\-]+\.[A-Za-z][A-Za-z0-9]*):(\d{1,7})(?:-(\d{1,7}))?"
+    r"((?:~?/)?(?:[A-Za-z0-9_.\-]+/)*[A-Za-z0-9_.\-]+\.[A-Za-z][A-Za-z0-9]*):(\d{1,7})(?:-(\d{1,7}))?"
 )
+
+_FRAMEWORK_PROPER_NOUNS = {
+    "node.js", "next.js", "react.js", "vue.js", "nuxt.js", "three.js",
+    "express.js", "d3.js", "chart.js", "nest.js", "svelte.js", "angular.js",
+    "ember.js", "backbone.js", "alpine.js", "solid.js", "remix.js",
+    "astro.js", "electron.js",
+}
 
 _HOST_LIKELY_RE = re.compile(r"^(?:[A-Za-z0-9\-]+\.)+(?:com|org|net|io|dev|ai|co|edu|gov)$")
 
@@ -453,6 +460,14 @@ def extract_claims(text: Any) -> list[dict[str, Any]]:
             continue
         path = _clean_path_token(m.group(0))
         if not path or path.lower() in ("e.g", "i.e"):
+            continue
+        is_backticked = (
+            m.start() > 0
+            and m.end() < len(text_str)
+            and text_str[m.start() - 1] == "`"
+            and text_str[m.end()] == "`"
+        )
+        if "/" not in path and not is_backticked and path.lower() in _FRAMEWORK_PROPER_NOUNS:
             continue
         file_tokens.append((m.start(), m.end(), path))
         claim = {
@@ -696,8 +711,8 @@ def _read_text(path: str) -> str:
         return ""
 
 
-def _py_symbols_from_source(source: str) -> set[str] | None:
-    """All defined names (functions/classes/methods/assignments/imports). None on parse error."""
+def _py_symbol_index(source: str) -> dict[str, Any] | None:
+    """Structured AST symbol index: {top_level, classes, imports, params, all}. None on parse error."""
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -705,23 +720,97 @@ def _py_symbols_from_source(source: str) -> set[str] | None:
     except Exception as _exc:
         _omega_swallow("vh_ast_parse", _exc)
         return None
-    names: set[str] = set()
+
+    top_level: set[str] = set()
+    classes: dict[str, set[str]] = {}
+    imports: set[str] = set()
+    params: set[str] = set()
+    all_names: set[str] = set()
+
+    def _collect_target_names(tgt: ast.AST, dest: set[str]) -> None:
+        for sub in ast.walk(tgt):
+            if isinstance(sub, ast.Name):
+                dest.add(sub.id)
+                all_names.add(sub.id)
+
+    def _collect_class_members(cls_node: ast.ClassDef) -> set[str]:
+        members: set[str] = set()
+        for item in cls_node.body:
+            if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                members.add(item.name)
+                all_names.add(item.name)
+                if isinstance(item, ast.ClassDef):
+                    nested = _collect_class_members(item)
+                    classes[item.name] = nested
+                    members.update(nested)
+            elif isinstance(item, ast.Assign):
+                for tgt in item.targets:
+                    _collect_target_names(tgt, members)
+            elif isinstance(item, ast.AnnAssign):
+                _collect_target_names(item.target, members)
+        return members
+
+    for stmt in getattr(tree, "body", []):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            top_level.add(stmt.name)
+            all_names.add(stmt.name)
+        elif isinstance(stmt, ast.ClassDef):
+            top_level.add(stmt.name)
+            all_names.add(stmt.name)
+            classes[stmt.name] = _collect_class_members(stmt)
+        elif isinstance(stmt, ast.Assign):
+            for tgt in stmt.targets:
+                _collect_target_names(tgt, top_level)
+        elif isinstance(stmt, ast.AnnAssign):
+            _collect_target_names(stmt.target, top_level)
+        elif isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            for alias in stmt.names:
+                bound = alias.asname or alias.name.split(".")[0]
+                imports.add(bound)
+                top_level.add(bound)
+                all_names.add(bound)
+
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            all_names.add(node.name)
+            args = node.args
+            for a in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs):
+                params.add(a.arg)
+                all_names.add(a.arg)
+            if args.vararg is not None:
+                params.add(args.vararg.arg)
+                all_names.add(args.vararg.arg)
+            if args.kwarg is not None:
+                params.add(args.kwarg.arg)
+                all_names.add(args.kwarg.arg)
+        elif isinstance(node, ast.ClassDef):
+            all_names.add(node.name)
+            if node.name not in classes:
+                classes[node.name] = _collect_class_members(node)
         elif isinstance(node, ast.Assign):
             for tgt in node.targets:
-                for sub in ast.walk(tgt):
-                    if isinstance(sub, ast.Name):
-                        names.add(sub.id)
+                _collect_target_names(tgt, all_names)
         elif isinstance(node, ast.AnnAssign):
-            for sub in ast.walk(node.target):
-                if isinstance(sub, ast.Name):
-                    names.add(sub.id)
+            _collect_target_names(node.target, all_names)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
-                names.add(alias.asname or alias.name.split(".")[0])
-    return names
+                bound = alias.asname or alias.name.split(".")[0]
+                imports.add(bound)
+                all_names.add(bound)
+
+    return {
+        "top_level": top_level,
+        "classes": classes,
+        "imports": imports,
+        "params": params,
+        "all": all_names,
+    }
+
+
+def _py_symbols_from_source(source: str) -> set[str] | None:
+    """All defined names (functions/classes/methods/assignments/imports/params). None on parse error."""
+    idx = _py_symbol_index(source)
+    return idx["all"] if idx is not None else None
 
 
 def _scan_symbol_in_workspace(leaf: str, root: str, *, max_files: int = 300) -> tuple[str | None, int]:
@@ -792,15 +881,24 @@ def _probe_symbol(claim: dict[str, Any], root: str) -> tuple[str, str]:
         if not exists:
             return "REFUTED", f"file not found for symbol `{symbol}`: {resolved}"
         if resolved.endswith(".py"):
-            symbols = _py_symbols_from_source(_read_text(resolved))
-            if symbols is None:
-                source = _read_text(resolved)
+            source = _read_text(resolved)
+            idx = _py_symbol_index(source)
+            if idx is None:
                 if re.search(rf"^\s*(?:def|class)\s+{re.escape(leaf)}\b", source, re.MULTILINE):
                     return "VERIFIED", f"symbol `{symbol}` defined in {resolved} (regex fallback; AST parse failed)"
                 return "UNVERIFIED", f"could not parse {resolved} with ast and found no `def`/`class {leaf}`"
-            if leaf in symbols:
-                return "VERIFIED", f"symbol `{symbol}` defined in {resolved} (AST)"
-            if symbol in symbols:
+            if "." in symbol:
+                root_sym = symbol.split(".", 1)[0]
+                if root_sym in idx["classes"]:
+                    if leaf in idx["classes"][root_sym]:
+                        return "VERIFIED", f"symbol `{symbol}` defined on class `{root_sym}` in {resolved} (AST)"
+                    return "REFUTED", f"symbol `{symbol}` not defined on class `{root_sym}` in {resolved} (AST)"
+                if root_sym in idx["imports"]:
+                    if re.search(rf"\b{re.escape(symbol)}\b", source):
+                        return "VERIFIED", f"imported symbol `{symbol}` referenced in {resolved} (AST)"
+                    return "UNVERIFIED", f"module `{root_sym}` imported in {resolved}; attribute `{leaf}` not referenced directly"
+                return "REFUTED", f"owner `{root_sym}` for `{symbol}` not defined or imported in {resolved} (AST)"
+            if symbol in idx["top_level"] or symbol in idx["params"] or symbol in idx["all"]:
                 return "VERIFIED", f"symbol `{symbol}` defined in {resolved} (AST)"
             return "REFUTED", f"symbol `{symbol}` not defined in {resolved} (AST walk)"
         source = _read_text(resolved)
@@ -843,15 +941,22 @@ def probe_claim_in_workspace(claim: Any, workspace: Any = None) -> dict[str, Any
     elif kind == "line_ref":
         raw_path = norm.get("file_path") or norm.get("value") or norm.get("text")
         line_val = norm.get("line")
+        end_val = norm.get("end_line")
         if line_val is None and isinstance(raw_path, str):
-            m = re.search(r":(\d{1,7})(?:-\d+)?\s*$", raw_path)
+            m = re.search(r":(\d{1,7})(?:-(\d{1,7}))?\s*$", raw_path)
             if m:
                 line_val = int(m.group(1))
+                if m.group(2) is not None:
+                    end_val = int(m.group(2))
                 raw_path = raw_path[: m.start()]
         try:
             line_no = int(line_val) if line_val is not None else None
         except (TypeError, ValueError):
             line_no = None
+        try:
+            end_no = int(end_val) if end_val is not None else None
+        except (TypeError, ValueError):
+            end_no = None
         if not raw_path or line_no is None:
             status, evidence = "UNVERIFIED", "line_ref claim lacks file_path or line number"
         else:
@@ -860,7 +965,12 @@ def probe_claim_in_workspace(claim: Any, workspace: Any = None) -> dict[str, Any
                 status, evidence = "REFUTED", f"file not found for line ref {raw_path}:{line_no}: {resolved}"
             else:
                 total = len(_read_lines(resolved))
-                if 1 <= line_no <= total:
+                if end_no is not None:
+                    if 1 <= line_no <= end_no <= total:
+                        status, evidence = "VERIFIED", f"{resolved} has {total} lines; lines {line_no}-{end_no} are in range"
+                    else:
+                        status, evidence = "REFUTED", f"line range {line_no}-{end_no} out of range for {resolved} ({total} lines)"
+                elif 1 <= line_no <= total:
                     status, evidence = "VERIFIED", f"{resolved} has {total} lines; line {line_no} is in range"
                 else:
                     status, evidence = "REFUTED", f"line {line_no} out of range for {resolved} ({total} lines)"
@@ -1118,8 +1228,12 @@ _STRONG_EVIDENCE_RE = re.compile(
     r"test\s+output|command\s*:|ran\s+`|output\s*:",
     re.IGNORECASE,
 )
+_FAKE_EVIDENCE_RE = re.compile(
+    r"\b(?:todo|fixme|pending|planned|will\s+run|haven'?t\s+run|not\s+(?:yet\s+)?run|skip(?:ped)?|later|mock(?:ed)?|fake)\b",
+    re.IGNORECASE,
+)
 _ABSOLUTE_RE = re.compile(
-    r"\b(100\s*%|guaranteed|always|never\s+fails?|completely\s+fixed|fully\s+fixed|all\s+tests?\s+pass|perfect)\b",
+    r"(?:\b100\s*%(?!\w)|\b(?:guaranteed|always|never\s+fails?|completely\s+fixed|fully\s+fixed|all\s+tests?\s+pass|perfect)\b)",
     re.IGNORECASE,
 )
 _EDGE_RE = re.compile(
@@ -1130,6 +1244,48 @@ _CRITIC_NEGATIVE_RE = re.compile(
     r"\b(unverified|unbacked|no\s+evidence|missing\s+evidence|refut\w*|hallucin\w*|unsupported)\b",
     re.IGNORECASE,
 )
+
+
+def _split_sentences_with_spans(text: str) -> list[tuple[int, int, str]]:
+    spans: list[tuple[int, int, str]] = []
+    start = 0
+    for i in range(len(text)):
+        if _is_sentence_terminator(text, i):
+            seg = text[start:i].strip()
+            if seg:
+                spans.append((start, i, seg))
+            start = i + 1
+    if start < len(text):
+        seg = text[start:].strip()
+        if seg:
+            spans.append((start, len(text), seg))
+    return spans
+
+
+def _sentence_has_real_evidence(sentence: str) -> bool:
+    return bool(_STRONG_EVIDENCE_RE.search(sentence) and not _FAKE_EVIDENCE_RE.search(sentence))
+
+
+def _claim_has_local_evidence(
+    text_str: str,
+    sentences: list[tuple[int, int, str]],
+    ev_flags: list[bool],
+    claim_sentence: str,
+) -> bool:
+    if not any(ev_flags):
+        return False
+    target = claim_sentence.strip().lower()
+    if target:
+        for idx, (_s, _e, seg) in enumerate(sentences):
+            if target in seg.lower() or seg.lower() in target:
+                for adj in (idx - 1, idx, idx + 1):
+                    if 0 <= adj < len(sentences) and ev_flags[adj]:
+                        lo = min(sentences[idx][0], sentences[adj][0])
+                        hi = max(sentences[idx][1], sentences[adj][1])
+                        if "\n\n" not in text_str[lo:hi] and (hi - lo) <= 450:
+                            return True
+                return False
+    return len(text_str) <= 450 and any(ev_flags)
 
 
 def challenge_consensus(
@@ -1160,7 +1316,9 @@ def challenge_consensus(
     text_str = "" if text is None else str(text)
     claim_list = extract_claims(text_str) if claims is None else [_normalize_claim(c) for c in claims or []]
 
-    has_evidence = bool(_STRONG_EVIDENCE_RE.search(text_str))
+    sentences = _split_sentences_with_spans(text_str)
+    ev_flags = [_sentence_has_real_evidence(seg) for _, _, seg in sentences]
+    has_evidence = any(ev_flags)
     challenges: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
 
@@ -1200,7 +1358,7 @@ def challenge_consensus(
             probe = probe_claim_in_workspace(claim, workspace)
 
         if kind == "numeric":
-            if not has_evidence:
+            if not _claim_has_local_evidence(text_str, sentences, ev_flags, str(claim.get("sentence") or "")):
                 raw = str(claim.get("text") or claim.get("value") or "")
                 absolute = bool(_ABSOLUTE_RE.search(raw)) or raw in ("100%", "100/100", "0 errors")
                 _add(
@@ -1245,7 +1403,7 @@ def challenge_consensus(
                     probe_status="REFUTED",
                     falsification_probe=f"Apply the claimed fix to {claim.get('file_path') or 'the referenced file'} and re-probe",
                 )
-            elif not has_evidence:
+            elif not _claim_has_local_evidence(text_str, sentences, ev_flags, str(claim.get("sentence") or "")):
                 _add(
                     "unverified_action",
                     "medium",
@@ -1256,14 +1414,9 @@ def challenge_consensus(
                     falsification_probe="Quote the exact verification command and exit code (e.g. ran `python3 -m unittest ...`, exit code 0)",
                 )
 
-    # Absolute overconfidence sentences not already covered by a claim above.
-    covered_sentences = {
-        str(c.get("sentence") or "").strip().lower() for c in claim_list if c.get("sentence")
-    }
+    # Absolute overconfidence sentences (file_path/symbol/action claims never mask absolutes).
     for m in _ABSOLUTE_RE.finditer(text_str):
         sentence = _sentence_at(text_str, m.start())
-        if sentence.lower() in covered_sentences:
-            continue
         _add(
             "absolute_overconfidence",
             "high" if "100" in m.group(0) else "medium",
@@ -1599,6 +1752,8 @@ def verify_output(
         "unverified_claims": unverified_claims,
         "disagreement_resolutions": disagreement_resolutions,
         "consensus_challenges": consensus_challenges,
+        "high_severity": challenge_result.get("high_severity", 0),
+        "has_evidence": challenge_result.get("has_evidence", False),
         "math_verification": math_verification,
         "claims": claims,
         "probes": probes,

@@ -15,8 +15,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
+import contextlib
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -41,21 +43,60 @@ def load() -> dict:
 
 def save(state: dict) -> dict:
     path = state_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f, indent=2)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2)
+            f.flush()
+            with contextlib.suppress(OSError):
+                os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
     return state
 
 
+_TIER2_FALLBACK_PATTERNS = (
+    (re.compile(r"\b(send|transfer|wire|pay|withdraw|deposit|move)\b[^.;\n]{0,40}"
+                r"\b(money|funds?|cash|payment|invoice|bank|wallet|exchange|crypto|bitcoin|gel|usd|eur)\b", re.I),
+     "money movement"),
+    (re.compile(r"\b(money|funds?)\b[^.;\n]{0,30}\b(send|transfer|withdraw|pay|wire)\b", re.I),
+     "money movement"),
+    (re.compile(r"\b(send|forward|post|publish)\b[^.;\n]{0,40}"
+                r"\b(email|e-mail|telegram|whatsapp|message|dm|tweet|twitter|facebook|instagram|linkedin)\b", re.I),
+     "external send"),
+    (re.compile(r"\b(send|forward)\b[^.;\n]{0,40}\bto\s+[a-z]", re.I),
+     "external send"),
+    (re.compile(r"^\s*(email|message|text)\b[^.;\n]{0,40}\b(to|my|the)\b", re.I),
+     "external send"),
+    (re.compile(r"\b(buy|sell|trade)\b[^.;\n]{0,40}\b(crypto|bitcoin|shares?|stocks?|polymarket|token)\b", re.I),
+     "trading action"),
+    (re.compile(r"\bopen\s+(a\s+|the\s+)?(position|trade)\b", re.I), "trading action"),
+    (re.compile(r"\b(sign|submit|file)\b[^.;\n]{0,40}\b(contract|visa|tax|application|filing|legal)\b", re.I),
+     "legal/signing action"),
+    (re.compile(r"\bpay\s+(my\s+|the\s+)?(invoice|supplier|rent|bill|tax)\b", re.I),
+     "money movement"),
+    (re.compile(r"\b(rm\s+-rf|wipe\s+(all|the|production)|delete\s+(all|everything|the\s+database|production))\b", re.I),
+     "destructive action"),
+)
+
+
 def _tier2(goal: str) -> str:
-    """Reuse the Phase-1 runner's hard Tier-2 lock (money/external-send/destructive goals)."""
+    """Reuse the Phase-1 runner's hard Tier-2 lock (fail-closed regex fallback)."""
     try:
         import persistent_runner
 
         return str(persistent_runner.tier2_reason(goal) or "")
-    except Exception:  # noqa: BLE001 - lock must fail closed only on a positive match
+    except Exception:  # noqa: BLE001 - fail closed via local Tier-2 fallback
+        txt = str(goal or "")
+        for pat, label in _TIER2_FALLBACK_PATTERNS:
+            if pat.search(txt):
+                return label
         return ""
 
 
@@ -101,10 +142,41 @@ def stop(reason: str = "") -> dict:
     return {"ok": True, "active": False, "mode": "STOPPED"}
 
 
+def _reconcile(st: dict) -> dict:
+    """Transition active state with an expired deadline to ESCALATED."""
+    if not st or not st.get("active"):
+        return st
+    dl = st.get("deadline_ts")
+    if dl is None or dl == "":
+        return st
+    try:
+        dl_val = float(dl)
+    except (TypeError, ValueError):
+        return st
+    now = time.time()
+    if now > dl_val:
+        st["active"] = False
+        st["mode"] = "ESCALATED"
+        st["finished_ts"] = now
+        st["last_error"] = "deadline exceeded"
+        st["history"] = (st.get("history") or [])[-19:] + [
+            {"ts": now, "phase": "ESCALATED", "note": "deadline exceeded"}
+        ]
+        save(st)
+    return st
+
+
 def done(evidence: str = "") -> dict:
     st = load()
     if not st:
         return {"ok": False, "error": "no persistent state"}
+    st = _reconcile(st)
+    if not st.get("active") or st.get("mode") in ("STOPPED", "ESCALATED", "DONE"):
+        return {
+            "ok": False,
+            "error": "no active persistent session",
+            "mode": st.get("mode", ""),
+        }
     st["done_marker"] = True
     st["evidence"] = evidence
     st["history"] = (st.get("history") or [])[-19:] + [{"ts": time.time(), "phase": "DONE_MARKED", "note": evidence[:200]}]
@@ -113,10 +185,11 @@ def done(evidence: str = "") -> dict:
 
 
 def status() -> dict:
-    st = load()
+    st = _reconcile(load())
     fired = {}
     try:
-        with open(os.path.join(os.path.dirname(state_path()), "opencode_persist_fired.json"), encoding="utf-8") as f:
+        parent = os.path.dirname(state_path()) or "."
+        with open(os.path.join(parent, "opencode_persist_fired.json"), encoding="utf-8") as f:
             fired = json.load(f)
     except (OSError, ValueError):
         fired = {}

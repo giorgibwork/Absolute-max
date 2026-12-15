@@ -50,26 +50,41 @@ def eig_select_next_test(
 
     for test in candidate_tests:
         name = str(test.get("name", "unnamed_test"))
-        cost = max(1e-6, float(test.get("cost", 1.0)))
-        lik_map: Mapping[str, Mapping[str, float]] = test.get("likelihoods", {})
-        # Ensure columns sum to 1 per hypothesis if unnormalized
-        outcomes = list(lik_map.keys())
-        norm_lik: dict[str, dict[str, float]] = {o: {} for o in outcomes}
-        for h in p_h:
-            col_sum = sum(max(0.0, float(lik_map[o].get(h, 0.0))) for o in outcomes)
+        try:
+            raw_cost = float(test.get("cost", 1.0))
+        except (TypeError, ValueError):
+            raw_cost = 1.0
+        cost = max(1e-6, raw_cost if math.isfinite(raw_cost) else 1.0)
+        lik_map: Mapping[str, Mapping[str, float]] = test.get("likelihoods") or {}
+        outcomes = list(lik_map.keys()) if isinstance(lik_map, Mapping) else []
+        if not outcomes:
+            expected_post_entropy = h_prior
+            eig_bits = 0.0
+        else:
+            # Ensure columns sum to 1 per hypothesis if unnormalized
+            norm_lik: dict[str, dict[str, float]] = {o: {} for o in outcomes}
+            for h in p_h:
+                vals: dict[Any, float] = {}
+                for o in outcomes:
+                    omap = lik_map.get(o) if isinstance(lik_map.get(o), Mapping) else {}
+                    try:
+                        rv = float(omap.get(h, 0.0))
+                    except (TypeError, ValueError):
+                        rv = 0.0
+                    vals[o] = max(0.0, rv) if math.isfinite(rv) else 0.0
+                col_sum = sum(vals.values())
+                for o in outcomes:
+                    norm_lik[o][h] = (vals[o] / col_sum) if col_sum > 0 else (1.0 / len(outcomes))
+
+            expected_post_entropy = 0.0
             for o in outcomes:
-                raw = max(0.0, float(lik_map[o].get(h, 0.0)))
-                norm_lik[o][h] = (raw / col_sum) if col_sum > 0 else (1.0 / max(1, len(outcomes)))
+                p_o = sum(p_h[h] * norm_lik[o][h] for h in p_h)
+                if p_o <= 1e-15:
+                    continue
+                post_o = [(p_h[h] * norm_lik[o][h]) / p_o for h in p_h]
+                expected_post_entropy += p_o * _entropy_bits(post_o)
 
-        expected_post_entropy = 0.0
-        for o in outcomes:
-            p_o = sum(p_h[h] * norm_lik[o][h] for h in p_h)
-            if p_o <= 1e-15:
-                continue
-            post_o = [(p_h[h] * norm_lik[o][h]) / p_o for h in p_h]
-            expected_post_entropy += p_o * _entropy_bits(post_o)
-
-        eig_bits = max(0.0, h_prior - expected_post_entropy)
+            eig_bits = max(0.0, h_prior - expected_post_entropy)
         ranked.append({
             "name": name,
             "eig_bits": round(eig_bits, 6),
@@ -323,22 +338,62 @@ def ergodic_ruin_check(
 
     outcomes: [{"prob": 0.5, "return_mult": 0.5}, ...] where return_mult = +0.5 means +50% on staked fraction.
     """
-    f = min(max(float(stake_fraction), 0.0), 1.0)
-    cap = max(0.0, float(current_capital))
-    floor = max(0.0, float(ruin_floor))
+    try:
+        f_raw = float(stake_fraction)
+        cap_raw = float(current_capital)
+        floor_raw = float(ruin_floor)
+    except (TypeError, ValueError):
+        return {
+            "ok": False, "error": "non_numeric_inputs",
+            "ruin_breached": True, "verdict": "REJECT_RUIN_FLOOR",
+        }
+    if not (math.isfinite(f_raw) and math.isfinite(cap_raw) and math.isfinite(floor_raw)):
+        return {
+            "ok": False, "error": "non_finite_inputs",
+            "ruin_breached": True, "verdict": "REJECT_RUIN_FLOOR",
+        }
+    f = min(max(f_raw, 0.0), 1.0)
+    cap = max(0.0, cap_raw)
+    floor = max(0.0, floor_raw)
 
-    total_p = sum(max(0.0, float(o["prob"])) for o in outcomes)
+    parsed_outcomes: list[tuple[float, float]] = []
+    for o in outcomes:
+        if not isinstance(o, Mapping) or "prob" not in o or "return_mult" not in o:
+            return {
+                "ok": False, "error": "invalid_outcome",
+                "ruin_breached": True, "verdict": "REJECT_RUIN_FLOOR",
+            }
+        try:
+            op = float(o["prob"])
+            orr = float(o["return_mult"])
+        except (TypeError, ValueError):
+            return {
+                "ok": False, "error": "non_numeric_outcome",
+                "ruin_breached": True, "verdict": "REJECT_RUIN_FLOOR",
+            }
+        if not (math.isfinite(op) and math.isfinite(orr)) or op < 0.0:
+            return {
+                "ok": False, "error": "non_finite_or_negative_prob_outcome",
+                "ruin_breached": True, "verdict": "REJECT_RUIN_FLOOR",
+            }
+        parsed_outcomes.append((op, orr))
+
+    total_p = sum(op for op, _ in parsed_outcomes)
     if total_p <= 0.0:
-        return {"ok": False, "error": "invalid_probabilities"}
+        return {
+            "ok": False, "error": "invalid_probabilities",
+            "ruin_breached": True, "verdict": "REJECT_RUIN_FLOOR",
+        }
 
     ev = 0.0
     log_growth = 0.0
     worst_capital = cap
-    ruin_breached = False
+    ruin_breached = cap < floor
 
-    for o in outcomes:
-        p = max(0.0, float(o["prob"])) / total_p
-        r = float(o["return_mult"])
+    for op, r in parsed_outcomes:
+        if op <= 0.0:
+            continue
+        p = op / total_p
         net_mult = 1.0 + f * r
         ev += p * (f * r)
         end_cap = cap * net_mult

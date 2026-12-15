@@ -73,6 +73,8 @@ _STOPWORDS = {
     # (Post options / Grok / Impressions / Verified ...) dominate keywords.
     "post", "options", "verified", "impressions", "grok", "explain", "views",
     "unmute", "relevant", "quotes", "translated", "original", "reply",
+    "not", "but", "out", "refresh", "reader", "bottom", "sheet",
+    "promoted", "sponsored",
 }
 
 _API_KEY_PATTERNS = [
@@ -105,14 +107,14 @@ _MONEY_BUYER_PATTERNS = tuple(re.compile(p, re.IGNORECASE) for p in (
     r"\bforhire\b",
     r"\bfor\s+hire\b",
     r"\blooking\s+to\s+hire\b",
-    r"\blooking\s+for\s+(?:a|an|someone|somebody)\b",
     r"\blooking\s+for\s+(?:a|an)\s+(?:\w+\s+){0,2}?(?:developer|scraper|programmer|freelancer|bot|script|automation|website|app|tool|engineer)\b",
+    r"\blooking\s+for\s+someone\s+to\b",
     r"\bneed\s+someone\s+to\b",
     r"\bneeds?\s+(?:a|an)\s+(?:\w+\s+){0,2}?(?:python\s+)?(?:developer|scraper|programmer|freelancer|bot|script|automation|website|app|tool|engineer)\b",
     r"\bneed\s+a\s+developer\b",
     r"\bneed\s+a\s+scraper\b",
     r"\bhiring\s+(?:a|an|someone|somebody|freelancers?|developers?)\b",
-    r"\bpaying\s+(?:up\s+to\s+)?\$",
+    r"\bpaying\s+(?:up\s+to\s+)?\$\s*\d+(?:,\d{3})*(?:\.\d+)?(?!\s*(?:a\s+|per\s+|/\s*)(?:mo|month|yr|year)\b)",
     r"\bbudget\s+is\b",
     r"\bbudget\s*:",
     r"\bbudget\s*(?:\$|\d)",
@@ -120,8 +122,15 @@ _MONEY_BUYER_PATTERNS = tuple(re.compile(p, re.IGNORECASE) for p in (
     r"\bdm\s+me\s+your\s+rates\b",
     r"(?m)^\s*hiring\s*:",
 ))
+_SUBSCRIPTION_SPEND_RE = re.compile(
+    r"(?i)\bpaying\s+(?:up\s+to\s+)?\$\s*\d+(?:,\d{3})*(?:\.\d+)?\s*(?:a\s+|per\s+|/\s*)(?:mo|month|yr|year|wk|week)\b"
+)
+_EXPLICIT_HIRING_RE = re.compile(
+    r"(?i)(?:\[hiring\]|\[task\]|\bfor\s*hire\b|\blooking\s+to\s+hire\b|\bhiring\b|"
+    r"\bfreelancer\b|\bdeveloper\b|\bscraper\b|\bdm\s+me\s+your\s+rates\b|\bbudget\b)"
+)
 
-# --- Social UI chrome stripping (X / TikTok / Reddit accessibility dumps) ---
+# --- Social UI chrome stripping (X / TikTok / Reddit / Chrome / Share-Sheet dumps) ---
 _CHROME_LINE_EXACT = {
     "post options", "explain this post with grok", "explain this",
     "impressions", "verified", "verified business", "relevant",
@@ -131,14 +140,25 @@ _CHROME_LINE_EXACT = {
     # Additional standalone X media/tab labels observed in live captures
     # (whole-line only, so inline uses like "image models" survive).
     "image", "quote", "boosted", "pinned", "posts", "replies", "reposts", "videos",
+    # Browser / Android Share-sheet / TikTok standalone chrome lines
+    "go back", "more options", "reader mode", "refresh",
+    "bottom sheet", "send to", "copy link", "write a message...", "write a message",
+    "facebook", "whatsapp", "status", "messenger",
+    "read or add comments.", "read or add comments",
+    "add or remove this from favorites.", "add or remove this from favorites",
+    "promoted", "sponsored", "order online in minutes.", "order online in minutes",
 }
 _CHROME_LINE_PATTERNS = (
     re.compile(r"(?i)translated from \w+"),
     re.compile(r"(?i)from [a-z0-9.\-]+\.[a-z]{2,}"),
     re.compile(r"(?i)\d+(?:,\d{3})*(?:\.\d+)?[kmb]?(?:\s+(?:views|impressions|likes|reposts))?"),
     re.compile(r"(?i)[•·]\s*\d+[smhdw]"),
-    re.compile(r"(?i)\d{1,2}:\d{2}\s*(?:am|pm)\s*[•·].*views"),
+    re.compile(r"(?i)\d{1,2}:\d{2}\s*(?:am|pm)\s*(?:[•·]\s*|\s+\d{1,2}\s+[a-z]{3,9}(?:\s+\d{2,4})?\s+).*views?"),
     re.compile(r"@[a-z0-9_]+\s*", re.IGNORECASE),
+    re.compile(r"(?i)sound:\s*original\s+sound\s*-.*"),
+    re.compile(r"(?i)send\s+to\s+.*"),
+    re.compile(r"(?i)go\s+back\s+more\s+options\s+reader\s+mode\s+refresh.*"),
+    re.compile(r"(?i)bottom\s+sheet\b.*"),
 )
 # Distinctive multi-word boilerplate also removed inline (mid-line), longest
 # first. Single words and "Order now" are intentionally absent here: single
@@ -146,6 +166,14 @@ _CHROME_LINE_PATTERNS = (
 # leading "Order now ..." line must survive stripping so distill() can
 # recognise and drop the pure ad event.
 _CHROME_INLINE_PATTERNS = (
+    re.compile(r"(?i)\bgo\s+back\s+more\s+options\s+reader\s+mode\s+refresh\b"),
+    re.compile(r"(?i)\bbottom\s+sheet\s+send\s+to\b.*?\bwrite\s+a\s+message(?:\.{3})?"),
+    re.compile(r"(?i)\b(?:facebook\s+whatsapp|whatsapp\s+copy\s+link)\b.*?\bwrite\s+a\s+message(?:\.{3})?"),
+    re.compile(r"(?i)\bread\s+or\s+add\s+comments\.?"),
+    re.compile(r"(?i)\badd\s+or\s+remove\s+this\s+from\s+favorites\.?"),
+    re.compile(r"(?i)\bsound:\s*original\s+sound\s*-[^\n]*"),
+    re.compile(r"(?i)\b\d{1,2}:\d{2}\s*(?:am|pm)\s+(?:[•·]\s*)?\d{1,2}\s+[a-z]{3,9}(?:\s+\d{2,4})?\s+\d+(?:,\d{3})*(?:\.\d+)?[kmb]?\s+views\b"),
+    re.compile(r"(?i)\bimpressions\s+\d+(?:,\d{3})*(?:\.\d+)?[kmb]?\b"),
     re.compile(r"(?i)\bexplain\s+this\s+post\s+with\s+grok\b"),
     re.compile(r"(?i)\bexplain\s+this\b"),
     re.compile(r"(?i)\bpost\s+options\b"),
@@ -158,18 +186,87 @@ _CHROME_INLINE_PATTERNS = (
     re.compile(r"(?i)\bfrom\s+[a-z0-9.\-]+\.[a-z]{2,}(?![\w\-])(?!/)"),
 )
 
+_AD_BLOCK_START_RX = re.compile(r"(?i)^(?:@starlink|promoted|sponsored)$")
+_AD_CARD_BODY_RX = re.compile(
+    r"(?i)(?:starlink|spacex|verified\s+business|get\s+fast,?\s+reliable\s+home\s+internet|"
+    r"order\s+online\s+in\s+minutes|from\s+starlink\.com|try\s+\S+\s+for\s+free|"
+    r"limited[- ]time\s+offer|shop\s+now|learn\s+more)"
+)
+_AD_CTA_END_RX = re.compile(r"(?i)^(?:order\s+online\s+in\s+minutes\.?|order\s+now\.?|shop\s+now\.?|learn\s+more\.?|from\s+starlink\.com)$")
+_AD_INLINE_PATTERNS = (
+    re.compile(r"(?is)@Starlink\b.*?Order\s+(?:online\s+in\s+minutes|now)\.?"),
+    re.compile(r"(?is)\bGet\s+fast,?\s+reliable\s+home\s+internet\b.*?Order\s+(?:online\s+in\s+minutes|now)\.?"),
+    re.compile(r"(?is)\b(?:Promoted|Sponsored)\b.*?\b(?:Order\s+(?:online\s+in\s+minutes|now)|Shop\s+now|Try\s+\S+\s+for\s+free)\.?"),
+)
+
+
+def _strip_promoted_ad_blocks(text: str) -> str:
+    """Structurally de-mix promoted ad cards (e.g. @Starlink) from multi-line captures."""
+    lines = str(text or "").splitlines()
+    if not lines:
+        return ""
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        cur = lines[i].strip()
+        if _AD_BLOCK_START_RX.fullmatch(cur):
+            # Look ahead up to 10 lines for an ad-card body/CTA; if found, drop the ad span.
+            end = min(n, i + 10)
+            window = [lines[j].strip() for j in range(i + 1, end)]
+            hit_cta = None
+            has_ad_body = False
+            for offset, w in enumerate(window, start=1):
+                if _AD_CARD_BODY_RX.search(w):
+                    has_ad_body = True
+                if _AD_CTA_END_RX.fullmatch(w) or "order online in minutes" in w.lower():
+                    hit_cta = i + offset
+                    break
+            if hit_cta is not None:
+                i = hit_cta + 1
+                continue
+            if has_ad_body:
+                j = i + 1
+                while j < end and (not lines[j].strip() or _AD_CARD_BODY_RX.search(lines[j].strip())):
+                    j += 1
+                i = j
+                continue
+        out.append(lines[i])
+        i += 1
+    joined = "\n".join(out)
+    for rx in _AD_INLINE_PATTERNS:
+        joined = rx.sub(" ", joined)
+    return joined
+
+
+def is_pure_ad(raw_text: str, cleaned_text: str | None = None) -> bool:
+    """True when text is a pure promoted ad or domain-only stub with no real content."""
+    raw = str(raw_text or "").strip()
+    cleaned = strip_social_ui_chrome(raw) if cleaned_text is None else str(cleaned_text or "").strip()
+    if not cleaned:
+        return bool(raw)
+    if re.match(r"(?i)^(?:order\s+now|order\s+online\s+in\s+minutes|promoted|sponsored)\b", cleaned):
+        return True
+    if re.fullmatch(r"(?:https?://)?[a-z0-9.-]+\.[a-z]{2,}/?", cleaned, re.IGNORECASE):
+        return True
+    if re.search(r"(?i)(?:@starlink|order\s+online\s+in\s+minutes|get\s+fast,?\s+reliable\s+home\s+internet)", raw):
+        meaningful = sum(1 for ch in cleaned if ch.isalnum())
+        if meaningful < 24:
+            return True
+    return False
+
 
 def strip_social_ui_chrome(text: str) -> str:
-    """Remove X/TikTok/Reddit accessibility UI-chrome lines from captured text.
+    """Remove X/TikTok/Reddit/Chrome/Share-sheet UI-chrome lines from captured text.
 
     Line-based for single words / counters / headers ("Verified", "1.3K",
-    "@handle", "· 2h", "3:33 AM • ... Views"), plus inline removal of
-    distinctive multi-word boilerplate ("Post options", "Explain this
-    post with Grok", "View quotes", ...). Inline @handle mentions inside
-    real sentences are preserved. Blank lines are collapsed away.
+    "@handle", "· 2h", "3:33 AM • ... Views"), plus structural promoted-ad
+    de-mixing and inline removal of distinctive multi-word boilerplate.
+    Inline @handle mentions inside real sentences are preserved.
     """
+    demixed = _strip_promoted_ad_blocks(str(text or ""))
     kept: list[str] = []
-    for raw_line in str(text or "").splitlines():
+    for raw_line in demixed.splitlines():
         line = raw_line.strip()
         if not line:
             continue
@@ -400,7 +497,13 @@ def _extract_urls(text: str) -> list:
 def _extract_github_repos(text: str, urls: list | None = None) -> list:
     haystack = (text or "") + " " + " ".join(urls or [])
     repos = []
-    for owner, repo in re.findall(r"github\.com/([A-Za-z0-9_.\-]+)/([A-Za-z0-9_.\-]+)", haystack):
+    for m in re.finditer(r"github\.com/([A-Za-z0-9_.\-]+)/([A-Za-z0-9_.\-]+)", haystack):
+        tail = haystack[m.end():]
+        if tail.startswith(("\u2026", "...")):
+            continue
+        owner, repo = m.group(1), m.group(2)
+        if repo.endswith(("\u2026", ".")):
+            continue
         repo = repo[:-4] if repo.endswith(".git") else repo
         slug = f"{owner}/{repo}".rstrip("/")
         if slug not in repos and repo:
@@ -420,12 +523,15 @@ def _extract_arxiv(text: str, urls: list | None = None) -> list:
 def _is_money_buyer(text: str, source: str = "") -> bool:
     """Genuine buyer/hiring intent only (see _MONEY_BUYER_PATTERNS).
 
-    Bare "$" / "price" / "cost" / "paid" / "client" never trigger on their
+    Bare "$" / "price" / "cost" / "paid" / "client" and subscription-spend
+    complaints ("paying $100 a month for ChatGPT") never trigger on their
     own; an explicit source == "deal_sniper" always does.
     """
     if str(source or "").strip().lower() == "deal_sniper":
         return True
     body = text or ""
+    if _SUBSCRIPTION_SPEND_RE.search(body) and not _EXPLICIT_HIRING_RE.search(body):
+        return False
     return any(p.search(body) for p in _MONEY_BUYER_PATTERNS)
 
 
@@ -469,6 +575,8 @@ def ingest_event(source: str, package: str, text: str, url: str = "", dwell_ms: 
         return reject("blocked_package")
     if src == "scroll" and pkg not in ALLOWLIST_PACKAGES:
         return reject("package_not_allowlisted")
+    if is_pure_ad(text or "", body):
+        return reject("pure_ad")
     if len(body) < 15:
         return reject("too_short")
     dwell = int(dwell_ms)
@@ -544,75 +652,6 @@ def _bootstrap_repo_path() -> None:
             sys.path.insert(0, cand)
 
 
-import sys as _sys  # noqa: E402
-sys = _sys
-
-
-def _topic_tokens(text: str) -> list:
-    tokens = []
-    for word in re.findall(r"[a-z][a-z0-9_]{2,}", (text or "").lower()):
-        if word not in _STOPWORDS and word not in tokens:
-            tokens.append(word)
-    return tokens
-
-
-def _event_likelihood_ratio(event: dict) -> float:
-    """Bayesian interest LR: clipboard/high-dwell 3.2; normal dwell 1.8; reject 0.35."""
-    action = str(event.get("action") or "").lower()
-    if action in ("reject", "dismiss", "dismissed", "rejected"):
-        return 0.35
-    dwell = float(event.get("dwell_ms") or 0)
-    is_clipboard = (
-        event.get("source") == "clipboard" or event.get("package") == "clipboard"
-        or action in ("clipboard", "copy", "tap", "bookmark")
-    )
-    if is_clipboard or dwell >= 6000:
-        return 3.2
-    if dwell >= 4000:
-        return 1.8
-    return 1.0
-
-
-def _normalize_topic_posteriors(log_lr: dict) -> tuple[dict, dict]:
-    """Normalize per-topic log-LR into posteriors with an explicit H_other tail.
-
-    Uses omega_core.bayesian_engine.bayesian_update when importable; falls
-    back to a clean log-sum-exp softmax. Returns (posteriors, log_odds).
-    """
-    if not log_lr:
-        return {"H_other": 1.0}, {}
-    topics = [t for t, _ in sorted(log_lr.items(), key=lambda kv: kv[1], reverse=True)[:30]]
-    # Binary-ish interest probability per topic from its cumulative log-LR.
-    p_topic = {}
-    for t in topics:
-        p = 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, log_lr[t]))))
-        p_topic[t] = max(0.02, min(0.98, p))
-    try:
-        _bootstrap_repo_path()
-        from omega_core.bayesian_engine import bayesian_update
-
-        hypotheses = [{"id": t, "label": t, "prior": 1.0} for t in topics]
-        hypotheses.append({"id": "H_other", "label": "other interests", "prior": 0.5})
-        evidence = [
-            {"evidence": f"interest:{t}", "likelihoods": {t: p_topic[t], "H_other": round(1.0 - p_topic[t], 4)}}
-            for t in topics
-        ]
-        res = bayesian_update(hypotheses, evidence, use_decision1=False, topic="mind-mirror-taste")
-        posts = res.get("posteriors") or {}
-        if isinstance(posts, dict) and posts and "H_other" in posts:
-            total = sum(float(v) for v in posts.values())
-            if total > 0:
-                return {str(k): round(float(v) / total, 6) for k, v in posts.items()}, dict(log_lr)
-    except Exception:
-        pass
-    scores = {t: log_lr[t] for t in topics}
-    scores["H_other"] = -1.0
-    peak = max(scores.values())
-    exps = {k: math.exp(v - peak) for k, v in scores.items()}
-    total = sum(exps.values()) or 1.0
-    return {k: round(v / total, 6) for k, v in exps.items()}, dict(log_lr)
-
-
 _HYPE_RE = re.compile(
     r"(?i)(guaranteed|risk[- ]free|passive income|10x|100x|revolutionary|game[- ]changer"
     r"|secret (formula|method|trick)|make (you|money) fast|get rich|no experience needed"
@@ -664,12 +703,16 @@ def _event_likelihood_ratio(ev: dict) -> float:
     return 1.0
 
 
+_TOPIC_DAMPING = 0.25
+_MAX_POS_EVENTS_PER_TOPIC = 5
+
+
 def _topic_posteriors(events: list, keyword_weights: dict) -> tuple[dict, list]:
-    """Normalized Bayesian topic posteriors with an explicit H_other tail.
+    """Normalized damped Bayesian topic posteriors with an explicit H_other tail.
 
     Primary path delegates normalization to ``omega_core.bayesian_engine``
-    (likelihoods encode the exact 3.2 / 1.8 / 0.35 ratios vs a 0.25 baseline,
-    including H_other); fallback is a clean log-sum-exp over summed log-LRs.
+    with damping=0.25 and a per-topic positive event cap (5) so 100+ events
+    never cause winner-take-all collapse; fallback is a damped log-sum-exp.
     """
     topics = [t for t, _w in sorted(keyword_weights.items(), key=lambda kv: kv[1], reverse=True)[:40] if t != "H_other"]
     rejected: list[str] = []
@@ -681,18 +724,34 @@ def _topic_posteriors(events: list, keyword_weights: dict) -> tuple[dict, list]:
     if not topics:
         return {"H_other": 1.0}, rejected
     topic_set = set(topics)
+    pos_counts: dict[str, int] = {t: 0 for t in topics}
+    capped_events: list[tuple[float, set[str]]] = []
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        lr = _event_likelihood_ratio(ev)
+        if lr == 1.0:
+            continue
+        present = set(_event_topics(ev)) & topic_set
+        if not present:
+            continue
+        if lr > 1.0:
+            active: set[str] = set()
+            for t in present:
+                if pos_counts[t] < _MAX_POS_EVENTS_PER_TOPIC:
+                    pos_counts[t] += 1
+                    active.add(t)
+            if not active:
+                continue
+            capped_events.append((lr, active))
+        else:
+            capped_events.append((lr, present))
     try:
         from omega_core import bayesian_engine as _be
 
         hypotheses = [{"id": t, "label": t, "prior": 1.0} for t in topics]
         evidence_items = []
-        for ev in events:
-            if not isinstance(ev, dict):
-                continue
-            lr = _event_likelihood_ratio(ev)
-            if lr == 1.0:
-                continue
-            present = set(_event_topics(ev)) & topic_set
+        for lr, present in capped_events:
             if lr == LR_HIGH_DWELL:
                 lik = {t: (0.8 if t in present else 0.25) for t in topics}
             elif lr == LR_NORMAL_DWELL:
@@ -703,7 +762,8 @@ def _topic_posteriors(events: list, keyword_weights: dict) -> tuple[dict, list]:
             evidence_items.append({"evidence": f"mind_event_lr{lr}", "likelihoods": lik})
         if evidence_items:
             update = _be.bayesian_update(
-                hypotheses, evidence_items, use_decision1=False, damping=1.0, topic="mind_mirror_taste"
+                hypotheses, evidence_items, use_decision1=False,
+                damping=_TOPIC_DAMPING, topic="mind_mirror_taste",
             )
             posts = update.get("posteriors") or {}
             if update.get("ok") and posts and "H_other" in posts:
@@ -715,16 +775,11 @@ def _topic_posteriors(events: list, keyword_weights: dict) -> tuple[dict, list]:
                 return rounded, rejected
     except Exception:
         pass  # clean log-sum-exp fallback below
-    # Log-sum-exp fallback (bayesian_engine unavailable / failed).
+    # Damped log-sum-exp fallback (bayesian_engine unavailable / failed).
     log_w: dict[str, float] = {t: 0.0 for t in topics}
-    for ev in events:
-        if not isinstance(ev, dict):
-            continue
-        lr = _event_likelihood_ratio(ev)
-        if lr == 1.0:
-            continue
-        for t in set(_event_topics(ev)) & topic_set:
-            log_w[t] += math.log(lr)
+    for lr, present in capped_events:
+        for t in present:
+            log_w[t] += _TOPIC_DAMPING * math.log(lr)
     peak = max(log_w.values()) if log_w else 0.0
     weights = {t: math.exp(v - peak) for t, v in log_w.items()}
     weights["H_other"] = 0.08
@@ -740,13 +795,13 @@ def _topic_posteriors(events: list, keyword_weights: dict) -> tuple[dict, list]:
 def _cleaned_event(ev: dict):
     """Chrome-cleaned, reclassified copy of a stored event (None = drop).
 
-    Pure ad events are dropped: cleaned text shorter than 20 chars or
-    starting with promoted-ad boilerplate ("Order now ...").
+    Pure ad events and domain-only stubs are dropped cleanly.
     """
     if not isinstance(ev, dict):
         return None
-    text = strip_social_ui_chrome(str(ev.get("text") or ""))
-    if len(text) < 20 or re.match(r"(?i)order\s+now\b", text):
+    raw_text = str(ev.get("text") or "")
+    text = strip_social_ui_chrome(raw_text)
+    if len(text) < 20 or is_pure_ad(raw_text, text):
         return None
     out = dict(ev)
     out["text"] = text
@@ -1324,9 +1379,10 @@ def _pending_entities(events: list, taste: dict) -> list:
     counts: dict[str, int] = {}
     first_seen: list[str] = []
     for ev in reversed(events):
-        if not isinstance(ev, dict):
+        cleaned = _cleaned_event(ev)
+        if cleaned is None:
             continue
-        names = ev.get("tech_entities") or ev.get("entities") or extract_tech_entities(str(ev.get("text") or ""))
+        names = cleaned.get("tech_entities") or cleaned.get("entities") or extract_tech_entities(str(cleaned.get("text") or ""))
         for name in names or []:
             if name not in first_seen:
                 first_seen.append(str(name))
@@ -1348,11 +1404,10 @@ def scout_pending(limit: int = 3, offline: bool = False) -> dict:
     limit = max(0, int(limit))
     cards_existing = _read_jsonl(scout_cards_path())
     scouted = {str(c.get("repo")) for c in cards_existing if isinstance(c, dict) and c.get("ok") and c.get("repo")}
-    events = _read_jsonl(events_path())
+    raw_events = _read_jsonl(events_path())
+    events = [c for c in (_cleaned_event(ev) for ev in raw_events) if c is not None]
     wanted: list[str] = []
     for ev in reversed(events):
-        if not isinstance(ev, dict):
-            continue
         ev_repos = list(ev.get("github_repos") or [])
         for repo in _extract_github_repos(str(ev.get("text") or ""), list(ev.get("urls") or [])):
             if repo not in ev_repos:

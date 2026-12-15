@@ -30,16 +30,17 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import fcntl
 import inspect
 import json
 import math
 import os
 import re
 import secrets
-import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -50,6 +51,7 @@ import mission_queue  # noqa: E402
 import orchestrator  # noqa: E402
 import persistent_supervisor  # noqa: E402
 import persistent_tree  # noqa: E402
+import contextlib
 
 __all__ = [
     "state_path", "queue_path", "ledger_path", "checkpoint_path",
@@ -117,6 +119,8 @@ def _sync_paths() -> None:
     if os.environ.get("OMEGA_EXOCORTEX_CONFIG"):
         orchestrator.CONFIG = os.environ["OMEGA_EXOCORTEX_CONFIG"]
         decree.CONFIG = os.environ["OMEGA_EXOCORTEX_CONFIG"]
+    if os.environ.get("OMEGA_DELIVERABLES"):
+        mission_exec.DELIVERABLES_ROOT = os.environ["OMEGA_DELIVERABLES"]
 
 
 def state_path() -> str:
@@ -179,6 +183,66 @@ _V2_DEFAULTS = {
 }
 
 
+_THREAD_LOCKS_GUARD = threading.Lock()
+_THREAD_LOCKS: dict = {}
+_ACTIVE_FLOCKS = threading.local()
+
+
+def _get_thread_lock(lock_path: str) -> threading.RLock:
+    key = os.path.abspath(lock_path)
+    with _THREAD_LOCKS_GUARD:
+        lk = _THREAD_LOCKS.get(key)
+        if lk is None:
+            lk = threading.RLock()
+            _THREAD_LOCKS[key] = lk
+        return lk
+
+
+def _locked_op(target_path: str, fn):
+    import errno as _errno
+    import hashlib as _hashlib
+    import tempfile as _tempfile
+
+    lock_path = target_path + ".lock"
+    key = os.path.abspath(lock_path)
+    held = getattr(_ACTIVE_FLOCKS, "held", None)
+    if held is None:
+        held = set()
+        _ACTIVE_FLOCKS.held = held
+    if key in held:
+        return fn()
+    parent = os.path.dirname(lock_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tlock = _get_thread_lock(lock_path)
+    with tlock, contextlib.ExitStack() as stack:
+        lf = stack.enter_context(open(lock_path, "a+", encoding="utf-8"))
+        flocked = False
+        try:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            flocked = True
+        except OSError as exc:
+            if exc.errno not in (_errno.ENOSYS, _errno.EOPNOTSUPP, _errno.EINVAL):
+                raise
+            # Android /sdcard FUSE does not support flock(): mirror lock into $TMPDIR (f2fs/ext4).
+            tmp_lock_dir = os.path.join(_tempfile.gettempdir(), "omega_locks")
+            os.makedirs(tmp_lock_dir, exist_ok=True)
+            digest = _hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+            fallback_lock = os.path.join(tmp_lock_dir, f"pr_{digest}.lock")
+            lf = stack.enter_context(open(fallback_lock, "a+", encoding="utf-8"))
+            with contextlib.suppress(OSError):
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+                flocked = True
+        held.add(key)
+        try:
+            return fn()
+        finally:
+            held.discard(key)
+            if flocked:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+
 def _ensure_v2_defaults(state: dict) -> dict:
     for key, val in _V2_DEFAULTS.items():
         state.setdefault(key, val)
@@ -204,26 +268,28 @@ def save_state(state: dict, path: str = None) -> dict:
     _sync_paths()
     _ensure_v2_defaults(state)
     p = path or state_path()
-    state["updated_ts"] = time.time()
-    if isinstance(state.get("history"), list):
-        state["history"] = state["history"][-20:]
-    parent = os.path.dirname(p)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    tmp = f"{p}.tmp.{os.getpid()}"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, p)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-    return state
+
+    def _write():
+        state["updated_ts"] = time.time()
+        if isinstance(state.get("history"), list):
+            state["history"] = state["history"][-20:]
+        parent = os.path.dirname(p)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp = f"{p}.tmp.{os.getpid()}.{threading.get_ident()}"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(state, f, indent=2, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, p)
+        finally:
+            if os.path.exists(tmp):
+                with contextlib.suppress(OSError):
+                    os.remove(tmp)
+        return state
+
+    return _locked_op(p, _write)
 
 
 _load_state = load_state
@@ -286,10 +352,8 @@ def classify_tier(goal: str, forced: int = None, mission_tier: int = None) -> in
         tier = max(tier, int(forced))
     if mission_tier is not None:
         tier = max(tier, int(mission_tier))
-    try:
+    with contextlib.suppress(Exception):
         tier = max(tier, int(decree._guess_tier(goal or "")))  # noqa: SLF001 - sibling convention
-    except Exception:
-        pass
     try:
         import packs
         tier = max(tier, int(packs.match(goal or "").get("tier_floor", 0)))
@@ -328,20 +392,16 @@ def _mission_domain(mission, goal: str) -> str:
 
 def _set_mission_status(mission_id: str, status: str, note: str = None) -> None:
     _sync_paths()
-    try:
+    with contextlib.suppress(Exception):
         mission_queue.set_status(mission_id, status, note=note)
-    except Exception:
-        pass
 
 
 def _attach_claims(mission_id: str, claim_ids: list) -> None:
     if not claim_ids:
         return
     _sync_paths()
-    try:
+    with contextlib.suppress(Exception):
         mission_queue.attach_evidence(mission_id, list(claim_ids))
-    except Exception:
-        pass
 
 
 def _write_checkpoint(mission_id: str, phase: str, extra: dict = None) -> None:
@@ -420,28 +480,84 @@ def _step_timeout(state: dict) -> int:
     return max(1, cap)
 
 
+def _render_cmd_with_env(cmd: str, tmpl_vars: dict) -> tuple:
+    """Substitute {{KEY}} safely via env var indirection so quotes/$()/` cannot inject."""
+    extra_env = {}
+    env_names = {}
+    for key, val in tmpl_vars.items():
+        ename = f"OMEGA_TMPL_{key}"
+        extra_env[ename] = str(val)
+        env_names[key] = ename
+    out = []
+    i = 0
+    n = len(cmd)
+    in_sq = False
+    in_dq = False
+    while i < n:
+        ch = cmd[i]
+        if ch == "\\" and not in_sq and i + 1 < n:
+            out.append(cmd[i:i + 2])
+            i += 2
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_sq:
+            in_dq = not in_dq
+            out.append(ch)
+            i += 1
+            continue
+        if cmd.startswith("{{", i):
+            end = cmd.find("}}", i + 2)
+            if end > i + 2:
+                key = cmd[i + 2:end]
+                if key in env_names:
+                    ename = env_names[key]
+                    if in_dq:
+                        out.append(f"${{{ename}}}")
+                    elif in_sq:
+                        out.append(f"\x27\"${{{ename}}}\"\x27")
+                    else:
+                        out.append(f'"${{{ename}}}"')
+                    i = end + 2
+                    continue
+        out.append(ch)
+        i += 1
+    return "".join(out), extra_env
+
+
 def _run_cmd(cmd: str, state: dict, pass_num: int) -> tuple:
     """Run a configured shell command. Returns (ok, error, tail)."""
     last_error = str(state.get("last_error", "") or "")
     context_text = _build_context(state)
-    rendered = cmd
-    for key, val in (("GOAL", str(state.get("goal", ""))),
-                     ("MISSION_ID", str(state.get("mission_id", ""))),
-                     ("PASS_NUM", str(pass_num)),
-                     ("LAST_ERROR", last_error[:500]),
-                     ("CONTEXT", context_text),
-                     ("TREE_BRIEF", str(state.get("_tree_brief", ""))),
-                     ("STEER_NOTES", str(state.get("_steer_notes", ""))),
-                     ("SUPERVISOR_SPEC", str(state.get("_supervisor_spec", "")))):
-        rendered = rendered.replace("{{" + key + "}}", val)
-    env = dict(os.environ)
-    env.update({
-        "MISSION_ID": str(state.get("mission_id", "")),
+    mission_id = str(state.get("mission_id", ""))
+    mission = _find_mission(mission_id) if mission_id else None
+    domain_val = str(state.get("domain") or _mission_domain(mission, state.get("goal", "")) or "general")
+    tmpl_vars = {
         "GOAL": str(state.get("goal", "")),
+        "MISSION_ID": mission_id,
         "PASS_NUM": str(pass_num),
         "LAST_ERROR": last_error[:500],
-        "OMEGA_PERSISTENT_MISSION_ID": str(state.get("mission_id", "")),
+        "CONTEXT": context_text,
+        "TREE_BRIEF": str(state.get("_tree_brief", "")),
+        "STEER_NOTES": str(state.get("_steer_notes", "")),
+        "SUPERVISOR_SPEC": str(state.get("_supervisor_spec", "")),
+        "DOMAIN": domain_val,
+    }
+    rendered, tmpl_env = _render_cmd_with_env(cmd, tmpl_vars)
+    env = dict(os.environ)
+    env.update(tmpl_env)
+    env.update({
+        "MISSION_ID": mission_id,
+        "GOAL": str(state.get("goal", "")),
+        "DOMAIN": domain_val,
+        "PASS_NUM": str(pass_num),
+        "LAST_ERROR": last_error[:500],
+        "OMEGA_PERSISTENT_MISSION_ID": mission_id,
         "OMEGA_PERSISTENT_GOAL": str(state.get("goal", "")),
+        "OMEGA_PERSISTENT_DOMAIN": domain_val,
         "OMEGA_PERSISTENT_PASS_NUM": str(pass_num),
         "OMEGA_PERSISTENT_LAST_ERROR": last_error[:500],
         "OMEGA_PERSISTENT_STATE": state_path(),
@@ -517,8 +633,18 @@ def _trip_circuit_breaker(state: dict, max_same_error: int) -> dict:
 
 
 def _deadline_exceeded(state: dict) -> bool:
+    dl = state.get("deadline_ts")
+    if dl is None or dl == "" or dl == 0:
+        try:
+            st = float(state.get("started_ts") or 0)
+            bm = float(state.get("budget_minutes") or 0)
+            if st > 0 and bm > 0:
+                return time.time() >= (st + bm * 60.0)
+        except (TypeError, ValueError):
+            pass
+        return False
     try:
-        return time.time() >= float(state.get("deadline_ts", 0) or 0)
+        return time.time() >= float(dl)
     except (TypeError, ValueError):
         return False
 
@@ -586,23 +712,19 @@ def _save_inbox(items: list) -> None:
     parent = os.path.dirname(p)
     if parent:
         os.makedirs(parent, exist_ok=True)
-    tmp = "{}.tmp.{}".format(p, os.getpid())
+    tmp = f"{p}.tmp.{os.getpid()}"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             for it in items:
                 f.write(json.dumps(it, ensure_ascii=False) + "\n")
             f.flush()
-            try:
+            with contextlib.suppress(OSError):
                 os.fsync(f.fileno())
-            except OSError:
-                pass
         os.replace(tmp, p)
     finally:
         if os.path.exists(tmp):
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(tmp)
-            except OSError:
-                pass
 
 
 def _append_inbox(item: dict) -> dict:
@@ -613,10 +735,8 @@ def _append_inbox(item: dict) -> dict:
     with open(p, "a", encoding="utf-8") as f:
         f.write(json.dumps(item, ensure_ascii=False) + "\n")
         f.flush()
-        try:
+        with contextlib.suppress(OSError):
             os.fsync(f.fileno())
-        except OSError:
-            pass
     return item
 
 
@@ -635,85 +755,10 @@ def _normalize_kind(kind: str) -> str:
     return k
 
 
-def _sync_pending_to_state_file() -> None:
-    """Best-effort: mirror inbox counts into persistent_state.json."""
-    try:
-        st = load_state()
-        if st is None:
-            return
-        s_count, f_count = count_pending()
-        st["pending_steers"] = s_count
-        st["pending_followups"] = f_count
-        save_state(st)
-    except Exception:
-        pass
-
-
-def enqueue_steer(message: str) -> dict:
-    items = _load_inbox()
-    item = {
-        "id": _new_inbox_id({i.get("id") for i in items}),
-        "type": "steer",
-        "message": str(message or ""),
-        "ts": time.time(),
-        "consumed": False,
-    }
-    _append_inbox(item)
-    _sync_pending_to_state_file()
-    return dict(item)
-
-
-def enqueue_followup(goal: str, budget_minutes: int = None) -> dict:
-    items = _load_inbox()
-    item = {
-        "id": _new_inbox_id({i.get("id") for i in items}),
-        "type": "followup",
-        "goal": str(goal or ""),
-        "budget_minutes": (None if budget_minutes is None
-                           else int(budget_minutes)),
-        "ts": time.time(),
-        "consumed": False,
-    }
-    _append_inbox(item)
-    _sync_pending_to_state_file()
-    return dict(item)
-
-
-def _peek_pending(kind: str) -> list:
-    k = _normalize_kind(kind)
-    return [dict(i) for i in _load_inbox()
-            if _normalize_kind(i.get("type", "")) == k and not i.get("consumed")]
-
-
-def _consume_ids(ids) -> list:
-    ids = set(ids or [])
-    if not ids:
-        return []
-    items = _load_inbox()
-    consumed = []
-    for it in items:
-        if it.get("id") in ids and not it.get("consumed"):
-            it["consumed"] = True
-            consumed.append(dict(it))
-    if consumed:
-        _save_inbox(items)
-        _sync_pending_to_state_file()
-    return consumed
-
-
-def pop_pending(kind: str) -> list:
-    """Atomically mark matching unconsumed items consumed; return them."""
-    pending = _peek_pending(kind)
-    if not pending:
-        return []
-    return _consume_ids([i.get("id") for i in pending])
-
-
-def count_pending() -> tuple:
-    """Return (pending_steers, pending_followups)."""
+def _count_items(items: list) -> tuple:
     s_count = 0
     f_count = 0
-    for it in _load_inbox():
+    for it in items:
         if it.get("consumed"):
             continue
         t = _normalize_kind(it.get("type", ""))
@@ -724,13 +769,129 @@ def count_pending() -> tuple:
     return s_count, f_count
 
 
+def _sync_pending_to_state_file(s_count: int = None, f_count: int = None) -> None:
+    """Best-effort: mirror inbox counts into persistent_state.json."""
+    try:
+        if s_count is None or f_count is None:
+            s_count, f_count = count_pending()
+
+        def _op():
+            st = load_state()
+            if st is None:
+                return
+            st["pending_steers"] = s_count
+            st["pending_followups"] = f_count
+            save_state(st)
+
+        _locked_op(state_path(), _op)
+    except Exception:
+        pass
+
+
+def enqueue_steer(message: str) -> dict:
+    def _op():
+        items = _load_inbox()
+        item = {
+            "id": _new_inbox_id({i.get("id") for i in items}),
+            "type": "steer",
+            "message": str(message or ""),
+            "ts": time.time(),
+            "consumed": False,
+        }
+        _append_inbox(item)
+        s_c, f_c = _count_items(items + [item])
+        return dict(item), s_c, f_c
+
+    item, s_c, f_c = _locked_op(inbox_path(), _op)
+    _sync_pending_to_state_file(s_c, f_c)
+    return item
+
+
+def enqueue_followup(goal: str, budget_minutes: int = None) -> dict:
+    def _op():
+        items = _load_inbox()
+        item = {
+            "id": _new_inbox_id({i.get("id") for i in items}),
+            "type": "followup",
+            "goal": str(goal or ""),
+            "budget_minutes": (None if budget_minutes is None
+                               else int(budget_minutes)),
+            "ts": time.time(),
+            "consumed": False,
+        }
+        _append_inbox(item)
+        s_c, f_c = _count_items(items + [item])
+        return dict(item), s_c, f_c
+
+    item, s_c, f_c = _locked_op(inbox_path(), _op)
+    _sync_pending_to_state_file(s_c, f_c)
+    return item
+
+
+def _peek_pending(kind: str) -> list:
+    k = _normalize_kind(kind)
+    items = _locked_op(inbox_path(), _load_inbox)
+    return [dict(i) for i in items
+            if _normalize_kind(i.get("type", "")) == k and not i.get("consumed")]
+
+
+def _consume_ids(ids) -> list:
+    ids = set(ids or [])
+    if not ids:
+        return []
+
+    def _op():
+        items = _load_inbox()
+        consumed = []
+        for it in items:
+            if it.get("id") in ids and not it.get("consumed"):
+                it["consumed"] = True
+                consumed.append(dict(it))
+        if consumed:
+            _save_inbox(items)
+            s_c, f_c = _count_items(items)
+            return consumed, s_c, f_c
+        return consumed, None, None
+
+    consumed, s_c, f_c = _locked_op(inbox_path(), _op)
+    if consumed and s_c is not None:
+        _sync_pending_to_state_file(s_c, f_c)
+    return consumed
+
+
+def pop_pending(kind: str) -> list:
+    """Atomically mark matching unconsumed items consumed; return them."""
+    k = _normalize_kind(kind)
+
+    def _op():
+        items = _load_inbox()
+        consumed = []
+        for it in items:
+            if _normalize_kind(it.get("type", "")) == k and not it.get("consumed"):
+                it["consumed"] = True
+                consumed.append(dict(it))
+        if consumed:
+            _save_inbox(items)
+            s_c, f_c = _count_items(items)
+            return consumed, s_c, f_c
+        return consumed, None, None
+
+    consumed, s_c, f_c = _locked_op(inbox_path(), _op)
+    if consumed and s_c is not None:
+        _sync_pending_to_state_file(s_c, f_c)
+    return consumed
+
+
+def count_pending() -> tuple:
+    """Return (pending_steers, pending_followups)."""
+    items = _locked_op(inbox_path(), _load_inbox)
+    return _count_items(items)
+
+
 def _steer_texts(items) -> list:
     out = []
     for it in items or []:
-        if isinstance(it, dict):
-            txt = it.get("message") or it.get("goal") or it.get("text") or ""
-        else:
-            txt = it
+        txt = it.get("message") or it.get("goal") or it.get("text") or "" if isinstance(it, dict) else it
         txt = str(txt or "").strip()
         if txt:
             out.append(txt)
@@ -788,13 +949,14 @@ def _call_supervisor(state: dict, pass_num: int, verify_ok: bool,
     fallback = persistent_supervisor.supervise_pass(
         state.get("goal", ""), pass_num, verify_ok, verify_tail, diff_text,
         tree_brief, steers, same_error_count, max_same_error=max_same_error,
-        model_cmd=None)
+        model_cmd=None, deadline_ts=state.get("deadline_ts"))
     if supervisor_fn is None:
         if supervisor_cmd:
             decided = persistent_supervisor.supervise_pass(
                 state.get("goal", ""), pass_num, verify_ok, verify_tail,
                 diff_text, tree_brief, steers, same_error_count,
-                max_same_error=max_same_error, model_cmd=supervisor_cmd)
+                max_same_error=max_same_error, model_cmd=supervisor_cmd,
+                deadline_ts=state.get("deadline_ts"))
             return _normalize_decision(decided, fallback)
         return _normalize_decision(fallback, fallback)
     kwargs_all = {
@@ -846,6 +1008,17 @@ def _head_sha_for_state(state: dict) -> str:
         return ""
 
 
+def _mission_tree_nodes(mission_id: str) -> list:
+    try:
+        nodes = persistent_tree.load_tree(tree_path())
+    except Exception:
+        return []
+    mid = str(mission_id or "")
+    if not mid:
+        return nodes
+    return [n for n in nodes if str(n.get("mission_id") or "") == mid]
+
+
 def _append_pass_node(state: dict, pass_num: int, verdict: str, action: str,
                       diagnosis: str, err: str = "", files_touched=None,
                       branch_summary: str = None, hypothesis: str = None) -> dict:
@@ -879,7 +1052,7 @@ def _append_pass_node(state: dict, pass_num: int, verdict: str, action: str,
     if verdict in ("PASS", "APPROVE"):
         state["_clean_node_id"] = appended.get("id", "")
     try:
-        nodes = persistent_tree.load_tree(tree_path())
+        nodes = _mission_tree_nodes(state.get("mission_id", ""))
         state["tree_nodes"] = len(nodes)
         state["tree_branches"] = persistent_tree.branch_count(nodes)
     except Exception:
@@ -919,8 +1092,8 @@ def _decision_after(state: dict, pass_num: int, verify_ok: bool,
     if not verify_ok and same_at_call >= max(1, int(max_same_error)):
         decision = {
             "action": "ESCALATE",
-            "diagnosis": "circuit-breaker: same error {}x (circuit breaker "
-                         "at {}x)".format(same_at_call, max_same_error),
+            "diagnosis": f"circuit-breaker: same error {same_at_call}x (circuit breaker "
+                         f"at {max_same_error}x)",
             "next_spec": decision.get("next_spec", ""),
             "branch_reason": decision.get("branch_reason", ""),
         }
@@ -945,7 +1118,7 @@ def _decision_after(state: dict, pass_num: int, verify_ok: bool,
     clean_id = ""
     if action == "BRANCH":
         try:
-            nodes_before = persistent_tree.load_tree(tree_path())
+            nodes_before = _mission_tree_nodes(state.get("mission_id", ""))
         except Exception:
             nodes_before = []
         leaf_before = state.get("active_node_id") or (
@@ -995,16 +1168,15 @@ def _decision_after(state: dict, pass_num: int, verify_ok: bool,
         # Stash the summary for the first node of the new branch too.
         state["_pending_branch_summary"] = branch_summary
         try:
-            cur_num = int(str(state.get("current_branch") or "b1").lstrip("b") or 1)
+            _raw_br = str(state.get("current_branch") or "b1")
+            cur_num = int((_raw_br[1:] if _raw_br.startswith("b") else _raw_br) or 1)
         except ValueError:
             cur_num = 1
         # Prefer branch_count+1 so b2, b3... stay monotonic across reloads.
-        try:
+        with contextlib.suppress(TypeError, ValueError):
             cur_num = max(cur_num, int(state.get("tree_branches", 0) or 0))
-        except (TypeError, ValueError):
-            pass
         state["_branch_num"] = cur_num + 1
-        state["current_branch"] = "b{}".format(cur_num + 1)
+        state["current_branch"] = f"b{cur_num + 1}"
         state["_parent_node_id"] = clean_id or ""
         state["_branch_abandoned_norm"] = normalize_error(err) \
             or str(state.get("_error_streak_norm", "") or "")
@@ -1040,6 +1212,7 @@ def _failure_followup(state: dict, decision: dict, tripped: bool,
         return "RETURN", _trip_circuit_breaker(state, max_same_error)
     if _deadline_exceeded(state):
         return "RETURN", _stop_for_deadline(state, verified=False)
+    state["pass_completed"] = True
     if int(pass_num) >= int(max_p):
         save_state(state)
         return "BREAK", state
@@ -1159,10 +1332,8 @@ def _sleep_between_passes(state: dict, sleep_seconds: int):
     """
     state["mode"] = "SLEEPING"
     state["phase"] = "SLEEPING"
-    try:
+    with contextlib.suppress(Exception):
         state["pending_steers"], state["pending_followups"] = count_pending()
-    except Exception:
-        pass
     state["sleep_seconds"] = int(sleep_seconds)
     add_history(state, "SLEEPING", False,
                 f"sleeping {int(sleep_seconds)}s before pass {int(state.get('pass_num', 0)) + 1}")
@@ -1332,11 +1503,12 @@ def create_state(goal: str = "", budget_minutes: int = 240, max_passes: int = 6,
     _sync_paths()
     now = time.time()
     existing_state = load_state()
-    resumable = (
+    resumable = bool(
         mission_id and existing_state
         and existing_state.get("mission_id") == mission_id
         and existing_state.get("mode") in ("ACTIVE", "SLEEPING", "PAUSED")
         and existing_state.get("active")
+        and not _deadline_exceeded(existing_state)
     )
 
     mission = _find_mission(mission_id) if mission_id else None
@@ -1359,17 +1531,17 @@ def create_state(goal: str = "", budget_minutes: int = 240, max_passes: int = 6,
 
     mission_id = mission["id"]
     goal = goal or mission.get("goal", "")
+    resolved_domain = domain or mission.get("domain") or _mission_domain(mission, goal)
     effective_tier = classify_tier(goal, forced=tier, mission_tier=mission.get("tier"))
     if int(mission.get("tier", 0)) != effective_tier:
-        try:
+        with contextlib.suppress(Exception):
             mission_queue.update(mission_id, {"tier": effective_tier})
-        except Exception:
-            pass
 
     if resumable:
         state = dict(existing_state)
         state.update({
             "goal": goal,
+            "domain": resolved_domain,
             "tier": effective_tier,
             "max_passes": int(max_passes),
             "sleep_seconds": int(sleep_seconds),
@@ -1389,6 +1561,7 @@ def create_state(goal: str = "", budget_minutes: int = 240, max_passes: int = 6,
         "mode": "ACTIVE",
         "mission_id": mission_id,
         "goal": goal,
+        "domain": resolved_domain,
         "tier": effective_tier,
         "budget_minutes": int(budget_minutes),
         "started_ts": now,
@@ -1417,10 +1590,8 @@ def create_state(goal: str = "", budget_minutes: int = 240, max_passes: int = 6,
         "worktree_path": "",
         "current_branch": "b1",
     }
-    try:
+    with contextlib.suppress(Exception):
         state["pending_steers"], state["pending_followups"] = count_pending()
-    except Exception:
-        pass
     add_history(state, "PLAN", True, f"mission {mission_id} created (tier {effective_tier})")
     save_state(state)
     return state
@@ -1486,10 +1657,8 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
         state["worktree_path"] = str(worktree_path)
     if state.get("_parent_node_id") is None:
         state["_parent_node_id"] = state.get("active_node_id", "") or ""
-    try:
+    with contextlib.suppress(Exception):
         state["pending_steers"], state["pending_followups"] = count_pending()
-    except Exception:
-        pass
     state["pid"] = os.getpid()
 
     mission_id = state.get("mission_id", "")
@@ -1520,20 +1689,41 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
     if action != "CONTINUE":
         return state
 
+    # Refuse explicit placeholder verify_cmd before wasting any build pass.
+    if (state.get("verify_cmd") is not None
+            and str(state["verify_cmd"]).strip().lower() in PLACEHOLDER_VERIFY_CMDS):
+        note = "vacuous verification refused: verify_cmd is a placeholder"
+        state["mode"] = "ESCALATED"
+        state["phase"] = "ESCALATED"
+        state["active"] = False
+        state["last_error"] = note
+        add_history(state, "ESCALATED", False, note)
+        save_state(state)
+        _set_mission_status(mission_id, "escalated", note=note)
+        return state
+
     state["mode"] = "ACTIVE"
     state["active"] = True
     save_state(state)
 
     max_p = max(1, int(state.get("max_passes", 6)))
-    # Fresh states start at pass 1; a crash-resumed state continues after
-    # its last recorded pass_num.
-    if state.get("pass_num"):
-        first_pass = int(state["pass_num"]) + 1
+    # Fresh states start at pass 1; a crash-resumed state re-runs an
+    # interrupted pass (pass_completed is False, or legacy mid-pass phase).
+    last_pass = int(state.get("pass_num") or 0)
+    if last_pass > 0:
+        pass_done = state.get("pass_completed")
+        if pass_done is False or (
+            pass_done is None and state.get("phase") in ("PLAN", "BUILD", "VERIFY", "REFINE")
+        ):
+            first_pass = last_pass
+        else:
+            first_pass = last_pass + 1
     else:
         first_pass = 1
 
     for pass_num in range(first_pass, max_p + 1):
         state["pass_num"] = pass_num
+        state["pass_completed"] = False
 
         # --- control + deadline gates before every pass ---
         action, state = _control_check(state)
@@ -1559,17 +1749,15 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
         state["_steer_notes"] = "; ".join(_steer_msgs)
         state["_steer_texts"] = list(_steer_msgs)
         try:
-            _nodes_now = persistent_tree.load_tree(tree_path())
+            _nodes_now = _mission_tree_nodes(mission_id)
         except Exception:
             _nodes_now = []
         state["_tree_brief"] = persistent_tree.build_compacted_brief(
             _nodes_now,
             state.get("active_node_id")
             or (_nodes_now[-1].get("id", "") if _nodes_now else "")) if _nodes_now else ""
-        try:
+        with contextlib.suppress(Exception):
             state["pending_steers"], state["pending_followups"] = count_pending()
-        except Exception:
-            pass
         if state.get("_parent_node_id") is None:
             state["_parent_node_id"] = state.get("active_node_id", "") or ""
 
@@ -1587,10 +1775,8 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
                 mission = None
         if mission and mission.get("status") == "queued":
             _set_mission_status(mission_id, "in_progress")
-        try:
+        with contextlib.suppress(Exception):
             mission_queue.bump_attempt(mission_id)
-        except Exception:
-            pass
         _write_checkpoint(mission_id, "PLAN", {"pass_num": pass_num})
         add_history(state, "PLAN", True, f"pass {pass_num} plan mission={mission_id}")
         save_state(state)
@@ -1714,12 +1900,11 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
             hypothesis=str(state.get("goal", ""))[:200])
         state.pop("_branch_abandoned_norm", None)
         state.pop("_branch_baseline_count", None)
-        try:
+        with contextlib.suppress(Exception):
             state["pending_steers"], state["pending_followups"] = count_pending()
-        except Exception:
-            pass
 
         # Clean -> DONE: deliver the mission and attach every claim receipt.
+        state["pass_completed"] = True
         state["mode"] = "DONE"
         state["phase"] = "DONE"
         state["active"] = False
@@ -1803,6 +1988,8 @@ def _spawn_detached(state: dict, goal, budget_minutes, max_passes, sleep_seconds
             "--max-same-error", str(int(max_same_error))]
     if tier is not None:
         argv += ["--tier", str(int(tier))]
+    if state.get("domain"):
+        argv += ["--domain", str(state["domain"])]
     for flag, val in (("--build-cmd", build_cmd or state.get("build_cmd")),
                       ("--verify-cmd", verify_cmd or state.get("verify_cmd")),
                       ("--refine-cmd", refine_cmd or state.get("refine_cmd"))):
@@ -1810,54 +1997,131 @@ def _spawn_detached(state: dict, goal, budget_minutes, max_passes, sleep_seconds
             argv += [flag, val]
     env = dict(os.environ)
     env["OMEGA_PERSISTENT_STATE"] = state_path()
-    log_fh = open(log_path, "a", encoding="utf-8")
-    try:
+    with open(log_path, "a", encoding="utf-8") as log_fh:
         proc = subprocess.Popen(argv, stdout=log_fh, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, env=env,
                                 start_new_session=True)
-    finally:
-        log_fh.close()
-    # Record the child's pid (it also sets its own pid on resume).
-    disk = load_state()
-    if disk is not None and disk.get("mission_id") == state.get("mission_id"):
-        disk["pid"] = proc.pid
-        save_state(disk)
-        state = disk
-    else:
-        state = dict(state)
-        state["pid"] = proc.pid
-        save_state(state)
-    state["pid"] = proc.pid
-    return state
+
+    # Record child pid under state lock only if child has not already finished/progressed.
+    def _record_pid():
+        disk = load_state()
+        if disk is not None and disk.get("mission_id") == state.get("mission_id"):
+            if disk.get("mode") in ("DONE", "ESCALATED", "STOPPED") or int(disk.get("pass_num") or 0) > 0:
+                return disk
+            disk["pid"] = proc.pid
+            save_state(disk)
+            return disk
+        updated = dict(state)
+        updated["pid"] = proc.pid
+        save_state(updated)
+        return updated
+
+    return _locked_op(state_path(), _record_pid)
 
 
 # --------------------------------------------------------------------------
 # status / pause / resume / stop
 # --------------------------------------------------------------------------
 
+def _pid_alive(pid) -> bool:
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            stat_line = f.read()
+        rparen = stat_line.rfind(")")
+        if rparen >= 0:
+            after = stat_line[rparen + 1:].lstrip()
+            if after and after[0] == "Z":
+                return False
+    except OSError:
+        pass
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _reconcile_state(state):
+    if state is None:
+        return None
+    mode = state.get("mode")
+    if mode in ("DONE", "ESCALATED", "STOPPED"):
+        if state.get("active"):
+            state["active"] = False
+            save_state(state)
+        return state
+    if (state.get("active") or mode in ("ACTIVE", "SLEEPING", "PAUSED")) and _deadline_exceeded(state):
+        return _stop_for_deadline(state, verified=(mode == "DONE"))
+    if mode in ("ACTIVE", "SLEEPING") and state.get("active"):
+        pid = state.get("pid")
+        if pid is not None and pid != "":
+            try:
+                pid_int = int(pid)
+            except (TypeError, ValueError):
+                pid_int = 0
+            if pid_int > 0 and pid_int != os.getpid() and not _pid_alive(pid_int):
+                note = f"runner process exited unexpectedly (stale pid {pid_int})"
+                state["mode"] = "ESCALATED"
+                state["phase"] = "ESCALATED"
+                state["active"] = False
+                state["last_error"] = note
+                add_history(state, "ESCALATED", False, note)
+                save_state(state)
+                _set_mission_status(state.get("mission_id", ""), "escalated", note=note)
+                return state
+    return state
+
+
 def status() -> dict:
-    state = load_state()
-    return state if state is not None else _idle()
+    def _op():
+        state = _reconcile_state(load_state())
+        return state if state is not None else _idle()
+
+    return _locked_op(state_path(), _op)
 
 
 def pause() -> dict:
-    state = load_state()
-    if state is None:
-        return _idle()
-    state["mode"] = "PAUSED"
-    save_state(state)
-    return state
+    def _op():
+        state = _reconcile_state(load_state())
+        if state is None:
+            return _idle()
+        if (not state.get("active")
+                or state.get("mode") in ("DONE", "ESCALATED", "STOPPED")
+                or int(state.get("tier", 0) or 0) >= 2):
+            return state
+        state["mode"] = "PAUSED"
+        save_state(state)
+        return state
+
+    return _locked_op(state_path(), _op)
 
 
 def resume() -> dict:
-    state = load_state()
-    if state is None:
-        return _idle()
-    if state.get("mode") == "PAUSED":
-        state["mode"] = "ACTIVE"
-        state["active"] = True
-        save_state(state)
-    return state
+    def _op():
+        state = _reconcile_state(load_state())
+        if state is None:
+            return _idle()
+        if int(state.get("tier", 0) or 0) >= 2:
+            return state
+        if _deadline_exceeded(state):
+            return _stop_for_deadline(state, verified=(state.get("mode") == "DONE"))
+        if state.get("mode") == "PAUSED":
+            state["mode"] = "ACTIVE"
+            state["active"] = True
+            save_state(state)
+        return state
+
+    return _locked_op(state_path(), _op)
 
 
 def _pid_is_runner(pid) -> bool:
@@ -1887,10 +2151,8 @@ def stop() -> dict:
     save_state(state)
     # Terminate the detached loop only if it really is this runner (SIGTERM).
     if _pid_is_runner(pid):
-        try:
+        with contextlib.suppress(OSError):
             os.kill(int(pid), signal.SIGTERM)
-        except OSError:
-            pass
     return state
 
 

@@ -36,10 +36,20 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import sys
 import tempfile
 import time
 from typing import Any
+
+
+def _repo_root() -> str:
+    """Return the Absolute-max repository root containing ``omega_core``."""
+    derived = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for cand in (derived, os.path.expanduser("~/projects/Absolute-max")):
+        if cand and os.path.isdir(os.path.join(cand, "omega_core")):
+            return cand
+    return derived or os.getcwd()
 
 
 def _bootstrap_sys_path() -> None:
@@ -374,43 +384,73 @@ def _run_alien(goal: str, offline: bool = False) -> dict:
         from omega_core import non_consensus_v2 as nc
 
         live = nc.run_non_consensus_v2(goal, use_llm=True)
-        vs = nc.verbalized_sample_candidates(goal, k=5, use_llm=False)
+        vs = nc.verbalized_sample_candidates(goal, k=5, use_llm=True)
         winner = vs.get("alien_space_winner") or {}
+        cands = vs.get("candidates") or []
         survivors = []
         for s in live.get("survivors") or []:
             if not isinstance(s, dict):
                 continue
+            url = str(s.get("url") or "")
+            raw_prior = s.get("prior_p")
+            if raw_prior is None:
+                raw_prior = 0.15 if url else 0.25
             survivors.append({
                 "move": str(s.get("move") or s.get("title") or goal[:80])[:300],
                 "axis": str(s.get("axis") or s.get("source") or "live")[:120],
                 "mechanism": str(s.get("mechanism") or s.get("snippet") or "")[:400],
-                "url": str(s.get("url") or ""),
+                "url": url,
+                "prior_p": raw_prior,
                 "first_48h_test": str(s.get("first_48h_test") or "Verify primary eligibility & ship minimal PoC in 48h")[:300],
             })
-        first_test = survivors[0]["first_48h_test"] if survivors else str(winner.get("falsifier") or "Ship cheapest killable prototype within 48h")
-        result = {
+        banned = [str(b) for b in (live.get("banned_consensus") or [])]
+        hidden = [str(h) for h in (live.get("hidden_defaults") or [])]
+        if not banned:
+            decomp_fb = nc.decompose_move37_axes(goal, use_llm=False)
+            banned = [str(b) for b in (decomp_fb.get("banned_consensus") or [])]
+            if not hidden:
+                hidden = [str(h) for h in (decomp_fb.get("hidden_defaults") or [])]
+        kill_log = [s for s in (live.get("kill_log") or []) if isinstance(s, dict)]
+        if not kill_log:
+            kill_log = [
+                {"option": b[:300], "why_killed": "Banned consensus default: mainstream/obvious answer named by Move-37 decomposition."}
+                for b in banned
+            ]
+            for c in cands:
+                if isinstance(c, dict) and float(c.get("prior_p") or 0.0) >= 0.30:
+                    kill_log.append({
+                        "option": str(c.get("label") or "")[:200],
+                        "why_killed": "Consensus head of distribution killed in favour of the alien tail: "
+                                      + str(c.get("falsifier") or "no falsifiable edge within 48h")[:250],
+                    })
+        if not survivors:
+            return _offline_alien_result(goal, reason="live_result_thin")
+        first_test = survivors[0]["first_48h_test"]
+        neg = live.get("active_negative_constraints")
+        if neg is None:
+            try:
+                neg = nc.match_negative_constraints(goal, limit=6)
+            except Exception:
+                neg = []
+        return {
             "ok": True,
             "goal": goal,
             "mode": "live",
             "source": "non_consensus_v2_live",
-            "banned_consensus": [str(b) for b in (live.get("banned_consensus") or [])],
-            "hidden_defaults": [str(h) for h in (live.get("hidden_defaults") or [])],
+            "banned_consensus": banned,
+            "hidden_defaults": hidden,
             "axes": _normalize_axes(live.get("axes"), goal),
             "native_queries": live.get("native_queries") or {"zh": "", "ru": ""},
-            "active_negative_constraints": live.get("active_negative_constraints") or [],
-            "primary_evidence_count": live.get("primary_evidence_count", 0),
+            "active_negative_constraints": neg or [],
+            "primary_evidence_count": live.get("primary_evidence_count", len(survivors)),
             "survivors": survivors,
-            "kill_log": [s for s in (live.get("kill_log") or []) if isinstance(s, dict)],
-            "candidates": vs.get("candidates") or [],
+            "kill_log": kill_log,
+            "candidates": cands,
             "alien_space_winner": winner,
             "first_48h_test": first_test,
             "falsification_test": first_test,
             "prosecutor_mode": live.get("prosecutor_mode") or "live",
         }
-        if not result["banned_consensus"] or not result["kill_log"]:
-            # Live path returned thin structure: guarantee the full contract offline.
-            return _offline_alien_result(goal, reason="live_result_thin")
-        return result
     except Exception as exc:  # 503/429/quota/malformed: deterministic fallback, never crash
         return _offline_alien_result(goal, reason=f"{type(exc).__name__}: {exc}")
 
@@ -429,38 +469,130 @@ def alien(goal: str, offline: bool = False) -> dict:
 
 _RUIN_FLOOR_GEL = 2000.0
 _RUIN_CAPITAL_GEL = 2500.0  # 2000 GEL ring-fenced principal + 500 GEL risk budget
-_RUIN_RISK_WORDS = ("all-in", "all in", "gamble", "leverage", "borrow", "margin", "principal", "ruin", "bet all")
+_RUIN_SAFE_NEGATIONS_RE = re.compile(
+    r"\b(?:unleveraged|non[\s\-]?leveraged|no\s+leverage|without\s+leverage|"
+    r"zero\s+leverage|0x\s*leverage|non[\s\-]?margin|no\s+margin|without\s+margin|"
+    r"principal[\s\-]?free|principal[\s\-]?protected|protect(?:ing)?\s+principal|"
+    r"ring[\s\-]?fence(?:d)?\s+principal|no\s+borrow(?:ing)?|without\s+borrow(?:ing)?|"
+    r"non[\s\-]?gamble|not\s+a\s+gamble)\b",
+    re.IGNORECASE,
+)
+_RUIN_RISK_RE = re.compile(
+    r"\b(?:all[\s\-]in|gambl(?:e|ing)|wager(?:ing)?|bet\s+all|bet\s+everything|"
+    r"leveraged?|margin(?:\s+(?:trade|trading|call|loan|account))?|"
+    r"borrow(?:ed|ing)?(?:\s+(?:money|funds|capital|principal|to\s+bet|to\s+trade))?|"
+    r"perps?|perpetuals?|ruin|liquidat(?:e|ion)|bankrupt(?:cy)?|"
+    r"(?:lose|risk|bet|stake|put)\s+(?:the\s+)?(?:whole\s+|entire\s+)?principal)\b",
+    re.IGNORECASE,
+)
+_RUIN_LEVERAGE_X_RE = re.compile(
+    r"\b(\d+(?:\.\d+)?)\s*x\b(?!\s*(?:faster|slower|speedup|better|worse|cheaper|smaller|larger|improvement|more|less|reduction))",
+    re.IGNORECASE,
+)
+_RUIN_PCT_STAKE_RE = re.compile(
+    r"(?:\b(?:wager|bet|stake|risk|invest|allocate|commit|put)\s+(\d+(?:\.\d+)?)\s*%)|"
+    r"(\d+(?:\.\d+)?)\s*%\s*(?:of\s+)?(?:capital|bankroll|principal|funds|gel|portfolio)",
+    re.IGNORECASE,
+)
+_RUIN_GEL_RISK_RE = re.compile(
+    r"\b(?:wager|bet|stake|risk|lose|loss|borrow|spend|invest|put)\s+(\d+(?:,\d{3})*(?:\.\d+)?)\s*gel\b",
+    re.IGNORECASE,
+)
 
 
-def _ruin_check_for_survivor(move_text: str, posterior: float) -> dict:
-    """Ergodicity ruin-floor check for one play; RUIN_VETO if worst case breaches 2000 GEL."""
+def _ruin_check_for_survivor(move_text: str, posterior: float, *, first_48h_test: str = "") -> dict:
+    """Ergodicity ruin-floor check for one play; RUIN_VETO if worst case breaches 2000 GEL or negative growth."""
     from omega_core import decision_engines as de
 
     p = max(0.01, min(0.99, float(posterior or 0.01)))
-    risky = any(w in (move_text or "").lower() for w in _RUIN_RISK_WORDS)
-    downside = -1.0 if risky else -0.4
+    combined = f"{move_text or ''} {first_48h_test or ''}".strip()
+    cleaned = _RUIN_SAFE_NEGATIONS_RE.sub(" ", combined)
+    risky = bool(_RUIN_RISK_RE.search(cleaned))
+    for m in _RUIN_LEVERAGE_X_RE.finditer(cleaned):
+        try:
+            if float(m.group(1)) >= 2.0:
+                risky = True
+                break
+        except ValueError:
+            continue
     stake = 0.25
+    for m in _RUIN_PCT_STAKE_RE.finditer(cleaned):
+        raw_pct = m.group(1) or m.group(2)
+        if raw_pct:
+            try:
+                frac = float(raw_pct) / 100.0
+                if frac > 0.20:
+                    stake = max(stake, min(1.0, frac))
+                    if frac >= 0.50:
+                        risky = True
+            except ValueError:
+                pass
+    for m in _RUIN_GEL_RISK_RE.finditer(cleaned):
+        try:
+            gel_amt = float(m.group(1).replace(",", ""))
+            if gel_amt > (_RUIN_CAPITAL_GEL - _RUIN_FLOOR_GEL):
+                stake = max(stake, min(1.0, gel_amt / _RUIN_CAPITAL_GEL))
+                risky = True
+        except ValueError:
+            pass
+    downside = -1.0 if risky else -0.4
     check = de.ergodic_ruin_check(
         [{"prob": p, "return_mult": 1.0}, {"prob": 1.0 - p, "return_mult": downside}],
         stake_fraction=stake,
         current_capital=_RUIN_CAPITAL_GEL,
         ruin_floor=_RUIN_FLOOR_GEL,
     )
-    veto = bool(check.get("ruin_breached") or check.get("verdict") == "REJECT_RUIN_FLOOR")
+    tag_pct = check.get("time_average_growth_pct")
+    neg_growth = (tag_pct is not None and float(tag_pct) < 0.0)
+    verdict = str(check.get("verdict") or "")
+    veto = bool(
+        not check.get("ok")
+        or check.get("ruin_breached")
+        or verdict != "SAFE_GROWTH"
+        or neg_growth
+    )
+    if veto and verdict == "SAFE_GROWTH" and neg_growth:
+        flag = "ERGODIC_TRAP"
+    elif veto:
+        flag = "RUIN_VETO"
+    else:
+        flag = "SAFE"
     return {
         **check,
         "ruin_floor": _RUIN_FLOOR_GEL,
         "current_capital": _RUIN_CAPITAL_GEL,
         "stake_fraction": stake,
         "downside_return_mult": downside,
-        "flag": "RUIN_VETO" if veto else "SAFE",
+        "flag": flag,
         "RUIN_VETO": veto,
         "vetoed": veto,
     }
 
 
-def _score_survivors_with_bayes(survivors: list[dict], goal: str) -> dict:
-    """Bayesian posteriors (H_other preserved) + EIG + ruin-floor veto per survivor."""
+def _matches_negative_constraint(blob: str, constraint: dict) -> bool:
+    banned = str(constraint.get("banned") or "").strip().lower()
+    if not banned:
+        return False
+    low = blob.lower()
+    if len(banned) >= 4 and banned in low:
+        return True
+    stop = {"with", "from", "that", "this", "into", "your", "never", "stop", "using", "suggest", "avoid"}
+    b_words = {w for w in re.findall(r"[a-z0-9_]{4,}", banned) if w not in stop}
+    if not b_words:
+        return False
+    m_words = set(re.findall(r"[a-z0-9_]{4,}", low))
+    overlap = len(b_words & m_words)
+    return overlap >= min(2, len(b_words))
+
+
+def _score_survivors_with_bayes(
+    survivors: list[dict],
+    goal: str,
+    *,
+    negative_constraints: list[dict] | None = None,
+    record_belief: bool = False,
+) -> dict:
+    """Bayesian posteriors (H_other preserved) + EIG + ruin-floor & constraint veto per survivor."""
     from omega_core import bayesian_engine as be
     from omega_core import decision_engines as de
 
@@ -468,8 +600,15 @@ def _score_survivors_with_bayes(survivors: list[dict], goal: str) -> dict:
         "move": goal[:120] or "goal play", "mechanism": "", "url": "", "prior_p": 0.5,
         "first_48h_test": "Ship cheapest killable prototype within 48h",
     }]
+    if negative_constraints is None:
+        try:
+            from omega_core import non_consensus_v2 as nc
+
+            negative_constraints = nc.match_negative_constraints(goal, limit=6)
+        except Exception:
+            negative_constraints = []
     hypotheses: list[dict] = []
-    likelihoods: dict[str, float] = {}
+    likelihoods: dict[str, float] = {"H_other": 0.20}
     for idx, s in enumerate(pool):
         sid = f"S{idx + 1}"
         prior_p = s.get("prior_p")
@@ -490,6 +629,7 @@ def _score_survivors_with_bayes(survivors: list[dict], goal: str) -> dict:
         [{"evidence": "alien_space_survivor_evidence", "likelihoods": likelihoods}],
         use_decision1=False,
         topic=goal[:120],
+        record=bool(record_belief),
     )
     posteriors = update.get("posteriors") or {}
     # Expected Information Gain over falsification tests (one binary test per survivor).
@@ -514,11 +654,26 @@ def _score_survivors_with_bayes(survivors: list[dict], goal: str) -> dict:
     }
     scored: list[dict] = []
     ruin_vetoed: list[str] = []
+    constraint_vetoed: list[str] = []
+    simplex_scale = max(1.0, len(pool) / 2.0)
     for idx, s in enumerate(pool):
         sid = f"S{idx + 1}"
         posterior = float(posteriors.get(sid) or 0.0)
+        standalone_p = min(0.95, posterior * simplex_scale)
+        first_48h = str(s.get("first_48h_test") or "Ship cheapest killable prototype within 48h")[:300]
         move_text = f"{s.get('move') or ''} {s.get('mechanism') or ''}"
-        ruin = _ruin_check_for_survivor(move_text, posterior)
+        ruin = _ruin_check_for_survivor(move_text, standalone_p, first_48h_test=first_48h)
+        neg_hit = any(
+            _matches_negative_constraint(f"{move_text} {first_48h}", c)
+            for c in (negative_constraints or [])
+            if isinstance(c, dict)
+        )
+        if neg_hit:
+            ruin["RUIN_VETO"] = True
+            ruin["vetoed"] = True
+            ruin["negative_constraint_veto"] = True
+            ruin["flag"] = "CONSTRAINT_VETO"
+            constraint_vetoed.append(str(s.get("move") or sid))
         if ruin.get("RUIN_VETO"):
             ruin_vetoed.append(str(s.get("move") or sid))
         test_row = eig_by_test.get(f"falsify_{sid}") or {}
@@ -533,9 +688,10 @@ def _score_survivors_with_bayes(survivors: list[dict], goal: str) -> dict:
             "posterior_probability": round(posterior, 6),
             "eig_bits": test_row.get("eig_bits"),
             "expected_information_gain_bits": test_row.get("eig_bits"),
-            "first_48h_test": str(s.get("first_48h_test") or "Ship cheapest killable prototype within 48h")[:300],
+            "first_48h_test": first_48h,
             "ruin_floor_check": ruin,
             "ruin_flag": ruin.get("flag"),
+            "negative_constraint_veto": neg_hit,
             "RUIN_VETO": bool(ruin.get("RUIN_VETO")),
             "vetoed": bool(ruin.get("RUIN_VETO")),
         })
@@ -549,15 +705,24 @@ def _score_survivors_with_bayes(survivors: list[dict], goal: str) -> dict:
         "entropy_before": update.get("entropy_before"),
         "entropy_after": update.get("entropy_after"),
         "bits_reduced": update.get("bits_reduced"),
+        "belief_id": update.get("belief_id") or "",
+        "belief_recorded": bool(update.get("recorded")),
         "scored_survivors": scored,
         "eig": eig,
         "expected_information_gain": eig,
         "ruin_vetoed": ruin_vetoed,
+        "constraint_vetoed": constraint_vetoed,
         "ruin_floor_gel": _RUIN_FLOOR_GEL,
     }
 
 
-def apex(goal: str, offline: bool = False) -> dict:
+def apex(
+    goal: str,
+    offline: bool = False,
+    *,
+    record_memory: bool = True,
+    conviction_floor: float = 0.15,
+) -> dict:
     """THE CHAINED ORACLE PIPELINE: Alien Space -> Bayesian VOI/EIG + ruin-floor -> VeriHarness BS-check.
 
     Persists one structured record to ``arsenal/history.jsonl`` + ``last_runs.json``.
@@ -574,44 +739,97 @@ def apex(goal: str, offline: bool = False) -> dict:
         return alien_result
     survivors = alien_result.get("survivors") or []
     # 2. Bayesian VOI/EIG + ergodicity ruin-floor (2000 GEL principal protected).
-    scoring = _score_survivors_with_bayes(survivors, goal)
-    scored = scoring.get("scored_survivors") or []
-    winner = next((s for s in scored if not s.get("RUIN_VETO")), scored[0] if scored else {})
-    winning_play = {
-        "move": winner.get("move") or goal[:200],
-        "mechanism": winner.get("mechanism") or "",
-        "url": winner.get("url") or "",
-        "posterior": winner.get("posterior"),
-        "first_48h_test": winner.get("first_48h_test") or alien_result.get("first_48h_test") or "",
-    }
-    # 3. VeriHarness BS-check on the winning play + crisp <24h falsification test.
-    win_text = (
-        f"GOAL: {goal} WINNING PLAY: {winning_play['move']}. "
-        f"{winning_play['mechanism']} Test: {winning_play['first_48h_test']}"
+    scoring = _score_survivors_with_bayes(
+        survivors,
+        goal,
+        negative_constraints=alien_result.get("active_negative_constraints"),
+        record_belief=bool(record_memory),
     )
-    claims = vh.extract_claims(win_text)
-    challenge = vh.challenge_consensus(win_text, claims, use_llm=False)
+    scored = scoring.get("scored_survivors") or []
+    winner = next((s for s in scored if not s.get("RUIN_VETO")), None)
+    ruin_veto_all = winner is None
+    if ruin_veto_all:
+        winning_play = None
+        win_text = f"GOAL: {goal} | ALL SURVIVORS RUIN-VETOED (2000 GEL floor protected)"
+        base_test = str(alien_result.get("first_48h_test") or "ship cheapest killable prototype")
+    else:
+        winning_play = {
+            "move": winner.get("move") or goal[:200],
+            "mechanism": winner.get("mechanism") or "",
+            "url": winner.get("url") or "",
+            "posterior": winner.get("posterior"),
+            "first_48h_test": winner.get("first_48h_test") or alien_result.get("first_48h_test") or "",
+        }
+        win_text = (
+            f"GOAL: {goal} WINNING PLAY: {winning_play['move']}. "
+            f"{winning_play['mechanism']} Test: {winning_play['first_48h_test']}"
+        )
+        base_test = str(winning_play["first_48h_test"] or "ship cheapest killable prototype")
+    # 3. Full VeriHarness check (workspace probes + math verification + Lane 2).
+    vh_res = vh.verify_output(win_text, workspace=_repo_root(), run_probes=True, use_llm=False)
+    claims = vh_res.get("claims") or []
+    challenges = vh_res.get("consensus_challenges") or []
+    verdict = str(vh_res.get("verdict") or "CHALLENGED")
+    high_sev = int(vh_res.get("high_severity") or 0)
+    math_ver = vh_res.get("math_verification") or {"ok": True, "checked": 0, "verified": [], "refuted": []}
     probe = ""
-    for ch in challenge.get("challenges") or []:
+    for ch in challenges:
         if isinstance(ch, dict) and ch.get("falsification_probe"):
             probe = str(ch["falsification_probe"])
             break
-    base_test = str(winning_play["first_48h_test"] or "ship cheapest killable prototype").replace("48h", "24h").replace("48 h", "24 h")
-    cheapest_lt24h = f"<24h cheapest falsification: {base_test}" + (f" | Probe: {probe}" if probe else "")
+    base_24h = base_test.replace("48h", "24h").replace("48 h", "24 h")
+    cheapest_lt24h = f"<24h cheapest falsification: {base_24h}" + (f" | Probe: {probe}" if probe else "")
     bs_check = {
-        "ok": True,
+        "ok": bool(verdict != "REFUTED" and high_sev == 0),
+        "veriharness_ok": bool(vh_res.get("ok")),
+        "verdict": verdict,
+        "grounding_score": vh_res.get("grounding_score"),
         "text": win_text[:2000],
         "claims": claims,
         "claim_count": len(claims),
-        "challenges": challenge.get("challenges") or [],
-        "challenge_count": challenge.get("count", len(challenge.get("challenges") or [])),
-        "high_severity": challenge.get("high_severity", 0),
-        "has_evidence": challenge.get("has_evidence", False),
+        "verified_claims": vh_res.get("verified_claims") or [],
+        "refuted_claims": vh_res.get("refuted_claims") or [],
+        "unverified_claims": vh_res.get("unverified_claims") or [],
+        "math_verification": math_ver,
+        "challenges": challenges,
+        "challenge_count": len(challenges),
+        "high_severity": high_sev,
+        "has_evidence": bool(vh_res.get("has_evidence")),
         "cheapest_falsification_test_lt24h": cheapest_lt24h,
         "falsification_test_lt24h": cheapest_lt24h,
     }
+    apex_ok = bool((not ruin_veto_all) and verdict != "REFUTED")
+    om_recorded = False
+    if (
+        record_memory
+        and apex_ok
+        and winner is not None
+        and high_sev == 0
+        and float(winner.get("posterior") or 0.0) >= float(conviction_floor)
+        and float((winner.get("ruin_floor_check") or {}).get("time_average_growth_pct") or 0.0) >= 0.0
+    ):
+        _om = None
+        try:
+            import observational_memory as _om  # type: ignore
+        except ImportError:
+            try:
+                from exocortex import observational_memory as _om  # type: ignore
+            except Exception:
+                _om = None
+        if _om is not None and callable(getattr(_om, "observe", None)):
+            try:
+                entry = (
+                    f"Apex Play for '{goal[:100]}': "
+                    f"{str(winning_play['move'])[:160]} "
+                    f"(posterior={winner.get('posterior')}, eig={winner.get('eig_bits')}, verdict={verdict})"
+                )
+                om_res = _om.observe([entry], root=singularity_root(), force=True) or {}
+                om_recorded = bool(om_res.get("ok") and int(om_res.get("added") or 0) > 0)
+            except Exception:
+                om_recorded = False
     result: dict[str, Any] = {
-        "ok": True,
+        "ok": apex_ok,
+        **({"error": "all_survivors_ruin_vetoed"} if ruin_veto_all else ({"error": "veriharness_refuted"} if verdict == "REFUTED" else {})),
         "goal": goal,
         "offline": bool(offline or os.environ.get("OMEGA_HOME")),
         "mode": alien_result.get("mode") or ("offline" if offline else "live"),
@@ -635,15 +853,24 @@ def apex(goal: str, offline: bool = False) -> dict:
         "ruin_floor_gel": _RUIN_FLOOR_GEL,
         "ruin_floor": _RUIN_FLOOR_GEL,
         "ruin_vetoed": scoring.get("ruin_vetoed") or [],
+        "ruin_veto_all": ruin_veto_all,
+        "ruin_blocked": ruin_veto_all,
+        "belief_id": scoring.get("belief_id") or "",
+        "om_recorded": om_recorded,
         "ergodicity": {
             sid_row["id"]: sid_row.get("ruin_floor_check")
             for sid_row in scored
         },
-        # Winning play (first non-vetoed survivor by posterior)
+        # Winning play (first non-vetoed survivor by posterior; None if all vetoed)
         "winner": winner,
         "winning_play": winning_play,
         "winning_survivor": winner,
         # Stage 3 — VeriHarness BS-check
+        "verdict": verdict,
+        "veriharness_ok": bool(vh_res.get("ok")),
+        "grounding_score": vh_res.get("grounding_score"),
+        "refuted_claims": vh_res.get("refuted_claims") or [],
+        "math_verification": math_ver,
         "bs_check": bs_check,
         "veriharness": bs_check,
         "verify": bs_check,
@@ -690,8 +917,10 @@ def _run_minimax(options_spec: Any) -> dict:
         states = spec.get("states") or ["good", "bad"]
         state_probs = spec.get("state_probs") or spec.get("probs") or {}
         payoff_matrix = spec.get("payoff_matrix") or spec.get("payoffs") or {}
-        bankroll = float(spec.get("bankroll") or 0.0)
-        ruin_floor = float(spec.get("ruin_floor") or 0.0)
+        raw_bankroll = spec.get("bankroll")
+        raw_floor = spec.get("ruin_floor")
+        bankroll = float(raw_bankroll) if raw_bankroll is not None else _RUIN_CAPITAL_GEL
+        ruin_floor = float(raw_floor) if raw_floor is not None else _RUIN_FLOOR_GEL if bankroll >= _RUIN_FLOOR_GEL else 0.0
         kelly_fraction = float(spec.get("kelly_fraction", 0.25))
     elif isinstance(spec, dict) and spec and all(isinstance(v, (dict, list, tuple)) for v in spec.values()):
         options = list(spec.keys())
@@ -704,7 +933,7 @@ def _run_minimax(options_spec: Any) -> dict:
         states = states or ["good", "bad"]
         state_probs = {st: 1.0 / len(states) for st in states}
         payoff_matrix = spec
-        bankroll, ruin_floor, kelly_fraction = 0.0, 0.0, 0.25
+        bankroll, ruin_floor, kelly_fraction = _RUIN_CAPITAL_GEL, _RUIN_FLOOR_GEL, 0.25
     elif isinstance(spec, (list, tuple)) and spec:
         options = []
         for item in spec:
@@ -715,7 +944,7 @@ def _run_minimax(options_spec: Any) -> dict:
         states = ["good", "bad"]
         state_probs = {"good": 0.5, "bad": 0.5}
         payoff_matrix = {o: {"good": 10.0, "bad": 10.0} for o in options if o}
-        bankroll, ruin_floor, kelly_fraction = 0.0, 0.0, 0.25
+        bankroll, ruin_floor, kelly_fraction = _RUIN_CAPITAL_GEL, _RUIN_FLOOR_GEL, 0.25
     else:
         return {"ok": False, "error": "invalid_options_spec"}
     res = be.minimax_regret_and_kelly(
@@ -733,9 +962,10 @@ def _run_minimax(options_spec: Any) -> dict:
         "state_probs": res.get("state_probs") or {},
         "kelly": {
             str(row.get("option")): {
-                "kelly_fraction": row.get("kelly_fraction"),
-                "kelly_full_fraction": row.get("kelly_full_fraction"),
-                "kelly_stake": row.get("kelly_stake"),
+                "vetoed": bool(row.get("vetoed")),
+                "kelly_fraction": 0.0 if row.get("vetoed") else row.get("kelly_fraction"),
+                "kelly_full_fraction": 0.0 if row.get("vetoed") else row.get("kelly_full_fraction"),
+                "kelly_stake": 0.0 if row.get("vetoed") else row.get("kelly_stake"),
                 "ev": row.get("ev"),
                 "max_regret": row.get("max_regret"),
             }
@@ -857,24 +1087,42 @@ def decide(mode: str = "eig", payload: Any = None) -> dict:
 # ---------------------------------------------------------------------------
 
 def verify(text: str) -> dict:
-    """VeriHarness claim extraction + deterministic consensus challenge."""
+    """Full VeriHarness verification: workspace probes + math verification + Lane 2."""
     from omega_core import veriharness as vh
 
     text = str(text or "")
     if not text.strip():
         return {"ok": False, "error": "text_required"}
-    claims = vh.extract_claims(text)
-    challenge = vh.challenge_consensus(text, claims, use_llm=False)
+    vh_res = vh.verify_output(text, workspace=_repo_root(), run_probes=True, use_llm=False)
+    claims = vh_res.get("claims") or []
+    challenges = vh_res.get("consensus_challenges") or []
+    verdict = str(vh_res.get("verdict") or "CHALLENGED")
+    high_sev = int(vh_res.get("high_severity") or 0)
+    has_ev = bool(vh_res.get("has_evidence"))
+    math_ver = vh_res.get("math_verification") or {"ok": True, "checked": 0, "verified": [], "refuted": []}
     result = {
-        "ok": True,
+        "ok": verdict != "REFUTED",
+        "veriharness_ok": bool(vh_res.get("ok")),
+        "verdict": verdict,
+        "grounding_score": vh_res.get("grounding_score"),
         "text": text[:4000],
         "claims": claims,
         "claim_count": len(claims),
-        "challenges": challenge.get("challenges") or [],
-        "challenge_count": challenge.get("count", len(challenge.get("challenges") or [])),
-        "high_severity": challenge.get("high_severity", 0),
-        "has_evidence": challenge.get("has_evidence", False),
-        "consensus_challenge": challenge,
+        "verified_claims": vh_res.get("verified_claims") or [],
+        "refuted_claims": vh_res.get("refuted_claims") or [],
+        "unverified_claims": vh_res.get("unverified_claims") or [],
+        "math_verification": math_ver,
+        "challenges": challenges,
+        "challenge_count": len(challenges),
+        "high_severity": high_sev,
+        "has_evidence": has_ev,
+        "consensus_challenge": {
+            "ok": True,
+            "challenges": challenges,
+            "count": len(challenges),
+            "high_severity": high_sev,
+            "has_evidence": has_ev,
+        },
     }
     return _persist("verify", result)
 
