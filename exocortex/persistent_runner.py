@@ -30,9 +30,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
+import math
 import os
 import re
+import secrets
 import shlex
 import signal
 import subprocess
@@ -45,10 +48,14 @@ import decree  # noqa: E402
 import mission_exec  # noqa: E402
 import mission_queue  # noqa: E402
 import orchestrator  # noqa: E402
+import persistent_supervisor  # noqa: E402
+import persistent_tree  # noqa: E402
 
 __all__ = [
     "state_path", "queue_path", "ledger_path", "checkpoint_path",
-    "deliverables_root", "load_state", "save_state", "add_history",
+    "deliverables_root", "tree_path", "inbox_path",
+    "enqueue_steer", "enqueue_followup", "pop_pending", "count_pending",
+    "load_state", "save_state", "add_history",
     "is_tier2_goal", "tier2_reason", "classify_tier", "normalize_error",
     "create_state", "create_mission_and_state", "init_state",
     "do_start", "run_loop", "status", "pause", "resume", "stop",
@@ -139,9 +146,44 @@ def deliverables_root() -> str:
     return os.environ.get("OMEGA_DELIVERABLES") or mission_exec.DELIVERABLES_ROOT
 
 
+def tree_path() -> str:
+    """OMEGA_PERSISTENT_TREE, else persistent_tree.jsonl beside the state."""
+    env = os.environ.get("OMEGA_PERSISTENT_TREE")
+    if env:
+        return os.path.expanduser(env)
+    return os.path.join(os.path.dirname(state_path()), "persistent_tree.jsonl")
+
+
+def inbox_path() -> str:
+    """OMEGA_PERSISTENT_INBOX, else persistent_inbox.jsonl beside the state."""
+    env = os.environ.get("OMEGA_PERSISTENT_INBOX")
+    if env:
+        return os.path.expanduser(env)
+    return os.path.join(os.path.dirname(state_path()), "persistent_inbox.jsonl")
+
+
 # --------------------------------------------------------------------------
 # State load/save (atomic, bounded history)
 # --------------------------------------------------------------------------
+
+_V2_DEFAULTS = {
+    "active_node_id": "",
+    "tree_branches": 0,
+    "tree_nodes": 0,
+    "last_supervisor_action": "",
+    "last_diagnosis": "",
+    "pending_steers": 0,
+    "pending_followups": 0,
+    "worktree_path": "",
+    "current_branch": "b1",
+}
+
+
+def _ensure_v2_defaults(state: dict) -> dict:
+    for key, val in _V2_DEFAULTS.items():
+        state.setdefault(key, val)
+    return state
+
 
 def load_state(path: str = None):
     _sync_paths()
@@ -153,11 +195,14 @@ def load_state(path: str = None):
             data = json.load(f)
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    return _ensure_v2_defaults(data)
 
 
 def save_state(state: dict, path: str = None) -> dict:
     _sync_paths()
+    _ensure_v2_defaults(state)
     p = path or state_path()
     state["updated_ts"] = time.time()
     if isinstance(state.get("history"), list):
@@ -378,11 +423,16 @@ def _step_timeout(state: dict) -> int:
 def _run_cmd(cmd: str, state: dict, pass_num: int) -> tuple:
     """Run a configured shell command. Returns (ok, error, tail)."""
     last_error = str(state.get("last_error", "") or "")
+    context_text = _build_context(state)
     rendered = cmd
     for key, val in (("GOAL", str(state.get("goal", ""))),
                      ("MISSION_ID", str(state.get("mission_id", ""))),
                      ("PASS_NUM", str(pass_num)),
-                     ("LAST_ERROR", last_error[:500])):
+                     ("LAST_ERROR", last_error[:500]),
+                     ("CONTEXT", context_text),
+                     ("TREE_BRIEF", str(state.get("_tree_brief", ""))),
+                     ("STEER_NOTES", str(state.get("_steer_notes", ""))),
+                     ("SUPERVISOR_SPEC", str(state.get("_supervisor_spec", "")))):
         rendered = rendered.replace("{{" + key + "}}", val)
     env = dict(os.environ)
     env.update({
@@ -395,6 +445,14 @@ def _run_cmd(cmd: str, state: dict, pass_num: int) -> tuple:
         "OMEGA_PERSISTENT_PASS_NUM": str(pass_num),
         "OMEGA_PERSISTENT_LAST_ERROR": last_error[:500],
         "OMEGA_PERSISTENT_STATE": state_path(),
+        "OMEGA_PERSISTENT_TREE": tree_path(),
+        "OMEGA_PERSISTENT_INBOX": inbox_path(),
+        "OMEGA_TREE_BRIEF": str(state.get("_tree_brief", ""))[:4000],
+        "OMEGA_STEER_NOTES": str(state.get("_steer_notes", ""))[:2000],
+        "OMEGA_SUPERVISOR_SPEC": str(
+            state.get("_supervisor_spec") or state.get("last_diagnosis", ""))[:2000],
+        "OMEGA_LAST_DIAGNOSIS": str(state.get("last_diagnosis", ""))[:1000],
+        "CONTEXT": context_text[:4000],
         "OMEGA_MISSION_EXEC_OFFLINE": os.environ.get("OMEGA_MISSION_EXEC_OFFLINE", "0"),
     })
     try:
@@ -423,9 +481,24 @@ def _register_error(state: dict, err: str, max_same_error: int) -> bool:
         return False
     prev_norm = state.get("_error_streak_norm") or normalize_error(state.get("last_error", ""))
     if norm and norm == prev_norm:
-        streak = int(state.get("same_error_count", 0)) + 1
+        abandoned = state.get("_branch_abandoned_norm") or ""
+        baseline = state.get("_branch_baseline_count")
+        if abandoned and normalize_error(abandoned) == norm and baseline is not None:
+            # A BRANCH reset the visible streak for a fair shot at a new
+            # hypothesis, but reproducing the *identical* abandoned error
+            # resumes the pre-branch streak (v1 circuit breaker preserved).
+            try:
+                streak = int(baseline) + 1
+            except (TypeError, ValueError):
+                streak = int(state.get("same_error_count", 0)) + 1
+            state.pop("_branch_abandoned_norm", None)
+            state.pop("_branch_baseline_count", None)
+        else:
+            streak = int(state.get("same_error_count", 0)) + 1
     else:
         streak = 1
+        state.pop("_branch_abandoned_norm", None)
+        state.pop("_branch_baseline_count", None)
     state["_error_streak_norm"] = norm
     state["same_error_count"] = streak
     state["last_error"] = str(err).strip()[:1000]
@@ -480,6 +553,544 @@ def _tier2_lock(state: dict) -> dict:
     save_state(state)
     _set_mission_status(state.get("mission_id", ""), "escalated", note=TIER2_ERROR)
     return state
+
+
+# --------------------------------------------------------------------------
+# Persistent inbox (steer / followup queue) — v2
+# --------------------------------------------------------------------------
+
+def _load_inbox() -> list:
+    p = inbox_path()
+    if not os.path.isfile(p):
+        return []
+    items = []
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict) and obj.get("type"):
+                    items.append(obj)
+    except OSError:
+        return items
+    return items
+
+
+def _save_inbox(items: list) -> None:
+    p = inbox_path()
+    parent = os.path.dirname(p)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = "{}.tmp.{}".format(p, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            for it in items:
+                f.write(json.dumps(it, ensure_ascii=False) + "\n")
+            f.flush()
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, p)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _append_inbox(item: dict) -> dict:
+    p = inbox_path()
+    parent = os.path.dirname(p)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(json.dumps(item, ensure_ascii=False) + "\n")
+        f.flush()
+        try:
+            os.fsync(f.fileno())
+        except OSError:
+            pass
+    return item
+
+
+def _new_inbox_id(existing: set) -> str:
+    for _ in range(64):
+        cand = secrets.token_hex(4)
+        if cand not in existing:
+            return cand
+    return secrets.token_hex(8)
+
+
+def _normalize_kind(kind: str) -> str:
+    k = str(kind or "").strip().lower()
+    if k.endswith("s"):
+        k = k[:-1]
+    return k
+
+
+def _sync_pending_to_state_file() -> None:
+    """Best-effort: mirror inbox counts into persistent_state.json."""
+    try:
+        st = load_state()
+        if st is None:
+            return
+        s_count, f_count = count_pending()
+        st["pending_steers"] = s_count
+        st["pending_followups"] = f_count
+        save_state(st)
+    except Exception:
+        pass
+
+
+def enqueue_steer(message: str) -> dict:
+    items = _load_inbox()
+    item = {
+        "id": _new_inbox_id({i.get("id") for i in items}),
+        "type": "steer",
+        "message": str(message or ""),
+        "ts": time.time(),
+        "consumed": False,
+    }
+    _append_inbox(item)
+    _sync_pending_to_state_file()
+    return dict(item)
+
+
+def enqueue_followup(goal: str, budget_minutes: int = None) -> dict:
+    items = _load_inbox()
+    item = {
+        "id": _new_inbox_id({i.get("id") for i in items}),
+        "type": "followup",
+        "goal": str(goal or ""),
+        "budget_minutes": (None if budget_minutes is None
+                           else int(budget_minutes)),
+        "ts": time.time(),
+        "consumed": False,
+    }
+    _append_inbox(item)
+    _sync_pending_to_state_file()
+    return dict(item)
+
+
+def _peek_pending(kind: str) -> list:
+    k = _normalize_kind(kind)
+    return [dict(i) for i in _load_inbox()
+            if _normalize_kind(i.get("type", "")) == k and not i.get("consumed")]
+
+
+def _consume_ids(ids) -> list:
+    ids = set(ids or [])
+    if not ids:
+        return []
+    items = _load_inbox()
+    consumed = []
+    for it in items:
+        if it.get("id") in ids and not it.get("consumed"):
+            it["consumed"] = True
+            consumed.append(dict(it))
+    if consumed:
+        _save_inbox(items)
+        _sync_pending_to_state_file()
+    return consumed
+
+
+def pop_pending(kind: str) -> list:
+    """Atomically mark matching unconsumed items consumed; return them."""
+    pending = _peek_pending(kind)
+    if not pending:
+        return []
+    return _consume_ids([i.get("id") for i in pending])
+
+
+def count_pending() -> tuple:
+    """Return (pending_steers, pending_followups)."""
+    s_count = 0
+    f_count = 0
+    for it in _load_inbox():
+        if it.get("consumed"):
+            continue
+        t = _normalize_kind(it.get("type", ""))
+        if t == "steer":
+            s_count += 1
+        elif t == "followup":
+            f_count += 1
+    return s_count, f_count
+
+
+def _steer_texts(items) -> list:
+    out = []
+    for it in items or []:
+        if isinstance(it, dict):
+            txt = it.get("message") or it.get("goal") or it.get("text") or ""
+        else:
+            txt = it
+        txt = str(txt or "").strip()
+        if txt:
+            out.append(txt)
+    return out
+
+
+def _build_context(state: dict) -> str:
+    parts = []
+    if state.get("_tree_brief"):
+        parts.append("Tree brief:\n" + str(state["_tree_brief"]))
+    if state.get("_steer_notes"):
+        parts.append("Human steer notes: " + str(state["_steer_notes"]))
+    spec = state.get("_supervisor_spec") or state.get("last_diagnosis") or ""
+    if spec:
+        parts.append("Supervisor spec: " + str(spec))
+    if state.get("last_error"):
+        parts.append("Previous pass failed with: "
+                     + str(state["last_error"])[:500])
+    return "\n\n".join(parts)
+
+
+# --------------------------------------------------------------------------
+# Supervisor + tree integration — v2
+# --------------------------------------------------------------------------
+
+_ALLOWED_SUPERVISOR_ACTIONS = ("APPROVE", "STEER", "BRANCH", "SLEEP", "ESCALATE")
+
+
+def _normalize_decision(raw, fallback: dict) -> dict:
+    if isinstance(raw, str):
+        action = raw.strip().upper()
+        if action in _ALLOWED_SUPERVISOR_ACTIONS:
+            return {"action": action, "diagnosis": "",
+                    "next_spec": "", "branch_reason": ""}
+        return dict(fallback)
+    if not isinstance(raw, dict):
+        return dict(fallback)
+    action = str(raw.get("action") or "").strip().upper()
+    if action not in _ALLOWED_SUPERVISOR_ACTIONS:
+        return dict(fallback)
+    return {
+        "action": action,
+        "diagnosis": str(raw.get("diagnosis") or fallback.get("diagnosis", "")),
+        "next_spec": str(raw.get("next_spec") or fallback.get("next_spec", "")),
+        "branch_reason": str(raw.get("branch_reason")
+                             or fallback.get("branch_reason", "")),
+    }
+
+
+def _call_supervisor(state: dict, pass_num: int, verify_ok: bool,
+                     verify_tail: str, diff_text: str, tree_brief: str,
+                     steers: list, same_error_count: int,
+                     max_same_error: int, supervisor_fn=None,
+                     supervisor_cmd=None) -> dict:
+    fallback = persistent_supervisor.supervise_pass(
+        state.get("goal", ""), pass_num, verify_ok, verify_tail, diff_text,
+        tree_brief, steers, same_error_count, max_same_error=max_same_error,
+        model_cmd=None)
+    if supervisor_fn is None:
+        if supervisor_cmd:
+            decided = persistent_supervisor.supervise_pass(
+                state.get("goal", ""), pass_num, verify_ok, verify_tail,
+                diff_text, tree_brief, steers, same_error_count,
+                max_same_error=max_same_error, model_cmd=supervisor_cmd)
+            return _normalize_decision(decided, fallback)
+        return _normalize_decision(fallback, fallback)
+    kwargs_all = {
+        "goal": state.get("goal", ""), "pass_num": pass_num,
+        "verify_ok": bool(verify_ok), "verify_tail": verify_tail,
+        "diff_text": diff_text, "tree_brief": tree_brief,
+        "steers": list(steers or []), "same_error_count": same_error_count,
+        "max_same_error": max_same_error, "model_cmd": supervisor_cmd,
+        "state": state,
+    }
+    try:
+        try:
+            sig = inspect.signature(supervisor_fn)
+            params = sig.parameters
+            has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD
+                             for p in params.values())
+        except (TypeError, ValueError):
+            params, has_var_kw = {}, True
+        if has_var_kw:
+            raw = supervisor_fn(**kwargs_all)
+        else:
+            filtered = {k: v for k, v in kwargs_all.items() if k in params}
+            if filtered:
+                raw = supervisor_fn(**filtered)
+            elif params:
+                first = next(iter(params.values()))
+                if first.name in ("state", "context", "ctx", "info"):
+                    raw = supervisor_fn(state if first.name == "state"
+                                        else kwargs_all)
+                else:
+                    raw = supervisor_fn(**kwargs_all)
+            else:
+                raw = supervisor_fn()
+    except Exception:
+        return _normalize_decision(fallback, fallback)
+    return _normalize_decision(raw, fallback)
+
+
+def _head_sha_for_state(state: dict) -> str:
+    wp = state.get("worktree_path") or ""
+    if wp:
+        try:
+            return persistent_supervisor.WorktreeSandbox.head_sha(wp)
+        except Exception:
+            return ""
+    try:
+        return persistent_supervisor.WorktreeSandbox.head_sha(os.getcwd())
+    except Exception:
+        return ""
+
+
+def _append_pass_node(state: dict, pass_num: int, verdict: str, action: str,
+                      diagnosis: str, err: str = "", files_touched=None,
+                      branch_summary: str = None, hypothesis: str = None) -> dict:
+    branch = state.get("current_branch") or "b1"
+    parent_id = state.get("_parent_node_id")
+    if parent_id is None:
+        parent_id = state.get("active_node_id") or ""
+    if branch_summary is None:
+        branch_summary = state.pop("_pending_branch_summary", "") \
+            if verdict != "BRANCH" else ""
+    else:
+        state.pop("_pending_branch_summary", None)
+    node = {
+        "parent_id": parent_id,
+        "mission_id": state.get("mission_id", ""),
+        "pass_num": int(pass_num),
+        "branch": branch,
+        "git_sha": _head_sha_for_state(state),
+        "hypothesis": (hypothesis if hypothesis is not None
+                       else str(state.get("goal", ""))[:200]),
+        "action": action,
+        "files_touched": list(files_touched or []),
+        "error_norm": normalize_error(err),
+        "verdict": verdict,
+        "diagnosis": str(diagnosis or "")[:1000],
+        "branch_summary": str(branch_summary or "")[:2000],
+    }
+    appended = persistent_tree.append_node(tree_path(), node)
+    state["active_node_id"] = appended.get("id", "")
+    state["_parent_node_id"] = appended.get("id", "")
+    if verdict in ("PASS", "APPROVE"):
+        state["_clean_node_id"] = appended.get("id", "")
+    try:
+        nodes = persistent_tree.load_tree(tree_path())
+        state["tree_nodes"] = len(nodes)
+        state["tree_branches"] = persistent_tree.branch_count(nodes)
+    except Exception:
+        state["tree_nodes"] = int(state.get("tree_nodes", 0)) + 1
+    return appended
+
+
+def _decision_after(state: dict, pass_num: int, verify_ok: bool,
+                    verify_tail: str, err: str, supervisor_fn,
+                    supervisor_cmd, max_same_error: int) -> dict:
+    """Call the supervisor, append the pass tree node, apply BRANCH."""
+    steers = list(state.get("_steer_texts") or [])
+    _midpass = False
+    for _t in _steer_texts(_peek_pending("steer")):
+        if _t not in steers:
+            steers.append(_t)
+            _midpass = True
+    state["_midpass_steer"] = _midpass
+    state["_steer_texts"] = []
+    files_touched = []
+    diff_text = ""
+    wp = state.get("worktree_path") or ""
+    if wp and os.path.isdir(wp):
+        try:
+            files_touched, diff_text = (
+                persistent_supervisor.WorktreeSandbox.diff_summary(wp))
+        except Exception:
+            files_touched, diff_text = [], ""
+    same_at_call = int(state.get("same_error_count", 0) or 0)
+    decision = _call_supervisor(
+        state, pass_num, verify_ok, verify_tail, diff_text,
+        str(state.get("_tree_brief", "")), steers, same_at_call,
+        max_same_error, supervisor_fn=supervisor_fn,
+        supervisor_cmd=supervisor_cmd)
+    # Circuit breaker safety overrides any non-terminal decision on a
+    # failing pass that already hit the identical-error cap.
+    if not verify_ok and same_at_call >= max(1, int(max_same_error)):
+        decision = {
+            "action": "ESCALATE",
+            "diagnosis": "circuit-breaker: same error {}x (circuit breaker "
+                         "at {}x)".format(same_at_call, max_same_error),
+            "next_spec": decision.get("next_spec", ""),
+            "branch_reason": decision.get("branch_reason", ""),
+        }
+    action = decision["action"]
+    state["last_supervisor_action"] = action
+    state["last_diagnosis"] = decision.get("diagnosis", "")
+    if decision.get("next_spec"):
+        state["_supervisor_spec"] = decision["next_spec"]
+
+    if verify_ok and action == "APPROVE":
+        # No node yet: the PASS node is appended after REFINE succeeds.
+        return decision
+
+    if action == "BRANCH":
+        verdict = "BRANCH"
+    elif action in ("STEER", "SLEEP"):
+        verdict = "STEER"
+    else:
+        verdict = "FAIL"
+
+    branch_summary = ""
+    clean_id = ""
+    if action == "BRANCH":
+        try:
+            nodes_before = persistent_tree.load_tree(tree_path())
+        except Exception:
+            nodes_before = []
+        leaf_before = state.get("active_node_id") or (
+            nodes_before[-1].get("id", "") if nodes_before else "")
+        lineage_before = (persistent_tree.active_lineage(nodes_before, leaf_before)
+                          if nodes_before else [])
+        clean_id = state.get("_clean_node_id") or ""
+        clean_is_pass = False
+        if clean_id:
+            for n in lineage_before:
+                if n.get("id") == clean_id and \
+                        str(n.get("verdict") or "").upper() in ("PASS", "APPROVE"):
+                    clean_is_pass = True
+        if not clean_id and nodes_before:
+            clean_id = nodes_before[0].get("id", "")
+            clean_is_pass = False
+            for n in nodes_before:
+                if n.get("id") == clean_id and \
+                        str(n.get("verdict") or "").upper() in ("PASS", "APPROVE"):
+                    clean_is_pass = True
+        if clean_is_pass and lineage_before:
+            idx = [n.get("id") for n in lineage_before].index(clean_id) \
+                if clean_id in [n.get("id") for n in lineage_before] else -1
+            abandoned = lineage_before[idx + 1:] if idx >= 0 else lineage_before
+        else:
+            abandoned = list(lineage_before)
+        synthetic = {
+            "pass_num": int(pass_num), "branch": state.get("current_branch", "b1"),
+            "verdict": "FAIL", "hypothesis": str(state.get("goal", ""))[:200],
+            "error_norm": normalize_error(err),
+            "diagnosis": decision.get("diagnosis", ""),
+            "files_touched": list(files_touched),
+        }
+        reason = decision.get("branch_reason") or decision.get("diagnosis") or ""
+        branch_summary = persistent_tree.make_branch_summary(
+            abandoned + [synthetic], reason)
+        if not clean_id:
+            clean_id = lineage_before[0].get("id", "") if lineage_before else ""
+
+    _append_pass_node(
+        state, pass_num, verdict, action, decision.get("diagnosis", ""),
+        err=err, files_touched=files_touched, branch_summary=branch_summary,
+        hypothesis=(decision.get("next_spec") or str(state.get("goal", "")))[:200])
+
+    if action == "BRANCH":
+        branch_summary = branch_summary or str(state.get("_pending_branch_summary", ""))
+        # Stash the summary for the first node of the new branch too.
+        state["_pending_branch_summary"] = branch_summary
+        try:
+            cur_num = int(str(state.get("current_branch") or "b1").lstrip("b") or 1)
+        except ValueError:
+            cur_num = 1
+        # Prefer branch_count+1 so b2, b3... stay monotonic across reloads.
+        try:
+            cur_num = max(cur_num, int(state.get("tree_branches", 0) or 0))
+        except (TypeError, ValueError):
+            pass
+        state["_branch_num"] = cur_num + 1
+        state["current_branch"] = "b{}".format(cur_num + 1)
+        state["_parent_node_id"] = clean_id or ""
+        state["_branch_abandoned_norm"] = normalize_error(err) \
+            or str(state.get("_error_streak_norm", "") or "")
+        state["_branch_baseline_count"] = same_at_call
+        state["same_error_count"] = 0
+    return decision
+
+
+def _escalate_supervisor(state: dict, decision: dict) -> dict:
+    note = str(decision.get("diagnosis") or "supervisor escalated")[:1000]
+    state["mode"] = "ESCALATED"
+    state["active"] = False
+    state["phase"] = "ESCALATED"
+    state["last_error"] = note
+    add_history(state, "ESCALATED", False, note)
+    save_state(state)
+    _set_mission_status(state.get("mission_id", ""), "escalated", note=note)
+    return state
+
+
+def _failure_followup(state: dict, decision: dict, tripped: bool,
+                      max_same_error: int, max_p: int, pass_num: int):
+    """After a failed/steered pass: RETURN / BREAK / CONTINUE(state)."""
+    if decision.get("action") == "ESCALATE":
+        if tripped or int(state.get("same_error_count", 0) or 0) >= max(1, int(max_same_error)):
+            # Restore the pre-branch count for the breaker record if the
+            # supervisor escalated at the cap (v1 semantics).
+            if tripped and int(state.get("same_error_count", 0) or 0) < max(1, int(max_same_error)):
+                state["same_error_count"] = max(1, int(max_same_error))
+            return "RETURN", _trip_circuit_breaker(state, max_same_error)
+        return "RETURN", _escalate_supervisor(state, decision)
+    if tripped:
+        return "RETURN", _trip_circuit_breaker(state, max_same_error)
+    if _deadline_exceeded(state):
+        return "RETURN", _stop_for_deadline(state, verified=False)
+    if int(pass_num) >= int(max_p):
+        save_state(state)
+        return "BREAK", state
+    action, state = _sleep_between_passes(state, int(state.get("sleep_seconds", 30)))
+    if action == "STOPPED":
+        return "RETURN", state
+    if action == "DEADLINE":
+        return "RETURN", _stop_for_deadline(state, verified=False)
+    return "CONTINUE", state
+
+
+def _maybe_chain_followup(state: dict, build_cmd, verify_cmd, refine_cmd,
+                          max_p: int, max_same_error: int,
+                          supervisor_fn=None, supervisor_cmd=None):
+    """After DONE: chain the first safe queued followup, else None."""
+    pending = _peek_pending("followup")
+    if not pending:
+        return None
+    if _deadline_exceeded(state):
+        return None
+    item = pending[0]
+    new_goal = str(item.get("goal") or item.get("message") or "").strip()
+    if not new_goal:
+        _consume_ids([item.get("id")])
+        return None
+    try:
+        if classify_tier(new_goal) >= 2:
+            return None  # Tier-2 locked: never auto-chain, leave queued.
+    except Exception:
+        return None
+    _consume_ids([item.get("id")])
+    budget = item.get("budget_minutes")
+    if budget is None:
+        remaining = float(state.get("deadline_ts", 0) or 0) - time.time()
+        budget = max(1, int(math.ceil(remaining / 60.0)) if remaining > 0 else 1)
+    new_state = create_state(
+        goal=new_goal, budget_minutes=int(budget), max_passes=int(max_p),
+        sleep_seconds=int(state.get("sleep_seconds", 30)),
+        build_cmd=build_cmd or state.get("build_cmd"),
+        verify_cmd=verify_cmd or state.get("verify_cmd"),
+        refine_cmd=refine_cmd or state.get("refine_cmd"),
+        domain=None, max_same_error=int(max_same_error))
+    add_history(new_state, "PLAN", True,
+                "chained followup {}: {}".format(item.get("id", ""), new_goal[:120]))
+    save_state(new_state)
+    return run_loop(new_state, build_cmd=build_cmd or state.get("build_cmd"),
+                    verify_cmd=verify_cmd or state.get("verify_cmd"),
+                    refine_cmd=refine_cmd or state.get("refine_cmd"),
+                    sleep_seconds=int(state.get("sleep_seconds", 30)),
+                    max_passes=int(max_p), max_same_error=int(max_same_error),
+                    supervisor_fn=supervisor_fn, supervisor_cmd=supervisor_cmd)
 
 
 # --------------------------------------------------------------------------
@@ -548,6 +1159,10 @@ def _sleep_between_passes(state: dict, sleep_seconds: int):
     """
     state["mode"] = "SLEEPING"
     state["phase"] = "SLEEPING"
+    try:
+        state["pending_steers"], state["pending_followups"] = count_pending()
+    except Exception:
+        pass
     state["sleep_seconds"] = int(sleep_seconds)
     add_history(state, "SLEEPING", False,
                 f"sleeping {int(sleep_seconds)}s before pass {int(state.get('pass_num', 0)) + 1}")
@@ -571,9 +1186,22 @@ def _sleep_between_passes(state: dict, sleep_seconds: int):
                 state["phase"] = "SLEEPING"
                 save_state(state)
                 continue
+        # Reactive wake: a fresh human steer wakes us immediately.
+        try:
+            _pcounts = count_pending()
+        except Exception:
+            _pcounts = (0, 0)
+        if _pcounts[0] > 0:
+            state["pending_steers"], state["pending_followups"] = _pcounts
+            state["mode"] = "ACTIVE"
+            add_history(state, "SLEEPING", True, "woke early on steer")
+            save_state(state)
+            return "CONTINUE", state
         if _deadline_exceeded(state):
             return "DEADLINE", state
-        time.sleep(1 if end - time.time() > 1 else max(0.0, end - time.time()))
+        remaining = end - time.time()
+        # Sub-second slices inside the 1s check cadence keep wake < 1s.
+        time.sleep(min(0.2, remaining) if remaining > 0 else 0)
     state["mode"] = "ACTIVE"
     return "CONTINUE", state
 
@@ -590,9 +1218,12 @@ def _do_build(state: dict, pass_num: int, build_cmd):
         return ok, err, tail, build_cmd
     # Fall back to the real mission builder (offline-safe structured brief).
     mission = _find_mission(mission_id)
-    context = ""
-    if pass_num > 1 and state.get("last_error"):
-        context = f"Previous pass failed with: {state['last_error'][:500]}"
+    context = _build_context(state) if pass_num > 1 else ""
+    if not context and state.get("_tree_brief"):
+        context = _build_context(state)
+    if pass_num > 1 and state.get("last_error") and "Previous pass failed" not in context:
+        context = (context + "\n\n" if context else "") + \
+            f"Previous pass failed with: {state['last_error'][:500]}"
     try:
         _sync_paths()
         manifest = mission_exec.build_mission(
@@ -776,7 +1407,20 @@ def create_state(goal: str = "", budget_minutes: int = 240, max_passes: int = 6,
         "verify_cmd": verify_cmd,
         "refine_cmd": refine_cmd,
         "max_same_error": int(max_same_error),
+        "active_node_id": "",
+        "tree_branches": 0,
+        "tree_nodes": 0,
+        "last_supervisor_action": "",
+        "last_diagnosis": "",
+        "pending_steers": 0,
+        "pending_followups": 0,
+        "worktree_path": "",
+        "current_branch": "b1",
     }
+    try:
+        state["pending_steers"], state["pending_followups"] = count_pending()
+    except Exception:
+        pass
     add_history(state, "PLAN", True, f"mission {mission_id} created (tier {effective_tier})")
     save_state(state)
     return state
@@ -792,7 +1436,14 @@ init_state = create_state
 
 def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
              refine_cmd: str = None, sleep_seconds: int = None, max_passes: int = None,
-             max_same_error: int = None, tier: int = None) -> dict:
+             max_same_error: int = None, tier: int = None,
+             supervisor_fn=None, supervisor_cmd=None, worktree_path: str = None,
+             **_kw) -> dict:
+    # Tolerate alias kwargs (supervisor= / model_cmd=) from alternate callers.
+    if supervisor_fn is None:
+        supervisor_fn = _kw.get("supervisor") or _kw.get("supervisor_callable")
+    if supervisor_cmd is None:
+        supervisor_cmd = _kw.get("model_cmd") or _kw.get("supervisor_model_cmd")
     """Run PLAN/BUILD/VERIFY/REFINE passes until DONE, budget exhaustion,
     circuit-breaker trip, STOPPED, or a hard lock. Returns final state.
 
@@ -830,6 +1481,15 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
     state.setdefault("same_error_count", 0)
     state.setdefault("last_error", "")
     state.setdefault("pass_num", 0)
+    _ensure_v2_defaults(state)
+    if worktree_path is not None:
+        state["worktree_path"] = str(worktree_path)
+    if state.get("_parent_node_id") is None:
+        state["_parent_node_id"] = state.get("active_node_id", "") or ""
+    try:
+        state["pending_steers"], state["pending_followups"] = count_pending()
+    except Exception:
+        pass
     state["pid"] = os.getpid()
 
     mission_id = state.get("mission_id", "")
@@ -887,6 +1547,32 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
             _tier2_lock(state)
             raise PermissionError(TIER2_ERROR)
 
+        # --- v2: consume steers + compacted tree brief for this pass ---
+        try:
+            _consumed_steers = pop_pending("steer")
+        except Exception:
+            _consumed_steers = []
+        _steer_msgs = _steer_texts(_consumed_steers)
+        _deferred = str(state.pop("_deferred_steer_notes", "") or "")
+        if _deferred:
+            _steer_msgs.insert(0, _deferred)
+        state["_steer_notes"] = "; ".join(_steer_msgs)
+        state["_steer_texts"] = list(_steer_msgs)
+        try:
+            _nodes_now = persistent_tree.load_tree(tree_path())
+        except Exception:
+            _nodes_now = []
+        state["_tree_brief"] = persistent_tree.build_compacted_brief(
+            _nodes_now,
+            state.get("active_node_id")
+            or (_nodes_now[-1].get("id", "") if _nodes_now else "")) if _nodes_now else ""
+        try:
+            state["pending_steers"], state["pending_followups"] = count_pending()
+        except Exception:
+            pass
+        if state.get("_parent_node_id") is None:
+            state["_parent_node_id"] = state.get("active_node_id", "") or ""
+
         # --- 1. PLAN: ensure mission exists + checkpoint ---
         state["phase"] = "PLAN"
         state["mode"] = "ACTIVE"
@@ -915,19 +1601,20 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
         ok, err, tail, cmd_repr = _do_build(state, pass_num, state.get("build_cmd"))
         if not ok:
             tripped = _register_error(state, err, max_same_error)
-            add_history(state, "BUILD", False, f"pass {pass_num} build failed: {err[:300]}")
+            _decision = _decision_after(
+                state, pass_num, False, (tail or err), err,
+                supervisor_fn, supervisor_cmd, max_same_error)
+            add_history(state, "BUILD", False,
+                        f"pass {pass_num} build failed: {err[:300]} "
+                        f"[supervisor {_decision.get('action', '')}: "
+                        f"{str(_decision.get('diagnosis', ''))[:160]}]")
             save_state(state)
-            if tripped:
-                return _trip_circuit_breaker(state, max_same_error)
-            if _deadline_exceeded(state):
-                return _stop_for_deadline(state, verified=False)
-            if pass_num >= max_p:
-                break
-            action, state = _sleep_between_passes(state, int(state.get("sleep_seconds", 30)))
-            if action == "STOPPED":
+            _outcome, state = _failure_followup(
+                state, _decision, tripped, max_same_error, max_p, pass_num)
+            if _outcome == "RETURN":
                 return state
-            if action == "DEADLINE":
-                return _stop_for_deadline(state, verified=False)
+            if _outcome == "BREAK":
+                break
             continue
         add_history(state, "BUILD", True, f"pass {pass_num} build ok via {cmd_repr}")
         state["last_error"] = ""
@@ -939,19 +1626,20 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
         ok, err, tail, cmd_repr = _do_verify(state, pass_num, state.get("verify_cmd"))
         if not ok:
             tripped = _register_error(state, err, max_same_error)
-            add_history(state, "VERIFY", False, f"pass {pass_num} verify failed: {err[:300]}")
+            _decision = _decision_after(
+                state, pass_num, False, (tail or err), err,
+                supervisor_fn, supervisor_cmd, max_same_error)
+            add_history(state, "VERIFY", False,
+                        f"pass {pass_num} verify failed: {err[:300]} "
+                        f"[supervisor {_decision.get('action', '')}: "
+                        f"{str(_decision.get('diagnosis', ''))[:160]}]")
             save_state(state)
-            if tripped:
-                return _trip_circuit_breaker(state, max_same_error)
-            if _deadline_exceeded(state):
-                return _stop_for_deadline(state, verified=False)
-            if pass_num >= max_p:
-                break
-            action, state = _sleep_between_passes(state, int(state.get("sleep_seconds", 30)))
-            if action == "STOPPED":
+            _outcome, state = _failure_followup(
+                state, _decision, tripped, max_same_error, max_p, pass_num)
+            if _outcome == "RETURN":
                 return state
-            if action == "DEADLINE":
-                return _stop_for_deadline(state, verified=False)
+            if _outcome == "BREAK":
+                break
             continue
 
         claim_id = _record_claim(
@@ -963,6 +1651,29 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
         add_history(state, "VERIFY", True, f"pass {pass_num} verify ok claim={claim_id}")
         save_state(state)
 
+        # --- v2: supervisor gate after verify (APPROVE -> REFINE/DONE) ---
+        _decision = _decision_after(
+            state, pass_num, True, tail, "",
+            supervisor_fn, supervisor_cmd, max_same_error)
+        save_state(state)
+        # A STEER caused only by steers already consumed into this pass's
+        # env/context is incorporated: fall through to REFINE/DONE instead
+        # of re-sleeping a full backoff. Mid-pass steers force another pass.
+        if _decision.get("action") != "APPROVE" and not (
+                _decision.get("action") == "STEER"
+                and not state.get("_midpass_steer")):
+            add_history(state, "VERIFY", False,
+                        f"pass {pass_num} supervisor {_decision.get('action', '')}: "
+                        f"{str(_decision.get('diagnosis', ''))[:200]}")
+            save_state(state)
+            _outcome, state = _failure_followup(
+                state, _decision, False, max_same_error, max_p, pass_num)
+            if _outcome == "RETURN":
+                return state
+            if _outcome == "BREAK":
+                break
+            continue
+
         # --- 4. REFINE: post-green adversarial check ---
         state["phase"] = "REFINE"
         save_state(state)
@@ -970,19 +1681,20 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
                                              state.get("refine_cmd"))
         if not ok:
             tripped = _register_error(state, err, max_same_error)
-            add_history(state, "REFINE", False, f"pass {pass_num} refine failed: {err[:300]}")
+            _decision = _decision_after(
+                state, pass_num, False, (tail or err), err,
+                supervisor_fn, supervisor_cmd, max_same_error)
+            add_history(state, "REFINE", False,
+                        f"pass {pass_num} refine failed: {err[:300]} "
+                        f"[supervisor {_decision.get('action', '')}: "
+                        f"{str(_decision.get('diagnosis', ''))[:160]}]")
             save_state(state)
-            if tripped:
-                return _trip_circuit_breaker(state, max_same_error)
-            if _deadline_exceeded(state):
-                return _stop_for_deadline(state, verified=False)
-            if pass_num >= max_p:
-                break
-            action, state = _sleep_between_passes(state, int(state.get("sleep_seconds", 30)))
-            if action == "STOPPED":
+            _outcome, state = _failure_followup(
+                state, _decision, tripped, max_same_error, max_p, pass_num)
+            if _outcome == "RETURN":
                 return state
-            if action == "DEADLINE":
-                return _stop_for_deadline(state, verified=False)
+            if _outcome == "BREAK":
+                break
             continue
 
         if cmd_repr and cmd_repr != state.get("verify_cmd"):
@@ -993,6 +1705,19 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
             if refine_claim and refine_claim not in state["claim_ids"]:
                 state["claim_ids"].append(refine_claim)
         add_history(state, "REFINE", True, f"pass {pass_num} refine clean via {cmd_repr}")
+
+        # v2: PASS tree node for the completed pass.
+        _append_pass_node(
+            state, pass_num, "PASS", "APPROVE",
+            state.get("last_diagnosis") or "verifier green + clean diff",
+            err="", files_touched=[], branch_summary=None,
+            hypothesis=str(state.get("goal", ""))[:200])
+        state.pop("_branch_abandoned_norm", None)
+        state.pop("_branch_baseline_count", None)
+        try:
+            state["pending_steers"], state["pending_followups"] = count_pending()
+        except Exception:
+            pass
 
         # Clean -> DONE: deliver the mission and attach every claim receipt.
         state["mode"] = "DONE"
@@ -1006,6 +1731,13 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
         _set_mission_status(mission_id, "delivered",
                             note=f"persistent_runner DONE pass {pass_num}")
         _write_checkpoint(mission_id, "DONE", {"pass_num": pass_num, "ok": True})
+        # v2: seamlessly chain a queued follow-up goal when safe.
+        _chained = _maybe_chain_followup(
+            state, state.get("build_cmd"), state.get("verify_cmd"),
+            state.get("refine_cmd"), max_p, max_same_error,
+            supervisor_fn=supervisor_fn, supervisor_cmd=supervisor_cmd)
+        if _chained is not None:
+            return _chained
         return state
 
     # Passes exhausted without a verified+refined green.
@@ -1026,7 +1758,12 @@ def do_start(goal: str = "", budget_minutes: int = 240, max_passes: int = 6,
              sleep_seconds: int = 30, build_cmd: str = None, verify_cmd: str = None,
              refine_cmd: str = None, mission_id: str = None, tier: int = None,
              max_same_error: int = DEFAULT_MAX_SAME_ERROR, detach: bool = False,
-             domain: str = None) -> dict:
+             domain: str = None, supervisor_fn=None, supervisor_cmd=None,
+             worktree_path: str = None, **_kw) -> dict:
+    if supervisor_fn is None:
+        supervisor_fn = _kw.get("supervisor")
+    if supervisor_cmd is None:
+        supervisor_cmd = _kw.get("model_cmd")
     """Create the mission/state and (unless detach) run the loop foreground.
 
     With detach=True the loop is spawned as a background process writing to
@@ -1046,7 +1783,9 @@ def do_start(goal: str = "", budget_minutes: int = 240, max_passes: int = 6,
                                build_cmd, verify_cmd, refine_cmd, tier, max_same_error)
     return run_loop(state, build_cmd=build_cmd, verify_cmd=verify_cmd,
                     refine_cmd=refine_cmd, sleep_seconds=sleep_seconds,
-                    max_passes=max_passes, max_same_error=max_same_error)
+                    max_passes=max_passes, max_same_error=max_same_error,
+                    supervisor_fn=supervisor_fn, supervisor_cmd=supervisor_cmd,
+                    worktree_path=worktree_path)
 
 
 def _spawn_detached(state: dict, goal, budget_minutes, max_passes, sleep_seconds,
@@ -1201,8 +1940,48 @@ def main(argv=None) -> int:
     sub.add_parser("resume")
     sub.add_parser("stop")
 
+    p_steer = sub.add_parser("steer")
+    p_steer.add_argument("--message", required=True)
+
+    p_followup = sub.add_parser("followup")
+    p_followup.add_argument("--goal", required=True)
+    p_followup.add_argument("--budget-minutes", type=int, default=None)
+
+    sub.add_parser("tree")
+
     args = ap.parse_args(argv)
     _sync_paths()
+
+    if args.cmd == "steer":
+        item = enqueue_steer(args.message)
+        _sc, _fc = count_pending()
+        print(json.dumps({"ok": True, "type": "steer", "id": item.get("id", ""),
+                          "message": item.get("message", ""),
+                          "pending_steers": _sc}, ensure_ascii=False))
+        return 0
+    if args.cmd == "followup":
+        item = enqueue_followup(args.goal, budget_minutes=args.budget_minutes)
+        _sc, _fc = count_pending()
+        print(json.dumps({"ok": True, "type": "followup", "id": item.get("id", ""),
+                          "goal": item.get("goal", ""),
+                          "pending_followups": _fc}, ensure_ascii=False))
+        return 0
+    if args.cmd == "tree":
+        _nodes = persistent_tree.load_tree(tree_path())
+        _st = load_state()
+        _active = ""
+        if _st is not None:
+            _active = _st.get("active_node_id", "") or ""
+        if not _active and _nodes:
+            _active = _nodes[-1].get("id", "")
+        print(json.dumps({"nodes": _nodes,
+                          "branch_count": persistent_tree.branch_count(_nodes),
+                          "tree_branches": persistent_tree.branch_count(_nodes),
+                          "tree_nodes": len(_nodes),
+                          "tree_path": tree_path(),
+                          "brief": persistent_tree.build_compacted_brief(_nodes, _active),
+                          "active_node_id": _active}, ensure_ascii=False))
+        return 0
 
     if args.cmd == "status":
         print(json.dumps(status(), indent=2, ensure_ascii=False))
