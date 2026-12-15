@@ -212,6 +212,14 @@ def _om_guard_ok() -> bool:
     )
 
 
+def _live_background_ok(p: OmegaPaths) -> bool:
+    """Live /sdcard mirrors only on the real ~/.antigem/state — never custom OmegaPaths."""
+    return bool(
+        not os.environ.get("OMEGA_HOME")
+        and os.path.abspath(p.state_dir) == os.path.abspath(os.path.expanduser('~/.antigem/state'))
+    )
+
+
 def classify_user_intent(user_input: str) -> list[dict[str, str]]:
     """Map natural everyday phrasing to crisp, zero-bloat internal OMEGA directives."""
     txt = (user_input or "").strip()
@@ -570,6 +578,24 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         except Exception as _exc:
             _omega_swallow("router_vibe_shield", _exc, hot=True)
 
+        # Critical runtime alerts BEFORE optional background mirror blocks:
+        # <self_heal_alert> (with <vibe_frustration_halt> / <quota_floor_guard> above)
+        # must never be truncated by <live_mind_mirror> or <observational_memory>.
+        if bool(user_input) and (st.get("last_msg_hash") != msg_hash):
+            try:
+                from .self_heal import build_friction_alert as _early_friction
+
+                _alert_txt, _new_fts = _early_friction(
+                    conv_id,
+                    last_seen_ts=int(st.get("last_friction_ts") or 0),
+                    paths=p,
+                )
+                if _alert_txt:
+                    parts.append(_alert_txt)
+                    st["last_friction_ts"] = _new_fts
+            except Exception as _exc:
+                _omega_swallow("router_self_heal_early", _exc, hot=True)
+
         # Always guarantee live tool visibility on Turn 1 and immediately after every /compact (KV-cache static!)
         tools_just_injected = False
         if not st.get("tools_injected") and (bool(user_input) or compacted_now):
@@ -583,7 +609,8 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 _omega_swallow("router_tools", _exc, hot=True)
 
         # Inject live Scroll-Vision & Clipboard Mind Mirror once per chat + post-compact in stock AntiGem too!
-        if not st.get("profile_injected") and (bool(user_input) or compacted_now):
+        # Only for the real live state dir (never custom OmegaPaths tests without OMEGA_HOME).
+        if not st.get("profile_injected") and (bool(user_input) or compacted_now) and _live_background_ok(p):
             try:
                 _mm_candidates: list[str] = []
                 if os.environ.get("OMEGA_SHARED_ROOT"):
@@ -594,7 +621,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 for _mfp in _mm_candidates:
                     if os.path.isfile(_mfp):
                         with open(_mfp, encoding="utf-8", errors="replace") as _mf:
-                            _mtxt = _mf.read(1400).strip()
+                            _mtxt = _mf.read(800).strip()
                         if _mtxt:
                             parts.append(f"<live_mind_mirror>\n{_mtxt}\n</live_mind_mirror>")
                         break
@@ -603,11 +630,11 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 _omega_swallow("router_mind_mirror", _exc, hot=True)
 
         # Observational memory block on Turn 1 / post-compact (isolated-test guarded).
-        if not st.get("om_injected") and (bool(user_input) or compacted_now) and _om_guard_ok():
+        if not st.get("om_injected") and (bool(user_input) or compacted_now) and _live_background_ok(p):
             try:
                 _om_mod = _load_exocortex_sibling("observational_memory")
                 if _om_mod is not None:
-                    _om_block = _om_mod.render_cache_stable_block(max_chars=900)
+                    _om_block = _om_mod.render_cache_stable_block(max_chars=550)
                     if _om_block:
                         parts.append(_om_block)
                         st["om_injected"] = True
@@ -854,18 +881,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                         f'<omega_auto_error intent="router_hook">[OMEGA_AUTO_ERROR] auto_intent crashed: {type(_ai_exc).__name__}: {_ai_exc}</omega_auto_error>'
                     )
 
-            try:
-                from .self_heal import build_friction_alert
-                alert_txt, new_fts = build_friction_alert(
-                    conv_id,
-                    last_seen_ts=int(st.get("last_friction_ts") or 0),
-                    paths=p,
-                )
-                if alert_txt:
-                    parts.append(alert_txt)
-                    st["last_friction_ts"] = new_fts
-            except Exception as _exc:
-                _omega_swallow("router", _exc, hot=True)
+            # <self_heal_alert> is built early (before mirror blocks) — see above.
 
         if is_new_user_msg or compacted_now or tools_just_injected:
             try:

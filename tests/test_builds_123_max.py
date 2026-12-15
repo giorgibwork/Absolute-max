@@ -164,6 +164,42 @@ class TestBuild1ObservationalMemory(IsolatedOmegaTest):
         empty_block = self.om.render_cache_stable_block(root=_tmp_root(self))
         self.assertEqual(empty_block, "")
 
+    def test_strip_ui_boilerplate_removes_github_and_x_chrome(self) -> None:
+        gh = self.om.strip_ui_boilerplate(
+            "You must be signed in to fork a repository Star (105) Fork Star About "
+            "No description, website, or topics provided. Resources Readme "
+            "Cite this repository Custom properties 12 forks watching "
+            "Stars Watchers Forks Report repository Latest commit "
+            "Real repo implements a fast local FTS5 search index for documents"
+        )
+        self.assertNotIn("You must be signed in to fork a repository", gh)
+        self.assertNotIn("must be signed in", gh.lower())
+        self.assertNotIn("Star (105)", gh)
+        self.assertNotIn("Latest commit", gh)
+        self.assertIn("FTS5 search", gh)
+
+        x = self.om.strip_ui_boilerplate(
+            "We shipped a new local model today Video Unmute Impressions 433K "
+            "Post options Verified Explain this post with Grok View quotes Show more"
+        )
+        self.assertNotIn("Explain this post with Grok", x)
+        self.assertNotIn("Post options", x)
+        self.assertNotIn("Impressions", x)
+        self.assertNotIn("Unmute", x)
+        self.assertIn("new local model", x)
+
+        emoji, category, _ = self.om.classify_observation(
+            "You must be signed in to fork a repository")
+        self.assertNotEqual(emoji, "🔴")
+        self.assertNotEqual(category, "constraint")
+
+        td = _tmp_root(self)
+        res = self.om.observe(
+            ["Video Unmute Impressions 433K Post options Verified "
+             "Explain this post with Grok"],
+            root=td, force=True)
+        self.assertEqual(res["added"], 0, res)
+
     def test_omega_om_selftest_cli(self) -> None:
         omega = shutil.which("omega")
         self.assertIsNotNone(omega, "omega binary required for CLI parity test")
@@ -431,7 +467,7 @@ class TestBuild3VibeShield(IsolatedOmegaTest):
         env = dict(os.environ)
         env["OMEGA_SHARED_ROOT"] = td
         qproc = subprocess.run(
-            [omega, "quota", "--record-pct", "3.0"],
+            [omega, "vibe", "quota", "--record-pct", "3.0"],
             capture_output=True, text=True, timeout=120, env=env)
         self.assertEqual(qproc.returncode, 0, qproc.stdout[-400:] + qproc.stderr[-400:])
         payload = json.loads(qproc.stdout)
@@ -477,7 +513,8 @@ class TestBuild3VibeShield(IsolatedOmegaTest):
             manifest = get_live_tool_manifest(p, force=True)
         self.assertLess(len(manifest.encode("utf-8")), 900, manifest)
         self.assertIn("omega-code", manifest)
-        for cmd in ("om", "sandbox", "vibe", "quota"):
+        self.assertIn("omega vibe quota", manifest)
+        for cmd in ("om", "sandbox", "vibe"):
             self.assertIn(cmd, manifest)
 
     def test_hard_invariants_no_literal_tmp_and_timeouts(self) -> None:

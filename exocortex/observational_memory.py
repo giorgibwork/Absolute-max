@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import tempfile
 import time
 from datetime import date, datetime, timedelta
@@ -115,6 +116,78 @@ def scrub_secrets(text: str) -> str:
 
 # Public alias used by tests / callers.
 redact_secrets = scrub_secrets
+
+_UI_CHROME_RXS = (
+    re.compile(r"(?i)You must be signed in to change notification settings"),
+    re.compile(r"(?i)You must be signed in to fork a repository"),
+    re.compile(r"(?i)Star\s*\(\d+\)"),
+    re.compile(r"(?i)\bFork\s+Star\s+About\b"),
+    re.compile(r"(?i)No description, website, or topics provided\."),
+    re.compile(r"(?i)Resources\s+Readme"),
+    re.compile(r"(?i)Cite this repository"),
+    re.compile(r"(?i)Custom properties"),
+    re.compile(r"(?i)\b\d+\s+forks?\s+watching\b"),
+    re.compile(r"(?i)Stars\s+Watchers\s+Forks"),
+    re.compile(r"(?i)Report repository"),
+    re.compile(r"(?i)Latest commit"),
+    re.compile(r"(?i)\bExplain this post with Grok\b"),
+    re.compile(r"(?i)\bPost options\b"),
+    re.compile(r"(?i)\bView quotes\b"),
+    re.compile(r"(?i)\bShow more\b"),
+    re.compile(r"(?i)\bImpressions(?:\s+\d+[KMB]?)?\b"),
+    re.compile(r"(?i)\bVideo\b"),
+    re.compile(r"(?i)\bUnmute\b"),
+    re.compile(r"(?i)\bVerified\b"),
+)
+
+_MIND_MIRROR_STRIP_FN = None
+_MIND_MIRROR_STRIP_TRIED = False
+
+
+def _mind_mirror_strip_fn():
+    global _MIND_MIRROR_STRIP_FN, _MIND_MIRROR_STRIP_TRIED
+    if _MIND_MIRROR_STRIP_TRIED:
+        return _MIND_MIRROR_STRIP_FN
+    _MIND_MIRROR_STRIP_TRIED = True
+    try:
+        import mind_mirror as _mm
+
+        fn = getattr(_mm, "strip_social_ui_chrome", None)
+        if callable(fn):
+            _MIND_MIRROR_STRIP_FN = fn
+            return fn
+    except Exception:
+        pass
+    try:
+        import importlib.util
+
+        sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mind_mirror.py")
+        if os.path.isfile(sibling):
+            spec = importlib.util.spec_from_file_location("_om_mind_mirror", sibling)
+            if spec is not None and spec.loader is not None:
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules.setdefault("_om_mind_mirror", mod)
+                spec.loader.exec_module(mod)
+                fn = getattr(mod, "strip_social_ui_chrome", None)
+                if callable(fn):
+                    _MIND_MIRROR_STRIP_FN = fn
+    except Exception:
+        pass
+    return _MIND_MIRROR_STRIP_FN
+
+
+def strip_ui_boilerplate(text: str) -> str:
+    """Strip X/TikTok/GitHub UI chrome, leaving only meaningful observation text."""
+    out = str(text or "")
+    fn = _mind_mirror_strip_fn()
+    if fn is not None:
+        with contextlib.suppress(Exception):
+            out = str(fn(out) or "")
+    for rx in _UI_CHROME_RXS:
+        out = rx.sub(" ", out)
+    out = re.sub(r"\s+", " ", out).strip()
+    out = re.sub(r"\s+[·•|]\s+", " ", out).strip()
+    return out.strip(" ·|-•")
 
 
 def _add_months(d: date, months: int) -> date:
@@ -227,13 +300,15 @@ def classify_observation(text: str) -> tuple[str, str, str]:
     raw = str(text or "")
     low = raw.lower()
     assign = _assigned_value(raw)
-    if _RED_RX.search(raw):
+    # GitHub sign-in chrome is not a red constraint: drop those phrases first.
+    low_classify = re.sub(r"\bmust\s+(?:be\s+signed\s+in|log\s+in)\b", " ", low)
+    if _RED_RX.search(low_classify):
         emoji = "🔴"
-        if re.search(r"\b(deadline|due)\b", low):
+        if re.search(r"\b(deadline|due)\b", low_classify):
             category = "deadline"
-        elif re.search(r"\b(decided|decision)\b", low):
+        elif re.search(r"\b(decided|decision)\b", low_classify):
             category = "decision"
-        elif re.search(r"\b(must|never|hard rule|do not|constraint)\b", low):
+        elif re.search(r"\b(must|never|hard rule|do not|constraint)\b", low_classify):
             category = "constraint"
         elif re.search(r"\b(money|gel|invoice|paid|deal)\b", low):
             category = "money"
@@ -272,6 +347,10 @@ def classify_observation(text: str) -> tuple[str, str, str]:
 
 def _clean_text(text: str) -> str:
     return re.sub(r"\s+", " ", scrub_secrets(str(text or ""))).strip()
+
+
+def _meaningful_len(text: str) -> int:
+    return sum(1 for ch in str(text or "") if ch.isalnum())
 
 
 def _item_text(item) -> str:
@@ -419,6 +498,7 @@ def _rebuild_fts(root: str | None = None) -> dict:
                     except ValueError:
                         continue
                     text = _clean_text(_item_text(ev)) if isinstance(ev, dict) else _clean_text(str(ev))
+                    text = strip_ui_boilerplate(text)
                     if text:
                         emoji, category, _ = classify_observation(text)
                         rows.append((text, "mind/events", emoji, category, "", "", ""))
@@ -433,6 +513,7 @@ def _rebuild_fts(root: str | None = None) -> dict:
                     except ValueError:
                         continue
                     text = str(rec.get("text") or "") if isinstance(rec, dict) else ""
+                    text = strip_ui_boilerplate(text)
                     if text:
                         rows.append((
                             text, "raw_buffer", str(rec.get("emoji") or ""),
@@ -457,9 +538,17 @@ def observe(items, *, root: str | None = None, threshold_chars: int = 30000, for
     p = _ensure_files(root)
     cleaned: list[str] = []
     for item in list(items or []):
-        text = _clean_text(_item_text(item))
-        if text:
-            cleaned.append(text)
+        raw_text = _clean_text(_item_text(item))
+        if not raw_text:
+            continue
+        text = strip_ui_boilerplate(raw_text)
+        if not text:
+            continue
+        # Pure UI chrome leaves < 24 meaningful chars — skip observing it.
+        # (Short legitimate notes with no chrome stripped are preserved.)
+        if text != raw_text and _meaningful_len(text) < 24:
+            continue
+        cleaned.append(text)
     now = time.time()
     records = []
     for text in cleaned:
@@ -664,9 +753,15 @@ def sync_sources(*, root: str | None = None, max_events: int = 120) -> dict:
                 ev = json.loads(line)
             except ValueError:
                 continue
-            text = _clean_text(_item_text(ev))
-            if text:
-                items.append(text)
+            raw_text = _clean_text(_item_text(ev))
+            if not raw_text:
+                continue
+            text = strip_ui_boilerplate(raw_text)
+            if not text:
+                continue
+            if text != raw_text and _meaningful_len(text) < 24:
+                continue
+            items.append(text)
         consumed = len(new_lines)
     else:
         consumed = 0

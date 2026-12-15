@@ -351,13 +351,6 @@ def cmd_vibe(args) -> None:
     _run_exocortex_script("vibe_shield.py", args.rest, "status")
 
 
-def cmd_quota(args) -> None:
-    rest = list(getattr(args, "rest", None) or [])
-    if rest and rest[0].startswith("-"):
-        rest = ["quota", *rest]
-    _run_exocortex_script("vibe_shield.py", rest, "quota")
-
-
 def cmd_build(args) -> None:
     from omega_core.plan_build_loop import main as build_main
     rest = list(getattr(args, "rest", None) or [])
@@ -535,13 +528,10 @@ def build_parser() -> argparse.ArgumentParser:
     psbx.add_argument("rest", nargs=argparse.REMAINDER)
     psbx.set_defaults(func=cmd_sandbox)
 
+    # Quota floor is folded into `omega vibe quota [--floor 5.0]` (no top-level quota).
     pvibe = sub.add_parser("vibe", help="Frustration detector + vibe-to-spec translator + quota floor")
     pvibe.add_argument("rest", nargs=argparse.REMAINDER)
     pvibe.set_defaults(func=cmd_vibe)
-
-    pqta = sub.add_parser("quota", help="Hard 5%% quota floor guard (status/--record-pct/--floor)")
-    pqta.add_argument("rest", nargs=argparse.REMAINDER)
-    pqta.set_defaults(func=cmd_quota)
 
     pbuild = sub.add_parser("build", help="Mechanical plan -> coder pool -> verify -> rebuild loop (selftest/--goal/--plan-json)")
     pbuild.add_argument("rest", nargs=argparse.REMAINDER)
@@ -568,7 +558,6 @@ _PASSTHROUGH_DISPATCH = {
     "om": cmd_om,
     "sandbox": cmd_sandbox,
     "vibe": cmd_vibe,
-    "quota": cmd_quota,
 }
 
 
