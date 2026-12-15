@@ -13,10 +13,12 @@ import contextlib
 import csv
 import hashlib
 import html
+import importlib.util
 import io
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -303,17 +305,107 @@ def _parse_iso_ts(value) -> float:
         return time.time()
 
 
+_MIND_MODULE = None
+_MIND_MODULE_TRIED = False
+
+
+def _load_mind_mirror():
+    """Sibling mind_mirror (cached): normal import, package import, then file path."""
+    global _MIND_MODULE, _MIND_MODULE_TRIED
+    if _MIND_MODULE_TRIED:
+        return _MIND_MODULE
+    _MIND_MODULE_TRIED = True
+    try:
+        import mind_mirror  # noqa: PLC0415 - sibling loaded lazily on purpose
+
+        _MIND_MODULE = mind_mirror
+        return _MIND_MODULE
+    except Exception:
+        pass
+    try:
+        from exocortex import mind_mirror  # noqa: PLC0415
+
+        _MIND_MODULE = mind_mirror
+        return _MIND_MODULE
+    except Exception:
+        pass
+    sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mind_mirror.py")
+    if os.path.exists(sibling):
+        try:
+            spec = importlib.util.spec_from_file_location("mind_mirror", sibling)
+            if spec is not None and spec.loader is not None:
+                module = importlib.util.module_from_spec(spec)
+                sys.modules.setdefault("mind_mirror", module)
+                spec.loader.exec_module(module)
+                _MIND_MODULE = module
+                return _MIND_MODULE
+        except Exception:
+            pass
+    return None
+
+
+_FALLBACK_BUYER_PATTERNS = tuple(re.compile(p, re.IGNORECASE) for p in (
+    r"\[hiring\]", r"\[task\]", r"\bforhire\b", r"\bfor\s+hire\b",
+    r"\blooking\s+to\s+hire\b", r"\blooking\s+for\s+(?:a|an|someone|somebody)\b",
+    r"\bneed\s+someone\s+to\b",
+    r"\bneeds?\s+(?:a|an)\s+(?:\w+\s+){0,2}?(?:python\s+)?(?:developer|scraper|programmer|freelancer|bot|script|automation|website|app|tool|engineer)\b",
+    r"\bhiring\s+(?:a|an|someone|somebody|freelancers?|developers?)\b",
+    r"\bpaying\s+(?:up\s+to\s+)?\$", r"\bbudget\s+is\b", r"\bbudget\s*:",
+    r"\bbudget\s*(?:\$|\d)", r"\bfreelancer\s+needed\b", r"\bdm\s+me\s+your\s+rates\b",
+))
+
+
+def _cleaned_mind_text(text: str, mind) -> str:
+    if mind is not None and hasattr(mind, "strip_social_ui_chrome"):
+        try:
+            return str(mind.strip_social_ui_chrome(text or ""))
+        except Exception:
+            pass
+    return str(text or "").strip()
+
+
+def _is_still_money_buyer(text: str, source: str = "") -> bool:
+    """Reclassify text with the tightened mind_mirror rules (cached sibling).
+
+    Bare "$/price/cost/paid/client" texts (old false positives) return
+    False; genuine hiring intent and source == "deal_sniper" return True.
+    """
+    if str(source or "").strip().lower() == "deal_sniper":
+        return True
+    mind = _load_mind_mirror()
+    cleaned = _cleaned_mind_text(text, mind)
+    if mind is not None and hasattr(mind, "classify_text"):
+        try:
+            return mind.classify_text(cleaned, source=source) == "MONEY_BUYER"
+        except TypeError:
+            try:
+                return mind.classify_text(cleaned) == "MONEY_BUYER"
+            except Exception:
+                pass
+        except Exception:
+            pass
+    return any(p.search(cleaned) for p in _FALLBACK_BUYER_PATTERNS)
+
+
 def _mind_candidates() -> list:
+    """Mind events that STILL classify as MONEY_BUYER after chrome cleaning.
+
+    Historical events stored with the old loose rules (bare "$" etc.) are
+    reclassified here, so stale false-positive deals never re-enter.
+    """
+    mind = _load_mind_mirror()
     events = _read_jsonl(os.path.join(singularity_root(), "mind", "events.jsonl"))
     out = []
     for ev in events:
         if not isinstance(ev, dict):
             continue
-        signal = ev.get("signal") or ev.get("classification") or ev.get("kind")
-        if signal != "MONEY_BUYER":
+        raw_text = str(ev.get("text") or "").strip()
+        if not raw_text:
             continue
-        text = str(ev.get("text") or "").strip()
+        text = _cleaned_mind_text(raw_text, mind)
         if not text:
+            continue
+        if not _is_still_money_buyer(text, source=str(ev.get("source") or "")):
             continue
         out.append({
             "title": text[:90],
@@ -476,10 +568,19 @@ def scan_sources(offline: bool = False, include_mind: bool = True, limit_per_sou
         fresh_by_key[key or deal_id] = deal
 
     merged = list(fresh_by_key.values())
-    # Preserve deals from earlier scans that were not re-seen this round (dismissed/sent/proof_ready history).
+    # Preserve deals from earlier scans that were not re-seen this round
+    # (dismissed/sent/proof_ready history) — EXCEPT stale false-positive
+    # "mind" deals whose text no longer classifies as MONEY_BUYER under
+    # the tightened rules; those are cleaned out instead of preserved.
     merged_ids = {d.get("id") for d in merged}
+    stale_mind_removed = 0
     for d in existing:
         if d.get("id") not in merged_ids:
+            if include_mind and d.get("source") == "mind":
+                stale_text = str(d.get("body") or d.get("title") or "")
+                if stale_text and not _is_still_money_buyer(stale_text):
+                    stale_mind_removed += 1
+                    continue
             merged.append(d)
             added += 0
     previous_ids = {d.get("id") for d in existing}
@@ -488,7 +589,7 @@ def scan_sources(offline: bool = False, include_mind: bool = True, limit_per_sou
     _save_deals(merged)
     return {
         "ok": True, "offline": bool(offline), "deals": merged, "count": len(merged),
-        "added": added, "excluded_count": excluded_count,
+        "added": added, "excluded_count": excluded_count, "stale_mind_removed": stale_mind_removed,
         "source_errors": source_errors, "sources": sources_used,
         "candidates_seen": len(candidates),
     }

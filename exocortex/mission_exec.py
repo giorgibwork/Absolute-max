@@ -73,7 +73,11 @@ def build_mission(
     engine = "structured-brief"
     opencode_bin = shutil.which("opencode")
     offline = os.environ.get("OMEGA_MISSION_EXEC_OFFLINE", "0") == "1"
-    model = os.environ.get("OMEGA_CODER_MODEL", "opencode/muse-ember-1.1-free")
+    primary_model = os.environ.get("OMEGA_CODER_MODEL", "opencode/muse-ember-1.1-free")
+    candidate_models = []
+    for _m in (primary_model, "opencode/deepseek-v4.1-flash-free", "opencode/subq-savant-1.4-free"):
+        if _m and _m not in candidate_models:
+            candidate_models.append(_m)
 
     if opencode_bin and not offline:
         prompt = (
@@ -85,18 +89,20 @@ def build_mission(
             "actionable concrete output and proof, plus any code/scripts needed). "
             "NEVER write placeholder text like 'build output for ...'."
         )
-        try:
-            proc = subprocess.run(
-                [opencode_bin, "run", "-m", model, prompt],
-                cwd=out_dir,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-            )
-            if proc.returncode == 0 and os.path.isfile(readme_path) and os.path.getsize(readme_path) >= 160:
-                engine = f"opencode:{model}"
-        except (subprocess.TimeoutExpired, OSError):
-            pass
+        for model in candidate_models:
+            try:
+                proc = subprocess.run(
+                    [opencode_bin, "run", "-m", model, prompt],
+                    cwd=out_dir,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout,
+                )
+                if proc.returncode == 0 and os.path.isfile(readme_path) and os.path.getsize(readme_path) >= 160:
+                    engine = f"opencode:{model}"
+                    break
+            except (subprocess.TimeoutExpired, OSError):
+                continue
 
     if not os.path.isfile(readme_path) or os.path.getsize(readme_path) < 160:
         lines = [

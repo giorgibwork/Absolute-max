@@ -23,6 +23,8 @@ from urllib.parse import urlparse
 ALLOWED_KINDS = {"FEED_SCOUT", "APP_CAPTURE", "URL_AUDIT"}
 ALLOWLIST_PACKAGES = {
     "com.twitter.android",
+    "com.zhiliaoapp.musically",
+    "com.ss.android.ugc.trill",
     "com.reddit.frontpage",
     "com.android.chrome",
     "com.brave.browser",

@@ -107,10 +107,9 @@ def _collect_live_inventory(paths: OmegaPaths) -> tuple[tuple[int, ...], dict[st
 
 
 CORE_WEAPONS: tuple[str, ...] = (
-    "nc", "heads", "cashflow", "bounty", "research", "expert",
-    "ship", "preview", "codemode", "recall", "vault", "palantir", "cloud",
-    "quant-lab", "voice", "biomech-v2", "frame-watch", "doctor", "preflight", "egm", "critic",
-    "omni", "free", "bayes", "rlm", "verify", "ace",
+    "apex", "nc", "bayes", "hub", "mind", "sniper", "ripper", "evolve", "vscreen",
+    "persist", "deepseek", "research", "crawl", "fetch", "jury", "mem", "code",
+    "v21", "doctor", "preflight",
 )
 
 
@@ -122,11 +121,11 @@ def _format_manifest(inv: dict[str, Any]) -> str:
     skills = ", ".join(inv.get("skills") or [])
     hooks_n = len(inv.get("native_hooks") or [])
     lines = [
-        f"<omega_tools count={inv.get('omega_subcommands_count', 0)} core={len(core)} legacy={legacy_n} hooks={hooks_n}/6>",
-        f"CORE WEAPONS (`omega <cmd>`, warm omegactld): {' '.join(core)} (+{legacy_n} internal via `omega tools --json`)",
+        f"<omega_tools count={inv.get('omega_subcommands_count', 0)} core={len(core)} extra={legacy_n} hooks={hooks_n}/6>",
+        f"CORE WEAPONS (`omega <cmd>`, warm omegactld): {' '.join(core)}",
         f"AUTO-SKILLS: {skills}",
-        "FAST-PATHS: `omega nc <goal>` (Move-37) · `omega heads` · `omega cashflow` · `omega codemode run -` · `omega ship check` · `omega preview` · `omega recall <q>` · `omega cloud sync` · `omega doctor`",
-        "OMNI/FREE: omni_fetch fetch/PDF/YT/Wayback/Arctic-Reddit/X · free_compute 6-model failover/council/coder · prm_harness+context_fold+skill_crystal via h.omni(prm|best_of_n|fold|unfold|crystal) · bayesian_engine+deep_research via h.omni(bayes|voi|minimax|deep_research)",
+        "FAST-PATHS: `omega hub connect` · `omega apex <goal>` · `omega nc <goal>` · `omega mind context` · `omega sniper scan` · `omega ripper list` · `omega evolve status` · `omega persist status` · `omega deepseek <p>` · `omega-code` (`omega codemode`)",
+        "FREE COMPUTE ($0): opencode/muse-ember-1.1-free · opencode/deepseek-v4.1-flash-free (1214) · opencode/subq-savant-1.4-free · omni_fetch (Chrome-131/Scrapling/YT/PDF/Arctic)",
         "</omega_tools>",
     ]
     return "\n".join(lines)

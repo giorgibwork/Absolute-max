@@ -44,11 +44,14 @@ _ORIG_DECIDE = _decide_impl
 
 __all__ = [
     "ALL_FREE_MODELS",
+    "DEEPSEEK_V41_1214",
     "ROLE_CHAINS",
+    "active_role_chain",
     "benchmark_free_models",
     "code_and_verify",
     "council_vote",
     "dispatch_parallel",
+    "run_deepseek_1214",
     "run_free",
     # Kilo Gateway free tier (2026-12-11)
     "KILO_BASE_URL",
@@ -90,14 +93,25 @@ ROLE_CHAINS: dict[str, tuple[str, ...]] = {
     ),
 }
 
+DEEPSEEK_V41_1214 = "opencode/deepseek-v4.1-flash-free"
+
+
 def active_role_chain(role: str, today_iso: str | None = None) -> list[str]:
-    """Return live role chain, auto-retiring muse-ember-1.1-free after 2026-12-15."""
+    """Return live role chain; after 2026-12-15 promotes DeepSeek V4.1 Flash (1214) to #1 coder."""
     from datetime import datetime
     day = today_iso or datetime.now(UTC).strftime("%Y-%m-%d")
     base_chain = ROLE_CHAINS.get(role) or ROLE_CHAINS["code"]
     if day > "2026-12-15":
-        return [m for m in base_chain if "muse-ember-1.1-free" not in m] or ["opencode/deepseek-v4.1-flash-free"]
+        filtered = [m for m in base_chain if "muse-ember-1.1-free" not in m]
+        if role in ("code", "fast") and DEEPSEEK_V41_1214 not in filtered[:1]:
+            filtered = [DEEPSEEK_V41_1214] + [m for m in filtered if m != DEEPSEEK_V41_1214]
+        return filtered or [DEEPSEEK_V41_1214]
     return list(base_chain)
+
+
+def run_deepseek_1214(prompt: str, *, timeout_s: int = 120, fallback: bool = True) -> dict[str, Any]:
+    """Direct $0 zero-retention execution on DeepSeek-V4.1-Flash-1214 (opencode/deepseek-v4.1-flash-free)."""
+    return run_free(prompt, role="reason", model=DEEPSEEK_V41_1214, timeout_s=timeout_s, fallback=fallback)
 
 ALL_FREE_MODELS: tuple[str, ...] = (
     "opencode/muse-ember-1.1-free",

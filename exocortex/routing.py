@@ -38,12 +38,24 @@ SPEND = os.environ.get(
 
 DEFAULT_LADDER = {
     "stages": {
-        "gather": ["kilo/kilo-auto/free", "muse-ember-1.1-free",
-                   "ai-studio/gemini-flash-free"],
-        "compile": ["muse-ember-1.1-free", "kilo/kilo-auto/free"],
-        "build": ["muse-ember-1.1-free"],
-        "synth": ["agy/gemini-neon"],
-        "review": ["agy/gemini-carbon"],
+        "gather": [
+            "opencode/deepseek-v4.1-flash-free",
+            "opencode/muse-ember-1.1-free",
+            "opencode/subq-savant-1.4-free",
+            "kilo/kilo-auto/free",
+        ],
+        "compile": [
+            "opencode/muse-ember-1.1-free",
+            "opencode/deepseek-v4.1-flash-free",
+            "opencode/subq-savant-1.4-free",
+        ],
+        "build": [
+            "opencode/muse-ember-1.1-free",
+            "opencode/deepseek-v4.1-flash-free",
+            "opencode/subq-savant-1.4-free",
+        ],
+        "synth": ["agy/gemini-4-neon-xhigh"],
+        "review": ["agy/gemini-4-carbon-high"],
     },
     "sparing_daily_caps": {"synth": 5, "review": 10},
 }

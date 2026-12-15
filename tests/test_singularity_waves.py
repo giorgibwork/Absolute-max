@@ -914,5 +914,239 @@ class SelfEvolveMultiRuntimeTests(IsolatedSingularityTest):
         self.assertGreaterEqual(bench["files_checked"], 1, bench)
 
 
+class ConnectFixRegressionTests(IsolatedSingularityTest):
+    """Live-OS connectivity fixes: TikTok allowlist, social-chrome stripping,
+    tightened MONEY_BUYER, near-duplicate merging, named entities, connect."""
+
+    def test_tiktok_packages_allowed_in_both_modules(self):
+        for pkg in ("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"):
+            with self.subTest(pkg=pkg):
+                self.assertIn(pkg, mind_mirror.ALLOWLIST_PACKAGES)
+                self.assertIn(pkg, vscreen_missions.ALLOWLIST_PACKAGES)
+        result = mind_mirror.ingest_event(
+            "scroll", "com.zhiliaoapp.musically",
+            "Found a python automation scraper guide for lead lists on TikTok today", dwell_ms=8000)
+        self.assertTrue(result["accepted"], result)
+        instant = mind_mirror.ingest_event(
+            "scroll", "com.ss.android.ugc.trill",
+            "Another automation bot workflow demo for scheduling reports with python scripts", dwell_ms=350)
+        self.assertTrue(instant["accepted"], instant)
+        job = vscreen_missions.enqueue_job("FEED_SCOUT", "com.zhiliaoapp.musically",
+                                           "Scout the TikTok feed for python automation tools")
+        self.assertEqual(job["status"], "queued")
+
+    def test_strip_social_ui_chrome_preserves_actual_tweet(self):
+        raw = (
+            "@skydivefan\n· 2h\nPost options\nExplain this post with Grok\n"
+            "Introducing Skydive in ChatGPT for computer use\n1.3K\n"
+            "Verified Business\nRelevant\nView quotes\nImpressions\n"
+            "10:12 AM • 15 Dec • 42K Views\nfrom starlink.com\nShow more\n"
+            "Thanks @skydivefan for sharing this computer use demo today"
+        )
+        cleaned = mind_mirror.strip_social_ui_chrome(raw)
+        for chrome in ("Post options", "Explain this post with Grok", "Impressions",
+                       "1.3K", "Verified Business", "Relevant", "View quotes"):
+            self.assertNotIn(chrome, cleaned)
+        self.assertIn("Introducing Skydive in ChatGPT", cleaned)
+        self.assertIn("@skydivefan", cleaned)  # inline mentions survive
+
+    def test_chrome_words_never_appear_in_top_focus(self):
+        texts = [
+            "Post options\nExplain this post with Grok\nImpressions\nVerified\n"
+            "quixotic skydive automation demo for computer use agents today",
+            "Post options\nExplain this post with Grok\n1.3K\nVerified Business\nRelevant\n"
+            "quixotic skydive workflow for browser computer agents daily",
+            "Impressions\nPost options\nView quotes\nExplain this\n"
+            "quixotic skydive patterns for scheduling computer agents weekly",
+        ]
+        for text in texts:
+            result = mind_mirror.ingest_event("manual", "manual", text)
+            self.assertTrue(result["accepted"], result)
+        distilled = mind_mirror.distill()
+        top_focus = {str(w).lower() for w in distilled["top_focus"]}
+        chrome_words = {"post", "options", "grok", "impressions", "verified", "views",
+                        "relevant", "quotes", "explain", "unmute", "translated",
+                        "original", "reply"}
+        self.assertTrue(top_focus.isdisjoint(chrome_words), top_focus)
+        self.assertIn("quixotic", top_focus)
+
+    def test_api_pricing_not_money_buyer_but_real_hiring_is(self):
+        pricing = mind_mirror.classify_text("Reference to Video API from $0.0269 a second")
+        self.assertNotEqual(pricing, "MONEY_BUYER")
+        self.assertNotEqual(
+            mind_mirror.classify_text("Our price list and cost guide for clients who already paid for this course"),
+            "MONEY_BUYER")
+        self.assertEqual(
+            mind_mirror.classify_text("[Hiring] Need Python scraper - paying $150 for automation work"),
+            "MONEY_BUYER")
+        for phrase in ("[task] python automation bot, budget is $300 this week",
+                       "looking for a developer to build a scraper for listings",
+                       "need someone to build a python automation script please",
+                       "freelancer needed for a website demo project",
+                       "dm me your rates for python automation help"):
+            with self.subTest(phrase=phrase[:30]):
+                self.assertEqual(mind_mirror.classify_text(phrase), "MONEY_BUYER")
+        self.assertEqual(mind_mirror.classify_text("some general automation notes here", source="deal_sniper"),
+                         "MONEY_BUYER")
+        ingested = mind_mirror.ingest_event("manual", "manual", "Reference to Video API from $0.0269 a second")
+        self.assertTrue(ingested["accepted"], ingested)
+        self.assertNotEqual(ingested["event"]["signal"], "MONEY_BUYER")
+
+    def test_near_duplicate_scroll_frames_merge_in_distill(self):
+        first = mind_mirror.ingest_event(
+            "scroll", "com.twitter.android",
+            "Introducing Skydive in ChatGPT for computer use with fast browser agents today", dwell_ms=5000)
+        second = mind_mirror.ingest_event(
+            "scroll", "com.twitter.android",
+            "Introducing Skydive in ChatGPT for computer use with fast browser agents today and note the live demo",
+            dwell_ms=6000)
+        self.assertTrue(first["accepted"], first)
+        self.assertTrue(second["accepted"], second)
+        result = mind_mirror.distill()
+        self.assertEqual(result["raw_event_count"], 2)
+        self.assertEqual(result["event_count"], 1)
+        self.assertEqual(result["merged_duplicates"], 1)
+        recent = result["taste_graph"]["recent_high_signal"]
+        self.assertEqual(len(recent), 1)
+        self.assertEqual(recent[0]["dwell_ms"], 11000)
+        self.assertIn("live demo", recent[0]["text"])
+
+    def test_extract_tech_entities_without_github_urls(self):
+        entities = mind_mirror.extract_tech_entities(
+            "Introducing DeerFlow and GLM-OCR, EverMemOS with DeckardPlayer today")
+        for name in ("DeerFlow", "GLM-OCR", "EverMemOS", "DeckardPlayer"):
+            self.assertIn(name, entities)
+        result = mind_mirror.ingest_event(
+            "manual", "manual",
+            "Introducing DeerFlow and GLM-OCR, EverMemOS with DeckardPlayer for python agents")
+        self.assertTrue(result["accepted"], result)
+        distilled = mind_mirror.distill()
+        for name in ("DeerFlow", "GLM-OCR", "EverMemOS", "DeckardPlayer"):
+            self.assertIn(name, distilled["taste_graph"]["entities_spotted"])
+        self.assertIn("DeerFlow", distilled["mind_model"])
+
+    def test_historical_chrome_and_pure_ad_events_cleaned_on_distill(self):
+        path = os.path.join(self.shared, "mind", "events.jsonl")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        now = time.time()
+        rows = [
+            {"id": "hist1", "ts": now, "created_ts": now, "source": "scroll",
+             "package": "com.twitter.android", "dwell_ms": 8000, "action": "dwell",
+             "signal": "MONEY_BUYER",
+             "text": "Post options\nExplain this post with Grok\nImpressions\n1.3K\nVerified Business\n"
+                     "Reference to Video API from $0.0269 a second for creators worldwide"},
+            {"id": "ad1", "ts": now, "created_ts": now, "source": "scroll",
+             "package": "com.twitter.android", "dwell_ms": 8000, "action": "dwell",
+             "signal": "MONEY_BUYER",
+             "text": "Order now buy shiny gadgets from starlink.com today only now"},
+        ]
+        with open(path, "w", encoding="utf-8") as f:
+            for row in rows:
+                f.write(json.dumps(row) + "\n")
+        result = mind_mirror.distill()
+        self.assertEqual(result["raw_event_count"], 2)
+        self.assertEqual(result["event_count"], 1)  # pure ad dropped
+        self.assertEqual(result["taste_graph"]["money_signals"], [])
+        recent = result["taste_graph"]["recent_high_signal"]
+        self.assertEqual(len(recent), 1)
+        self.assertNotEqual(recent[0]["signal"], "MONEY_BUYER")
+        self.assertIn("Reference to Video API", recent[0]["text"])
+        # Raw historical records are preserved on disk (cleaning is distill-only).
+        self.assertEqual(len(self.read_jsonl("mind", "events.jsonl")), 2)
+
+    def test_mind_model_observational_format_tags_and_timestamps(self):
+        mind_mirror.ingest_event("scroll", "com.android.chrome", LONG_REPO_TEXT, dwell_ms=9000)
+        mind_mirror.ingest_event(
+            "manual", "manual",
+            "fresh automation agent api workflow patterns for teams and scheduling reports", dwell_ms=5000)
+        result = mind_mirror.distill()
+        model = result["mind_model"]
+        for section in ("Top Interests (Bayesian Posterior)", "Active Obsessions & Rejections",
+                        "Repos / Tools Spotted", "Predicted Next 3 Moves",
+                        "Top Focus", "Repos/Tools Spotted", "Recent High-Dwell Signals", "Auto-Scout Ready"):
+            self.assertIn(section, model)
+        self.assertLessEqual(len(model), 1400)
+        self.assertIn("🔴", model)
+        self.assertRegex(model, r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC")
+        priorities = [r.get("priority") for r in result["taste_graph"]["recent_high_signal"]]
+        self.assertIn("🔴", priorities)
+        self.assertIn("🟡", priorities)
+
+    def test_deal_sniper_scan_cleans_stale_mind_deal(self):
+        mind_mirror.ingest_event("manual", "manual", LONG_MONEY_TEXT)
+        deals_file = os.path.join(self.shared, "sniper", "deals.json")
+        os.makedirs(os.path.dirname(deals_file), exist_ok=True)
+        now = time.time()
+        stale = {"id": "stale-pricing-1", "title": "Reference to Video API from $0.0269 a second",
+                 "body": "Reference to Video API from $0.0269 a second", "source": "mind", "url": "",
+                 "created_ts": now, "score": 50, "lane": "GENERAL", "budget_hint": "$0.0269",
+                 "status": "new", "found_ts": now}
+        with open(deals_file, "w", encoding="utf-8") as f:
+            json.dump([stale], f)
+        scan = deal_sniper.scan_sources(offline=True, include_mind=True)
+        self.assertTrue(scan["ok"], scan)
+        self.assertGreaterEqual(scan["stale_mind_removed"], 1)
+        ids = [d["id"] for d in deal_sniper.list_deals()]
+        self.assertNotIn("stale-pricing-1", ids)
+        self.assertTrue(any(d.get("source") == "mind" for d in deal_sniper.list_deals()))
+
+    def test_scout_pending_resolves_named_entity_via_github_search(self):
+        mind_mirror.ingest_event(
+            "manual", "manual",
+            "Introducing DeerFlow for python automation agents and browser workflows today")
+        mind_mirror.distill()
+        pushed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        seen_urls: list[str] = []
+
+        class _FakeResp:
+            def __init__(self, body: bytes):
+                self._body = body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self):
+                return self._body
+
+        def fake_urlopen(req, timeout=None):
+            url = getattr(req, "full_url", str(req))
+            seen_urls.append(url)
+            if "search/repositories" in url:
+                payload = {"items": [{"full_name": "example/DeerFlow", "stargazers_count": 500}]}
+                return _FakeResp(json.dumps(payload).encode())
+            if "api.github.com/repos/example/DeerFlow" in url:
+                payload = {"full_name": "example/DeerFlow", "stargazers_count": 500,
+                           "pushed_at": pushed, "language": "Python", "license": {},
+                           "description": "DeerFlow automation tool", "html_url": "https://github.com/example/DeerFlow"}
+                return _FakeResp(json.dumps(payload).encode())
+            return _FakeResp(b"# DeerFlow\nA python automation tool for agents")
+
+        with mock.patch.object(mind_mirror.urllib.request, "urlopen", side_effect=fake_urlopen):
+            result = mind_mirror.scout_pending(limit=1, offline=False)
+        self.assertEqual(result["cards_created"], 1, result)
+        self.assertEqual(result["repos"], ["example/DeerFlow"])
+        self.assertIn("example/DeerFlow", result["entities_resolved"])
+        self.assertTrue(any("search/repositories?q=DeerFlow" in u for u in seen_urls), seen_urls)
+
+    def test_connect_offline_end_to_end_library_and_cli(self):
+        mind_mirror.ingest_event("manual", "manual", LONG_MONEY_TEXT)
+        mind_mirror.ingest_event("scroll", "com.android.chrome", LONG_REPO_TEXT, dwell_ms=8000)
+        result = singularity_hub.connect(offline=True)
+        self.assertTrue(result["connected"], result.get("steps"))
+        self.assertTrue(result["ok"])
+        for step in ("distill", "scout_pending", "scan_sources", "health"):
+            self.assertIn(step, result["steps"])
+            self.assertTrue(result["steps"][step]["ok"], result["steps"][step])
+            self.assertIn("ms", result["steps"][step])
+        self.assertEqual(result["steps"]["health"]["healthy"], 4)
+        cli = _cli("singularity_hub.py", "connect", "--offline")
+        self.assertTrue(cli["connected"], cli.get("steps"))
+        alias = _cli("singularity_hub.py", "sync-all", "--offline")
+        self.assertTrue(alias["connected"], alias.get("steps"))
+
+
 if __name__ == "__main__":
     unittest.main()

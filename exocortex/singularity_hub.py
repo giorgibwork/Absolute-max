@@ -10,8 +10,11 @@ updated_ts.
 from __future__ import annotations
 
 import argparse
+import importlib
+import importlib.util
 import json
 import os
+import sys
 import time
 from datetime import datetime, UTC
 
@@ -253,13 +256,170 @@ def morning_brief() -> dict:
     }
 
 
+def _load_sibling(name: str):
+    """Load a sibling exocortex module by name, package path, or file path."""
+    if name in sys.modules and sys.modules[name] is not None:
+        return sys.modules[name]
+    try:
+        return importlib.import_module(name)
+    except Exception:
+        pass
+    try:
+        return importlib.import_module(f"exocortex.{name}")
+    except Exception:
+        pass
+    sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)), f"{name}.py")
+    if os.path.exists(sibling):
+        spec = importlib.util.spec_from_file_location(name, sibling)
+        if spec is not None and spec.loader is not None:
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            spec.loader.exec_module(module)
+            return module
+    return None
+
+
+def connect(offline: bool = False) -> dict:
+    """End-to-end connectivity pipeline (`connect` / `sync-all`).
+
+    1. mind_mirror.distill() — clean UI chrome, merge near-duplicate
+       scroll frames, recompute Bayesian posteriors + spotted entities.
+    2. mind_mirror.scout_pending(limit=3, offline=offline) — scout cards.
+    3. deal_sniper.scan_sources(offline=offline, include_mind=True) —
+       reclassifies mind signals, cleaning stale false-positive deals.
+    4. omega_arsenal.health() — 4/4 fused-engine live check.
+    Returns the unified status() snapshot plus connected/steps timing.
+    """
+    steps: dict[str, dict] = {}
+    raw: dict[str, object] = {}
+
+    def _run(name: str, fn, summarize) -> None:
+        started = time.perf_counter()
+        try:
+            result = fn()
+            ms = round((time.perf_counter() - started) * 1000, 3)
+            steps[name] = {"ok": True, "ms": ms, **summarize(result)}
+            raw[name] = result
+        except Exception as exc:  # per-step isolation: later steps still run
+            ms = round((time.perf_counter() - started) * 1000, 3)
+            steps[name] = {"ok": False, "ms": ms, "error": f"{type(exc).__name__}: {exc}"[:300]}
+            raw[name] = None
+
+    def _distill():
+        module = _load_sibling("mind_mirror")
+        if module is None:
+            raise RuntimeError("mind_mirror module unavailable")
+        return module.distill()
+
+    def _scout():
+        module = _load_sibling("mind_mirror")
+        if module is None:
+            raise RuntimeError("mind_mirror module unavailable")
+        return module.scout_pending(limit=3, offline=bool(offline))
+
+    def _scan():
+        module = _load_sibling("deal_sniper")
+        if module is None:
+            raise RuntimeError("deal_sniper module unavailable")
+        return module.scan_sources(offline=bool(offline), include_mind=True)
+
+    def _health():
+        module = _load_sibling("omega_arsenal")
+        if module is None:
+            raise RuntimeError("omega_arsenal module unavailable")
+        return module.health()
+
+    def _snap_status():
+        return get_status()
+
+    _run("distill", _distill, lambda r: {
+        "ok": bool(r.get("ok")) if isinstance(r, dict) else False,
+        "event_count": r.get("event_count") if isinstance(r, dict) else None,
+        "raw_event_count": r.get("raw_event_count") if isinstance(r, dict) else None,
+        "merged_duplicates": r.get("merged_duplicates") if isinstance(r, dict) else None,
+        "mind_model_chars": r.get("mind_model_chars") if isinstance(r, dict) else None,
+        "repos": (r.get("repos") or [])[:10] if isinstance(r, dict) else [],
+        "entities_spotted": (r.get("entities_spotted") or [])[:15] if isinstance(r, dict) else [],
+        "top_focus": (r.get("top_focus") or [])[:8] if isinstance(r, dict) else [],
+    })
+    _run("scout_pending", _scout, lambda r: {
+        "ok": bool(r.get("ok")) if isinstance(r, dict) else False,
+        "cards_created": r.get("cards_created") if isinstance(r, dict) else None,
+        "repos": (r.get("repos") or [])[:10] if isinstance(r, dict) else [],
+        "entities_resolved": (r.get("entities_resolved") or [])[:10] if isinstance(r, dict) else [],
+    })
+    _run("scan_sources", _scan, lambda r: {
+        "ok": bool(r.get("ok")) if isinstance(r, dict) else False,
+        "count": r.get("count") if isinstance(r, dict) else None,
+        "added": r.get("added") if isinstance(r, dict) else None,
+        "excluded_count": r.get("excluded_count") if isinstance(r, dict) else None,
+        "stale_mind_removed": r.get("stale_mind_removed") if isinstance(r, dict) else None,
+        "source_errors": (r.get("source_errors") or {}) if isinstance(r, dict) else {},
+    })
+    _run("health", _health, lambda r: {
+        "ok": bool(r.get("ok")) if isinstance(r, dict) else False,
+        "healthy": r.get("healthy") if isinstance(r, dict) else None,
+        "total": r.get("total") if isinstance(r, dict) else None,
+        "engines": [
+            {"name": e.get("name"), "ok": e.get("ok")}
+            for e in (r.get("engines") or []) if isinstance(e, dict)
+        ] if isinstance(r, dict) else [],
+    })
+    # Alias key so consumers looking for the arsenal step name also find it.
+    if "health" in steps:
+        steps["arsenal_health"] = dict(steps["health"])
+    _run("status", _snap_status, lambda r: {
+        "ok": bool(r.get("ok")) if isinstance(r, dict) else False,
+        "ready_actions_count": r.get("ready_actions_count") if isinstance(r, dict) else None,
+    })
+
+    snap = raw.get("status") if isinstance(raw.get("status"), dict) else get_status()
+    connected = all(
+        isinstance(step, dict) and step.get("ok")
+        for step in (steps.get("distill"), steps.get("scout_pending"), steps.get("scan_sources"), steps.get("health"))
+    )
+    steps_list = [
+        {"name": name, **steps[name]}
+        for name in ("distill", "scout_pending", "scan_sources", "health", "status")
+        if name in steps
+    ]
+    return {
+        **snap,
+        "ok": bool(connected),
+        "connected": bool(connected),
+        "offline": bool(offline),
+        "steps": steps,
+        "step_timings": steps,
+        "steps_list": steps_list,
+        "distill": steps.get("distill", {}),
+        "scout_pending": steps.get("scout_pending", {}),
+        "scan_sources": steps.get("scan_sources", {}),
+        "deal_scan": steps.get("scan_sources", {}),
+        "health": steps.get("health", {}),
+        "arsenal_health": steps.get("arsenal_health", {}),
+        "generated_ts": time.time(),
+    }
+
+
+def sync_all(offline: bool = False) -> dict:
+    """Alias for connect() (CLI alias: sync-all)."""
+    return connect(offline=offline)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="singularity_hub — unified Singularity status/brief")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status")
     sub.add_parser("morning-brief", aliases=["brief"])
+    p_connect = sub.add_parser("connect", aliases=["sync-all"])
+    p_connect.add_argument("--offline", action="store_true")
     args = ap.parse_args()
-    result = morning_brief() if args.cmd in ("morning-brief", "brief") else get_status()
+    if args.cmd in ("morning-brief", "brief"):
+        result = morning_brief()
+    elif args.cmd in ("connect", "sync-all"):
+        result = connect(offline=bool(getattr(args, "offline", False)))
+    else:
+        result = get_status()
     print(json.dumps(result, ensure_ascii=False))
     return 0
 

@@ -18,6 +18,7 @@ import re
 import sys
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime, UTC
 from urllib.parse import urlparse
@@ -33,6 +34,8 @@ for _cand in (
 
 ALLOWLIST_PACKAGES = {
     "com.twitter.android",
+    "com.zhiliaoapp.musically",
+    "com.ss.android.ugc.trill",
     "com.reddit.frontpage",
     "com.android.chrome",
     "com.brave.browser",
@@ -66,6 +69,10 @@ _STOPWORDS = {
     "now", "via", "per", "its", "it", "is", "in", "on", "at", "to", "of", "a",
     "an", "or", "as", "by", "be", "do", "so", "if", "no", "up", "us", "we",
     "http", "https", "www", "com", "org", "html", "json", "github",
+    # X/TikTok/Reddit UI chrome words: never let accessibility boilerplate
+    # (Post options / Grok / Impressions / Verified ...) dominate keywords.
+    "post", "options", "verified", "impressions", "grok", "explain", "views",
+    "unmute", "relevant", "quotes", "translated", "original", "reply",
 }
 
 _API_KEY_PATTERNS = [
@@ -80,11 +87,173 @@ _API_KEY_PATTERNS = [
     (re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b"), "iban"),
 ]
 
+# Tightened buyer-intent triggers. Bare "$", "price", "cost", "paid" and
+# "client" deliberately do NOT appear here: alone they misclassified API
+# pricing ads ("$0.0269 a second") as dozens of buyer leads. A text only
+# classifies MONEY_BUYER on genuine hiring/buying intent (patterns below,
+# which include every phrase in this tuple plus close paraphrases such as
+# "need a python scraper" / "budget $600"), or source == "deal_sniper".
 _MONEY_WORDS = (
-    "budget", "paying", "paid", "hire", "hiring", "forhire", "for hire",
-    "looking to pay", "usd", "eur", "gbp", "$", "price", "cost", "client",
-    "freelance", "freelancer", "gig", "job post",
+    "[hiring]", "[task]", "forhire", "for hire", "looking to hire",
+    "looking for a developer", "looking for someone to", "need a developer",
+    "need a scraper", "need someone to build", "hiring a ", "paying $",
+    "budget is", "budget:", "freelancer needed", "dm me your rates",
 )
+_MONEY_BUYER_PATTERNS = tuple(re.compile(p, re.IGNORECASE) for p in (
+    r"\[hiring\]",
+    r"\[task\]",
+    r"\bforhire\b",
+    r"\bfor\s+hire\b",
+    r"\blooking\s+to\s+hire\b",
+    r"\blooking\s+for\s+(?:a|an|someone|somebody)\b",
+    r"\blooking\s+for\s+(?:a|an)\s+(?:\w+\s+){0,2}?(?:developer|scraper|programmer|freelancer|bot|script|automation|website|app|tool|engineer)\b",
+    r"\bneed\s+someone\s+to\b",
+    r"\bneeds?\s+(?:a|an)\s+(?:\w+\s+){0,2}?(?:python\s+)?(?:developer|scraper|programmer|freelancer|bot|script|automation|website|app|tool|engineer)\b",
+    r"\bneed\s+a\s+developer\b",
+    r"\bneed\s+a\s+scraper\b",
+    r"\bhiring\s+(?:a|an|someone|somebody|freelancers?|developers?)\b",
+    r"\bpaying\s+(?:up\s+to\s+)?\$",
+    r"\bbudget\s+is\b",
+    r"\bbudget\s*:",
+    r"\bbudget\s*(?:\$|\d)",
+    r"\bfreelancer\s+needed\b",
+    r"\bdm\s+me\s+your\s+rates\b",
+    r"(?m)^\s*hiring\s*:",
+))
+
+# --- Social UI chrome stripping (X / TikTok / Reddit accessibility dumps) ---
+_CHROME_LINE_EXACT = {
+    "post options", "explain this post with grok", "explain this",
+    "impressions", "verified", "verified business", "relevant",
+    "view quotes", "show original", "post your reply", "show more",
+    "video", "play", "unmute", "mute", "order now", "for you",
+    "following", "community", "friends", "inbox", "profile", "live",
+    # Additional standalone X media/tab labels observed in live captures
+    # (whole-line only, so inline uses like "image models" survive).
+    "image", "quote", "boosted", "pinned", "posts", "replies", "reposts", "videos",
+}
+_CHROME_LINE_PATTERNS = (
+    re.compile(r"(?i)translated from \w+"),
+    re.compile(r"(?i)from [a-z0-9.\-]+\.[a-z]{2,}"),
+    re.compile(r"(?i)\d+(?:,\d{3})*(?:\.\d+)?[kmb]?(?:\s+(?:views|impressions|likes|reposts))?"),
+    re.compile(r"(?i)[•·]\s*\d+[smhdw]"),
+    re.compile(r"(?i)\d{1,2}:\d{2}\s*(?:am|pm)\s*[•·].*views"),
+    re.compile(r"@[a-z0-9_]+\s*", re.IGNORECASE),
+)
+# Distinctive multi-word boilerplate also removed inline (mid-line), longest
+# first. Single words and "Order now" are intentionally absent here: single
+# words are only stripped as whole lines (so "Video API" survives), and a
+# leading "Order now ..." line must survive stripping so distill() can
+# recognise and drop the pure ad event.
+_CHROME_INLINE_PATTERNS = (
+    re.compile(r"(?i)\bexplain\s+this\s+post\s+with\s+grok\b"),
+    re.compile(r"(?i)\bexplain\s+this\b"),
+    re.compile(r"(?i)\bpost\s+options\b"),
+    re.compile(r"(?i)\bview\s+quotes\b"),
+    re.compile(r"(?i)\bshow\s+original\b"),
+    re.compile(r"(?i)\bpost\s+your\s+reply\b"),
+    re.compile(r"(?i)\bshow\s+more\b"),
+    re.compile(r"(?i)\bverified\s+business\b"),
+    re.compile(r"(?i)\btranslated\s+from\s+\w+\b"),
+    re.compile(r"(?i)\bfrom\s+[a-z0-9.\-]+\.[a-z]{2,}(?![\w\-])(?!/)"),
+)
+
+
+def strip_social_ui_chrome(text: str) -> str:
+    """Remove X/TikTok/Reddit accessibility UI-chrome lines from captured text.
+
+    Line-based for single words / counters / headers ("Verified", "1.3K",
+    "@handle", "· 2h", "3:33 AM • ... Views"), plus inline removal of
+    distinctive multi-word boilerplate ("Post options", "Explain this
+    post with Grok", "View quotes", ...). Inline @handle mentions inside
+    real sentences are preserved. Blank lines are collapsed away.
+    """
+    kept: list[str] = []
+    for raw_line in str(text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.lower() in _CHROME_LINE_EXACT:
+            continue
+        if any(p.fullmatch(line) for p in _CHROME_LINE_PATTERNS):
+            continue
+        for pattern in _CHROME_INLINE_PATTERNS:
+            line = pattern.sub(" ", line)
+        line = " ".join(line.split()).strip(" ·|-")
+        if not line or re.fullmatch(r"[·•\-]+", line):
+            continue
+        kept.append(line)
+    return "\n".join(kept).strip()
+# --- Named tech/tool entity extraction (no github.com URL required) ---
+# Gate 1: distinctive mixed-case / hyphenated tokens (DeerFlow, GLM-OCR,
+# EverMemOS, DeckardPlayer, FFmpeg, ChatGPT, OpenClaw) anywhere in text.
+_ENTITY_TOKEN_RE = re.compile(
+    r"(?<![\w./@-])(?:[A-Z][A-Za-z0-9]*-[A-Z][A-Za-z0-9]*"
+    r"|[A-Z][A-Za-z0-9]*[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*)(?![\w-])"
+)
+_ENTITY_MENTION_RE = re.compile(r"@([A-Z][A-Za-z0-9_]{2,})\b")
+_ENTITY_VERSION_RE = re.compile(r"\b([A-Z][A-Za-z0-9]{2,})\s+\d+(?:\.\d+)+\b")
+_ENTITY_VERB_RE = re.compile(
+    r"\b([A-Z][a-z]{3,})\s+(?:is|lets|allows|launches|released|announces|introduces"
+    r"|records|makes|turns|helps|provides|runs|works|powers|gives|adds|brings|handles|automates)\b")
+_ENTITY_WORD_RE = re.compile(r"\b([A-Z][a-z]{3,})\b")
+_ENTITY_EXCLUDE = {
+    "post", "video", "image", "profile", "following", "community", "friends",
+    "inbox", "live", "verified", "impressions", "relevant", "reply", "replies",
+    "posts", "reposts", "pinned", "github", "twitter", "reddit", "youtube",
+    "january", "february", "march", "april", "june", "july", "august",
+    "september", "october", "november", "december", "monday", "tuesday",
+    "wednesday", "thursday", "friday", "saturday", "sunday",
+    "the", "this", "that", "with", "from", "when", "what", "how", "why",
+    "introducing", "written", "quote", "boosted",
+}
+
+
+def extract_tech_entities(text: str) -> list:
+    """Extract named AI/dev tool entities from (cleaned) post text.
+
+    Catches mixed-case/hyphenated names anywhere (DeerFlow, GLM-OCR,
+    EverMemOS, DeckardPlayer), @mentions of tools, versioned names
+    ("FFmpeg 9.1"), tool-verb constructions ("Skydive is ..."), and
+    mid-sentence capitalized names (Screenpipe, Scrapling, Mastra).
+    Returns deduplicated names in first-appearance order.
+    """
+    cleaned = strip_social_ui_chrome(text or "")
+    cleaned = re.sub(r"https?://[^\s\"'<>]+", " ", cleaned)
+    found: list[tuple[int, str]] = []
+
+    def _add(pos: int, name: str) -> None:
+        name = (name or "").strip().strip(".,;:!?()[]\"'")
+        if len(name) < 3 or name.lower() in _ENTITY_EXCLUDE:
+            return
+        found.append((pos, name))
+
+    for m in _ENTITY_TOKEN_RE.finditer(cleaned):
+        _add(m.start(), m.group(0))
+    for m in _ENTITY_MENTION_RE.finditer(cleaned):
+        _add(m.start(1), m.group(1))
+    for m in _ENTITY_VERSION_RE.finditer(cleaned):
+        _add(m.start(1), m.group(1))
+    for m in _ENTITY_VERB_RE.finditer(cleaned):
+        _add(m.start(1), m.group(1))
+    for m in _ENTITY_WORD_RE.finditer(cleaned):
+        # Mid-sentence proper names only: skip sentence/line starts so
+        # ordinary capitalized sentence openers are not entities.
+        prefix = cleaned[:m.start(1)].rstrip()
+        if not prefix or prefix[-1] in ".!?:" or cleaned[m.start(1) - 1:m.start(1)] == "\n":
+            continue
+        _add(m.start(1), m.group(1))
+    found.sort(key=lambda pair: pair[0])
+    out: list[str] = []
+    seen: set[str] = set()
+    for _pos, name in found:
+        key = name.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(name)
+    return out
+
+
 _AI_WORDS = (
     "ai agent", "llm", "machine learning", "artificial intelligence",
     "chatbot", "automation", "scraper", "scraping", "bot", "api",
@@ -248,13 +417,27 @@ def _extract_arxiv(text: str, urls: list | None = None) -> list:
     return ids
 
 
-def _classify(text: str, urls: list, repos: list, arxiv_ids: list) -> str:
+def _is_money_buyer(text: str, source: str = "") -> bool:
+    """Genuine buyer/hiring intent only (see _MONEY_BUYER_PATTERNS).
+
+    Bare "$" / "price" / "cost" / "paid" / "client" never trigger on their
+    own; an explicit source == "deal_sniper" always does.
+    """
+    if str(source or "").strip().lower() == "deal_sniper":
+        return True
+    body = text or ""
+    return any(p.search(body) for p in _MONEY_BUYER_PATTERNS)
+
+
+def _classify(text: str, urls: list, repos: list, arxiv_ids: list, source: str = "") -> str:
     low = (text or "").lower()
+    if str(source or "").strip().lower() == "deal_sniper":
+        return "MONEY_BUYER"
     if repos:
         return "REPO"
     if arxiv_ids or "arxiv" in low or "research paper" in low:
         return "PAPER"
-    if any(w in low for w in _MONEY_WORDS):
+    if _is_money_buyer(text or "", source=source):
         return "MONEY_BUYER"
     if any(w in low for w in _AI_WORDS):
         return "AI_TECH"
@@ -263,9 +446,10 @@ def _classify(text: str, urls: list, repos: list, arxiv_ids: list) -> str:
     return "GENERAL"
 
 
-def classify_text(text: str) -> str:
-    urls = _extract_urls(text or "")
-    return _classify(text or "", urls, _extract_github_repos(text or "", urls), _extract_arxiv(text or "", urls))
+def classify_text(text: str, source: str = "") -> str:
+    body = strip_social_ui_chrome(text or "")
+    urls = _extract_urls(body)
+    return _classify(body, urls, _extract_github_repos(body, urls), _extract_arxiv(body, urls), source=source)
 
 
 def ingest_event(source: str, package: str, text: str, url: str = "", dwell_ms: int = 5000,
@@ -273,7 +457,8 @@ def ingest_event(source: str, package: str, text: str, url: str = "", dwell_ms: 
     """Validate, dedup, classify and append one sanitized event. Returns accepted/reason."""
     pkg = (package or "").lower()
     src = (source or "").lower()
-    body = (text or "").strip()
+    # Store only chrome-cleaned text (distill() re-cleans historical events).
+    body = strip_social_ui_chrome((text or "").strip())
 
     def reject(reason: str) -> dict:
         return {"ok": False, "accepted": False, "reason": reason}
@@ -288,8 +473,9 @@ def ingest_event(source: str, package: str, text: str, url: str = "", dwell_ms: 
         return reject("too_short")
     dwell = int(dwell_ms)
     _explicit_reject = str(action or "").lower() in ("reject", "dismiss", "dismissed", "rejected")
-    if src == "scroll" and not _explicit_reject and pkg != "com.twitter.android":
-        # X captures instantly on-device (350ms settle, user choice 2026-12-15): short dwell is expected there.
+    if src == "scroll" and not _explicit_reject and pkg not in (
+            "com.twitter.android", "com.zhiliaoapp.musically", "com.ss.android.ugc.trill"):
+        # X/TikTok feed captures settle instantly on-device (350ms, user choice 2026-12-15).
         if dwell < 4000:
             return reject("dwell_too_short")
         if dwell > 45000:
@@ -303,7 +489,8 @@ def ingest_event(source: str, package: str, text: str, url: str = "", dwell_ms: 
     text_hash = _text_hash(body)
     for prev in _read_jsonl(events_path())[-100:]:
         prev_hash = prev.get("text_hash") or prev.get("hash") or _text_hash(str(prev.get("text", "")))
-        if prev_hash == text_hash:
+        prev_clean_hash = _text_hash(strip_social_ui_chrome(str(prev.get("text", ""))))
+        if prev_hash == text_hash or prev_clean_hash == text_hash:
             return reject("duplicate")
 
     urls = _extract_urls(body)
@@ -311,7 +498,8 @@ def ingest_event(source: str, package: str, text: str, url: str = "", dwell_ms: 
         urls.insert(0, url)
     repos = _extract_github_repos(body, urls)
     arxiv_ids = _extract_arxiv(body, urls)
-    signal = _classify(body, urls, repos, arxiv_ids)
+    signal = _classify(body, urls, repos, arxiv_ids, source=src)
+    tech_entities = extract_tech_entities(body)
     now = time.time()
     event = {
         "id": hashlib.sha256(f"{now}:{text_hash}".encode()).hexdigest()[:12],
@@ -324,6 +512,8 @@ def ingest_event(source: str, package: str, text: str, url: str = "", dwell_ms: 
         "urls": urls,
         "github_repos": repos,
         "arxiv_ids": arxiv_ids,
+        "tech_entities": tech_entities,
+        "entities": tech_entities,
         "dwell_ms": dwell,
         "action": action,
         "signal": signal,
@@ -547,7 +737,125 @@ def _topic_posteriors(events: list, keyword_weights: dict) -> tuple[dict, list]:
     return rounded, rejected
 
 
-def _predicted_next_moves(repos: list, money_signals: list, obsessions: list, top_focus: list) -> list:
+def _cleaned_event(ev: dict):
+    """Chrome-cleaned, reclassified copy of a stored event (None = drop).
+
+    Pure ad events are dropped: cleaned text shorter than 20 chars or
+    starting with promoted-ad boilerplate ("Order now ...").
+    """
+    if not isinstance(ev, dict):
+        return None
+    text = strip_social_ui_chrome(str(ev.get("text") or ""))
+    if len(text) < 20 or re.match(r"(?i)order\s+now\b", text):
+        return None
+    out = dict(ev)
+    out["text"] = text
+    urls = _extract_urls(text)
+    for u in (ev.get("urls") or ([ev["url"]] if ev.get("url") else [])):
+        if u and str(u) not in urls:
+            urls.append(str(u))
+    if ev.get("url") and str(ev["url"]) not in urls:
+        urls.append(str(ev["url"]))
+    repos = _extract_github_repos(text, urls)
+    for r in ev.get("github_repos") or []:
+        if r and r not in repos:
+            repos.append(r)
+    arxiv_ids = _extract_arxiv(text, urls)
+    for a in ev.get("arxiv_ids") or []:
+        if a and a not in arxiv_ids:
+            arxiv_ids.append(a)
+    out["urls"] = urls
+    out["github_repos"] = repos
+    out["arxiv_ids"] = arxiv_ids
+    signal = _classify(text, urls, repos, arxiv_ids, source=str(ev.get("source") or ""))
+    out["signal"] = signal
+    out["classification"] = signal
+    out["kind"] = signal
+    entities = extract_tech_entities(text)
+    out["tech_entities"] = entities
+    out["entities"] = entities
+    return out
+
+
+def _word_set(text: str) -> set:
+    return set(re.findall(r"[a-z0-9_]{2,}", str(text or "").lower()))
+
+
+def _event_ts(ev: dict) -> float:
+    try:
+        return float(ev.get("ts") or ev.get("created_ts") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _merge_near_duplicates(events: list) -> list:
+    """Merge scroll-frame near-duplicates within 60s (Jaccard >= 0.60).
+
+    Dwell accumulates (capped at 45000ms) and the longer cleaned text wins,
+    so the same Skydive tweet scrolled 10px at a time counts once.
+    """
+    merged: list[dict] = []
+    for ev in sorted((e for e in events if isinstance(e, dict)), key=_event_ts):
+        ev_words = _word_set(str(ev.get("text") or ""))
+        target = None
+        if ev_words:
+            ev_ts = _event_ts(ev)
+            for cand in reversed(merged):
+                if abs(ev_ts - _event_ts(cand)) > 60:
+                    continue
+                cand_words = _word_set(str(cand.get("text") or ""))
+                union = ev_words | cand_words
+                if union and len(ev_words & cand_words) / len(union) >= 0.60:
+                    target = cand
+                    break
+        if target is None:
+            merged.append(dict(ev))
+            continue
+        try:
+            dwell_sum = float(target.get("dwell_ms") or 0) + float(ev.get("dwell_ms") or 0)
+        except (TypeError, ValueError):
+            dwell_sum = 0.0
+        target["dwell_ms"] = int(min(45000, dwell_sum))
+        for key in ("urls", "github_repos", "arxiv_ids", "tech_entities", "entities"):
+            combined = list(target.get(key) or [])
+            for item in ev.get(key) or []:
+                if item not in combined:
+                    combined.append(item)
+            target[key] = combined
+        if len(str(ev.get("text") or "")) > len(str(target.get("text") or "")):
+            for key in ("text", "source", "package", "action", "url"):
+                if ev.get(key) is not None:
+                    target[key] = ev[key]
+        target["_merged_duplicates"] = int(target.get("_merged_duplicates") or 0) + 1
+        target["merged_duplicates"] = target["_merged_duplicates"]
+        signal = _classify(str(target.get("text") or ""), target.get("urls") or [],
+                           target.get("github_repos") or [], target.get("arxiv_ids") or [],
+                           source=str(target.get("source") or ""))
+        target["signal"] = signal
+        target["classification"] = signal
+        target["kind"] = signal
+    return merged
+
+
+def _recent_priority(ev: dict) -> str:
+    """🔴 high-dwell / repo / buyer, else 🟡 AI/tech insight."""
+    try:
+        dwell = float(ev.get("dwell_ms") or 0)
+    except (TypeError, ValueError):
+        dwell = 0.0
+    if ev.get("signal") in ("REPO", "MONEY_BUYER") or dwell >= 6000:
+        return "🔴"
+    return "🟡"
+
+
+def _format_ts_utc(ts) -> str:
+    try:
+        return datetime.fromtimestamp(float(ts), tz=UTC).strftime("%Y-%m-%d %H:%M")
+    except (TypeError, ValueError, OSError, OverflowError):
+        return datetime.now(UTC).strftime("%Y-%m-%d %H:%M")
+
+
+def _predicted_next_moves(repos: list, money_signals: list, obsessions: list, top_focus: list, entities: list | None = None) -> list:
     """Concrete inferred next actions from recent repos, buyer signals, top obsessions."""
     candidates: list[str] = []
     if repos:
@@ -556,6 +864,8 @@ def _predicted_next_moves(repos: list, money_signals: list, obsessions: list, to
         candidates.append(f"Build a 48h proof for the buyer signal: {money_signals[0][:90]}")
     if obsessions:
         candidates.append(f"Prototype one reusable pattern from top obsession '{obsessions[0]}' and measure it")
+    if entities:
+        candidates.append(f"Resolve & scout top spotted tool '{entities[0]}' on GitHub and X-Ray its README claims")
     if len(repos) > 1:
         candidates.append(f"Compare {repos[1]} against {repos[0]} on the same task and keep the winner")
     if len(obsessions) > 1:
@@ -602,8 +912,13 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
     the deterministic synthesis always runs cleanly on its own.
     """
     max_chars = max(50, int(max_chars))
-    events = _read_jsonl(events_path())
+    raw_events = _read_jsonl(events_path())
     now = time.time()
+    # Clean historical events too (raw records in events.jsonl are untouched):
+    # strip UI chrome, drop pure ads, reclassify with the tightened rules,
+    # then merge near-duplicate scroll frames within 60s.
+    cleaned_events = [c for c in (_cleaned_event(ev) for ev in raw_events) if c is not None]
+    events = _merge_near_duplicates(cleaned_events)
     weighted = []
     for ev in events:
         if isinstance(ev, dict):
@@ -614,6 +929,8 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
     domains: dict[str, float] = {}
     repos: list[str] = []
     money_signals: list[str] = []
+    entity_weights: dict[str, float] = {}
+    entity_seen_order: list[str] = []
     for weight, ev in weighted:
         text = str(ev.get("text") or "")
         for word in re.findall(r"[a-z][a-z0-9_]{2,}", text.lower()):
@@ -632,22 +949,36 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
                 repos.append(repo)
         if ev.get("signal") == "MONEY_BUYER" and text.strip():
             money_signals.append(text.strip()[:160])
+        for entity in ev.get("tech_entities") or extract_tech_entities(text):
+            if entity not in entity_seen_order:
+                entity_seen_order.append(entity)
+            entity_weights[entity] = entity_weights.get(entity, 0.0) + float(weight)
 
+    entities_spotted = sorted(
+        entity_seen_order,
+        key=lambda e: (-entity_weights.get(e, 0.0), entity_seen_order.index(e)),
+    )[:30]
     top_keywords = [w for w, _ in sorted(keyword_weights.items(), key=lambda kv: kv[1], reverse=True)[:14]]
     recent = []
     for _weight, ev in weighted[:6]:
-        snippet = str(ev.get("text") or "").strip().replace("\n", " ")[:140]
+        snippet = " ".join(str(ev.get("text") or "").split())[:140]
         if snippet:
+            ts_value = _event_ts(ev) or now
+            stamp = _format_ts_utc(ts_value)
             recent.append({"text": snippet, "signal": ev.get("signal", "GENERAL"),
-                           "dwell_ms": ev.get("dwell_ms", 0), "weight": round(float(_weight), 3)})
+                           "dwell_ms": ev.get("dwell_ms", 0), "weight": round(float(_weight), 3),
+                           "ts": ts_value, "timestamp": stamp, "date": stamp,
+                           "priority": _recent_priority(ev)})
 
     topic_posteriors, rejected_topics = _topic_posteriors(events, keyword_weights)
     obsessions = [t for t in topic_posteriors if t != "H_other"][:3]
-    predicted_moves = _predicted_next_moves(repos, money_signals, obsessions, top_keywords)
+    predicted_moves = _predicted_next_moves(repos, money_signals, obsessions, top_keywords, entities=entities_spotted)
 
     taste = {
         "generated_ts": now,
         "event_count": len(events),
+        "raw_event_count": len(raw_events),
+        "merged_duplicates": int(sum(int(ev.get("merged_duplicates") or 0) for ev in events if isinstance(ev, dict))),
         "topics": {k: round(v, 3) for k, v in sorted(keyword_weights.items(), key=lambda kv: kv[1], reverse=True)[:30]},
         "keywords": top_keywords,
         "top_focus": top_keywords[:8],
@@ -662,6 +993,9 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
         "domains": {k: round(v, 3) for k, v in sorted(domains.items(), key=lambda kv: kv[1], reverse=True)[:15]},
         "repos": repos,
         "github_repos": repos,
+        "entities_spotted": entities_spotted,
+        "entities": entities_spotted,
+        "repos_tools_spotted": list(repos) + [e for e in entities_spotted if e not in repos],
         "money_signals": money_signals[:8],
         "recent_high_signal": recent,
     }
@@ -675,7 +1009,7 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
         if refined:
             taste["llm_refinement"] = refined
 
-    def _assemble(n_repos: int, n_recent: int, n_money: int) -> str:
+    def _assemble(n_repos: int, n_recent: int, n_money: int, n_entities: int = 3) -> str:
         focus_line = ", ".join(top_keywords[:10]) if top_keywords else "no strong signals yet — keep scrolling with intent"
         interests_line = (
             ", ".join(f"{t} {float(p):.2f}" for t, p in topic_posteriors.items() if t != "H_other" and float(p) > 0)[:240]
@@ -683,9 +1017,13 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
         )
         obs_line = ", ".join(obsessions) if obsessions else "none yet"
         rej_line = ", ".join(rejected_topics[:5]) if rejected_topics else "none yet"
-        repo_lines = "\n".join(f"- {r}" for r in repos[:n_repos]) or "- none spotted yet"
+        spotted = list(repos[:n_repos]) + [e for e in entities_spotted[:n_entities] if e not in repos[:n_repos]]
+        repo_lines = "\n".join(f"- {r}" for r in spotted) or "- none spotted yet"
         move_lines = "\n".join(f"{i}. {m}" for i, m in enumerate(predicted_moves, 1))
-        recent_lines = "\n".join(f"- [{r['signal']}] {r['text']}" for r in recent[:n_recent]) or "- none yet"
+        recent_lines = "\n".join(
+            f"- {r.get('priority', '🟡')} {r.get('timestamp', _format_ts_utc(r.get('ts') or now))} UTC [{r['signal']}] {r['text']}"
+            for r in recent[:n_recent]
+        ) or "- none yet"
         money_lines = "\n".join(f"- {m}" for m in money_signals[:n_money]) or "- none yet"
         return (
             "# Mind Model\n"
@@ -705,16 +1043,16 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
             f"{recent_lines}\n"
             f"Money signals: {money_lines}\n"
             "## Auto-Scout Ready\n"
-            f"{len(repos)} repo(s) tracked for scout_github_repo; {len(money_signals)} money signal(s) for deal_sniper.\n"
+            f"{len(repos)} repo(s) tracked for scout_github_repo; {len(money_signals)} money signal(s) for deal_sniper; {len(entities_spotted)} tool entit(ies) spotted.\n"
         )
 
-    model = _assemble(5, 4, 3)
+    model = _assemble(5, 4, 3, 3)
     if len(model) > max_chars:
-        model = _assemble(3, 2, 2)
+        model = _assemble(3, 2, 2, 2)
     if len(model) > max_chars:
-        model = _assemble(2, 1, 1)
+        model = _assemble(2, 1, 1, 1)
     if len(model) > max_chars:
-        model = _assemble(1, 0, 0)
+        model = _assemble(1, 0, 0, 1)
     if len(model) > max_chars:
         model = model[:max_chars].rstrip()
     _atomic_write_json(taste_graph_path(), taste)
@@ -734,8 +1072,12 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
         "chars": len(model),
         "max_chars": max_chars,
         "event_count": len(events),
+        "raw_event_count": len(raw_events),
+        "merged_duplicates": taste["merged_duplicates"],
         "top_focus": top_keywords[:8],
         "repos": repos,
+        "entities_spotted": entities_spotted,
+        "entities": entities_spotted,
     }
 
 def context() -> str:
@@ -936,24 +1278,121 @@ def scout_github_repo(repo_slug: str, offline: bool = False) -> dict:
     return card
 
 
-def scout_pending(limit: int = 3, offline: bool = False) -> dict:
-    """Scout recent un-scouted REPO/MONEY_BUYER events (verified cards count as scouted)."""
-    cards_existing = _read_jsonl(scout_cards_path())
-    scouted = {str(c.get("repo")) for c in cards_existing if isinstance(c, dict) and c.get("ok") and c.get("repo")}
-    wanted: list[str] = []
-    for ev in reversed(_read_jsonl(events_path())):
+def _resolve_entity_on_github(entity: str) -> tuple[str, int]:
+    """GitHub search for a named tool entity (timeout=5s, soft fallback).
+
+    Returns (owner/repo slug, stars); ("", 0) on any failure / no match.
+    """
+    query = urllib.parse.quote(str(entity or "").strip())
+    if not query:
+        return "", 0
+    url = f"https://api.github.com/search/repositories?q={query}&sort=stars&per_page=1"
+    req = urllib.request.Request(url, headers={"User-Agent": "OmegaMindMirror/1.0", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return "", 0
+    if not isinstance(payload, dict):
+        return "", 0
+    items = payload.get("items") if isinstance(payload.get("items"), list) else []
+    item = items[0] if items else (payload if payload.get("full_name") else {})
+    if not isinstance(item, dict):
+        return "", 0
+    slug = _clean_repo_slug(str(item.get("full_name") or ""))
+    try:
+        stars = int(item.get("stargazers_count") or 0)
+    except (TypeError, ValueError):
+        stars = 0
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+", slug or ""):
+        return "", stars
+    return slug, stars
+
+
+def _pending_entities(events: list, taste: dict) -> list:
+    """Un-scouted named-tool entities: taste_graph order first, then events."""
+    ordered: list[str] = []
+
+    def _push(name) -> None:
+        name = str(name or "").strip()
+        if name and name.lower() not in {e.lower() for e in ordered}:
+            ordered.append(name)
+
+    if isinstance(taste, dict):
+        for entity in taste.get("entities_spotted") or taste.get("entities") or []:
+            _push(entity if isinstance(entity, str) else (entity.get("name") if isinstance(entity, dict) else ""))
+    counts: dict[str, int] = {}
+    first_seen: list[str] = []
+    for ev in reversed(events):
         if not isinstance(ev, dict):
             continue
-        if ev.get("signal") not in ("REPO", "MONEY_BUYER"):
+        names = ev.get("tech_entities") or ev.get("entities") or extract_tech_entities(str(ev.get("text") or ""))
+        for name in names or []:
+            if name not in first_seen:
+                first_seen.append(str(name))
+            counts[str(name)] = counts.get(str(name), 0) + 1
+    for name in sorted(first_seen, key=lambda n: -counts.get(n, 0)):
+        _push(name)
+    return ordered
+
+
+def scout_pending(limit: int = 3, offline: bool = False) -> dict:
+    """Scout recent un-scouted repos, then resolve named tool entities.
+
+    Explicit owner/repo slugs come first (events + taste graph). When
+    fewer than ``limit`` explicit repos exist and ``offline=False``, top
+    un-scouted ``entities_spotted`` are resolved via GitHub search
+    (per_page=1, timeout=5s, soft fallback) and scouted when the match
+    has >= 50 stars.
+    """
+    limit = max(0, int(limit))
+    cards_existing = _read_jsonl(scout_cards_path())
+    scouted = {str(c.get("repo")) for c in cards_existing if isinstance(c, dict) and c.get("ok") and c.get("repo")}
+    events = _read_jsonl(events_path())
+    wanted: list[str] = []
+    for ev in reversed(events):
+        if not isinstance(ev, dict):
             continue
-        for repo in ev.get("github_repos") or []:
+        ev_repos = list(ev.get("github_repos") or [])
+        for repo in _extract_github_repos(str(ev.get("text") or ""), list(ev.get("urls") or [])):
+            if repo not in ev_repos:
+                ev_repos.append(repo)
+        if ev.get("signal") not in ("REPO", "MONEY_BUYER") and not ev_repos:
+            continue
+        for repo in ev_repos:
             if repo not in scouted and repo not in wanted:
                 wanted.append(repo)
+    taste = _read_json(taste_graph_path(), {})
+    if isinstance(taste, dict):
+        for repo in taste.get("repos") or taste.get("github_repos") or []:
+            if repo not in scouted and repo not in wanted:
+                wanted.append(str(repo))
     created = []
-    for repo in wanted[: max(0, int(limit))]:
+    for repo in wanted[:limit]:
         created.append(scout_github_repo(repo, offline=offline))
+    entities_tried: list[str] = []
+    entities_resolved: list[str] = []
+    if not offline and len(created) < limit:
+        scouted_names = {part.lower() for slug in scouted for part in str(slug).split("/") if part}
+        scouted_names |= {part.lower() for slug in wanted for part in str(slug).split("/") if part}
+        attempts = 0
+        max_attempts = max(6, limit * 3)
+        for entity in _pending_entities(events, taste if isinstance(taste, dict) else {}):
+            if len(created) >= limit or attempts >= max_attempts:
+                break
+            if entity.lower() in scouted_names:
+                continue
+            attempts += 1
+            entities_tried.append(entity)
+            slug, stars = _resolve_entity_on_github(entity)
+            if not slug or stars < 50 or slug in scouted or slug in wanted:
+                continue
+            entities_resolved.append(slug)
+            created.append(scout_github_repo(slug, offline=False))
+            scouted.add(slug)
     return {"ok": True, "cards_created": len(created), "created": created, "cards": created,
-            "repos": [c.get("repo") for c in created], "limit": int(limit), "offline": bool(offline)}
+            "repos": [c.get("repo") for c in created], "limit": limit, "offline": bool(offline),
+            "entities_tried": entities_tried, "entities_resolved": entities_resolved}
 
 
 def status() -> dict:

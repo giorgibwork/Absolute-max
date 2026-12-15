@@ -298,6 +298,59 @@ def cmd_arsenal(args) -> None:
     sys.exit(int(arsenal.main(list(args.rest or []))))
 
 
+def _run_exocortex_script(script_name: str, argv: list[str], default_subcmd: str = "status") -> None:
+    """Dispatch directly to exocortex/<script_name> with clean sys.argv forwarding."""
+    import subprocess
+    script_path = os.path.join(_REPO, "exocortex", script_name)
+    cmd_args = list(argv or [])
+    if cmd_args and cmd_args[0] == "--":
+        cmd_args = cmd_args[1:]
+    if not cmd_args and default_subcmd:
+        cmd_args = [default_subcmd]
+    proc = subprocess.run([sys.executable, script_path, *cmd_args])
+    sys.exit(proc.returncode)
+
+
+def cmd_hub(args) -> None:
+    _run_exocortex_script("singularity_hub.py", args.rest, "status")
+
+
+def cmd_mind(args) -> None:
+    _run_exocortex_script("mind_mirror.py", args.rest, "status")
+
+
+def cmd_sniper(args) -> None:
+    _run_exocortex_script("deal_sniper.py", args.rest, "status")
+
+
+def cmd_ripper(args) -> None:
+    _run_exocortex_script("netcap_ripper.py", args.rest, "status")
+
+
+def cmd_evolve(args) -> None:
+    _run_exocortex_script("self_evolve.py", args.rest, "status")
+
+
+def cmd_vscreen(args) -> None:
+    _run_exocortex_script("vscreen_missions.py", args.rest, "status")
+
+
+def cmd_persist(args) -> None:
+    _run_exocortex_script("persistent_runner.py", args.rest, "status")
+
+
+def cmd_deepseek(args) -> None:
+    from omega_core.free_compute import DEEPSEEK_V41_1214, run_deepseek_1214
+    prompt = " ".join(args.prompt or []).strip()
+    if not prompt:
+        _jprint({"ok": True, "model": DEEPSEEK_V41_1214, "version": "DeepSeek-V4.1-Flash-1214"})
+        return
+    res = run_deepseek_1214(prompt, timeout_s=int(args.timeout))
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="omega", description="OMEGA APEX Sovereign Personal OS")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -416,6 +469,39 @@ def build_parser() -> argparse.ArgumentParser:
     pa = sub.add_parser("arsenal", help="Unified arsenal door: health/apex/alien/bayes/decide/verify/status")
     pa.add_argument("rest", nargs=argparse.REMAINDER)
     pa.set_defaults(func=cmd_arsenal)
+
+    phub = sub.add_parser("hub", help="Singularity OS Hub: connect/status/morning-brief")
+    phub.add_argument("rest", nargs=argparse.REMAINDER)
+    phub.set_defaults(func=cmd_hub)
+
+    pmind = sub.add_parser("mind", help="Scroll-Vision & Clipboard Mind Mirror: status/context/distill/scout/xray")
+    pmind.add_argument("rest", nargs=argparse.REMAINDER)
+    pmind.set_defaults(func=cmd_mind)
+
+    psnip = sub.add_parser("sniper", help="7-Lane Bayesian Deal-Sniper & Live Proof Factory: scan/list/build-proof")
+    psnip.add_argument("rest", nargs=argparse.REMAINDER)
+    psnip.set_defaults(func=cmd_sniper)
+
+    prip = sub.add_parser("ripper", help="Netcap POST/GraphQL -> Chrome-131 Scraper & Apify Actor Ripper")
+    prip.add_argument("rest", nargs=argparse.REMAINDER)
+    prip.set_defaults(func=cmd_ripper)
+
+    pevo = sub.add_parser("evolve", help="Multi-runtime Arm64 Sleep R&D Sandbox & Hostile Prosecutor")
+    pevo.add_argument("rest", nargs=argparse.REMAINDER)
+    pevo.set_defaults(func=cmd_evolve)
+
+    pvsc = sub.add_parser("vscreen", help="Ghost Second-Phone VScreen Scout queue & receipts")
+    pvsc.add_argument("rest", nargs=argparse.REMAINDER)
+    pvsc.set_defaults(func=cmd_vscreen)
+
+    pper = sub.add_parser("persist", help="Astra + Pi Harness Persistent Mode v2 runner")
+    pper.add_argument("rest", nargs=argparse.REMAINDER)
+    pper.set_defaults(func=cmd_persist)
+
+    pds = sub.add_parser("deepseek", help="Zero-cost DeepSeek-V4.1-Flash-1214 (opencode/deepseek-v4.1-flash-free)")
+    pds.add_argument("prompt", nargs="*")
+    pds.add_argument("--timeout", type=int, default=120)
+    pds.set_defaults(func=cmd_deepseek)
 
     return p
 
