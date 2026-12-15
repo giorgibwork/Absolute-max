@@ -24,7 +24,7 @@ const base = { active: true, goal: "g", verify_cmd: "x", max_passes: 3, pass_num
 const out = {
   inactive: decide({ ...base, active: false }, ev, now, ok(1, "")).action,
   other_session: decide({ ...base, session_id: "zzz" }, ev, now, ok(1, "")).action,
-  subagent_wait: decide(base, { ...ev, background: [{ kind: "subagent", sessionID: "s1" }] }, now, ok(1, "")).action,
+  subagent_wait: decide(base, { ...ev, background: [{ kind: "subagent", sessionID: "child-sub-1" }] }, now, ok(1, "")).action,
   verified: decide(base, ev, now, ok(0, "")),
   failing: decide(base, ev, now, ok(2, "boom 42")),
   deadline: decide({ ...base, deadline_ts: 5 }, ev, now, ok(1, "")),
@@ -37,6 +37,8 @@ const out = {
   arm_stop: autoArmFromPrompt("stop persistent mode", "s9", now),
   arm_tier2: autoArmFromPrompt("/persist transfer money to my bank", "s9", now),
   arm_normal: autoArmFromPrompt("what is 2 + 2?", "s9", now),
+  arm_tests_cwd: autoArmFromPrompt("/persist fix the build", "s9", now, "__TESTS_CWD__"),
+  arm_pkg_cwd: autoArmFromPrompt("/persist fix the build", "s9", now, "__PKG_CWD__"),
 };
 console.log(JSON.stringify(out));
 """.replace("__PLUGIN__", PLUGIN)
@@ -101,9 +103,16 @@ class TestIdleDecision(unittest.TestCase):
         assert os.path.isfile(PLUGIN), f"missing plugin: {PLUGIN} (run osync)"
         base = os.environ.get("TMPDIR") or tempfile.gettempdir()
         cls.dir = tempfile.mkdtemp(prefix="oc_persist_js_", dir=base)
+        tests_cwd = os.path.join(cls.dir, "pyproj")
+        os.makedirs(os.path.join(tests_cwd, "tests"), exist_ok=True)
+        pkg_cwd = os.path.join(cls.dir, "jsproj")
+        os.makedirs(pkg_cwd, exist_ok=True)
+        with open(os.path.join(pkg_cwd, "package.json"), "w", encoding="utf-8") as f:
+            f.write('{"name":"x"}\n')
         path = os.path.join(cls.dir, "h.mjs")
+        harness = HARNESS.replace("__TESTS_CWD__", tests_cwd).replace("__PKG_CWD__", pkg_cwd)
         with open(path, "w", encoding="utf-8") as f:
-            f.write(HARNESS)
+            f.write(harness)
         r = subprocess.run(["node", path], capture_output=True, text=True, timeout=30)
         assert r.returncode == 0, r.stderr
         cls.out = json.loads(r.stdout)
@@ -147,6 +156,15 @@ class TestIdleDecision(unittest.TestCase):
         self.assertEqual(self.out["arm_stop"]["action"], "stop")
         self.assertEqual(self.out["arm_tier2"]["action"], "refuse_tier2")
         self.assertEqual(self.out["arm_normal"]["action"], "none")
+
+    def test_auto_arm_derives_verify_cmd_from_session_cwd(self) -> None:
+        tests_arm = self.out["arm_tests_cwd"]
+        self.assertEqual(tests_arm["action"], "arm")
+        self.assertEqual(tests_arm["state"]["verify_cmd"], "python3 -m unittest discover -s tests -q")
+        self.assertTrue(tests_arm["state"]["cwd"].endswith("pyproj"))
+        pkg_arm = self.out["arm_pkg_cwd"]
+        self.assertEqual(pkg_arm["action"], "arm")
+        self.assertEqual(pkg_arm["state"]["verify_cmd"], "pnpm test")
 
 
 if __name__ == "__main__":

@@ -60,6 +60,17 @@ _AMBITIOUS_RX = re.compile(
     r"implement|integrate|build|upgrade|fix\s+root\s+cause)\b",
     re.IGNORECASE,
 )
+# Systems/OS/coding coverage: architecture, OS wiring, autonomous agents,
+# coding optimization and debugging are substantive engineering turns and
+# must activate routing (previously only life/athletic-flavoured triggers did).
+_SYSTEMS_RX = re.compile(
+    r"\b(?:wire|wiring|wired|autonom\w*|operating\s+system|systems?\s+architecture|"
+    r"system\s+design|os\s+wiring|wire\s+the\s+os|coding|debugg\w*|debug|"
+    r"make\s+everything\s+perfect|everything\s+perfect|"
+    r"autonomous\s+agent\w*|subagent\w*|harness|kernel)\b"
+    r"|\bos\b|\bagent\b|\bagents\b",
+    re.IGNORECASE,
+)
 _FULL_STACK_RX = re.compile(
     r"(?:attention\s+heads|all\s+attention\s+skills|delusional\s+max\s+stack|/goal|/boost|"
     r"my\s+future\s+depends|cannot\s+have\s+a\s+single\s+failure|voice\s*note|absolute\s+extreme|never\s+again)",
@@ -90,7 +101,7 @@ def route_attention_heads(user_input: str, *, tier: str = "standard") -> dict[st
     hit_m37 = bool(_MOVE37_RX.search(txt))
     hit_si = bool(_SUPERINTELLIGENT_RX.search(txt))
     hit_del = bool(_DELUSIONAL_RX.search(txt))
-    hit_amb = bool(_AMBITIOUS_RX.search(txt))
+    hit_amb = bool(_AMBITIOUS_RX.search(txt)) or bool(_SYSTEMS_RX.search(txt))
 
     axes_hit = sum([hit_m37, hit_si, hit_del, hit_amb])
 

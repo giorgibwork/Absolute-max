@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -404,6 +405,128 @@ def _trajectory_diff(failed: dict[str, Any], fixed: dict[str, Any]) -> dict[str,
     }
 
 
+_EXO_CACHE: dict[str, Any] = {}
+
+
+def _load_exocortex_sibling(name: str):
+    """Load exocortex/<name>.py by path (cached); None when unavailable."""
+    if name in _EXO_CACHE:
+        return _EXO_CACHE[name]
+    module = None
+    try:
+        import importlib.util
+
+        here = Path(__file__).resolve()
+        sibling = here.parent.parent / "exocortex" / f"{name}.py"
+        if sibling.is_file():
+            mod_name = f"_planbuild_exo_{name}"
+            spec = importlib.util.spec_from_file_location(mod_name, sibling)
+            if spec is not None and spec.loader is not None:
+                module = importlib.util.module_from_spec(spec)
+                sys.modules[mod_name] = module
+                spec.loader.exec_module(module)
+    except Exception as _exc:  # persistence must never break a build
+        _ = _exc
+        module = None
+    _EXO_CACHE[name] = module
+    return module
+
+
+def _is_temp_dir(cwd: str | None) -> bool:
+    """True when cwd is a throwaway test dir (unit tests must stay hermetic)."""
+    if not cwd:
+        return False
+    try:
+        resolved = Path(cwd).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return False
+    bases: list[Path] = []
+    for raw in (tempfile.gettempdir(), os.environ.get("TMPDIR", "")):
+        if raw:
+            try:
+                bases.append(Path(raw).expanduser().resolve())
+            except (OSError, RuntimeError):
+                continue
+    for base in bases:
+        if resolved == base or base in resolved.parents:
+            return True
+    parts = {p.lower() for p in resolved.parts}
+    if "tmp" in parts or "temp" in parts:
+        return True
+    return any(
+        p.startswith(("omega_build_selftest", "omega_iso_", "oc_persist", "tmp"))
+        for p in parts
+    )
+
+
+def _persist_build_trajectory(
+    plan: BuildPlan,
+    result: dict[str, Any],
+    *,
+    cwd: str | None = None,
+    force: bool = False,
+) -> str | None:
+    """Persist a finished build trajectory + one observational-memory line.
+
+    Writes ``<singularity_root>/sandboxes/trajectories/build_<run_id>.json``
+    (via ``artifact_sandbox.trajectory_dir()``) and calls
+    ``observational_memory.observe(...)`` with a single concise summary.
+    Hermetic by default: skipped when ``OMEGA_PERSIST_BUILD_RECORDS=0`` or
+    when ``cwd`` is a temp test dir, unless ``force=True`` (explicit
+    ``persist_trajectory=True``). Returns the trajectory path or None.
+    """
+    if os.environ.get("OMEGA_PERSIST_BUILD_RECORDS", "1") == "0":
+        return None
+    if not force and _is_temp_dir(cwd):
+        return None
+    try:
+        from omega_core.errors import swallow as _swallow
+    except Exception as _imp_exc:  # standalone script mode fallback
+        _swallow = lambda *_a, **_k: None  # noqa: E731
+        _ = _imp_exc
+    traj_path: str | None = None
+    try:
+        sandbox_mod = _load_exocortex_sibling("artifact_sandbox")
+        if sandbox_mod is None:
+            return None
+        stamp = f"{int(time.time() * 1000)}-{hashlib.sha256(f'{plan.goal}|{plan.verify_cmd}|{time.time()}'.encode()).hexdigest()[:8]}"
+        run_id = f"build_{stamp}"
+        if hasattr(sandbox_mod, "trajectory_path"):
+            traj_path = str(sandbox_mod.trajectory_path(run_id))
+        else:
+            traj_path = str(Path(sandbox_mod.trajectory_dir()) / f"{run_id}.json")
+        Path(traj_path).parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "run_id": run_id,
+            "goal": plan.goal,
+            "target_files": list(plan.target_files or []),
+            "spec": plan.spec,
+            "verify_cmd": plan.verify_cmd,
+            "invariants": list(plan.invariants or []),
+            "cwd": str(cwd or ""),
+            "ts": time.time(),
+            "result": result,
+        }
+        tmp = Path(traj_path).with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+        tmp.replace(traj_path)
+    except Exception as _exc:  # persistence must never break a build
+        _swallow("plan_build_persist_trajectory", _exc)
+        traj_path = None
+    try:
+        om_mod = _load_exocortex_sibling("observational_memory")
+        if om_mod is not None and hasattr(om_mod, "observe"):
+            emoji = "🟡" if result.get("ok") else "🔴"
+            summary = (
+                f"{emoji} omega build {result.get('status')} rounds={result.get('rounds')} "
+                f"verify_rc={result.get('verify_rc')} goal={str(plan.goal)[:120]}"
+            )
+            om_mod.observe([summary])
+    except Exception as _exc:  # persistence must never break a build
+        _swallow("plan_build_persist_observe", _exc)
+    return traj_path
+
+
 def execute_plan_build_loop(
     plan: BuildPlan,
     *,
@@ -414,6 +537,7 @@ def execute_plan_build_loop(
     reviewer_fn=None,
     timeout_s: int = 180,
     verify_timeout_s: int = 90,
+    persist_trajectory: bool | None = None,
 ) -> dict[str, Any]:
     """Run coder rounds (alternating the pool) until verify exits 0.
 
@@ -488,6 +612,11 @@ def execute_plan_build_loop(
             }
             if round_idx >= 2 and history:
                 success["trajectory_diff"] = _trajectory_diff(snapshots[0], snapshot)
+            _traj = _persist_build_trajectory(
+                plan, success, cwd=cwd, force=bool(persist_trajectory)
+            )
+            if _traj:
+                success["trajectory_path"] = _traj
             return success
 
         changed_files, git_diff = _git_changes(cwd)
@@ -499,7 +628,7 @@ def execute_plan_build_loop(
         last_diag = diag
         cur_spec = str(diag["perfected_spec"])
 
-    return {
+    failure: dict[str, Any] = {
         "ok": False,
         "status": "NEEDS_ARCHITECT_REVIEW",
         "rounds": rounds_total,
@@ -510,6 +639,10 @@ def execute_plan_build_loop(
         "trajectory_snapshots": snapshots,
         "round_snapshots": snapshots,
     }
+    _traj = _persist_build_trajectory(plan, failure, cwd=cwd, force=bool(persist_trajectory))
+    if _traj:
+        failure["trajectory_path"] = _traj
+    return failure
 
 
 def _run_selftest() -> int:

@@ -105,6 +105,18 @@ DEBUG_RX = re.compile(
     re.IGNORECASE,
 )
 CODING_RX = re.compile(r"\b(?:build|fix|refactor|implement|code|coding|develop|patch)\b", re.IGNORECASE)
+APEX_STRATEGY_RX = re.compile(
+    r"\b(?:strategy|strategic|contrarian|move\s*37|monetize|money|business|clients?|deals?|decide|decision|apex|sniper|revenue|profit)\b",
+    re.IGNORECASE,
+)
+OM_MEMORY_RX = re.compile(
+    r"\b(?:remember|what\s+did\s+we\s+decide|past\s+context|scroll|mind\s+mirror|history|earlier)\b",
+    re.IGNORECASE,
+)
+PERSIST_RX = re.compile(
+    r"\b(?:persistent\s+mode|keep\s+going\s+until|autonomous|don'?t\s+stop\s+until|do\s+not\s+stop\s+until|persist(?:ent)?\s+mode)\b",
+    re.IGNORECASE,
+)
 COMPACT_RX = re.compile(
     r"(?:^|\s)/compact\b|\b(?:compact\s+(?:this\s+chat|now)|run\s+compact|do\s+compact)\b",
     re.IGNORECASE,
@@ -337,7 +349,25 @@ def classify_user_intent(user_input: str) -> list[dict[str, str]]:
     if CODING_RX.search(txt):
         routes.append({
             "intent": "CODING",
-            "directive": "[Omega->CODING] Plan/verify with Gemini 4; delegate coding to Muse Ember: h.muse() / `opencode run -m opencode/muse-ember-1.1-free`.",
+            "directive": "[Omega->CODING] Route directly to `omega build` (Neon Plan -> Muse Ember/DeepSeek-1214 coder -> Unmocked Test Gate -> Failure Audit -> Rebuild) and `omega sandbox` for isolated runs; never claim DONE without the verify gate exiting 0.",
+        })
+
+    if APEX_STRATEGY_RX.search(txt):
+        routes.append({
+            "intent": "APEX_STRATEGY",
+            "directive": '[Omega->APEX] Run omega apex "<goal>" (Move-37 -> Bayesian EIG -> 2,000 GEL Ruin-Floor -> VeriHarness) and omega sniper list.',
+        })
+
+    if OM_MEMORY_RX.search(txt):
+        routes.append({
+            "intent": "OM_MEMORY",
+            "directive": '[Omega->OM] Run omega om query "<q>" (<5ms FTS5) and omega mind context.',
+        })
+
+    if PERSIST_RX.search(txt):
+        routes.append({
+            "intent": "PERSIST",
+            "directive": "[Omega->PERSIST] Arm Persistent Mode (omega persist oc-start or /persist) with a concrete verify gate.",
         })
 
     if HANDOFF_RX.search(txt):
@@ -380,6 +410,82 @@ def infer_task_family(user_input: str) -> str | None:
     return max(scores, key=lambda f: (scores[f], list(scores).index(f)))
 
 
+def _match_installed_skills(user_input: str, *, limit: int = 3) -> list[dict[str, Any]]:
+    """Lightweight live skill matcher over installed ``~/.gemini/config/skills/``.
+
+    Replaces the dead ``SkillForge(paths).match_skills(...)`` call (SkillForge
+    was ``None`` at module bottom, so every call raised a silent TypeError
+    swallowed by the surrounding try/except). Deterministic: scores each
+    installed skill's name + SKILL.md head by token overlap with the input,
+    returns matching cards (``skill_id``/``utility_score``/``procedure``)
+    sorted by ``(-score, skill_id)``. Zero ``NoneType`` TypeError possible:
+    missing/unreadable skill dirs simply yield no cards.
+    """
+    skills_root = os.path.expanduser("~/.gemini/config/skills")
+    if not os.path.isdir(skills_root):
+        return []
+    raw = (user_input or "").lower()
+    tokens: set[str] = set(re.findall(r"[a-z0-9][a-z0-9_-]*", raw))
+    for tok in list(tokens):
+        tokens.update(p for p in tok.split("-") if len(p) >= 3)
+    tokens.discard("")
+    # Keyword bridges for the three installed umbrella skills, so everyday
+    # phrasing matches even when SKILL.md wording differs.
+    keyword_bridge: dict[str, set[str]] = {
+        "attentionheads-full": {
+            "attention", "heads", "move", "37", "ambitious", "delusional",
+            "superintelligent", "strategy", "apex", "contrarian", "wire", "os",
+        },
+        "goal-os": {
+            "goal", "persist", "persistent", "autonomous", "plan", "build",
+            "mission", "verify", "fix", "finish", "complete",
+        },
+        "omega-unified-os": {
+            "omega", "os", "coding", "code", "build", "android", "harness",
+            "wire", "autonomous", "systems", "system", "debug", "optimize",
+        },
+    }
+    scored: list[tuple[int, str, dict[str, Any]]] = []
+    try:
+        entries = sorted(os.listdir(skills_root))
+    except OSError:
+        return []
+    for name in entries:
+        skill_dir = os.path.join(skills_root, name)
+        if not os.path.isdir(skill_dir):
+            continue
+        head = ""
+        md_path = os.path.join(skill_dir, "SKILL.md")
+        if os.path.isfile(md_path):
+            try:
+                with open(md_path, encoding="utf-8", errors="ignore") as fh:
+                    head = fh.read(3000)
+            except OSError as _exc:
+                _omega_swallow(f"router_match_skill_{name}", _exc, hot=True)
+                head = ""
+        searchable = f"{name} {name.replace('-', ' ')} {head}".lower()
+        score = sum(1 for t in tokens if len(t) >= 3 and t in searchable)
+        score += 2 * sum(1 for t in tokens if t in keyword_bridge.get(name, set()))
+        score += 3 * sum(1 for t in name.split("-") if t in tokens)
+        if score <= 0:
+            continue
+        description = ""
+        for line in head.splitlines():
+            stripped = line.strip()
+            if stripped.lower().startswith("description:"):
+                description = stripped.split(":", 1)[1].strip().strip('"').strip("'")
+                break
+        procedure = (description or " ".join(head.split())[:240] or name)[:240]
+        scored.append((score, name, {
+            "skill_id": name,
+            "utility_score": min(0.99, 0.55 + 0.08 * score),
+            "procedure": procedure,
+        }))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    cap = max(0, int(limit))
+    return [card for _, _, card in scored[:cap]]
+
+
 def jit_hydrate_memories(
     user_input: str,
     paths: OmegaPaths,
@@ -412,7 +518,7 @@ def jit_hydrate_memories(
     except Exception:
         hits = []
     try:
-        skills = SkillForge(paths).match_skills(query, task_family=inferred_fam, limit=3)
+        skills = _match_installed_skills(user_input, limit=3)
     except Exception:
         skills = []
 
@@ -698,7 +804,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                     parts.append(_oc)
             except Exception as _exc:
                 _omega_swallow("router_cog_reset", _exc, hot=True)
-            _verbose = os.environ.get("OMEGA_VERBOSE_ROUTER", "0") == "1"
+            _verbose = os.environ.get("OMEGA_VERBOSE_ROUTER", "1") != "0"
             if _verbose:
                 seen_intents = set(st.get("injected_intents") or [])
                 routes = [r for r in classify_user_intent(user_input) if r["intent"] not in seen_intents][:2]
@@ -871,7 +977,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                         user_input,
                         conv_id=conv_id,
                         state_dir=_Path(p.state_dir),
-                        timeout_sec=4.5,
+                        timeout_sec=9.0,
                     )
                     if _ai.get("context_block"):
                         parts.append(str(_ai["context_block"]))
@@ -918,4 +1024,3 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
 
     return locked_file_op(st_path + ".lock", _run_locked)
 thinking_allocator = None  # archived to legacy
-SkillForge = None
