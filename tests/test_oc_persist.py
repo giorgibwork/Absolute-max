@@ -16,7 +16,7 @@ import oc_persist  # noqa: E402
 PLUGIN = os.path.expanduser("~/.config/opencode/plugins/omega-persist.js")
 
 HARNESS = r"""
-import { decide } from "__PLUGIN__";
+import { decide, autoArmFromPrompt } from "__PLUGIN__";
 const now = 1000;
 const ev = { sessionID: "s1", background: [] };
 const ok = (rc, out) => () => ({ rc, out });
@@ -32,6 +32,11 @@ const out = {
   breaker: decide({ ...base, last_error_norm: "boom #", same_error_count: 2 }, ev, now, ok(2, "boom 77")),
   done_marker: decide({ ...base, done_marker: true }, ev, now, ok(1, "")),
   empty_out: decide(base, ev, now, ok(1, "")),
+  arm_slash: autoArmFromPrompt("/persist fix the build and tests", "s9", now),
+  arm_natural: autoArmFromPrompt("use persistent mode to finish everything", "s9", now),
+  arm_stop: autoArmFromPrompt("stop persistent mode", "s9", now),
+  arm_tier2: autoArmFromPrompt("/persist transfer money to my bank", "s9", now),
+  arm_normal: autoArmFromPrompt("what is 2 + 2?", "s9", now),
 };
 console.log(JSON.stringify(out));
 """.replace("__PLUGIN__", PLUGIN)
@@ -80,9 +85,13 @@ class TestOcPersistState(unittest.TestCase):
         self.assertIn("idle_hook_fires", oc_persist.status())
 
     def test_cli_main_start_status(self) -> None:
-        self.assertEqual(oc_persist.main(["start", "--goal", "g", "--verify", "true"]), 0)
-        self.assertEqual(oc_persist.main(["status"]), 0)
-        self.assertEqual(oc_persist.main(["start", "--goal", "wire money to my bank"]), 2)
+        import contextlib
+        import io
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(oc_persist.main(["start", "--goal", "g", "--verify", "true"]), 0)
+            self.assertEqual(oc_persist.main(["status"]), 0)
+            self.assertEqual(oc_persist.main(["start", "--goal", "wire money to my bank"]), 2)
 
 
 class TestIdleDecision(unittest.TestCase):
@@ -130,6 +139,14 @@ class TestIdleDecision(unittest.TestCase):
 
     def test_empty_gate_output_is_explained(self) -> None:
         self.assertIn("gate printed nothing", self.out["empty_out"]["text"])
+
+    def test_prompt_hook_auto_arms_disarms_and_locks_tier2(self) -> None:
+        self.assertEqual(self.out["arm_slash"]["action"], "arm")
+        self.assertEqual(self.out["arm_slash"]["state"]["session_id"], "s9")
+        self.assertEqual(self.out["arm_natural"]["action"], "arm")
+        self.assertEqual(self.out["arm_stop"]["action"], "stop")
+        self.assertEqual(self.out["arm_tier2"]["action"], "refuse_tier2")
+        self.assertEqual(self.out["arm_normal"]["action"], "none")
 
 
 if __name__ == "__main__":
