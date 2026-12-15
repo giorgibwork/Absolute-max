@@ -956,6 +956,13 @@ def sleep_run(offline: bool = False, max_candidates: int = 3) -> dict:
 
 
 def status() -> dict:
+    _traj_dir = os.path.join(singularity_root(), "sandboxes", "trajectories")
+    _sandbox_trajectories = 0
+    if os.path.isdir(_traj_dir):
+        _sandbox_trajectories = sum(
+            1 for _n in os.listdir(_traj_dir)
+            if _n.endswith(".json") and not _n.startswith(".tmp")
+        )
     rows = _load_candidates()
     runs = _read_jsonl(runs_path())
     by_status: dict[str, int] = {}
@@ -971,6 +978,7 @@ def status() -> dict:
         "rejected": by_status.get("REJECTED", 0),
         "by_status": by_status,
         "runs": len(runs), "runs_count": len(runs),
+        "sandbox_trajectories": _sandbox_trajectories,
     }
 
 

@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 from typing import Any
 
 from omega_core.errors import swallow as _omega_swallow
@@ -174,6 +175,42 @@ def _kv_switch_warning(conv_id: str, st: dict[str, Any]) -> str:
     except OSError:
         return ""
     return ""
+
+_EXOCORTEX_CACHE: dict[str, Any] = {}
+
+
+def _load_exocortex_sibling(name: str):
+    """Load exocortex/<name>.py by path (cached); None when unavailable."""
+    if name in _EXOCORTEX_CACHE:
+        return _EXOCORTEX_CACHE[name]
+    module = None
+    try:
+        import importlib.util
+
+        here = os.path.dirname(os.path.abspath(__file__))
+        sibling = os.path.join(os.path.dirname(here), "exocortex", f"{name}.py")
+        if os.path.isfile(sibling):
+            mod_name = f"_router_exo_{name}"
+            spec = importlib.util.spec_from_file_location(mod_name, sibling)
+            if spec is not None and spec.loader is not None:
+                module = importlib.util.module_from_spec(spec)
+                sys.modules[mod_name] = module
+                spec.loader.exec_module(module)
+    except Exception as _exc:
+        _omega_swallow(f"router_load_{name}", _exc, hot=True)
+        module = None
+    _EXOCORTEX_CACHE[name] = module
+    return module
+
+
+def _om_guard_ok() -> bool:
+    """Same isolation guard as live_mind_mirror: skip in temp OMEGA_HOME tests."""
+    return bool(
+        os.environ.get("OMEGA_SHARED_ROOT")
+        or os.environ.get("OMEGA_QUEUE")
+        or not os.environ.get("OMEGA_HOME")
+    )
+
 
 def classify_user_intent(user_input: str) -> list[dict[str, str]]:
     """Map natural everyday phrasing to crisp, zero-bloat internal OMEGA directives."""
@@ -502,6 +539,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             st["injected_hashes"] = []
             st["tools_injected"] = False
             st["profile_injected"] = False
+            st["om_injected"] = False
             st["pinned_injected"] = False
             st["self_model_injected"] = False
             st["thinking_allocated"] = False
@@ -511,6 +549,26 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         parts: list[str] = []
         if anchor_msg:
             parts.append(anchor_msg)
+
+        # Vibe shield (every turn, <2ms): frustration halt + hard 5% quota floor.
+        try:
+            _vibe_mod = _load_exocortex_sibling("vibe_shield")
+            if _vibe_mod is not None and user_input:
+                _fr = _vibe_mod.detect_frustration(user_input)
+                if isinstance(_fr, dict) and _fr.get("halt_blind_edits"):
+                    _sigs = ", ".join(str(s) for s in (_fr.get("signals") or []))
+                    parts.insert(0, (
+                        f"<vibe_frustration_halt>Frustration score {_fr.get('score')} "
+                        f"({_fr.get('level')}): halt blind edits — restate the spec and "
+                        f"confirm before editing. Signals: {_sigs}</vibe_frustration_halt>"
+                    ))
+            if _vibe_mod is not None and _om_guard_ok():
+                _quota = _vibe_mod.check_quota_floor()
+                _banner = str(_quota.get("router_banner") or "") if isinstance(_quota, dict) else ""
+                if _banner:
+                    parts.insert(0, _banner)
+        except Exception as _exc:
+            _omega_swallow("router_vibe_shield", _exc, hot=True)
 
         # Always guarantee live tool visibility on Turn 1 and immediately after every /compact (KV-cache static!)
         tools_just_injected = False
@@ -543,6 +601,18 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 st["profile_injected"] = True
             except Exception as _exc:
                 _omega_swallow("router_mind_mirror", _exc, hot=True)
+
+        # Observational memory block on Turn 1 / post-compact (isolated-test guarded).
+        if not st.get("om_injected") and (bool(user_input) or compacted_now) and _om_guard_ok():
+            try:
+                _om_mod = _load_exocortex_sibling("observational_memory")
+                if _om_mod is not None:
+                    _om_block = _om_mod.render_cache_stable_block(max_chars=900)
+                    if _om_block:
+                        parts.append(_om_block)
+                        st["om_injected"] = True
+            except Exception as _exc:
+                _omega_swallow("router_om_block", _exc, hot=True)
 
         is_new_user_msg = bool(user_input) and (st.get("last_msg_hash") != msg_hash)
         if not is_new_user_msg:

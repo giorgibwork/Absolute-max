@@ -22,6 +22,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib
+import importlib.util
 import json
 import os
 import sys
@@ -71,6 +73,46 @@ def _load() -> dict:
     return DEFAULT_LADDER
 
 
+_VIBE_MODULE = None
+
+
+def _load_vibe_shield():
+    global _VIBE_MODULE
+    if _VIBE_MODULE is not None:
+        return _VIBE_MODULE
+    try:
+        _VIBE_MODULE = importlib.import_module("vibe_shield")
+        return _VIBE_MODULE
+    except Exception:
+        try:
+            _VIBE_MODULE = importlib.import_module("exocortex.vibe_shield")
+            return _VIBE_MODULE
+        except Exception:
+            sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vibe_shield.py")
+            if os.path.exists(sibling):
+                spec = importlib.util.spec_from_file_location("_routing_vibe_shield", sibling)
+                if spec is not None and spec.loader is not None:
+                    module = importlib.util.module_from_spec(spec)
+                    sys.modules["_routing_vibe_shield"] = module
+                    spec.loader.exec_module(module)
+                    _VIBE_MODULE = module
+                    return module
+    return None
+
+
+def _quota_shield() -> dict:
+    """Hard 5% floor check for sparing stages; fail-open if shield unavailable."""
+    try:
+        module = _load_vibe_shield()
+        if module is not None and hasattr(module, "check_quota_floor"):
+            result = module.check_quota_floor(floor_pct=5.0)
+            if isinstance(result, dict):
+                return result
+    except Exception:
+        return {"allow_sparing_neon": True, "action": "ALLOW_NEON_UNMETERED_FALLBACK_READY"}
+    return {"allow_sparing_neon": True, "action": "ALLOW_NEON_UNMETERED_FALLBACK_READY"}
+
+
 def _today() -> str:
     return time.strftime("%Y-%m-%d")  # local day: caps reset at the user's midnight
 
@@ -85,6 +127,13 @@ def _spend_file() -> dict:
 
 
 def pick(stage: str) -> dict:
+    if stage in ("synth", "review"):
+        quota = _quota_shield()
+        if not quota.get("allow_sparing_neon", True):
+            return {"ok": True, "engine": "opencode/deepseek-v4.1-flash-free",
+                    "sparing": False, "quota_shield_triggered": True,
+                    "min_remaining_pct": quota.get("min_remaining_pct"),
+                    "action": quota.get("action", "FORCE_FREE_POOL")}
     cfg = _load()
     engines = cfg["stages"].get(stage)
     if not engines:
@@ -102,6 +151,13 @@ def pick(stage: str) -> dict:
 
 
 def spend(stage: str) -> dict:
+    if stage in ("synth", "review"):
+        quota = _quota_shield()
+        if not quota.get("allow_sparing_neon", True):
+            print(f"QUOTA FLOOR for {stage}: {quota.get('min_remaining_pct')}% remaining "
+                  f"<= 5.0% - sparing Neon/Carbon refused, use free pool",
+                  file=sys.stderr)
+            raise SystemExit(3)
     cfg = _load()
     caps = cfg.get("sparing_daily_caps", {})
     data = _spend_file()

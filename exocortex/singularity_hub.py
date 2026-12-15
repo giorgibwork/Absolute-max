@@ -88,6 +88,41 @@ def _count_by(rows: list, field: str) -> dict:
     return counts
 
 
+def _build123_blocks(root: str) -> dict:
+    """OM / sandbox / vibe / quota blocks (guarded; status must never crash)."""
+    blocks: dict[str, object] = {}
+    try:
+        om_mod = _load_sibling("observational_memory")
+        if om_mod is not None:
+            try:
+                om_mod.sync_sources(root=root)
+            except Exception as exc:  # sync is best-effort inside status
+                blocks["om_sync_error"] = f"{type(exc).__name__}: {exc}"
+            blocks["om"] = om_mod.status(root=root)
+        else:
+            blocks["om"] = {"ok": False, "error": "observational_memory unavailable"}
+    except Exception as exc:
+        blocks["om"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    try:
+        sandbox_mod = _load_sibling("artifact_sandbox")
+        blocks["sandbox"] = sandbox_mod.status(root=root) if sandbox_mod is not None else {
+            "ok": False, "error": "artifact_sandbox unavailable", "sandbox_trajectories": 0}
+    except Exception as exc:
+        blocks["sandbox"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}", "sandbox_trajectories": 0}
+    try:
+        vibe_mod = _load_sibling("vibe_shield")
+        if vibe_mod is not None:
+            blocks["vibe"] = vibe_mod.status(root=root)
+            blocks["quota"] = blocks["vibe"].get("quota") if isinstance(blocks["vibe"], dict) else {}
+        else:
+            blocks["vibe"] = {"ok": False, "error": "vibe_shield unavailable"}
+            blocks["quota"] = {"ok": False, "error": "vibe_shield unavailable"}
+    except Exception as exc:
+        blocks["vibe"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        blocks["quota"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    return blocks
+
+
 def get_status() -> dict:
     """Single clean JSON snapshot across mind/sniper/ripper/vscreen/evolution."""
     root = singularity_root()
@@ -130,6 +165,7 @@ def get_status() -> dict:
         + job_statuses.get("running", 0)
     )
     now = time.time()
+    _b123 = _build123_blocks(root)
     return {
         "ok": True,
         "root": root,
@@ -193,6 +229,10 @@ def get_status() -> dict:
             "total": int(arsenal_health.get("total") or 4),
             "ok": bool(arsenal_health.get("ok")),
         },
+        "om": _b123.get("om", {}),
+        "sandbox": _b123.get("sandbox", {}),
+        "vibe": _b123.get("vibe", {}),
+        "quota": _b123.get("quota", {}),
     }
 
 
@@ -323,6 +363,12 @@ def connect(offline: bool = False) -> dict:
             raise RuntimeError("deal_sniper module unavailable")
         return module.scan_sources(offline=bool(offline), include_mind=True)
 
+    def _om_sync():
+        module = _load_sibling("observational_memory")
+        if module is None:
+            raise RuntimeError("observational_memory module unavailable")
+        return module.sync_sources()
+
     def _health():
         module = _load_sibling("omega_arsenal")
         if module is None:
@@ -356,6 +402,12 @@ def connect(offline: bool = False) -> dict:
         "stale_mind_removed": r.get("stale_mind_removed") if isinstance(r, dict) else None,
         "source_errors": (r.get("source_errors") or {}) if isinstance(r, dict) else {},
     })
+    _run("om_sync", _om_sync, lambda r: {
+        "ok": bool(r.get("ok")) if isinstance(r, dict) else False,
+        "ingested": r.get("ingested") if isinstance(r, dict) else None,
+        "added": r.get("added") if isinstance(r, dict) else None,
+        "cursor": r.get("cursor") if isinstance(r, dict) else None,
+    })
     _run("health", _health, lambda r: {
         "ok": bool(r.get("ok")) if isinstance(r, dict) else False,
         "healthy": r.get("healthy") if isinstance(r, dict) else None,
@@ -380,7 +432,7 @@ def connect(offline: bool = False) -> dict:
     )
     steps_list = [
         {"name": name, **steps[name]}
-        for name in ("distill", "scout_pending", "scan_sources", "health", "status")
+        for name in ("distill", "scout_pending", "scan_sources", "om_sync", "health", "status")
         if name in steps
     ]
     return {
@@ -397,6 +449,7 @@ def connect(offline: bool = False) -> dict:
         "deal_scan": steps.get("scan_sources", {}),
         "health": steps.get("health", {}),
         "arsenal_health": steps.get("arsenal_health", {}),
+        "om_sync": steps.get("om_sync", {}),
         "generated_ts": time.time(),
     }
 

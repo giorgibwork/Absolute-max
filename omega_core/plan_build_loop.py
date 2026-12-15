@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -383,6 +384,26 @@ def _file_hashes(plan: BuildPlan, cwd: str | None) -> dict[str, str]:
     return hashes
 
 
+def _trajectory_diff(failed: dict[str, Any], fixed: dict[str, Any]) -> dict[str, Any]:
+    """Summarize exact fixed files + rc transition between two round snapshots."""
+    before = dict(failed.get("file_hashes") or {})
+    after = dict(fixed.get("file_hashes") or {})
+    changed = sorted(f for f in set(before) | set(after) if before.get(f) != after.get(f))
+    return {
+        "from_round": int(failed.get("round") or 1),
+        "to_round": int(fixed.get("round") or 1),
+        "rc_transition": f"{int(failed.get('verify_rc', 1))}->{int(fixed.get('verify_rc', 0))}",
+        "fixed_files": changed,
+        "changed_files": changed,
+        "hash_deltas": {f: {"from": before.get(f, ""), "to": after.get(f, "")} for f in changed},
+        "summary": (
+            f"round {failed.get('round')} rc={failed.get('verify_rc')} -> "
+            f"round {fixed.get('round')} rc={fixed.get('verify_rc')}; "
+            f"fixed files: {', '.join(changed) if changed else '(none)'}"
+        ),
+    }
+
+
 def execute_plan_build_loop(
     plan: BuildPlan,
     *,
@@ -420,6 +441,7 @@ def execute_plan_build_loop(
     coders = tuple(plan.coders) or DEFAULT_CODERS
     rounds_total = max(1, int(max_rounds))
     history: list[dict[str, Any]] = []
+    snapshots: list[dict[str, Any]] = []
     last_diag: dict[str, Any] | None = None
     last_rc = 1
     last_coder = coders[-1]
@@ -428,6 +450,7 @@ def execute_plan_build_loop(
     for round_idx in range(1, rounds_total + 1):
         coder = coders[(round_idx - 1) % len(coders)]
         last_coder = coder
+        _round_t0 = time.perf_counter()
         try:
             coder_fn(cur_spec, coder)
         except Exception as exc:
@@ -441,9 +464,17 @@ def execute_plan_build_loop(
                     verify_fn(plan.verify_cmd, verify_timeout_s * 2)
                 )
         last_rc = int(verify_rc)
+        snapshot = {
+            "round": round_idx,
+            "coder_model": coder,
+            "verify_rc": int(verify_rc),
+            "file_hashes": _file_hashes(plan, cwd),
+            "duration_ms": int(round((time.perf_counter() - _round_t0) * 1000)),
+        }
+        snapshots.append(snapshot)
 
         if verify_rc == 0:
-            return {
+            success: dict[str, Any] = {
                 "ok": True,
                 "status": "DONE",
                 "rounds": round_idx,
@@ -451,8 +482,13 @@ def execute_plan_build_loop(
                 "verify_rc": 0,
                 "verify_output": str(verify_out)[-2000:],
                 "history": history,
-                "file_hashes": _file_hashes(plan, cwd),
+                "file_hashes": snapshot["file_hashes"],
+                "trajectory_snapshots": snapshots,
+                "round_snapshots": snapshots,
             }
+            if round_idx >= 2 and history:
+                success["trajectory_diff"] = _trajectory_diff(snapshots[0], snapshot)
+            return success
 
         changed_files, git_diff = _git_changes(cwd)
         diag = diagnose_failure(
@@ -471,6 +507,8 @@ def execute_plan_build_loop(
         "verify_rc": last_rc,
         "last_diagnosis": last_diag,
         "history": history,
+        "trajectory_snapshots": snapshots,
+        "round_snapshots": snapshots,
     }
 
 

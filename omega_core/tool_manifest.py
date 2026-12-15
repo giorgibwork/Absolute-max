@@ -109,7 +109,7 @@ def _collect_live_inventory(paths: OmegaPaths) -> tuple[tuple[int, ...], dict[st
 CORE_WEAPONS: tuple[str, ...] = (
     "apex", "nc", "bayes", "hub", "mind", "sniper", "ripper", "evolve", "vscreen",
     "persist", "deepseek", "build", "research", "crawl", "fetch", "jury", "mem", "code",
-    "v21", "doctor", "preflight",
+    "v21", "doctor", "preflight", "om", "sandbox", "vibe", "quota",
 )
 
 
@@ -124,7 +124,7 @@ def _format_manifest(inv: dict[str, Any]) -> str:
         f"<omega_tools count={inv.get('omega_subcommands_count', 0)} core={len(core)} extra={legacy_n} hooks={hooks_n}/6>",
         f"CORE WEAPONS (`omega <cmd>`, warm omegactld): {' '.join(core)}",
         f"AUTO-SKILLS: {skills}",
-        "FAST-PATHS: `omega hub connect` · `omega apex <goal>` · `omega nc <goal>` · `omega mind context` · `omega sniper scan` · `omega ripper list` · `omega evolve status` · `omega persist status` · `omega deepseek <p>` · `omega build selftest` · `omega-code` (`omega codemode`)",
+        "FAST-PATHS: `omega hub connect` · `omega apex <goal>` · `omega mind context` · `omega sniper scan` · `omega build selftest` · `omega om block` · `omega-code` (`omega codemode`)",
         "FREE COMPUTE ($0): opencode/muse-ember-1.1-free · opencode/deepseek-v4.1-flash-free (1214) · opencode/subq-savant-1.4-free · omni_fetch (Chrome-131/Scrapling/YT/PDF/Arctic)",
         "</omega_tools>",
     ]
