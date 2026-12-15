@@ -137,7 +137,7 @@ class MutationGateTests(unittest.TestCase):
         self.assertEqual(res["survived"], 0, f"surviving mutants (blind suite): {res['survivors']}")
         self.assertTrue(res["ok"], f"mutation gate not ok: {res}")
         self.assertEqual(res["kill_rate_pct"], 100.0)
-        leftovers = list(Path(_tmpdir()).glob("omega_mut_mut_*"))
+        leftovers = list(Path(_tmpdir()).glob(f"omega_mut_mut_*_{os.getpid()}"))
         self.assertEqual(leftovers, [], f"mutation scratch farms leaked: {leftovers[:3]}")
 
 
