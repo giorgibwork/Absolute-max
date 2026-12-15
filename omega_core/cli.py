@@ -307,7 +307,7 @@ def _run_exocortex_script(script_name: str, argv: list[str], default_subcmd: str
         cmd_args = cmd_args[1:]
     if not cmd_args and default_subcmd:
         cmd_args = [default_subcmd]
-    proc = subprocess.run([sys.executable, script_path, *cmd_args])
+    proc = subprocess.run([sys.executable, script_path, *cmd_args], timeout=600)
     sys.exit(proc.returncode)
 
 
