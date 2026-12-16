@@ -416,6 +416,16 @@ def cmd_deepseek(args) -> None:
 
 
 
+
+def cmd_translate(args) -> None:
+    from omega_core.translate import translate_text
+
+    langs = [x.strip() for x in (args.to or "zh-CN").split(",") if x.strip()]
+    out = {}
+    for lang in langs:
+        out[lang] = translate_text(args.text, target_lang=lang, source_lang=args.source)
+    print(json.dumps({"ok": any(v.get("ok") for v in out.values()), "query": args.text, "translations": out}, indent=2, ensure_ascii=False))
+
 def cmd_vault_recall(args) -> None:
     """omega vault recall <query> — single-index FTS5 recall with provenance."""
     from omega_core.vault_upgrade import vault_recall

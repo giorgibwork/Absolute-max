@@ -351,26 +351,41 @@ def expand_chinese_query(question: str) -> str:
         extra = extract_anchor_terms(cleaned, max_terms=1) if cleaned else "实测"
         return f"{primary_hits[0]} {extra}".strip()
     # 2. Domain map fallback (replaces generic English AND-starvation with domain Hanzi + distinctive anchor)
-    zh_anchor = "实测"
     for rx, zh in ZH_TERM_MAP:
         if rx.search(question):
             zh_anchor = zh.split()[0]
-            break
+            core_en = extract_anchor_terms(question, max_terms=2)
+            return f"{core_en} {zh_anchor}".strip()
+    # 3. Real-time $0 cached translator for ANY open-domain topic outside static dictionary
+    try:
+        from omega_core.translate import translate_query as _tr_q
+        tr_zh = _tr_q(question, "zh-CN")
+        if tr_zh and re.search(r"[\u4e00-\u9fff]", tr_zh):
+            return tr_zh[:80]
+    except Exception:
+        pass
     core_en = extract_anchor_terms(question, max_terms=2)
-    return f"{core_en} {zh_anchor}".strip()
+    return f"{core_en} 实测".strip()
 
 
 def expand_japanese_query(question: str) -> str:
     """Build a tight Japanese query for Qiita / Zenn practitioner search."""
     if re.search(r"[\u3040-\u30ff]", question):
         return extract_anchor_terms(question, max_terms=3)
-    ja_anchor = "実践"
     for rx, ja in JA_TERM_MAP:
         if rx.search(question):
             ja_anchor = ja.split()[0]
-            break
+            core_en = extract_anchor_terms(question, max_terms=2)
+            return f"{core_en} {ja_anchor}".strip()
+    try:
+        from omega_core.translate import translate_query as _tr_q
+        tr_ja = _tr_q(question, "ja")
+        if tr_ja and re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", tr_ja):
+            return tr_ja[:80]
+    except Exception:
+        pass
     core_en = extract_anchor_terms(question, max_terms=2)
-    return f"{core_en} {ja_anchor}".strip()
+    return f"{core_en} 実践".strip()
 
 
 def expand_russian_query(question: str) -> str:
@@ -393,13 +408,20 @@ def expand_russian_query(question: str) -> str:
         # Keep hardware anchor if present (e.g. Redmi K70) + top Cyrillic technical terms
         hw = [t for t in ru_terms if not re.search(r"[\u0400-\u04ff]", t)][:2]
         return " ".join((hw + cyrillic_terms)[:4])
-    ru_anchor = "разбор"
     for rx, ru in RU_TERM_MAP:
         if rx.search(question):
             ru_anchor = " ".join(ru.split()[:2])
-            break
+            core_en = extract_anchor_terms(question, max_terms=2)
+            return f"{core_en} {ru_anchor}".strip()
+    try:
+        from omega_core.translate import translate_query as _tr_q
+        tr_ru = _tr_q(question, "ru")
+        if tr_ru and re.search(r"[\u0400-\u04ff]", tr_ru):
+            return tr_ru[:90]
+    except Exception:
+        pass
     core_en = extract_anchor_terms(question, max_terms=2)
-    return f"{core_en} {ru_anchor}".strip()
+    return f"{core_en} разбор".strip()
 
 
 def native_chinese_query(question: str, *, max_terms: int = 3) -> str:
