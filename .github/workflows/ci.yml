@@ -28,5 +28,6 @@ jobs:
         env:
           OMEGA_HOME: ${{ runner.temp }}/omega_ci_home
         run: |
-          mkdir -p "$OMEGA_HOME"
-          python -m unittest discover -s tests -p "test_*.py" -v
+          mkdir -p "$HOME/projects" "$OMEGA_HOME"
+          ln -sfn "$GITHUB_WORKSPACE" "$HOME/projects/Absolute-max"
+          python -m unittest discover -s tests -p "test_*.py"

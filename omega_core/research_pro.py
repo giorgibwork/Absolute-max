@@ -632,18 +632,16 @@ def hyperresearch_scholar_search(
         except Exception:
             return []
 
-    ex = ThreadPoolExecutor(max_workers=min(len(provs), 4))
-    try:
+    with ThreadPoolExecutor(max_workers=min(len(provs), 4)) as ex:
         futs = [ex.submit(_run_one, p) for p in provs]
-        for fut in as_completed(futs, timeout=max(1.0, float(timeout_s))):
-            try:
-                raw_papers.extend(fut.result() or [])
-            except Exception:
-                continue
-    except Exception:
-        pass
-    finally:
-        ex.shutdown(wait=False, cancel_futures=True)
+        try:
+            for fut in as_completed(futs, timeout=max(1.0, float(timeout_s))):
+                try:
+                    raw_papers.extend(fut.result() or [])
+                except Exception as _exc:
+                    _ = _exc
+        except TimeoutError as _exc:
+            _ = _exc
 
     if not raw_papers:
         return []
