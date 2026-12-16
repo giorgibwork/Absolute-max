@@ -21,6 +21,7 @@ Implements 4 concrete late-2026 research breakthroughs in pure Python + local HT
 """
 from __future__ import annotations
 
+import sys
 import json
 import math
 import os
@@ -580,3 +581,146 @@ def verify_report_citations(
         "unsupported_claims": unsupported,
         "details": details,
     }
+
+
+# ---------------------------------------------------------------------------
+# HyperResearch Integration (jordan-gibbs/hyperresearch scholar + syndication)
+# ---------------------------------------------------------------------------
+_HYPERRESEARCH_SRC = os.path.expanduser("~/projects/hyperresearch/src")
+
+
+def hyperresearch_scholar_search(
+    query: str,
+    *,
+    limit: int = 4,
+    timeout_s: float = 6.0,
+) -> list[dict[str, Any]]:
+    """Query available jordan-gibbs/hyperresearch scholar providers in parallel.
+
+    Runs zero-key providers (OpenAlex, Crossref, DOAB, ClinicalTrials.gov) plus
+    any configured specialist providers (SEC EDGAR, FRED, CORE, RePEc),
+    deduplicates by DOI/title via ``hyperresearch.scholar.dedup.merge_papers``,
+    and returns OMEGA-native research item dicts. Never raises; returns [] if
+    the repo is absent or offline.
+    """
+    q = (query or "").strip()
+    if not q or not os.path.isdir(_HYPERRESEARCH_SRC):
+        return []
+    if _HYPERRESEARCH_SRC not in sys.path:
+        sys.path.insert(0, _HYPERRESEARCH_SRC)
+    try:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        from hyperresearch.scholar import dedup as hr_dedup
+        from hyperresearch.scholar import registry as hr_reg
+    except Exception:
+        return []
+
+    provs = [p for p in hr_reg.all_providers() if getattr(p, "available", lambda: True)()]
+    if not provs:
+        return []
+
+    raw_papers: list[Any] = []
+    per_prov = max(1, min(int(limit), 6))
+
+    def _run_one(prov: Any) -> list[Any]:
+        try:
+            return list(prov.search(None, q, per_prov) or [])
+        except Exception:
+            return []
+
+    ex = ThreadPoolExecutor(max_workers=min(len(provs), 4))
+    try:
+        futs = [ex.submit(_run_one, p) for p in provs]
+        for fut in as_completed(futs, timeout=max(1.0, float(timeout_s))):
+            try:
+                raw_papers.extend(fut.result() or [])
+            except Exception:
+                continue
+    except Exception:
+        pass
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+    if not raw_papers:
+        return []
+
+    try:
+        merged = list(hr_dedup.merge_papers(raw_papers))
+    except Exception:
+        merged = raw_papers
+
+    out: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+    for paper in merged[: max(1, int(limit) * 2)]:
+        title = str(getattr(paper, "title", "") or "").strip()
+        doi = str(getattr(paper, "doi", "") or "").strip()
+        oa_url = str(getattr(paper, "oa_url", "") or getattr(paper, "pdf_url", "") or "").strip()
+        url = oa_url or str(getattr(paper, "url", "") or "").strip() or (f"https://doi.org/{doi}" if doi else "")
+        if not url or url in seen_urls:
+            continue
+        seen_urls.add(url)
+        abstract = str(getattr(paper, "abstract", "") or "").strip()
+        year = getattr(paper, "year", None)
+        sources = getattr(paper, "sources", None) or []
+        src_tag = str(sources[0]) if sources else str(getattr(paper, "source", "scholar") or "scholar")
+        out.append({
+            "title": title[:220],
+            "url": url,
+            "snippet": abstract[:420] or f"{title} ({year or ''})".strip(),
+            "source": f"hyperresearch:{src_tag}",
+            "lane": "academic",
+            "doi": doi,
+            "year": year,
+            "oa_url": oa_url,
+        })
+    return out
+
+
+def cluster_syndicated_sources(
+    items: list[dict[str, Any]],
+    *,
+    sim_threshold: float = 0.72,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """HyperResearch independence audit: cluster syndicated/reprinted copies.
+
+    Tags each item with ``independence_cluster_id`` and ``is_syndicated_copy``.
+    Five reprints of one press release across different domains count as ONE
+    independent source instead of inflating consensus or RRF scores.
+    """
+    if not items:
+        return [], {"total": 0, "independent": 0, "syndicated_copies": 0}
+
+    def _sig_tokens(it: dict[str, Any]) -> set[str]:
+        txt = f"{it.get('title') or ''} {(it.get('snippet') or '')[:240]}".lower()
+        return {w for w in re.findall(r"[a-z0-9]{4,}", txt)}
+
+    clusters: list[set[str]] = []
+    out: list[dict[str, Any]] = []
+    syndicated = 0
+    for it in items:
+        row = dict(it)
+        toks = _sig_tokens(row)
+        matched_cid = -1
+        if len(toks) >= 4:
+            for cid, rep in enumerate(clusters):
+                union = len(toks | rep)
+                if union and (len(toks & rep) / union) >= float(sim_threshold):
+                    matched_cid = cid
+                    break
+        if matched_cid >= 0:
+            row["independence_cluster_id"] = matched_cid
+            row["is_syndicated_copy"] = True
+            syndicated += 1
+        else:
+            cid = len(clusters)
+            clusters.append(toks)
+            row["independence_cluster_id"] = cid
+            row["is_syndicated_copy"] = False
+        out.append(row)
+
+    stats = {
+        "total": len(out),
+        "independent": len(out) - syndicated,
+        "syndicated_copies": syndicated,
+    }
+    return out, stats

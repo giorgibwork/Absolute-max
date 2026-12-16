@@ -2400,19 +2400,24 @@ class ResearchEngine:
             if discovered_meta and m != "FAST":
                 try:
                     from .research_pro import (
+                        cluster_syndicated_sources,
                         hop2_citation_expand,
+                        hyperresearch_scholar_search,
                         rrf_stage_aware_rerank,
                     )
                     h2 = hop2_citation_expand(discovered_meta[:10], max_seeds=3, per_seed_limit=3, timeout_s=4)
-                    if h2:
-                        hop2_added = len(h2)
+                    hpr_hits = hyperresearch_scholar_search(question, limit=3, timeout_s=5.0)
+                    extra_hits = (h2 or []) + (hpr_hits or [])
+                    if extra_hits:
+                        hop2_added = len(extra_hits)
                         discovered_meta = rrf_stage_aware_rerank(
                             question,
-                            discovered_meta + h2,
+                            discovered_meta + extra_hits,
                             source_precision_fn=_get_index_precision,
                             leverage_fn=_score_leverage,
                         )
-                        indexes_hit = sorted(set(indexes_hit) | {str(x.get("source") or "") for x in h2 if x.get("source")})
+                        indexes_hit = sorted(set(indexes_hit) | {str(x.get("source") or "") for x in extra_hits if x.get("source")})
+                    discovered_meta, _ = cluster_syndicated_sources(discovered_meta)
                 except Exception as _exc:
                     _omega_swallow("research", _exc)
             if discovered_meta and t_first is None:

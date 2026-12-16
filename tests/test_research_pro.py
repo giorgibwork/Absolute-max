@@ -20,6 +20,8 @@ from omega_core.research_pro import (  # noqa: E402
     extract_academic_ids,
     extract_best_passages,
     rrf_stage_aware_rerank,
+    cluster_syndicated_sources,
+    hyperresearch_scholar_search,
     verify_report_citations,
 )
 
@@ -100,6 +102,81 @@ class TestResearchPro(unittest.TestCase):
         self.assertTrue(rm["ok"])
         self.assertEqual(rm["files_mapped"], 1)
         self.assertGreaterEqual(rm["total_symbols"], 6)
+
+    def test_cluster_syndicated_sources_deduplicates_reprints(self) -> None:
+        empty_items, empty_stats = cluster_syndicated_sources([])
+        self.assertEqual(empty_items, [])
+        self.assertEqual(empty_stats, {"total": 0, "independent": 0, "syndicated_copies": 0})
+
+        sample = [
+            {
+                "title": "Acme Launches Quantum Widget",
+                "url": "https://wire.example.com/a",
+                "snippet": "Acme Corp today announced the launch of its new quantum widget designed for low-power edge devices across global markets.",
+            },
+            {
+                "title": "Acme Launches Quantum Widget - Reprint",
+                "url": "https://reprint1.example.com/b",
+                "snippet": "Acme Corp today announced the launch of its new quantum widget designed for low-power edge devices across global markets.",
+            },
+            {
+                "title": "Independent Benchmark of Acme Widget",
+                "url": "https://lab.example.org/bench",
+                "snippet": "We tested the power draw and latency of the new device under sustained thermal load and measured 4.2 watts at peak throughput.",
+            },
+        ]
+        annotated, stats = cluster_syndicated_sources(sample)
+        self.assertEqual(stats, {"total": 3, "independent": 2, "syndicated_copies": 1})
+        self.assertFalse(annotated[0]["is_syndicated_copy"])
+        self.assertTrue(annotated[1]["is_syndicated_copy"])
+        self.assertEqual(annotated[0]["independence_cluster_id"], annotated[1]["independence_cluster_id"])
+        self.assertFalse(annotated[2]["is_syndicated_copy"])
+        self.assertNotEqual(annotated[0]["independence_cluster_id"], annotated[2]["independence_cluster_id"])
+
+    def test_hyperresearch_scholar_search_graceful_and_schema(self) -> None:
+        from unittest import mock
+        import omega_core.research_pro as rp
+
+        self.assertEqual(hyperresearch_scholar_search("   "), [])
+        with mock.patch.object(rp, "_HYPERRESEARCH_SRC", "/nonexistent/hyperresearch/src"):
+            self.assertEqual(hyperresearch_scholar_search("algebraic effects"), [])
+
+        class _FakePaper:
+            def __init__(self, title, doi, oa_url, year, sources, abstract):
+                self.title = title
+                self.doi = doi
+                self.oa_url = oa_url
+                self.url = ""
+                self.year = year
+                self.sources = sources
+                self.abstract = abstract
+
+        class _FakeProv:
+            def available(self):
+                return True
+
+            def search(self, conn, q, limit):
+                return [
+                    _FakePaper("Handlers of Algebraic Effects", "10.1000/test1", "https://oa.example.org/p1.pdf", 2009, ["openalex"], "Effect handlers paper."),
+                    _FakePaper("Handlers of Algebraic Effects", "10.1000/test1", "https://oa.example.org/p1.pdf", 2009, ["crossref"], "Duplicate URL paper."),
+                ]
+
+        fake_reg = mock.Mock()
+        fake_reg.all_providers.return_value = [_FakeProv()]
+        fake_dedup = mock.Mock()
+        fake_dedup.merge_papers.side_effect = lambda xs: xs
+
+        with (
+            mock.patch.dict("sys.modules", {"hyperresearch": mock.Mock(), "hyperresearch.scholar": mock.Mock(registry=fake_reg, dedup=fake_dedup), "hyperresearch.scholar.registry": fake_reg, "hyperresearch.scholar.dedup": fake_dedup}),
+            mock.patch("os.path.isdir", return_value=True),
+        ):
+            hits = hyperresearch_scholar_search("algebraic effects", limit=3, timeout_s=5.0)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["source"], "hyperresearch:openalex")
+        self.assertEqual(hits[0]["lane"], "academic")
+        self.assertEqual(hits[0]["doi"], "10.1000/test1")
+        self.assertEqual(hits[0]["oa_url"], "https://oa.example.org/p1.pdf")
+        self.assertEqual(hits[0]["year"], 2009)
 
 
 if __name__ == "__main__":
