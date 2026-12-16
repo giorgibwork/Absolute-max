@@ -229,21 +229,40 @@ STOPWORDS = {
 }
 
 
+_GENERIC_MODIFIERS = frozenset({
+    "thick", "thin", "flat", "wide", "narrow", "heavy", "light", "reverse", "normal",
+    "standard", "simple", "basic", "full", "good", "real", "long", "short", "high", "low",
+    "fast", "slow", "rolling", "bar", "handle", "grip", "custom", "extra", "daily", "only",
+    "super", "ultra", "mega", "deep", "quick", "easy", "hard", "strong", "weak",
+})
+_UNIT_TOKEN_RX = re.compile(r"^\d+(?:\.\d+)?(?:mm|cm|m|kg|g|lb|lbs|hz|ms|s|min|hr|h|%)?$", re.IGNORECASE)
+
+
 def extract_anchor_terms(question: str, max_terms: int = 4) -> str:
-    """Extract top distinctive multilingual anchor keywords preserving key technical nouns (e.g. HyperOS, Shizuku, AxManager)."""
+    """Extract top distinctive multilingual anchor keywords by specificity (never locking generic modifiers)."""
     tokens = tokenize_multilingual(question, min_latin=2, min_cjk=2, max_tokens=24)
-    anchors = [t for t in tokens if t.lower() not in STOPWORDS]
+    anchors = [
+        t for t in tokens
+        if t.lower() not in STOPWORDS and not re.fullmatch(r"\d+(?:\.\d+)+", t)
+    ]
     dedup = list(dict.fromkeys(anchors))
     if len(dedup) <= max_terms:
         return " ".join(dedup) if dedup else question.strip()[:60]
-    # Keep first core term + prioritize distinctive technical/CamelCase/acronym-with-digit nouns over filler
-    picked = [dedup[0]]
-    rest = [t for t in dedup[1:] if not re.fullmatch(r"\d+(?:\.\d+)+", t)]
-    rest.sort(key=lambda t: (bool(re.search(r"[A-Z][a-z]+[A-Z]|^[A-Z][A-Z0-9]{2,}$", t)), len(t)), reverse=True)
-    for t in rest:
-        if len(picked) >= max_terms:
-            break
-        picked.append(t)
+
+    def _spec_score(tok: str) -> tuple[int, int, int, int]:
+        low = tok.lower()
+        non_generic = 0 if (low in _GENERIC_MODIFIERS or _UNIT_TOKEN_RX.match(tok)) else 1
+        has_special = 1 if (
+            re.search(r"[A-Z][a-z]+[A-Z]|^[A-Z][A-Z0-9]{2,}$", tok)
+            or any(ord(ch) > 127 for ch in tok)
+        ) else 0
+        return (non_generic, has_special, min(len(tok), 14), 1 if low not in _GENERIC_MODIFIERS else 0)
+
+    ranked = sorted(dedup, key=_spec_score, reverse=True)
+    picked = ranked[:max_terms]
+    # Preserve natural query order among picked anchors for cleaner search phrasing
+    order = {t: i for i, t in enumerate(dedup)}
+    picked.sort(key=lambda t: order.get(t, 999))
     return " ".join(picked)
 
 
@@ -1006,17 +1025,23 @@ def _is_bot_wall_text(text: str, title: str = "") -> bool:
 
 
 def _academic_query_variants(query: str) -> list[str]:
-    """Generate progressively relaxed 2-4 term academic queries to prevent strict-AND 0-hit starvation."""
+    """Generate progressively relaxed 2-4 term domain-specific academic queries (no generic modifier slicing)."""
     query = re.sub(r"\barmwrestling\b", "arm wrestling", query or "", flags=re.IGNORECASE)
-    toks = [t for t in re.findall(r"[A-Za-z0-9一-鿿Ѐ-ӿ-]{2,}", query or "") if t.lower() not in {"the", "and", "for", "with", "from", "that", "this", "what", "how", "best", "2024", "2025", "2026"}]
+    raw_toks = [
+        t for t in re.findall(r"[A-Za-z0-9一-鿿Ѐ-ӿ-]{2,}", query or "")
+        if t.lower() not in STOPWORDS and t.lower() not in {"2024", "2025", "2026"}
+    ]
+    # Drop generic modifiers and bare measurement units so sub-queries stay topically locked
+    specific = [t for t in raw_toks if t.lower() not in _GENERIC_MODIFIERS and not _UNIT_TOKEN_RX.match(t)]
+    toks = specific if len(specific) >= 2 else raw_toks
     variants: list[str] = []
     if len(toks) <= 4:
         variants.append(" ".join(toks) or query)
     else:
-        variants.append(" ".join(toks[:4]))
-        variants.append(f"{toks[0]} {toks[-2]}" if len(toks) >= 4 else " ".join(toks[:2]))
-        variants.append(" ".join(toks[:2]))
+        variants.append(extract_anchor_terms(" ".join(toks), max_terms=4))
+        variants.append(extract_anchor_terms(" ".join(toks), max_terms=3))
         variants.append(" ".join(toks[-3:]))
+        variants.append(" ".join(toks[:3]))
     # Deduplicate preserving order
     out: list[str] = []
     seen_v: set[str] = set()
@@ -1030,14 +1055,16 @@ def _academic_query_variants(query: str) -> list[str]:
 
 def _discover_openalex(query: str, limit: int = 8, *, language: str = "") -> list[dict[str, str]]:
     """OpenAlex (250M+ scholarly papers, 2025-2026 recency-first relevance ranked, $0 API)."""
-    lang_filter = f"language:{language}," if language else ""
+    date_filter = "from_publication_date:2024-01-01" if is_date_sensitive(query) else ""
+    filters = ",".join(f for f in (f"language:{language}" if language else "", date_filter) if f)
+    filter_param = f"&filter={filters}" if filters else ""
     q_variants = _academic_query_variants(query)
     urls = [
-        f"https://api.openalex.org/works?search={urllib.parse.quote(q_variants[0])}&filter={lang_filter}from_publication_date:2024-01-01&per-page={limit}&sort=relevance_score:desc&mailto=research@omega.local",
+        f"https://api.openalex.org/works?search={urllib.parse.quote(q_variants[0])}{filter_param}&per-page={limit}&sort=relevance_score:desc&mailto=research@omega.local",
     ]
     if len(q_variants) > 1:
         urls.append(
-            f"https://api.openalex.org/works?search={urllib.parse.quote(q_variants[-1])}&filter={lang_filter}from_publication_date:2024-01-01&per-page={limit}&sort=relevance_score:desc&mailto=research@omega.local"
+            f"https://api.openalex.org/works?search={urllib.parse.quote(q_variants[-1])}{filter_param}&per-page={limit}&sort=relevance_score:desc&mailto=research@omega.local"
         )
     results: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -1128,12 +1155,13 @@ def _discover_europe_pmc(query: str, limit: int = 8) -> list[dict[str, str]]:
     try_qs = [variants[0]]
     if len(variants) > 1:
         try_qs.append(variants[-1])
+    sort_param = "&sort=P_PDATE_D%20desc" if is_date_sensitive(query) else ""
     for qv in try_qs:
-        url = f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={urllib.parse.quote(qv)}&format=json&resultType=core&pageSize={limit}&sort=P_PDATE_D%20desc"
+        url = f"https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={urllib.parse.quote(qv)}&format=json&resultType=core&pageSize={limit}{sort_param}"
         data = _http_get_json(url, timeout=6)
         if isinstance(data, dict):
             for r in (data.get("resultList") or {}).get("result", []):
-                pid = str(r.get("pmid") or r.get("doi") or "")
+                pid = str(r.get("pmid") or r.get("pmcid") or r.get("doi") or "")
                 if pid and pid not in seen_pmids:
                     seen_pmids.add(pid)
                     raw_results.append(r)
@@ -1143,8 +1171,17 @@ def _discover_europe_pmc(query: str, limit: int = 8) -> list[dict[str, str]]:
         return []
     out = []
     for r in raw_results[:limit]:
-        pmid = r.get("pmid") or ""
-        u = f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/" if pmid else ""
+        pmid = str(r.get("pmid") or "").strip()
+        pmcid = str(r.get("pmcid") or "").strip()
+        doi = str(r.get("doi") or "").strip()
+        if pmid:
+            u = f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/"
+        elif pmcid:
+            u = f"https://pmc.ncbi.nlm.nih.gov/articles/{pmcid}/"
+        elif doi:
+            u = f"https://doi.org/{doi}"
+        else:
+            u = ""
         if u:
             out.append(
                 {
@@ -1598,20 +1635,18 @@ def _discover_semantic_scholar(query: str, limit: int = 4) -> list[dict[str, str
                     "snippet": f"[cites={cites}|yr={it.get('year','')}] " + str(it.get("abstract") or "")[:320],
                     "leverage_hint": min(10, 3 + cites // 50),
                 })
-    if out:
-        return out
-    oa = _discover_openalex(query, limit=limit)
-    if oa:
-        return oa
-    return _discover_crossref(query, limit=limit)
+    return out
 
 
 def _discover_crossref(query: str, limit: int = 3) -> list[dict[str, str]]:
     """Crossref peer-reviewed DOI metadata."""
-    url = f"https://api.crossref.org/works?query={urllib.parse.quote(query)}&filter=from-pub-date:2024-01-01&sort=relevance&rows={limit}"
-    data = _http_get_json(url, timeout=6)
-    if not (isinstance(data, dict) and ((data.get("message") or {}).get("items"))):
-        data = _http_get_json(f"https://api.crossref.org/works?query={urllib.parse.quote(query)}&rows={limit}", timeout=6)
+    if is_date_sensitive(query):
+        url = f"https://api.crossref.org/works?query={urllib.parse.quote(query)}&filter=from-pub-date:2024-01-01&sort=relevance&rows={limit}"
+        data = _http_get_json(url, timeout=6)
+        if not (isinstance(data, dict) and ((data.get("message") or {}).get("items"))):
+            data = _http_get_json(f"https://api.crossref.org/works?query={urllib.parse.quote(query)}&sort=relevance&rows={limit}", timeout=6)
+    else:
+        data = _http_get_json(f"https://api.crossref.org/works?query={urllib.parse.quote(query)}&sort=relevance&rows={limit}", timeout=6)
     if not isinstance(data, dict):
         return []
     out = []
@@ -1908,7 +1943,7 @@ def _discover_ru_wikipedia(query: str, limit: int = 3) -> list[dict[str, str]]:
     """Russian Wikipedia OpenSearch (Wikimedia-compliant descriptive User-Agent)."""
     _wiki_ua = "OMEGA-Research/15.0 (+https://github.com/giorgibwork/Absolute-max; contact: research@local)"
     _terms: list[str] = []
-    for _t in (native_russian_query(query), extract_anchor_terms(query, max_terms=1)):
+    for _t in (native_russian_query(query), extract_anchor_terms(query, max_terms=2)):
         if _t and _t not in _terms:
             _terms.append(_t)
     for _q in _terms:
@@ -1976,10 +2011,11 @@ SLOP_DOMAINS = (
     "pinterest.", "facebook.", "instagram.", "tiktok.", "quora.",
     "brainly.", "chegg.", "coursehero.", "scribd.", "slideshare.",
     "w3schools.com", "geeksforgeeks.org",
+    "gegnsgym.com", "news.google.com", "sohu.com", "medium.com", "t-nation.com",
 )
 SPORTS_RX = re.compile(r"\b(?:armwrestl\w*|pronation|supination|tendon\w*|forearm\w*|wrist\w*|hypertrophy|weightlift\w*|powerlift\w*|strength|biomechanic\w*|periodization|workout\w*|gym|muscle\w*|pectoralis|clavicular|sternal|deltoid\w*|bicep\w*|tricep\w*|bench\s*press|squat\w*|deadlift\w*|grip|emg|electromyograph\w*|barbell|dumbbell|pulley|fat\s*loss|diet|nutrition|recovery|athletic\w*|rehab\w*|mobility)\b", re.IGNORECASE)
 TECH_RX = re.compile(r"\b(?:python|rust|c\+\+|sqlite|fts5|kernel|linux|android|hyperos|llm|agent|harness|kv\s*cache|rag|mcp|github|code|coding|compiler|scraper|scrapling|http|api|cli|database|benchmark|neural|transformer|docker|gpu)\b", re.IGNORECASE)
-MED_COLLISION_RX = re.compile(r"\b(?:ischemia|cultivation|ginkgo|biloba|soil|patient|clinical\s+trial|chemotherapy|carcinoma|tumor|arterial\s+occlusive|arthroplasty|prosthesis)\b", re.IGNORECASE)
+MED_COLLISION_RX = re.compile(r"\b(?:ischemia|cultivation|ginkgo|biloba|soil|patient|clinical\s+trial|chemotherapy|carcinoma|tumor|arterial\s+occlusive|arthroplasty|prosthesis|skin\s+graft|cross-finger\s+flap|zone\s+ii\s+flexor|tendon\s+repair|osteotomy|nonunion)\b", re.IGNORECASE)
 ARM_CPU_COLLISION_RX = re.compile(r"(?:ARM体系结构|ARM64|ARMv[789]|Cortex-[AMR]|微处理器|嵌入式|单片机|assembly\s+arm|arm\s+processor|arm\s+architecture)", re.IGNORECASE)
 
 
@@ -2024,7 +2060,7 @@ def _filter_relevant_hits(query: str, items: list[dict[str, str]], domain: str) 
     strong_anchors = {
         a for a in anchors
         if (len(a) >= 3 or any(ord(ch) > 127 for ch in a))
-        and a not in {"ai", "llm", "uk", "tsb", "cli", "api", "cpu", "gpu", "os"}
+        and a not in {"ai", "llm", "uk", "tsb", "cli", "api", "cpu", "gpu", "os", "thick", "thin", "flat", "wide", "narrow", "heavy", "light", "long", "short", "high", "low", "deep", "fast", "slow", "bar", "grip", "handle", "press", "curl"}
     } | _collect_high_spec_anchors(query)
     is_armwrestling = bool(re.search(r"\b(?:armwrestl|pronation|cupping|toproll|riser|backpressure|sidepressure)\b", query, re.IGNORECASE))
     query_is_med = bool(re.search(r"\b(?:disease|cancer|ischemia|patient|clinical|drug|surgery|hospital)\b", query, re.IGNORECASE))
@@ -2185,6 +2221,9 @@ def lane_of(item: dict[str, Any]) -> str:
     return str(item.get("lane") or "")
 
 
+_LAST_DISCOVERY_TELEMETRY: dict[str, Any] = {}
+
+
 def live_discover_multi_index(
     query: str,
     *,
@@ -2249,18 +2288,20 @@ def live_discover_multi_index(
 
     discovered: list[dict[str, str]] = []
     indexes_used: list[str] = []
+    lane_errors: dict[str, str] = {}
+    lane_empty: list[str] = []
     # Daemon-thread fan-out: slow external APIs can NEVER block Python process exit.
     import queue as _q
     import threading as _th
-    out_q: _q.Queue[tuple[str, list[dict[str, str]] | None]] = _q.Queue()
+    out_q: _q.Queue[tuple[str, list[dict[str, str]] | None, str]] = _q.Queue()
 
     def _worker(_name: str, _fn: Any, _args: tuple) -> None:
         try:
             _res = _fn(*_args)
-            out_q.put((_name, _res if isinstance(_res, list) else None))
+            out_q.put((_name, _res if isinstance(_res, list) else None, ""))
         except Exception as _exc:
             _omega_swallow("research", _exc)
-            out_q.put((_name, None))
+            out_q.put((_name, None, f"{type(_exc).__name__}: {str(_exc)[:80]}"))
 
     for name, fn, args in tasks:
         t = _th.Thread(target=_worker, args=(name, fn, args), daemon=True)
@@ -2269,22 +2310,48 @@ def live_discover_multi_index(
     deadline = time.monotonic() + max(2.0, float(budget_s))
     received = 0
     total_tasks = len(tasks)
+    completed_names: set[str] = set()
     while received < total_tasks:
         rem = deadline - time.monotonic()
         if rem <= 0:
             break
         try:
-            name, res = out_q.get(timeout=min(0.5, rem))
+            name, res, err = out_q.get(timeout=min(0.5, rem))
             received += 1
-            if res:
+            completed_names.add(name)
+            if err:
+                lane_errors[name] = err
+            elif res:
                 indexes_used.append(name)
                 discovered.extend(res)
+            else:
+                lane_empty.append(name)
         except _q.Empty:
             continue
+    timed_out_lanes = [n for n, _, _ in tasks if n not in completed_names]
+    _LAST_DISCOVERY_TELEMETRY.clear()
+    _LAST_DISCOVERY_TELEMETRY.update({
+        "launched": total_tasks,
+        "ok": len(indexes_used),
+        "empty": len(lane_empty),
+        "errors": len(lane_errors),
+        "timed_out": len(timed_out_lanes),
+        "failed_lanes": dict(list(lane_errors.items())[:10]),
+        "timed_out_lanes": timed_out_lanes[:10],
+    })
     # Strict Anti-Noise Relevance Filter: drop off-topic hits, SEO slop, and cross-domain collisions
     filtered = _filter_relevant_hits(query, discovered, domain)
     if filtered:
         discovered = filtered
+        indexes_used = sorted({str(d.get("source") or "") for d in discovered if d.get("source")})
+    else:
+        # Universal fail-closed guard across ALL domains: never leak slop or medical collision hits
+        query_is_med = bool(re.search(r"\b(?:disease|cancer|ischemia|patient|clinical|drug|surgery|hospital)\b", query, re.IGNORECASE))
+        discovered = [
+            d for d in discovered
+            if not any(bad in str(d.get("url") or "").lower() for bad in SLOP_DOMAINS)
+            and (query_is_med or not MED_COLLISION_RX.search(f"{d.get('title','')} {d.get('snippet','')}"))
+        ]
         indexes_used = sorted({str(d.get("source") or "") for d in discovered if d.get("source")})
     # EMNLP 2026 Stage-Aware Decomposition + Precision-Weighted Multi-Index RRF + SAGE BM25 IDF
     from .research_pro import rrf_stage_aware_rerank
@@ -2373,7 +2440,7 @@ class ResearchEngine:
     ) -> dict[str, Any]:
         m = {"FAST": "DEEP", "QUICK": "DEEP", "STANDARD": "DEEP", "MAX": "APEX", "APEX": "APEX"}.get(mode.upper().strip(), mode.upper().strip())
         if m not in MODE_CAPS:
-            raise ValueError(f"Unsupported research mode: {mode}. Choose FAST, STANDARD, or DEEP.")
+            raise ValueError(f"Unsupported research mode: {mode}. Choose DEEP or APEX (FAST/QUICK/STANDARD auto-promote to DEEP).")
         cfg = MODE_CAPS[m]
         t0 = time.monotonic()
         t_first: float | None = None
@@ -2461,14 +2528,15 @@ class ResearchEngine:
         hop2_added = 0
         _promote_explicit_urls(urls, discovered_meta, indexes_hit)
         if not offline and live_search:
+            disc_budget_s = min(30.0, max(12.0, float(cfg["timeout_s"]) * 0.12))
             discovered_meta, indexes_hit = live_discover_multi_index(
-                question, date_sensitive=date_sens, deep_indexes=cfg["deep_indexes"]
+                question, date_sensitive=date_sens, deep_indexes=cfg["deep_indexes"], budget_s=disc_budget_s
             )
             # Live discovery replaces the list: re-promote explicit primary sources.
             _promote_explicit_urls(urls, discovered_meta, indexes_hit)
             # SAGE 2026 2-Hop Citation Graph + HyperResearch 8-source Scholar + Pre-RRF Syndication Audit
             syndication_stats: dict[str, int] = {"total": len(discovered_meta), "independent": len(discovered_meta), "syndicated_copies": 0}
-            if discovered_meta and m != "FAST":
+            if discovered_meta:
                 try:
                     from .research_pro import (
                         cluster_syndicated_sources,
@@ -2478,7 +2546,8 @@ class ResearchEngine:
                     )
                     h2 = hop2_citation_expand(discovered_meta[:10], max_seeds=3, per_seed_limit=3, timeout_s=4)
                     hpr_hits = hyperresearch_scholar_search(question, limit=3, timeout_s=5.0)
-                    extra_hits = (h2 or []) + (hpr_hits or [])
+                    raw_extra = (h2 or []) + (hpr_hits or [])
+                    extra_hits = _filter_relevant_hits(question, raw_extra, _classify_query_domain(question))
                     pool = discovered_meta + extra_hits
                     pool, syndication_stats = cluster_syndicated_sources(pool)
                     if extra_hits or syndication_stats.get("syndicated_copies", 0) > 0:
@@ -2571,9 +2640,10 @@ class ResearchEngine:
                     (str(_i), (lambda _u=u: stealth_fetch(_u, timeout=8, paths=self.paths, max_attempts=2).to_dict()))
                     for _i, u in enumerate(targets)
                 ]
+                fetch_budget_s = min(90.0, max(25.0, float(cfg["timeout_s"]) * 0.30))
                 _pdone, _ = fanout_bounded(
                     _pjobs,
-                    timeout_sec=16.0,
+                    timeout_sec=fetch_budget_s,
                     on_error=lambda _k, _e: _omega_swallow("research_engine_fetch", _e, hot=True),
                 )
                 pages = [pg for _, pg in _pdone]
@@ -2663,14 +2733,18 @@ class ResearchEngine:
             # Vision: 4 indexes of 33 is NOT sufficient. Keep the honest count and
             # flag the gap instead of declaring victory on a partial sweep.
             n_idx = len(indexes_hit)
+            launched_n = int(_LAST_DISCOVERY_TELEMETRY.get("launched") or 30)
+            req_idx = max(4, min(12, int(launched_n * 0.40)))
             stop_reason = (
-                f"partial_multi_index_evidence ({n_idx} indexes; targeting >=12 orthogonal)"
-                if n_idx < 12 else f"sufficient_multi_index_evidence ({n_idx} indexes)"
+                f"partial_multi_index_evidence ({n_idx}/{launched_n} indexes; targeting >={req_idx})"
+                if n_idx < req_idx else f"sufficient_multi_index_evidence ({n_idx}/{launched_n} indexes)"
             )
         else:
             stop_reason = "no_live_sources_retrieved"
 
-        if total_verified > 0 and not conflicts and (offline or not live_search or len(indexes_hit) >= 12):
+        _launched_n = int(_LAST_DISCOVERY_TELEMETRY.get("launched") or 30)
+        _req_idx = max(4, min(12, int(_launched_n * 0.40)))
+        if total_verified >= 2 and not conflicts and (offline or not live_search or len(indexes_hit) >= _req_idx):
             readiness = "VERIFIED"
         elif discovered_meta or prior_mems or evidence_ids:
             readiness = "PARTIAL"
@@ -2717,6 +2791,7 @@ class ResearchEngine:
             "indexes_hit": indexes_hit,
             "indexes_count": len(indexes_hit),
             "lane_counts": lane_counts,
+            "lane_health": dict(_LAST_DISCOVERY_TELEMETRY),
             "non_consensus_signal": non_consensus_signal,
             "hostile_snippets_count": len(hostile_snippets),
             "prior_memory_hits": len(prior_mems),
