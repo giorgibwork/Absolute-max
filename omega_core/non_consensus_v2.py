@@ -2206,8 +2206,10 @@ def _feral_research_pro_bridge(
                 if isinstance(res, list):
                     hop2 = [r for r in res if isinstance(r, dict)]
                     cluster_fn = getattr(rp, "cluster_syndicated_sources", None)
-                    if hop2 and callable(cluster_fn):
-                        hop2, _ = cluster_fn(hop2)
+                    if len(hop2) > 1 and callable(cluster_fn):
+                        cl_res = cluster_fn(hop2)
+                        if isinstance(cl_res, tuple) and len(cl_res) == 2 and isinstance(cl_res[0], list):
+                            hop2 = cl_res[0]
         except Exception as _exc:
             _omega_swallow("feral_hop2_expand", _exc)
     try:
