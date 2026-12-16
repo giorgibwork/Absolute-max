@@ -31,13 +31,17 @@ ALLOWLIST_PACKAGES = {
     "com.google.android.youtube",
     "org.mozilla.firefox",
     "com.linkedin.android",
+    "org.telegram.messenger",
+    "com.whatsapp",
+    "com.discord",
+    "com.github.android",
+    "md.obsidian",
     "clipboard",
     "manual",
 }
 _BLOCKED_TOKENS = (
     "bank", "wallet", "binance", "coinbase", "paypal", "wise", "revolut",
     "tbcbank", "bog.ge",
-    "whatsapp", "telegram", "signal", "messaging", "mms",
     "bitwarden", "1password", "keepass", "authenticator",
 )
 _REJECT_PATTERNS = [
@@ -120,7 +124,7 @@ def _validate_recipe(kind: str, target_package: str, goal: str) -> str:
         raise ValueError("blocked_target: banking/DM/password apps are never valid VScreen targets")
     # Blocked *apps by name* in the goal text (word boundaries, so innocent
     # words like "signals"/"otherwise" are not false positives).
-    if re.search(r"(?i)\b(whatsapp|telegram|signal app|binance|coinbase|paypal|revolut|wise app|bitwarden|1password|keepass)\b", goal_text):
+    if re.search(r"(?i)\b(binance|coinbase|paypal|revolut|wise app|bitwarden|1password|keepass)\b", goal_text):
         raise ValueError("blocked_target: banking/DM/password apps are never valid VScreen targets")
     if re.search(r"(?i)\b(bank|banking)\b[^.]{0,30}\b(app|account|login|transfer)\b", goal_text):
         raise ValueError("blocked_target: banking apps are never valid VScreen targets")

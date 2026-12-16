@@ -466,7 +466,9 @@ class VscreenMissionsTests(IsolatedSingularityTest):
 
     def test_hard_reject_blocked_apps_unknown_package_and_bad_kind(self):
         with self.assertRaises(ValueError):
-            vscreen_missions.enqueue_job("APP_CAPTURE", "com.whatsapp.android", "Scout their feed for tools")
+            vscreen_missions.enqueue_job("APP_CAPTURE", "com.x8bit.bitwarden", "Scout their vault for keys")
+        job_tg = vscreen_missions.enqueue_job("APP_CAPTURE", "org.telegram.messenger", "Scout channel for AI releases")
+        self.assertEqual(job_tg["target_package"], "org.telegram.messenger")
         with self.assertRaises(ValueError):
             vscreen_missions.enqueue_job("APP_CAPTURE", "com.tbcbank.android", "Scout their feed for tools")
         with self.assertRaises(ValueError):
