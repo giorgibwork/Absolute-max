@@ -2326,7 +2326,7 @@ class ResearchEngine:
         export_obsidian: bool = False,
         vault_dir: str = DEFAULT_VAULT_DIR,
     ) -> dict[str, Any]:
-        m = mode.upper().strip()
+        m = {"QUICK": "STANDARD", "MAX": "DEEP", "APEX": "DEEP"}.get(mode.upper().strip(), mode.upper().strip())
         if m not in MODE_CAPS:
             raise ValueError(f"Unsupported research mode: {mode}. Choose FAST, STANDARD, or DEEP.")
         cfg = MODE_CAPS[m]
