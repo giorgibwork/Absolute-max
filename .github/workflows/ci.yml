@@ -1,0 +1,32 @@
+name: OMEGA Core CI (Lint + Unit Tests)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ruff
+        run: python -m pip install --quiet ruff
+      - name: Ruff lint
+        run: ruff check omega_core exocortex adapters/antigem/post_tool_audit.py tests
+      - name: Unit tests
+        env:
+          OMEGA_HOME: ${{ runner.temp }}/omega_ci_home
+        run: |
+          mkdir -p "$OMEGA_HOME"
+          python -m unittest discover -s tests -p "test_*.py" -v
