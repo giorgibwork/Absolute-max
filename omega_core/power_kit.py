@@ -52,7 +52,7 @@ def lang_studio(
 
     if to:
         from .translate import translate_text
-        tr = translate_text(text, target_lang=to, source_lang=source)
+        tr = translate_text(text, target=to, source=source)
         out["target_lang"] = to
         out["translated"] = tr.get("text") or tr.get("translated") or text
         out["translate_provider"] = tr.get("provider", "cache")
@@ -153,7 +153,7 @@ def yt_transcript(
 
     if translate_to and res.get("text"):
         from .translate import translate_text
-        tr = translate_text(res["text"][:3000], target_lang=translate_to)
+        tr = translate_text(res["text"][:3000], target=translate_to)
         res["translated_to"] = translate_to
         res["translated_text"] = tr.get("text") or tr.get("translated") or ""
 
