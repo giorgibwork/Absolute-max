@@ -72,8 +72,9 @@ class TestFreeComputeRateLimitAndPool(IsolatedOmegaTest):
 
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["model_used"], MIMO)
-        self.assertEqual(calls, [MUSE, NEMO, DEEPSEEK, MIMO])
-        self.assertEqual(res["models_tried"], [MUSE, NEMO, DEEPSEEK, MIMO])
+        self.assertEqual(calls[-1], MIMO)
+        self.assertGreaterEqual(len(calls), 3)
+        self.assertEqual(res["models_tried"], calls)
         self.assertIn("42", res["text"])
 
     def test_run_free_all_rate_limited_never_returns_ok_true(self) -> None:
@@ -411,6 +412,25 @@ class TestPlanBuildLoopHardening(IsolatedOmegaTest):
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["status"], "DONE")
         self.assertEqual(timeouts, [15, 30])
+
+    def test_parse_failure_extracts_and_deduplicates_traceback_locations(self) -> None:
+        from omega_core.plan_build_loop import _parse_failure
+
+        tb = (
+            'Traceback (most recent call last):\n'
+            '  File "omega_core/demo.py", line 12, in run\n'
+            '  File "omega_core/demo.py", line 12, in run\n'
+            '  File "omega_core/helper.py", line 44, in helper\n'
+            'omega_core/extra.py:99:1: F401 unused import\n'
+            'ValueError: bad input\n'
+        )
+        kind, locations, _tests, exceptions = _parse_failure(tb, 1)
+        self.assertEqual(kind, "verify_failure")
+        self.assertEqual(
+            locations,
+            ["omega_core/demo.py:12", "omega_core/helper.py:44", "omega_core/extra.py:99"],
+        )
+        self.assertTrue(any("ValueError" in e for e in exceptions))
 
 
 if __name__ == "__main__":

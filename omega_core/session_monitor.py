@@ -781,6 +781,9 @@ def infer_suite_key(cmd: str) -> str:
     files = sorted({os.path.basename(m) for m in _TEST_FILE_TOKEN_RX.findall(c)})
     if files:
         return "file:" + ",".join(files[:4])
+    mods = sorted(set(re.findall(r"\btests\.test_[A-Za-z0-9_.]+\b", c)))
+    if mods:
+        return "mod:" + ",".join(mods[:4])
     if re.search(r"\bpytest\b", low):
         return "pytest_all"
     return "unittest_other"

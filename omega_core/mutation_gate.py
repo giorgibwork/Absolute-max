@@ -455,7 +455,14 @@ def run_mutation_gate(
             _farm(root, scratch, rel_parts if mut_src is not None else [], mut_src)
             old_pp = os.environ.get("PYTHONPATH", "")
             pythonpath = f"{scratch}:{root}" + (f":{old_pp}" if old_pp else "")
-            env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": pythonpath}
+            farm_home = scratch / ".omega_mut_home"
+            farm_home.mkdir(parents=True, exist_ok=True)
+            env = {
+                **os.environ,
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "PYTHONPATH": pythonpath,
+                "OMEGA_HOME": str(farm_home),
+            }
             try:
                 proc = subprocess.run(
                     str(test_cmd), shell=True, cwd=str(scratch), env=env,

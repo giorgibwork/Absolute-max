@@ -263,6 +263,48 @@ class ConfigDriftWarningTests(unittest.TestCase):
             third = router._config_drift_warning(st)
             self.assertEqual(third, "")
 
+    def test_kv_switch_warning_tracks_truncation_growth_and_model_switch(self) -> None:
+        import json
+        import tempfile
+
+        from omega_core import router
+
+        tmp_base = os.environ.get("TMPDIR") or tempfile.gettempdir()
+        fd, tr_name = tempfile.mkstemp(prefix="omega_kv_tr_", suffix=".jsonl", dir=tmp_base)
+        os.close(fd)
+        tr = Path(tr_name)
+        self.addCleanup(lambda: tr.unlink(missing_ok=True))
+
+        def _row(model: str) -> str:
+            return json.dumps({"model": model}) + "\n"
+
+        # 1. Single model: no switch warning, offset advances.
+        tr.write_text(_row("gemini-4-neon"), encoding="utf-8")
+        st: dict = {}
+        self.assertEqual(router._kv_switch_warning("c1", st, transcript_path=str(tr)), "")
+        self.assertEqual(st.get("kv_models_seen"), ["gemini-4-neon"])
+        offset1 = st.get("kv_transcript_offset", 0)
+        self.assertGreater(offset1, 0)
+
+        # 2. Same file size (size == offset): no re-read, no warning.
+        self.assertEqual(router._kv_switch_warning("c1", st, transcript_path=str(tr)), "")
+
+        # 3. File grows (size > offset) with a second model: must fire warning once.
+        with tr.open("a", encoding="utf-8") as fh:
+            fh.write(_row("opencode/deepseek-v4.1-flash-free"))
+        warn = router._kv_switch_warning("c1", st, transcript_path=str(tr))
+        self.assertIn("mid-chat model switch", warn)
+        self.assertIn("gemini-4-neon", warn)
+        # Same model list does not re-warn.
+        self.assertEqual(router._kv_switch_warning("c1", st, transcript_path=str(tr)), "")
+
+        # 4. File truncated (size < offset): resets cursor and tracks new model cleanly.
+        tr.write_text(_row("m1") + _row("m2"), encoding="utf-8")
+        self.assertLess(tr.stat().st_size, st.get("kv_transcript_offset", 0))
+        warn2 = router._kv_switch_warning("c1", st, transcript_path=str(tr))
+        self.assertIn("m1", warn2)
+        self.assertIn("m2", warn2)
+
 
 if __name__ == "__main__":
     unittest.main()
