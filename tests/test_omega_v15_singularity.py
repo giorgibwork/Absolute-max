@@ -135,7 +135,8 @@ class TestOmegaV15Singularity(unittest.TestCase):
         self.assertTrue(mock_llm.called)
         self.assertTrue(mock_decide.called)
         self.assertEqual(seen_kwargs.get("cache_ttl"), 1800)
-        self.assertEqual(seen_kwargs.get("model"), "gemini-decision-1")
+        # Alien Space v3 upgraded verbalized sampling to Decision-2.
+        self.assertEqual(seen_kwargs.get("model"), "models/gemini-decision-2")
         self.assertTrue(r["ok"])
         self.assertEqual(r["source"], "live_verbalized_sampling")
         self.assertEqual(r["decision_output_tokens"], 0)

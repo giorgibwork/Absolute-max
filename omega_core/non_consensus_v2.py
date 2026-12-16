@@ -27,6 +27,7 @@ import html
 import json
 import os
 import re
+import shlex
 import time
 import urllib.error
 import urllib.parse
@@ -52,6 +53,14 @@ _ORIG_DECIDE = _decide_impl
 # or ``omega_core.free_compute.run_free``; ``_call_free_gemini`` honours
 # both, lazily importing the latter only on total Gemini failure.
 run_free = None
+
+# Patchable feral seams (Alien Space v3): when set to a callable/module by
+# tests, the feral swarm honours them; otherwise the real engines are loaded.
+best_of_n_tournament = None
+ArtifactSandbox = None
+verify_math_claims = None
+ergodic_ruin_check = None
+research_pro = None
 
 
 def _run_decide(input_text: str, questions: dict[str, dict[str, Any]], **kwargs: Any) -> dict[str, Any]:
@@ -1665,7 +1674,7 @@ def verbalized_sample_candidates(goal: str, *, k: int = 5, use_llm: bool = True)
         prompt = (
             f"GOAL: {g[:300]}{neg_hint}\n"
             f"Return ONLY compact JSON with {kk} candidates (prior_p descending 0.55 to 0.06): "
-            '{"candidates":[{"id":"c1","label":"<=6 words","axis":"contract_dissolution|control_inversion|substrate_subsidy|asymmetry_arbitrage","prior_p":0.55,"mechanism":"<=14 words","falsifier":"<=12 words"}]}'
+            '{"candidates":[{"id":"c1","label":"<=6 words","axis":"contract_dissolution|control_inversion|substrate_subsidy|asymmetry_arbitrage","prior_p":0.55,"mechanism":"<=45 words concrete mechanism","falsifier":"<=12 words"}]}'
         )
         raw = ""
         try:
@@ -1697,7 +1706,7 @@ def verbalized_sample_candidates(goal: str, *, k: int = 5, use_llm: bool = True)
                 dec_res = _run_decide(
                     "\n".join(lines),
                     questions,
-                    model="gemini-decision-1",
+                    model="models/gemini-decision-2",
                     cache_ttl=1800,
                     timeout=10,
                 ) or {}
@@ -1738,5 +1747,812 @@ def verbalized_sample_candidates(goal: str, *, k: int = 5, use_llm: bool = True)
         "goal": g,
         "candidates": offline_cands,
         "alien_space_winner": _pick_alien_space_winner(offline_cands),
+        "decision_output_tokens": 0,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Alien Space v3 — Feral Recombinator (Room 1) + Cold Guillotine (Room 2)
+# ---------------------------------------------------------------------------
+
+_FERAL_GENERATORS: tuple[str, ...] = (
+    "substrate_physics",
+    "mind_hybridizer",
+    "middleman_dissolver",
+    "unasked_100x_wildcard",
+)
+_FERAL_DEFAULT_PRIOR: dict[str, float] = {
+    "substrate_physics": 0.08,
+    "mind_hybridizer": 0.10,
+    "middleman_dissolver": 0.09,
+    "unasked_100x_wildcard": 0.07,
+}
+_FERAL_DECISION_MODEL = "models/gemini-decision-2"
+_FERAL_UNASKED_TAG = "[UNASKED 100x LEAP — SURVIVED GUILLOTINE]"
+_FERAL_MIND_MODEL_PATH = "/sdcard/Documents/OmegaVault/omega_shared/mind/MIND_MODEL.md"
+_FERAL_FINANCIAL_RE = re.compile(
+    r"\b(?:gel|usd|eur|dollars?|money|stake|bet|wager|gamble|gambling|all[\s\-]?in|"
+    r"leverag\w*|margin|borrow\w*|principal|ruin|liquidat\w*|bankroll|capital|invest\w*|trading|perps?)\b",
+    re.IGNORECASE,
+)
+_FERAL_RUINOUS_RE = re.compile(
+    r"\b(?:all[\s\-]?in|bet\s+(?:all|everything|the\s+whole)|wager\s+(?:all|everything)|"
+    r"gamble|gambling|whole\s+principal|entire\s+principal|leveraged?\s+(?:bet|wager|trade|position)|"
+    r"\d+(?:\.\d+)?\s*x\s+leverage|risk\s+(?:the\s+)?(?:whole|entire|all))\b",
+    re.IGNORECASE,
+)
+_FERAL_AMOUNT_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(?:gel|usd|eur|\$)", re.IGNORECASE)
+_FERAL_URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
+_FERAL_PY_FENCE_RE = re.compile(r"```(?:python|py)?\s*([\s\S]*?)```", re.IGNORECASE)
+_FERAL_SANDBOX_CLS: Any = None
+
+
+def _feral_fn_mocked(fn: Any) -> bool:
+    try:
+        return bool(fn is not None and _is_mocked(fn))
+    except Exception:
+        return False
+
+
+def _feral_critic_fn() -> Any:
+    try:
+        from . import critic as _critic
+
+        return getattr(_critic, "call_gemini_rest", None)
+    except Exception as _exc:
+        _omega_swallow("feral_critic_import", _exc)
+        return None
+
+
+def _feral_run_free_fn() -> Any:
+    patched = globals().get("run_free")
+    if callable(patched):
+        return patched
+    try:
+        from .free_compute import run_free as _rf
+
+        return _rf
+    except Exception as _exc:
+        _omega_swallow("feral_run_free_import", _exc)
+        return None
+
+
+def _feral_llm_seams_mocked() -> bool:
+    seams: list[Any] = [globals().get("_call_free_gemini"), _feral_critic_fn(), _feral_run_free_fn()]
+    return any(_feral_fn_mocked(fn) for fn in seams)
+
+
+def _feral_tournament_fn() -> Any:
+    patched = globals().get("best_of_n_tournament")
+    if callable(patched):
+        return patched
+    try:
+        from . import decisions as _dec
+
+        return getattr(_dec, "best_of_n_tournament", None)
+    except Exception as _exc:
+        _omega_swallow("feral_tournament_import", _exc)
+        return None
+
+
+def _feral_tournament_mocked() -> bool:
+    if _feral_fn_mocked(globals().get("best_of_n_tournament")):
+        return True
+    fn = _feral_tournament_fn()
+    if _feral_fn_mocked(fn):
+        return True
+    # A mocked decide() underneath the real tournament also counts as online.
+    try:
+        from . import decisions as _dec
+
+        return _feral_fn_mocked(getattr(_dec, "decide", None))
+    except Exception:
+        return False
+
+
+def _feral_mind_hybrids(goal: str, paths: Any = None) -> list[str]:
+    """Live spotted tools/repos from MIND_MODEL.md, else recent episodes."""
+    hybrids: list[str] = []
+    try:
+        p = Path(_FERAL_MIND_MODEL_PATH)
+        if p.is_file():
+            text = p.read_text(encoding="utf-8", errors="ignore")
+            for line in text.splitlines():
+                s = line.strip()
+                if s.startswith("- ") and len(s) > 3:
+                    cand = s[2:].strip()
+                    if cand and cand.lower() not in {h.lower() for h in hybrids}:
+                        hybrids.append(cand[:80])
+                if len(hybrids) >= 5:
+                    break
+            if not hybrids:
+                for m in re.findall(r"\*\*([^*]{2,60})\*\*", text):
+                    hybrids.append(m.strip()[:80])
+                    if len(hybrids) >= 5:
+                        break
+    except Exception as _exc:
+        _omega_swallow("feral_mind_model", _exc)
+    if hybrids:
+        return hybrids[:5]
+    try:
+        from . import episodes as _ep
+
+        recall = getattr(_ep, "episode_recall", None)
+        if callable(recall):
+            res = recall(goal or "", limit=3, paths=paths)
+            if isinstance(res, dict):
+                for ep in res.get("episodes") or []:
+                    if isinstance(ep, dict):
+                        label = str(ep.get("strategy") or ep.get("lesson") or ep.get("goal") or "").strip()
+                        ep_id = str(ep.get("ep_id") or "").strip()
+                        entry = f"{ep_id}: {label}".strip(": ")[:90] if ep_id else label[:90]
+                        if entry:
+                            hybrids.append(entry)
+    except Exception as _exc:
+        _omega_swallow("feral_episode_recall", _exc)
+    return hybrids[:5]
+
+
+def _feral_candidate(
+    generator: str,
+    label: str,
+    mechanism: str,
+    prior_p: float,
+    falsifier: str = "",
+    probe_py: str | None = None,
+    url: str = "",
+) -> dict[str, Any]:
+    mech = re.sub(r"\s+", " ", str(mechanism or "")).strip()[:600]
+    lab = re.sub(r"\s+", " ", str(label or generator)).strip()[:160] or generator
+    probe = str(probe_py).strip()[:1200] if probe_py else None
+    text = f"[{generator}] {lab}: {mech}"
+    if probe:
+        text += f" probe_py: {probe}"
+    return {
+        "id": f"{generator}-1",
+        "generator": generator,
+        "label": lab,
+        "mechanism": mech,
+        "text": text,
+        "prior_p": round(max(0.0, min(1.0, float(prior_p))), 4),
+        "falsifier": str(falsifier or "").strip()[:300],
+        "probe_py": probe,
+        "url": str(url or "").strip()[:500],
+    }
+
+
+def _offline_feral_candidates(goal: str, mind_hybrids: list[str]) -> list[dict[str, Any]]:
+    g = (goal or "").strip() or "the stated goal"
+    anchor = _goal_anchor(g, max_words=5)
+    hybrid = (mind_hybrids[0] if mind_hybrids else "a battle-tested spotted tool").strip()
+    return [
+        _feral_candidate(
+            "substrate_physics",
+            "Raw substrate bypass",
+            f"Drop {anchor} onto the raw C/mmap/kernel fast path on the K70: pin the hot loop to a preallocated ring buffer and cut interpreter/HTTP overhead per call (CN 红米K70 physics inversion).",
+            _FERAL_DEFAULT_PRIOR["substrate_physics"],
+            "Microbenchmark shows <2x p95 gain over baseline on K70 within 48h.",
+        ),
+        _feral_candidate(
+            "mind_hybridizer",
+            "Mind hybrid transplant",
+            f"Hybridize {anchor} with the live spotted tool '{hybrid}': graft its core mechanism directly onto the goal and benchmark the transplant side-by-side within 48h.",
+            _FERAL_DEFAULT_PRIOR["mind_hybridizer"],
+            "Transplant underperforms the unhybridized baseline in the 48h A/B benchmark.",
+        ),
+        _feral_candidate(
+            "middleman_dissolver",
+            "Delete the middleman",
+            f"Delete the platform/interview/serialization middleman for {anchor} entirely: producer talks straight to consumer with zero intermediate parsing, scheduling, or permission layer.",
+            _FERAL_DEFAULT_PRIOR["middleman_dissolver"],
+            "Removing the middleman breaks a verified hard dependency within 48h.",
+        ),
+        _feral_candidate(
+            "unasked_100x_wildcard",
+            "Unasked 100x leap",
+            f"Unasked 100x leap for {anchor} (xQc law): invert the assumed constraint itself so value compounds 100x by changing who pays/waits instead of optimizing inside the old frame.",
+            _FERAL_DEFAULT_PRIOR["unasked_100x_wildcard"],
+            "The inverted frame shows no measurable 100x-scale wedge in the 48h probe.",
+        ),
+    ]
+
+
+def _feral_prompts(goal: str, mind_hybrids: list[str]) -> dict[str, str]:
+    g = (goal or "").strip()[:600]
+    hybrids = "; ".join(mind_hybrids[:5]) if mind_hybrids else "(none spotted; invent one from first principles)"
+    suffix = (
+        'Return ONLY compact JSON: {"label":"<=8 words","mechanism":"<=45 words concrete mechanism",'
+        '"prior_p":0.08,"falsifier":"<=12 words","probe_py":"optional python one-liner proof or null",'
+        f'"url":"optional primary url or empty"}}\nGOAL: {g}'
+    )
+    return {
+        "substrate_physics": (
+            "GENERATOR substrate_physics:\n"
+            "You are a substrate-physics feral generator. Invent the rawest C/mmap/HTTP/kernel-level "
+            "inversion for the goal (CN 红米K70 physics: syscalls, ring buffers, zero-copy, direct "
+            f"memory paths). No politeness, no hedging.\n{suffix}"
+        ),
+        "mind_hybridizer": (
+            "GENERATOR mind_hybridizer:\n"
+            "You are a mind-hybridizer feral generator. Hybridize the goal with these live spotted "
+            f"tools/repos/episodes: {hybrids}. Graft their core mechanism onto the goal.\n{suffix}"
+        ),
+        "middleman_dissolver": (
+            "GENERATOR middleman_dissolver:\n"
+            "You are a middleman-dissolver feral generator. Delete a platform/interview/serialization "
+            "bottleneck completely: producer to consumer with no intermediate layer.\n"
+            f"{suffix}"
+        ),
+        "unasked_100x_wildcard": (
+            "GENERATOR unasked_100x_wildcard:\n"
+            "You are an unasked-100x-wildcard feral generator. xQc law: explicitly invent a "
+            "high-upside unasked 100x leap for the goal, inverting its assumed constraint itself. "
+            "Set prior_p <= 0.12.\n"
+            f"{suffix}"
+        ),
+    }
+
+
+def _feral_extract_text(res: Any) -> str:
+    if isinstance(res, str):
+        return res
+    if isinstance(res, dict):
+        for k in ("text", "content", "output", "response", "answer", "result"):
+            v = res.get(k)
+            if isinstance(v, str) and v.strip():
+                return v
+        cand = res.get("candidates")
+        if isinstance(cand, list):
+            parts = res.get("parts") or res.get("inline_parts")
+            if isinstance(parts, list):
+                txts = [str(p.get("text") or "") for p in parts if isinstance(p, dict)]
+                joined = "\n".join(t for t in txts if t)
+                if joined:
+                    return joined
+            try:
+                return json.dumps(res, ensure_ascii=False)
+            except (TypeError, ValueError):
+                return ""
+        try:
+            return json.dumps(res, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return ""
+    if res is None:
+        return ""
+    return str(res)
+
+
+def _feral_llm_call(prompt: str, timeout_s: int) -> Any:
+    """One feral generation call honouring patches on any free-LLM seam."""
+    gemini_fn = globals().get("_call_free_gemini")
+    critic_fn = _feral_critic_fn()
+    run_free_fn = _feral_run_free_fn()
+    mocked_first: list[tuple[str, Any]] = []
+    plain: list[tuple[str, Any]] = []
+    for name, fn in (("critic", critic_fn), ("gemini", gemini_fn), ("run_free", run_free_fn)):
+        if not callable(fn):
+            continue
+        (mocked_first if _feral_fn_mocked(fn) else plain).append((name, fn))
+    ordered = mocked_first + plain
+    seen_names: set[str] = set()
+    for name, fn in ordered:
+        if name in seen_names:
+            continue
+        seen_names.add(name)
+        try:
+            if name == "gemini":
+                res = fn(prompt, max_tokens=800, timeout_s=max(1, int(timeout_s)))
+            elif name == "critic":
+                res = fn(prompt, timeout_s=max(1, int(timeout_s)))
+            else:
+                try:
+                    res = fn(prompt, timeout=int(max(1, int(timeout_s))))
+                except TypeError:
+                    res = fn(prompt)
+        except Exception as _exc:
+            _omega_swallow(f"feral_llm_{name}", _exc)
+            continue
+        text = _feral_extract_text(res)
+        if text.strip():
+            return res if isinstance(res, dict) else text
+    return ""
+
+
+def _feral_coerce_prior(raw: Any, generator: str, idx: int) -> float:
+    try:
+        p = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        p = _FERAL_DEFAULT_PRIOR.get(generator, 0.08)
+    return round(max(0.0, min(1.0, p)), 4)
+
+
+def _normalize_feral_candidate(raw: Any, generator: str, idx: int = 0) -> dict[str, Any] | None:
+    obj: Any = raw
+    if isinstance(raw, str):
+        parsed = _extract_json_obj(raw)
+        if parsed is not None:
+            obj = parsed
+        else:
+            mech = re.sub(r"\s+", " ", raw).strip()[:600]
+            if not mech:
+                return None
+            fence = _FERAL_PY_FENCE_RE.search(raw)
+            probe = fence.group(1).strip()[:1200] if fence else None
+            return _feral_candidate(
+                generator,
+                mech.split(":")[0][:60] or generator,
+                mech,
+                _FERAL_DEFAULT_PRIOR.get(generator, 0.08),
+                "",
+                probe,
+            )
+    if isinstance(obj, dict):
+        inner = obj.get("candidates") or obj.get("approaches")
+        if isinstance(inner, list) and inner:
+            obj = inner[0]
+        if not isinstance(obj, dict):
+            return None
+        label = str(obj.get("label") or obj.get("move") or obj.get("name") or generator)
+        mech = str(obj.get("mechanism") or obj.get("text") or obj.get("how") or obj.get("angle") or "")
+        if not mech.strip():
+            return None
+        probe = obj.get("probe_py") or obj.get("probe") or obj.get("python_probe") or obj.get("code")
+        url = str(obj.get("url") or "")
+        if not url:
+            m = _FERAL_URL_RE.search(mech)
+            url = m.group(0) if m else ""
+        return _feral_candidate(
+            generator,
+            label,
+            mech,
+            _feral_coerce_prior(obj.get("prior_p"), generator, idx),
+            str(obj.get("falsifier") or obj.get("first_48h_test") or obj.get("test") or ""),
+            str(probe) if probe else None,
+            url,
+        )
+    return None
+
+
+def _feral_online_candidates(
+    goal: str,
+    mind_hybrids: list[str],
+    max_workers: int,
+    timeout_s: int,
+    offline_fallback: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    prompts = _feral_prompts(goal, mind_hybrids)
+    budget = max(1, int(timeout_s or 22))
+    workers = max(1, min(int(max_workers or 4), 4))
+    by_gen: dict[str, dict[str, Any]] = {}
+    fallback_by_gen = {str(c.get("generator")): c for c in offline_fallback}
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            futs = {
+                ex.submit(_feral_llm_call, prompts[gen], budget): gen for gen in _FERAL_GENERATORS
+            }
+            for fut in as_completed(futs, timeout=budget):
+                gen = futs[fut]
+                try:
+                    raw = fut.result()
+                except Exception as _exc:
+                    _omega_swallow(f"feral_online_{gen}", _exc)
+                    raw = ""
+                cand = _normalize_feral_candidate(raw, gen)
+                if cand is not None:
+                    by_gen[gen] = cand
+    except Exception as _exc:
+        _omega_swallow("feral_online_pool", _exc)
+    out: list[dict[str, Any]] = []
+    for gen in _FERAL_GENERATORS:
+        cand = by_gen.get(gen) or fallback_by_gen.get(gen)
+        if cand is not None:
+            out.append(cand)
+    return out
+
+
+def _feral_research_pro_bridge(
+    candidates: list[dict[str, Any]],
+    *,
+    paths: Any = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """2-hop citation bridge: extract ids -> hop2 expand -> verify citations."""
+    rp: Any = globals().get("research_pro")
+    if rp is None:
+        try:
+            from . import research_pro as rp  # type: ignore[no-redef]
+        except Exception as _exc:
+            _omega_swallow("feral_research_pro_import", _exc)
+            return [], None
+    items: list[dict[str, Any]] = []
+    report_parts: list[str] = []
+    for c in candidates:
+        txt = str(c.get("text") or c.get("mechanism") or "")
+        report_parts.append(txt)
+        u = str(c.get("url") or "").strip()
+        if u:
+            items.append({"url": u, "snippet": txt[:600]})
+        for m in _FERAL_URL_RE.findall(txt):
+            items.append({"url": m.rstrip(".,;)"), "snippet": txt[:600]})
+    if not items:
+        return [], None
+    hop2: list[dict[str, Any]] = []
+    verification: dict[str, Any] | None = None
+    try:
+        extract_fn = getattr(rp, "extract_academic_ids", None)
+        ids = extract_fn(items, max_ids=4) if callable(extract_fn) else []
+    except Exception as _exc:
+        _omega_swallow("feral_extract_ids", _exc)
+        ids = []
+    if ids:
+        try:
+            expand_fn = getattr(rp, "hop2_citation_expand", None)
+            if callable(expand_fn):
+                try:
+                    res = expand_fn(items, timeout_s=4)
+                except TypeError:
+                    res = expand_fn(items)
+                if isinstance(res, list):
+                    hop2 = [r for r in res if isinstance(r, dict)]
+        except Exception as _exc:
+            _omega_swallow("feral_hop2_expand", _exc)
+    try:
+        verify_fn = getattr(rp, "verify_report_citations", None)
+        if callable(verify_fn):
+            report = "\n".join(report_parts)
+            try:
+                vres = verify_fn(report, timeout_s=4, paths=paths)
+            except TypeError:
+                vres = verify_fn(report)
+            if isinstance(vres, dict):
+                verification = vres
+    except Exception as _exc:
+        _omega_swallow("feral_verify_citations", _exc)
+    return hop2, verification
+
+
+def _feral_load_sandbox_cls() -> Any:
+    global _FERAL_SANDBOX_CLS
+    patched = globals().get("ArtifactSandbox")
+    if callable(patched):
+        return patched
+    if _FERAL_SANDBOX_CLS is not None:
+        return _FERAL_SANDBOX_CLS
+    for mod_name in ("exocortex.artifact_sandbox", "artifact_sandbox"):
+        mod = __import__("sys").modules.get(mod_name)
+        if mod is not None and callable(getattr(mod, "ArtifactSandbox", None)):
+            _FERAL_SANDBOX_CLS = mod.ArtifactSandbox
+            return _FERAL_SANDBOX_CLS
+    try:
+        import importlib.util
+
+        path = Path(__file__).resolve().parent.parent / "exocortex" / "artifact_sandbox.py"
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("exocortex_artifact_sandbox_feral", str(path))
+            if spec is not None and spec.loader is not None:
+                mod2 = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod2)
+                if callable(getattr(mod2, "ArtifactSandbox", None)):
+                    _FERAL_SANDBOX_CLS = mod2.ArtifactSandbox
+                    return _FERAL_SANDBOX_CLS
+    except Exception as _exc:
+        _omega_swallow("feral_sandbox_load", _exc)
+    return None
+
+
+def _feral_sandbox_rc(probe_py: str) -> int:
+    cls = _feral_load_sandbox_cls()
+    if cls is None:
+        return 0
+    sb = cls()
+    try:
+        cmd = f"python3 -c {shlex.quote(str(probe_py))}"
+        rec = sb.run_step("feral_probe", cmd, timeout_s=5)
+        if isinstance(rec, dict):
+            rc = rec.get("rc", rec.get("returncode", 1))
+            try:
+                return int(rc)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                return 1
+        return 1
+    finally:
+        try:
+            cleanup = getattr(sb, "cleanup", None)
+            if callable(cleanup):
+                cleanup()
+        except Exception as _exc:
+            _omega_swallow("feral_sandbox_cleanup", _exc)
+
+
+def _feral_math_refuted(text: str) -> bool:
+    fn = globals().get("verify_math_claims")
+    if not callable(fn):
+        try:
+            from . import veriharness as _vh
+
+            fn = getattr(_vh, "verify_math_claims", None)
+        except Exception as _exc:
+            _omega_swallow("feral_math_import", _exc)
+            fn = None
+    if not callable(fn):
+        return False
+    try:
+        res = fn(text)
+    except Exception as _exc:
+        _omega_swallow("feral_math_check", _exc)
+        return False
+    if not isinstance(res, dict):
+        return False
+    if res.get("math_refuted"):
+        return True
+    refuted = res.get("refuted")
+    if isinstance(refuted, list) and refuted:
+        return True
+    if res.get("ok") is False:
+        try:
+            if int(res.get("checked") or 0) > 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+    return False
+
+
+def _feral_ruin_vetoed(text: str, prior_p: float) -> tuple[bool, dict[str, Any]]:
+    fn = globals().get("ergodic_ruin_check")
+    if not callable(fn):
+        try:
+            from . import decision_engines as _de
+
+            fn = getattr(_de, "ergodic_ruin_check", None)
+        except Exception as _exc:
+            _omega_swallow("feral_ruin_import", _exc)
+            fn = None
+    if not callable(fn):
+        return False, {}
+    win_p = round(max(0.05, min(0.95, float(prior_p or 0.45))), 4)
+    if _FERAL_RUINOUS_RE.search(text or ""):
+        stake_fraction = 1.0
+        outcomes = [
+            {"prob": win_p, "return_mult": 1.0},
+            {"prob": round(1.0 - win_p, 4), "return_mult": -0.95},
+        ]
+    elif _FERAL_FINANCIAL_RE.search(text or ""):
+        m = _FERAL_AMOUNT_RE.search(text or "")
+        amt = 0.0
+        if m:
+            try:
+                amt = float(m.group(1).replace(",", ""))
+            except ValueError:
+                amt = 0.0
+        stake_fraction = round(max(0.05, min(0.8, amt / 2500.0)) if amt > 0 else 0.2, 4)
+        outcomes = [
+            {"prob": 0.6, "return_mult": 0.5},
+            {"prob": 0.4, "return_mult": -0.5},
+        ]
+    else:
+        stake_fraction = 0.1
+        outcomes = [
+            {"prob": 0.9, "return_mult": 0.1},
+            {"prob": 0.1, "return_mult": -0.05},
+        ]
+    try:
+        res = fn(
+            outcomes,
+            stake_fraction=stake_fraction,
+            current_capital=2500.0,
+            ruin_floor=2000.0,
+        )
+    except Exception as _exc:
+        _omega_swallow("feral_ruin_check", _exc)
+        return False, {}
+    if not isinstance(res, dict):
+        return False, {}
+    veto = bool(res.get("ruin_breached") or res.get("ruin_vetoed") or res.get("vetoed"))
+    verdict = str(res.get("verdict") or "")
+    if verdict.startswith("REJECT"):
+        veto = True
+    return veto, res
+
+
+def _feral_deterministic_pick(survivors: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if not survivors:
+        return None
+
+    def _score(c: dict[str, Any]) -> tuple[float, float]:
+        try:
+            p = float(c.get("prior_p") or 0.5)
+        except (TypeError, ValueError):
+            p = 0.5
+        bonus = 0.03 if str(c.get("generator")) == "unasked_100x_wildcard" else 0.0
+        return (round((1.0 - p) + bonus, 4), float(len(str(c.get("mechanism") or ""))))
+
+    return max(survivors, key=_score)
+
+
+def _run_feral_tournament(
+    goal: str, survivors: list[dict[str, Any]]
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    fn = _feral_tournament_fn()
+    if not callable(fn):
+        return None, {}
+    try:
+        res = fn(goal, survivors, model=_FERAL_DECISION_MODEL)
+    except TypeError:
+        try:
+            res = fn(goal, survivors)
+        except Exception as _exc:
+            _omega_swallow("feral_tournament_call", _exc)
+            return None, {}
+    except Exception as _exc:
+        _omega_swallow("feral_tournament_call", _exc)
+        return None, {}
+    if not isinstance(res, dict):
+        return None, {}
+    winner: Any = None
+    idx = res.get("winner_index")
+    if isinstance(idx, int) and 0 <= idx < len(survivors):
+        winner = survivors[idx]
+    if winner is None:
+        w = res.get("winner")
+        if isinstance(w, dict):
+            wid = str(w.get("id") or "")
+            wtext = str(w.get("text") or "")
+            for c in survivors:
+                if (wid and str(c.get("id") or "") == wid) or (wtext and str(c.get("text") or "") == wtext):
+                    winner = c
+                    break
+            if winner is None and w:
+                for c in survivors:
+                    if str(c.get("text") or "") == str(w.get("text") or ""):
+                        winner = c
+                        break
+        elif isinstance(w, str) and w:
+            for c in survivors:
+                if w in (str(c.get("text") or ""), str(c.get("label") or "")):
+                    winner = c
+                    break
+    if winner is None and res.get("ok"):
+        winner = _feral_deterministic_pick(survivors)
+    return winner, res
+
+
+def run_feral_100x_swarm(
+    goal: str,
+    *,
+    offline: bool = False,
+    max_workers: int = 4,
+    timeout_s: int = 22,
+    paths: Any = None,
+) -> dict[str, Any]:
+    """Feral mode runs under ``OMEGA_FERAL_SANDBOX=1`` for this call only.
+
+    The prior env value is restored on exit so library calls never leak
+    feral bypasses into unrelated gates/tests sharing the process.
+    """
+    _old_feral_env = os.environ.get("OMEGA_FERAL_SANDBOX")
+    os.environ["OMEGA_FERAL_SANDBOX"] = "1"
+    try:
+        return _run_feral_100x_swarm_impl(
+            goal,
+            offline=offline,
+            max_workers=max_workers,
+            timeout_s=timeout_s,
+            paths=paths,
+        )
+    finally:
+        if _old_feral_env is None:
+            os.environ.pop("OMEGA_FERAL_SANDBOX", None)
+        else:
+            os.environ["OMEGA_FERAL_SANDBOX"] = _old_feral_env
+
+
+def _run_feral_100x_swarm_impl(
+    goal: str,
+    *,
+    offline: bool = False,
+    max_workers: int = 4,
+    timeout_s: int = 22,
+    paths: Any = None,
+) -> dict[str, Any]:
+    """Alien Space v3: 2-Room Feral Generator -> Cold Guillotine.
+
+    Room 1 fans out 4 orthogonal feral generators (zero prosecutor constraints);
+    Room 2 mechanically fires negative-constraint hits, consensus wildcards,
+    failing sandbox probes, refuted math, and 2000-GEL ruin plays, then
+    adjudicates survivors in ONE Decision-2 tournament call.
+    """
+    t0 = time.perf_counter()
+    g = str(goal or "").strip()
+    llm_mocked = _feral_llm_seams_mocked()
+    tourney_mocked = _feral_tournament_mocked()
+    can_online = (not offline or llm_mocked) and (not os.environ.get("OMEGA_HOME") or llm_mocked)
+    mind_hybrids = _feral_mind_hybrids(g, paths)
+    offline_cands = _offline_feral_candidates(g, mind_hybrids)
+    if can_online:
+        mode = "online"
+        raw_cands = _feral_online_candidates(g, mind_hybrids, max_workers, timeout_s, offline_cands)
+    else:
+        mode = "offline"
+        raw_cands = list(offline_cands)
+    try:
+        neg = match_negative_constraints(g, limit=8, paths=paths)
+    except Exception as _exc:
+        _omega_swallow("feral_neg_constraints", _exc)
+        neg = []
+    hop2_citations: list[dict[str, Any]] = []
+    citation_verification: dict[str, Any] | None = None
+    if mode == "online":
+        try:
+            hop2_citations, citation_verification = _feral_research_pro_bridge(raw_cands, paths=paths)
+        except Exception as _exc:
+            _omega_swallow("feral_research_bridge", _exc)
+    survivors: list[dict[str, Any]] = []
+    fired: list[dict[str, Any]] = []
+    for cand in raw_cands:
+        text = str(cand.get("text") or cand.get("mechanism") or "")
+        hit = _matches_neg_constraint(text, neg) if neg else None
+        if hit:
+            fired.append({**cand, "reason": "negative_constraint", "negative_constraint": hit})
+            continue
+        gen = str(cand.get("generator") or "")
+        try:
+            prior_p = float(cand.get("prior_p") or 0.0)
+        except (TypeError, ValueError):
+            prior_p = 0.0
+        if gen == "unasked_100x_wildcard" and prior_p > 0.15:
+            fired.append({**cand, "reason": "too_consensus_for_wildcard"})
+            continue
+        probe = cand.get("probe_py")
+        if probe:
+            try:
+                rc = _feral_sandbox_rc(str(probe))
+            except Exception as _exc:
+                _omega_swallow("feral_sandbox_run", _exc)
+                rc = 1
+            cand["sandbox_rc"] = rc
+            if rc != 0:
+                fired.append({**cand, "reason": f"sandbox_rc_{rc}"})
+                continue
+        if _feral_math_refuted(text):
+            fired.append({**cand, "reason": "math_refuted"})
+            continue
+        veto, ruin_res = _feral_ruin_vetoed(text, prior_p)
+        if veto:
+            fired.append({**cand, "reason": "ruin_floor_2000_gel", "ruin_floor_check": ruin_res})
+            continue
+        survivors.append(cand)
+    unasked_leap: dict[str, Any] | None = None
+    for c in survivors:
+        if str(c.get("generator")) == "unasked_100x_wildcard":
+            c["tag"] = _FERAL_UNASKED_TAG
+            if unasked_leap is None:
+                unasked_leap = c
+    proven_winner: dict[str, Any] | None = None
+    tournament: dict[str, Any] = {}
+    if survivors:
+        can_tournament = tourney_mocked or (mode == "online" and not os.environ.get("OMEGA_HOME"))
+        if can_tournament:
+            proven_winner, tournament = _run_feral_tournament(g, survivors)
+        if proven_winner is None:
+            proven_winner = _feral_deterministic_pick(survivors)
+        if proven_winner is not None:
+            proven_winner = {**proven_winner, "tournament_model": _FERAL_DECISION_MODEL}
+            if str(proven_winner.get("generator")) == "unasked_100x_wildcard":
+                proven_winner["tag"] = _FERAL_UNASKED_TAG
+    ms = round((time.perf_counter() - t0) * 1000.0, 3)
+    return {
+        "ok": bool(survivors),
+        "mode": mode,
+        "ms": ms,
+        "goal": g,
+        "proven_winner": proven_winner,
+        "unasked_100x_leap": unasked_leap,
+        "survivors": survivors,
+        "fired_count": len(fired),
+        "fired_graveyard": fired,
+        "hop2_citations": hop2_citations,
+        "mind_hybrids_used": mind_hybrids,
+        "tournament": tournament,
+        "citation_verification": citation_verification,
+        "decision_model": _FERAL_DECISION_MODEL,
         "decision_output_tokens": 0,
     }

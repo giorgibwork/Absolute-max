@@ -12,11 +12,16 @@ import argparse
 import csv
 import hashlib
 import html
+import importlib.util
 import io
 import json
 import os
 import re
+import shlex
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -1024,6 +1029,244 @@ def build_proof(deal_id: str, custom_title: str = "", custom_body: str = "", off
     return proof
 
 
+def _load_artifact_sandbox():
+    """Load sibling artifact_sandbox by file path (guarded; None if unavailable)."""
+    try:
+        import artifact_sandbox as _sb  # type: ignore
+
+        return _sb
+    except Exception:
+        pass
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "artifact_sandbox.py")
+        if not os.path.isfile(path):
+            return None
+        spec = importlib.util.spec_from_file_location("_deal_artifact_sandbox", path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["_deal_artifact_sandbox"] = module
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        return None
+
+
+_FERAL_AUDIT_SCRIPT = '''import csv
+import hashlib
+import json
+import os
+import sys
+
+html_name, starter_name, sample_name = sys.argv[1:4]
+checks = {}
+
+
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        h.update(fh.read())
+    return h.hexdigest()
+
+
+html_ok = False
+html_bytes = 0
+if os.path.isfile(html_name):
+    html_bytes = os.path.getsize(html_name)
+    with open(html_name, encoding="utf-8", errors="replace") as fh:
+        text = fh.read().lower()
+    html_ok = html_bytes > 0 and ("<html" in text or "<!doctype" in text)
+checks["html_ok"] = bool(html_ok)
+
+starter_ok = False
+starter_sha = ""
+if os.path.isfile(starter_name):
+    starter_sha = _sha256(starter_name)
+    with open(starter_name, encoding="utf-8", errors="replace") as fh:
+        src = fh.read()
+    try:
+        compile(src, starter_name, "exec")
+        starter_ok = True
+    except SyntaxError:
+        starter_ok = False
+checks["starter_compiles"] = bool(starter_ok)
+
+sample_rows = 0
+if os.path.isfile(sample_name):
+    with open(sample_name, newline="", encoding="utf-8", errors="replace") as fh:
+        sample_rows = sum(1 for _ in csv.reader(fh))
+checks["sample_rows_ok"] = bool(sample_rows >= 2)
+
+ok = bool(html_ok and starter_ok and sample_rows >= 2)
+print(json.dumps({"ok": ok, "checks": checks, "html_bytes": html_bytes,
+                  "starter_sha256": starter_sha, "sample_rows": sample_rows}))
+sys.exit(0 if ok else 1)
+'''
+
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def build_feral_proof(deal_id: str, *, custom_title: str = "", custom_body: str = "", offline: bool = False) -> dict:
+    """Standard proof PLUS a real ArtifactSandbox verification self-check.
+
+    Builds the normal proof, then stages ``index.html`` + starter +
+    sample into an isolated ``ArtifactSandbox`` under ``$TMPDIR``, runs a
+    compile step and an audit step inside it, and writes an unasked bonus
+    ``feral_bonus_receipt.json`` (steps, checks, file hashes, benchmark ms)
+    alongside ``index.html``. Fires (``ok=False`` /
+    ``status="FERAL_AUDIT_FAILED"``) if any audit step exits non-zero.
+    ``auto_sent`` is HARD-enforced to ``False`` on every return path.
+    """
+    proof = build_proof(deal_id, custom_title=custom_title, custom_body=custom_body, offline=offline)
+    if not proof.get("ok"):
+        failed = dict(proof)
+        failed["auto_sent"] = False
+        failed["feral_ok"] = False
+        failed["feral_bonus_receipt"] = None
+        failed["feral_bonus_receipt_path"] = ""
+        return failed
+
+    demo_dir = str(proof.get("demo_dir") or "")
+    html_path = str(proof.get("html_path") or proof.get("preview_path") or "")
+    starter_path = str(proof.get("starter_path") or proof.get("deliverable_path") or "")
+    sample_path = str(proof.get("sample_csv_path") or "")
+    html_name = os.path.basename(html_path) or "index.html"
+    starter_name = os.path.basename(starter_path) or "starter_deliverable.py"
+    sample_name = os.path.basename(sample_path) or "sample.csv"
+
+    sb_mod = _load_artifact_sandbox()
+    steps: list[dict] = []
+    checks: dict = {}
+    scratch_dir = ""
+    audit_rc = 1
+    tmp_base = os.environ.get("TMPDIR") or os.path.expanduser("~")
+    try:
+        if sb_mod is not None:
+            run_id = f"feral-proof-{proof.get('deal_id') or 'deal'}-{int(time.time() * 1000)}"
+            sandbox = sb_mod.ArtifactSandbox(
+                run_id=run_id,
+                stage_files=[p for p in (html_path, starter_path, sample_path) if p],
+                base_cwd=demo_dir,
+                root=singularity_root(),
+            )
+            scratch_dir = sandbox.scratch_dir
+            try:
+                audit_file = os.path.join(scratch_dir, "feral_audit_check.py")
+                with open(audit_file, "w", encoding="utf-8") as fh:
+                    fh.write(_FERAL_AUDIT_SCRIPT)
+                sandbox.run_step(
+                    "compile-starter",
+                    f"{shlex.quote(sys.executable)} -m py_compile {shlex.quote(starter_name)}",
+                    timeout_s=30,
+                )
+                audit_step = sandbox.run_step(
+                    "feral-audit",
+                    f"{shlex.quote(sys.executable)} feral_audit_check.py "
+                    f"{shlex.quote(html_name)} {shlex.quote(starter_name)} {shlex.quote(sample_name)}",
+                    timeout_s=30,
+                )
+                audit_rc = int(audit_step.get("rc", 1))
+                steps = [
+                    {"name": str(s.get("name") or ""), "rc": int(s.get("rc", 1)),
+                     "duration_ms": int(s.get("duration_ms") or 0)}
+                    for s in sandbox.steps
+                ]
+                tail_lines = [ln for ln in str(audit_step.get("stdout_tail") or "").splitlines() if ln.strip()]
+                if tail_lines:
+                    try:
+                        parsed = json.loads(tail_lines[-1])
+                        if isinstance(parsed, dict):
+                            checks = parsed.get("checks") or {}
+                    except (ValueError, TypeError):
+                        checks = {}
+            finally:
+                sandbox.cleanup()
+        else:
+            scratch_dir = tempfile.mkdtemp(prefix="deal-feral-", dir=tmp_base)
+            try:
+                for src in (html_path, starter_path, sample_path):
+                    if src and os.path.isfile(src):
+                        shutil.copyfile(src, os.path.join(scratch_dir, os.path.basename(src)))
+                audit_file = os.path.join(scratch_dir, "feral_audit_check.py")
+                with open(audit_file, "w", encoding="utf-8") as fh:
+                    fh.write(_FERAL_AUDIT_SCRIPT)
+                for step_name, argv in (
+                    ("compile-starter", [sys.executable, "-m", "py_compile", starter_name]),
+                    ("feral-audit", [sys.executable, "feral_audit_check.py", html_name, starter_name, sample_name]),
+                ):
+                    t0 = time.perf_counter()
+                    proc = subprocess.run(
+                        argv, cwd=scratch_dir, capture_output=True, text=True, timeout=30,
+                    )
+                    ms = int(round((time.perf_counter() - t0) * 1000))
+                    steps.append({"name": step_name, "rc": int(proc.returncode), "duration_ms": ms})
+                    if step_name == "feral-audit":
+                        audit_rc = int(proc.returncode)
+                        out_lines = [ln for ln in (proc.stdout or "").splitlines() if ln.strip()]
+                        if out_lines:
+                            try:
+                                parsed = json.loads(out_lines[-1])
+                                if isinstance(parsed, dict):
+                                    checks = parsed.get("checks") or {}
+                            except (ValueError, TypeError):
+                                checks = {}
+            finally:
+                shutil.rmtree(scratch_dir, ignore_errors=True)
+    except Exception as exc:
+        steps.append({"name": "feral-audit", "rc": 1, "duration_ms": 0})
+        checks = {"error": f"{type(exc).__name__}: {exc}"[:300]}
+        audit_rc = 1
+
+    sandbox_cleaned = bool(scratch_dir and not os.path.exists(scratch_dir))
+    total_ms = int(sum(int(s.get("duration_ms") or 0) for s in steps))
+    files_info: list[dict] = []
+    for real_path, display_name in ((html_path, html_name), (starter_path, starter_name), (sample_path, sample_name)):
+        if real_path and os.path.isfile(real_path):
+            files_info.append({
+                "relpath": display_name,
+                "bytes": int(os.path.getsize(real_path)),
+                "sha256": _sha256_file(real_path),
+            })
+    receipt_ok = bool(audit_rc == 0 and all(int(s.get("rc", 1)) == 0 for s in steps) and checks.get("html_ok") and checks.get("starter_compiles"))
+    receipt = {
+        "ok": receipt_ok,
+        "feral": True,
+        "deal_id": proof.get("deal_id") or proof.get("id") or "",
+        "auto_sent": False,
+        "offline": bool(offline),
+        "sandbox_scratch_dir": scratch_dir,
+        "sandbox_cleaned": sandbox_cleaned,
+        "steps": steps,
+        "steps_count": len(steps),
+        "checks": checks,
+        "files": files_info,
+        "total_ms": total_ms,
+        "benchmark_ms": total_ms,
+        "created_ts": time.time(),
+    }
+    receipt_path = os.path.join(demo_dir, "feral_bonus_receipt.json") if demo_dir else ""
+    if receipt_path:
+        _atomic_write_json(receipt_path, receipt)
+
+    result = dict(proof)
+    result["auto_sent"] = False  # HARD-ENFORCED: feral proof is never sent.
+    result["feral_bonus_receipt"] = receipt
+    result["feral_bonus_receipt_path"] = receipt_path
+    result["feral_ok"] = receipt_ok
+    if not receipt_ok:
+        bad = next((s for s in steps if int(s.get("rc", 1)) != 0), None)
+        result["ok"] = False
+        result["status"] = "FERAL_AUDIT_FAILED"
+        result["error"] = f"feral_audit_failed:rc={audit_rc}" + (f":{bad.get('name')}" if bad else "")
+    return result
+
+
 def status() -> dict:
     deals = _load_deals()
     by_status: dict[str, int] = {}
@@ -1063,6 +1306,13 @@ def main() -> int:
     p_build.add_argument("--body", default="")
     p_build.add_argument("--offline", action="store_true")
 
+    p_feral = sub.add_parser("build-feral-proof")
+    p_feral.add_argument("deal_id", nargs="?", default="")
+    p_feral.add_argument("--deal-id", "--id", dest="deal_id_opt", default="")
+    p_feral.add_argument("--title", default="")
+    p_feral.add_argument("--body", default="")
+    p_feral.add_argument("--offline", action="store_true")
+
     p_dis = sub.add_parser("dismiss")
     p_dis.add_argument("deal_id", nargs="?", default="")
     p_dis.add_argument("--deal-id", "--id", dest="deal_id_opt", default="")
@@ -1082,6 +1332,9 @@ def main() -> int:
     elif args.cmd == "build-proof":
         target_id = args.deal_id_opt or args.deal_id
         result = build_proof(target_id, custom_title=args.title, custom_body=args.body, offline=bool(args.offline))
+    elif args.cmd == "build-feral-proof":
+        target_id = args.deal_id_opt or args.deal_id
+        result = build_feral_proof(target_id, custom_title=args.title, custom_body=args.body, offline=bool(args.offline))
     elif args.cmd == "dismiss":
         result = dismiss(args.deal_id_opt or args.deal_id)
     elif args.cmd == "mark-sent":

@@ -301,7 +301,10 @@ def _load_arsenal():
 
 def cmd_nc(args) -> None:
     arsenal = _load_arsenal()
-    res = arsenal.alien(" ".join(args.goal), offline=bool(args.offline))
+    if getattr(args, "feral", False):
+        res = arsenal.feral(" ".join(args.goal), offline=bool(args.offline))
+    else:
+        res = arsenal.alien(" ".join(args.goal), offline=bool(args.offline))
     _jprint(res)
     if not res.get("ok"):
         sys.exit(1)
@@ -310,7 +313,7 @@ def cmd_nc(args) -> None:
 def cmd_apex(args) -> None:
     arsenal = _load_arsenal()
     goal = (getattr(args, "goal_opt", "") or "").strip() or " ".join(getattr(args, "goal_pos", []) or [])
-    res = arsenal.apex(goal, offline=bool(args.offline))
+    res = arsenal.apex(goal, offline=bool(args.offline), feral_mode=bool(getattr(args, "feral", False)))
     _jprint(res)
     if not res.get("ok"):
         sys.exit(1)
@@ -512,6 +515,7 @@ def build_parser() -> argparse.ArgumentParser:
     pnc = sub.add_parser("nc", help="Alien Space / Move-37 non-consensus discovery (omega_arsenal alien)")
     pnc.add_argument("goal", nargs="+")
     pnc.add_argument("--offline", action="store_true")
+    pnc.add_argument("--feral", action="store_true", help="Alien Space v3 feral swarm + Cold Guillotine (omega_arsenal feral)")
     pnc.set_defaults(func=cmd_nc)
 
     pb = sub.add_parser("bayes", help="Bayesian belief update (+ minimax/Kelly) via omega_arsenal")
@@ -525,6 +529,7 @@ def build_parser() -> argparse.ArgumentParser:
     papx.add_argument("goal_pos", nargs="*")
     papx.add_argument("--goal", dest="goal_opt", default="")
     papx.add_argument("--offline", action="store_true")
+    papx.add_argument("--feral", action="store_true", help="Merge Alien Space v3 feral swarm + Cold Guillotine into apex")
     papx.set_defaults(func=cmd_apex)
 
     pa = sub.add_parser("arsenal", help="Unified arsenal door: health/apex/alien/bayes/decide/verify/status")

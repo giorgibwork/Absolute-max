@@ -47,7 +47,7 @@ BRANCH_PROFILES: dict[str, dict[str, Any]] = {
         "verify": "omega preflight",
     },
     "research": {
-        "models": ["nvidia/nemotron-3-ultra-550b-a55b:free", "kilo-auto/free", "recursive/flint-v1.1:free"],
+        "models": ["nvidia/nemotron-3-ultra-550b-a55b:free", "kilo-auto/free", "opencode/subq-savant-1.4-free"],
         "codemode": False,
         "verify": "omega research-eval",
     },

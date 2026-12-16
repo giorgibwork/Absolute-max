@@ -15,13 +15,18 @@ so ``omega v21 bug-sweep`` stays at 0 findings.
 from __future__ import annotations
 
 import argparse
+import ast
+import concurrent.futures
+import contextlib
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,10 +36,24 @@ __all__ = [
     "BuildPlan",
     "DEFAULT_CODERS",
     "FAILOVER_CODER_POOL",
+    "codegraph_context_slice",
+    "current_feral_workdir",
     "diagnose_failure",
     "execute_plan_build_loop",
     "main",
 ]
+
+_FERAL_LOCAL = threading.local()
+
+
+def current_feral_workdir() -> str:
+    """Branch workdir for the running feral thread ('' outside feral race).
+
+    Injected ``coder_fn``/``verify_fn`` cooperating with feral mode can read
+    the branch directory here (the spec text also carries a
+    ``FERAL_WORKDIR: <path>`` marker for coders).
+    """
+    return str(getattr(_FERAL_LOCAL, "workdir", "") or "")
 
 DEFAULT_CODERS: tuple[str, ...] = (
     "opencode/muse-ember-1.1-free",
@@ -398,6 +417,235 @@ def _file_hashes(plan: BuildPlan, cwd: str | None) -> dict[str, str]:
     return hashes
 
 
+def _ast_public_symbols(tree: ast.AST) -> list[str]:
+    names: list[str] = []
+    for node in getattr(tree, "body", []):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and not node.name.startswith("_") and node.name not in names:
+            names.append(node.name)
+    return names
+
+
+def _ast_context_slice(target_files: list[str], base: Path) -> str:
+    """AST def/import fallback: target public symbols + sibling callers."""
+    targets = [str(tf) for tf in (target_files or []) if str(tf).strip()]
+    if not targets:
+        return ""
+    public: dict[str, list[str]] = {}
+    imports: dict[str, list[str]] = {}
+    stems: set[str] = set()
+    scan_dirs: list[Path] = []
+    for tf in targets:
+        path = Path(tf)
+        if not path.is_absolute():
+            path = base / path
+        stems.add(path.stem)
+        parent = path.parent
+        if parent not in scan_dirs:
+            scan_dirs.append(parent)
+        if not path.is_file():
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"), filename=str(path))
+        except (OSError, SyntaxError, ValueError):
+            continue
+        public[tf] = _ast_public_symbols(tree)
+        mods: list[str] = []
+        for node in getattr(tree, "body", []):
+            if isinstance(node, ast.Import):
+                mods.extend(a.name for a in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                mods.append(node.module)
+        imports[tf] = mods[:12]
+    if base not in scan_dirs:
+        scan_dirs.append(base)
+    symbol_set = {s for syms in public.values() for s in syms}
+    if not symbol_set:
+        # Still report imports even when no public defs were found.
+        symbol_set = set()
+    callers: list[str] = []
+    seen_callers: set[str] = set()
+    target_paths = {
+        str((base / tf).resolve()) if not Path(tf).is_absolute() else str(Path(tf).resolve())
+        for tf in targets
+    }
+    for directory in scan_dirs[:4]:
+        try:
+            candidates = sorted(directory.glob("*.py"))[:64]
+        except OSError:
+            continue
+        for cand in candidates:
+            try:
+                if str(cand.resolve()) in target_paths:
+                    continue
+            except OSError:
+                continue
+            rel = cand.name
+            try:
+                text = cand.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if symbol_set and not any(sym in text for sym in symbol_set) and not any(
+                stem in text for stem in stems
+            ):
+                continue
+            try:
+                tree = ast.parse(text, filename=str(cand))
+            except (SyntaxError, ValueError):
+                continue
+            called: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    fn = node.func
+                    if isinstance(fn, ast.Name):
+                        called.add(fn.id)
+                    elif isinstance(fn, ast.Attribute):
+                        called.add(fn.attr)
+            hit_syms = sorted(called & symbol_set)
+            imports_target = any(stem in text for stem in stems)
+            if hit_syms or imports_target:
+                label = f"{rel}: {', '.join(hit_syms[:4])}" if hit_syms else f"{rel} (imports target)"
+                if label not in seen_callers:
+                    seen_callers.add(label)
+                    callers.append(label)
+            if len(callers) >= 12:
+                break
+        if len(callers) >= 12:
+            break
+    lines: list[str] = []
+    for tf in targets:
+        syms = public.get(tf) or []
+        mods = imports.get(tf) or []
+        parts: list[str] = []
+        if syms:
+            parts.append(f"public symbols: {', '.join(syms[:16])}")
+        if mods:
+            parts.append(f"imports: {', '.join(mods)}")
+        if parts:
+            lines.append(f"{tf} — {'; '.join(parts)}")
+    if callers:
+        lines.append(f"Upstream callers (do not break): {'; '.join(callers[:12])}")
+    if not lines:
+        return ""
+    return "CodeGraph/AST context (preserve these public symbols and callers):\n" + "\n".join(lines[:20])
+
+
+_CTX_CACHE: dict[tuple, str] = {}
+_CTX_CACHE_MAX = 32
+
+
+def _codegraph_context_slice(target_files: list[str], cwd: str | Path | None = None) -> str:
+    """Bounded-cache wrapper over the caller/callee slice (see _uncached)."""
+    targets = tuple(sorted({str(tf) for tf in (target_files or []) if str(tf).strip()}))
+    if not targets:
+        return ""
+    try:
+        base_key = str(Path(cwd or Path.cwd()).resolve())
+    except (OSError, RuntimeError):
+        base_key = str(cwd or os.getcwd())
+    key = (targets, base_key)
+    cached = _CTX_CACHE.get(key)
+    if cached is not None:
+        return cached
+    out = _codegraph_context_slice_uncached(list(targets), cwd)
+    if len(_CTX_CACHE) >= _CTX_CACHE_MAX:
+        _CTX_CACHE.pop(next(iter(_CTX_CACHE)))
+    _CTX_CACHE[key] = out
+    return out
+
+
+def _codegraph_context_slice_uncached(target_files: list[str], cwd: str | Path | None = None) -> str:
+    """Fast (<25ms warm) caller/callee/symbol slice for the coder prompt.
+
+    Uses ``omega_core.codegraph.CodeGraph`` (file outline + upstream
+    ``trace_callers`` + forward call adjacency for downstream callees) when
+    the index has data for the targets; otherwise falls back to a bounded
+    AST def/import scan of the targets and their sibling files. Returns
+    ``""`` when there is nothing useful to inject.
+    """
+    targets = [str(tf) for tf in (target_files or []) if str(tf).strip()]
+    if not targets:
+        return ""
+    base = Path(cwd) if cwd else Path.cwd()
+    try:
+        from omega_core.codegraph import CodeGraph
+
+        graph = CodeGraph()
+        try:
+            fwd_adj: dict[str, set[str]] = {}
+            defined_map: dict[str, str] = {}
+            try:
+                fwd_adj, _rev_adj, defined_map = graph._load_call_adj()
+            except Exception:
+                fwd_adj, defined_map = {}, {}
+            lines: list[str] = []
+            any_outline = False
+            for tf in targets:
+                path = Path(tf)
+                if not path.is_absolute():
+                    path = base / path
+                try:
+                    outline = graph.file_outline(str(path)) or []
+                except Exception:
+                    outline = []
+                if not outline:
+                    continue
+                any_outline = True
+                public: list[str] = []
+                for row in outline:
+                    row_name = str(row.get("name") or str(row.get("qualname") or "").rsplit(".", 1)[-1])
+                    if row_name and not row_name.startswith("_"):
+                        public.append(str(row.get("qualname") or row_name))
+                caller_labels: list[str] = []
+                seen_callers: set[str] = set()
+                for sym in public[:8]:
+                    leaf = sym.rsplit(".", 1)[-1]
+                    try:
+                        rows = graph.trace_callers(leaf, max_hops=1, limit=6) or []
+                    except Exception:
+                        rows = []
+                    for row in rows:
+                        caller_file = str(row.get("caller_file") or "")
+                        caller_sym = str(row.get("caller_symbol") or "")
+                        label = f"{os.path.basename(caller_file)}:{caller_sym}" if caller_file else caller_sym
+                        if label and label not in seen_callers:
+                            seen_callers.add(label)
+                            caller_labels.append(label)
+                parts: list[str] = []
+                if public:
+                    parts.append(f"public symbols: {', '.join(public[:16])}")
+                callee_labels: list[str] = []
+                seen_callees: set[str] = set()
+                for sym in public[:8]:
+                    leaf = sym.rsplit(".", 1)[-1]
+                    for callee in sorted(fwd_adj.get(sym, set()) | fwd_adj.get(leaf, set())):
+                        callee_file = str(defined_map.get(callee) or "")
+                        label = f"{os.path.basename(callee_file)}:{callee}" if callee_file else callee
+                        if label and label not in seen_callees:
+                            seen_callees.add(label)
+                            callee_labels.append(label)
+                if caller_labels:
+                    parts.append(f"upstream callers: {', '.join(caller_labels[:10])}")
+                if callee_labels:
+                    parts.append(f"downstream callees: {', '.join(callee_labels[:10])}")
+                if parts:
+                    lines.append(f"{tf} — {'; '.join(parts)}")
+            if any_outline and lines:
+                return "CodeGraph context (preserve these public symbols and callers):\n" + "\n".join(lines[:20])
+        finally:
+            with contextlib.suppress(Exception):
+                graph.close()
+    except Exception:
+        # Best-effort CodeGraph slice: any failure falls through to AST.
+        _codegraph_slice_failed = True
+    try:
+        return _ast_context_slice(targets, base)
+    except Exception:
+        return ""
+
+
+codegraph_context_slice = _codegraph_context_slice
+
+
 def _trajectory_diff(failed: dict[str, Any], fixed: dict[str, Any]) -> dict[str, Any]:
     """Summarize exact fixed files + rc transition between two round snapshots."""
     before = dict(failed.get("file_hashes") or {})
@@ -678,6 +926,285 @@ def _parse_coder_result(res: Any) -> dict[str, Any]:
     return {"ok": True, "rc": 0, "rate_limited": False, "error": ""}
 
 
+def _make_default_coder(plan: BuildPlan, work_cwd: str | None, timeout_s: int, extra_suffix: str = ""):
+    """Default $0 coder closure bound to one workdir (normal or feral branch)."""
+    from omega_core.free_compute import run_free
+
+    def _coder(prompt: str, model: str) -> Any:
+        enriched = (
+            f"{prompt}\n\nGoal: {plan.goal}\n"
+            f"Target files (only these may be edited): {', '.join(plan.target_files)}\n"
+            f"Invariants: {', '.join(plan.invariants) or '(none)'}\n"
+            f"Verify command (must exit 0): {plan.verify_cmd}"
+        )
+        slice_text = _codegraph_context_slice(plan.target_files, work_cwd)
+        if slice_text:
+            enriched += f"\n\n{slice_text}"
+        if extra_suffix:
+            enriched += extra_suffix
+        return run_free(enriched, role="code", model=model, cwd=work_cwd, timeout=timeout_s, fallback=False)
+
+    return _coder
+
+
+def _execute_feral_race(
+    plan: BuildPlan,
+    *,
+    cwd: str | None = None,
+    coder_fn=None,
+    verify_fn=None,
+    user_coder: bool = False,
+    user_verify: bool = False,
+    timeout_s: int = 180,
+    verify_timeout_s: int = 90,
+    persist_trajectory: bool | None = None,
+    critic: bool = False,
+    critic_fn=None,
+    critic_timeout_s: int = 120,
+) -> dict[str, Any]:
+    """Race Branch A (strict spec) vs Branch B (feral optimizer) in parallel.
+
+    Each branch runs in an isolated temp working copy under ``$TMPDIR``.
+    Any branch whose verify exits non-zero is fired. If both pass, the
+    winner is picked by ``decisions.best_of_n_tournament`` when available
+    (skipped under ``OMEGA_HOME``/offline stress, where faster
+    ``verify_ms`` decides). Only the winner's ``target_files`` are copied
+    back to ``cwd``.
+    """
+    base = Path(cwd) if cwd else Path.cwd()
+    coders = tuple(plan.coders) or DEFAULT_CODERS
+    tmp_base = os.environ.get("TMPDIR") or str(Path.home())
+    slice_text = _codegraph_context_slice(plan.target_files, str(base))
+    branch_defs = [
+        ("A", coders[0], "strict"),
+        ("B", coders[1] if len(coders) > 1 else coders[0], "feral"),
+    ]
+    workdirs: dict[str, Path] = {}
+    for branch_name, _model, _kind in branch_defs:
+        wd = Path(tempfile.mkdtemp(prefix=f"omega-feral-{branch_name.lower()}-", dir=tmp_base))
+        workdirs[branch_name] = wd
+        if base.is_dir():
+            with contextlib.suppress(OSError, shutil.Error):
+                shutil.copytree(
+                    base, wd, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc", ".venv", "node_modules"),
+                )
+
+    def _run_branch(branch_name: str, model: str, kind: str) -> dict[str, Any]:
+        wd = workdirs[branch_name]
+        _FERAL_LOCAL.workdir = str(wd)
+        _FERAL_LOCAL.branch = branch_name
+        if kind == "feral":
+            os.environ["OMEGA_FERAL_SANDBOX"] = "1"
+        spec_parts = [plan.spec, f"FERAL_BRANCH: {kind}", f"FERAL_WORKDIR: {wd}"]
+        if kind == "feral":
+            spec_parts.append(
+                "OMEGA_FERAL_SANDBOX=1 — feral branch: optimize for latency, simplicity "
+                "and clean architecture without breaking public symbols or upstream callers."
+            )
+        elif kind == "strict":
+            spec_parts.append("Strict branch: follow the spec exactly, minimal scope, no cleverness.")
+        if slice_text:
+            spec_parts.append(slice_text)
+        spec_text = "\n\n".join(p for p in spec_parts if p)
+        branch_coder = (
+            coder_fn if (user_coder and coder_fn is not None)
+            else _make_default_coder(plan, str(wd), timeout_s, extra_suffix=f"\n\nFERAL_WORKDIR: {wd}\nBranch: {kind}")
+        )
+        pre_hashes = _file_hashes(plan, str(wd))
+        coder_exc = ""
+        coder_t0 = time.perf_counter()
+        try:
+            parsed = _parse_coder_result(branch_coder(spec_text, model))
+        except Exception as exc:
+            coder_exc = f"{type(exc).__name__}: {exc} (coder raised)"
+            parsed = {"ok": False, "rc": 1, "rate_limited": False, "error": coder_exc}
+        coder_ms = int(round((time.perf_counter() - coder_t0) * 1000))
+        post_hashes = _file_hashes(plan, str(wd))
+        hashes_changed = post_hashes != pre_hashes
+        verify_rc = int(parsed.get("rc") or 1)
+        verify_out = coder_exc or str(parsed.get("error") or "")
+        verify_ms = 0
+        if bool(parsed.get("ok")) or hashes_changed:
+            verify_t0 = time.perf_counter()
+            if user_verify and verify_fn is not None:
+                raw_v = verify_fn(plan.verify_cmd, verify_timeout_s)
+            else:
+                raw_v = _default_verify(plan.verify_cmd, verify_timeout_s, str(wd))
+            verify_rc, verify_out = _coerce_verify(raw_v)
+            if verify_rc == 124:
+                if user_verify and verify_fn is not None:
+                    raw_v = verify_fn(plan.verify_cmd, verify_timeout_s * 2)
+                else:
+                    raw_v = _default_verify(plan.verify_cmd, verify_timeout_s * 2, str(wd))
+                verify_rc, verify_out = _coerce_verify(raw_v)
+            verify_ms = int(round((time.perf_counter() - verify_t0) * 1000))
+            post_hashes = _file_hashes(plan, str(wd))
+        elif not verify_out:
+            verify_out = f"coder_zero_edit_failure: {model} failed with unchanged file hashes"
+        return {
+            "branch": branch_name,
+            "kind": kind,
+            "model": model,
+            "workdir": str(wd),
+            "fired": bool(int(verify_rc) != 0),
+            "coder_ok": bool(parsed.get("ok")),
+            "coder_rc": int(parsed.get("rc") or 0),
+            "coder_ms": coder_ms,
+            "verify_rc": int(verify_rc),
+            "verify_output": str(verify_out)[-2000:],
+            "verify_ms": verify_ms,
+            "hashes_changed": bool(hashes_changed),
+            "file_hashes": post_hashes,
+            "duration_ms": coder_ms + verify_ms,
+        }
+
+    old_sandbox_env = os.environ.get("OMEGA_FERAL_SANDBOX")
+    results: dict[str, dict[str, Any]] = {}
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            futures = {pool.submit(_run_branch, name, model, kind): name for name, model, kind in branch_defs}
+            for fut in concurrent.futures.as_completed(futures):
+                bname = futures[fut]
+                try:
+                    results[bname] = fut.result()
+                except Exception as exc:
+                    results[bname] = {
+                        "branch": bname, "kind": dict((n, k) for n, _m, k in branch_defs).get(bname, ""),
+                        "model": "", "workdir": str(workdirs.get(bname, "")),
+                        "coder_ok": False, "coder_rc": 1, "coder_ms": 0,
+                        "verify_rc": 1, "verify_output": f"{type(exc).__name__}: {exc}"[:500],
+                        "verify_ms": 0, "hashes_changed": False, "file_hashes": {}, "duration_ms": 0,
+                    }
+    finally:
+        if old_sandbox_env is None:
+            os.environ.pop("OMEGA_FERAL_SANDBOX", None)
+        else:
+            os.environ["OMEGA_FERAL_SANDBOX"] = old_sandbox_env
+
+    ordered = [results[name] for name, _m, _k in branch_defs if name in results]
+    survivors = [r for r in ordered if int(r.get("verify_rc", 1)) == 0]
+    tournament: dict[str, Any] | None = None
+    winner: dict[str, Any] | None = None
+    winner_via = ""
+    if len(survivors) == 2:
+        use_tournament = (
+            not os.environ.get("OMEGA_HOME")
+            and str(os.environ.get("OMEGA_FERAL_OFFLINE") or "").lower() not in ("1", "true", "yes")
+        )
+        if use_tournament:
+            try:
+                from omega_core.decisions import best_of_n_tournament
+
+                cand_texts = [
+                    f"Branch {r.get('branch')} ({r.get('kind')}, model {r.get('model')}): "
+                    f"verify_ms={r.get('verify_ms')} verify_output={str(r.get('verify_output') or '')[:200]} "
+                    f"files={sorted((r.get('file_hashes') or {}).keys())}"
+                    for r in survivors
+                ]
+                t_res = best_of_n_tournament(plan.goal, cand_texts)
+                if isinstance(t_res, dict):
+                    tournament = t_res
+                    wi = t_res.get("winner_index")
+                    if t_res.get("ok") and wi in (0, 1):
+                        winner = survivors[int(wi)]
+                        winner_via = "tournament"
+            except Exception:
+                tournament = None
+        if winner is None:
+            winner = min(survivors, key=lambda r: (int(r.get("verify_ms") or 0), str(r.get("branch") or "")))
+            winner_via = "verify_ms"
+    elif len(survivors) == 1:
+        winner = survivors[0]
+        winner_via = "sole_survivor"
+
+    snapshots = [
+        {
+            "round": 1,
+            "branch": r.get("branch"),
+            "kind": r.get("kind"),
+            "coder_model": r.get("model"),
+            "verify_rc": int(r.get("verify_rc", 1)),
+            "verify_ms": int(r.get("verify_ms") or 0),
+            "duration_ms": int(r.get("duration_ms") or 0),
+            "file_hashes": r.get("file_hashes") or {},
+            "hashes_changed": bool(r.get("hashes_changed")),
+        }
+        for r in ordered
+    ]
+    feral_info: dict[str, Any] = {
+        "branches": ordered,
+        "winner_branch": (winner or {}).get("branch") if winner else None,
+        "winner_via": winner_via,
+        "tournament_used": winner_via == "tournament",
+        "tournament_ok": bool(tournament and tournament.get("ok")) if tournament else False,
+        "workdirs_cleaned": True,
+    }
+    try:
+        if winner is None:
+            failure: dict[str, Any] = {
+                "ok": False,
+                "status": "NEEDS_ARCHITECT_REVIEW",
+                "rounds": 1,
+                "coder_used": ordered[0].get("model") if ordered else coders[-1],
+                "verify_rc": int(ordered[0].get("verify_rc", 1)) if ordered else 1,
+                "last_diagnosis": None,
+                "history": [],
+                "trajectory_snapshots": snapshots,
+                "round_snapshots": snapshots,
+                "feral_race": feral_info,
+                "codegraph_context": slice_text,
+            }
+            _traj = _persist_build_trajectory(plan, failure, cwd=cwd, force=bool(persist_trajectory))
+            if _traj:
+                failure["trajectory_path"] = _traj
+            return failure
+
+        winner_dir = Path(str(winner.get("workdir") or ""))
+        for tf in plan.target_files or []:
+            src_file = Path(tf) if Path(tf).is_absolute() else winner_dir / tf
+            dest_file = Path(tf) if Path(tf).is_absolute() else base / tf
+            if src_file.is_file():
+                dest_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src_file, dest_file)
+
+        success: dict[str, Any] = {
+            "ok": True,
+            "status": "DONE",
+            "rounds": 1,
+            "coder_used": winner.get("model"),
+            "verify_rc": 0,
+            "verify_output": str(winner.get("verify_output") or "")[-2000:],
+            "history": [],
+            "file_hashes": _file_hashes(plan, str(base)),
+            "trajectory_snapshots": snapshots,
+            "round_snapshots": snapshots,
+            "feral_race": feral_info,
+            "codegraph_context": slice_text,
+        }
+        if critic:
+            try:
+                _fn = critic_fn or (lambda p, r: _default_critic(p, r, critic_timeout_s))
+                _report = _normalize_critic_report(_fn(plan, success))
+            except Exception as _exc:
+                _report = {
+                    "model": "critic-error", "ok": False, "verdict": "FAIL",
+                    "summary": f"{type(_exc).__name__}: {_exc}"[:1000],
+                }
+            success["critic_report"] = _report
+            if _report.get("verdict") == "FAIL" or not _report.get("ok"):
+                success["ok"] = False
+                success["status"] = "NEEDS_ARCHITECT_REVIEW"
+                success["critic_failed"] = True
+        _traj = _persist_build_trajectory(plan, success, cwd=cwd, force=bool(persist_trajectory))
+        if _traj:
+            success["trajectory_path"] = _traj
+        return success
+    finally:
+        for wd in workdirs.values():
+            shutil.rmtree(wd, ignore_errors=True)
+
+
 def execute_plan_build_loop(
     plan: BuildPlan,
     *,
@@ -693,25 +1220,30 @@ def execute_plan_build_loop(
     critic_fn=None,
     critic_timeout_s: int = 120,
     backoff_fn=None,
+    feral_race: bool = False,
 ) -> dict[str, Any]:
     """Run coder rounds (alternating the pool) until verify exits 0.
 
     ``coder_fn(spec, model)`` and ``verify_fn(verify_cmd, timeout_s)`` are
     injectable for offline tests. Defaults: coder via
     ``omega_core.free_compute.run_free(..., role='code', fallback=False)`` and
-    verify via ``bash -c`` with an explicit subprocess timeout.
+    verify via ``bash -c`` with an explicit subprocess timeout. With
+    ``feral_race=True`` two isolated temp copies race in parallel (strict
+    vs feral optimizer) and only the verified winner is copied back; the
+    default ``False`` keeps the classic sequential loop byte-identical.
     """
+    user_coder = coder_fn is not None
+    user_verify = verify_fn is not None
+    if feral_race:
+        return _execute_feral_race(
+            plan, cwd=cwd, coder_fn=coder_fn, verify_fn=verify_fn,
+            user_coder=user_coder, user_verify=user_verify,
+            timeout_s=timeout_s, verify_timeout_s=verify_timeout_s,
+            persist_trajectory=persist_trajectory, critic=critic,
+            critic_fn=critic_fn, critic_timeout_s=critic_timeout_s,
+        )
     if coder_fn is None:
-        from omega_core.free_compute import run_free
-
-        def coder_fn(prompt: str, model: str) -> Any:  # type: ignore[no-redef]
-            enriched = (
-                f"{prompt}\n\nGoal: {plan.goal}\n"
-                f"Target files (only these may be edited): {', '.join(plan.target_files)}\n"
-                f"Invariants: {', '.join(plan.invariants) or '(none)'}\n"
-                f"Verify command (must exit 0): {plan.verify_cmd}"
-            )
-            return run_free(enriched, role="code", model=model, cwd=cwd, timeout=timeout_s, fallback=False)
+        coder_fn = _make_default_coder(plan, cwd, timeout_s)
 
     if verify_fn is None:
         def verify_fn(cmd: str, timeout: int) -> tuple[int, str]:  # type: ignore[no-redef]
@@ -965,6 +1497,10 @@ def main(argv: list[str] | None = None) -> int:
         help="after verify passes, run hostile clean-slate DeepSeek-1214 red-team gate",
     )
     parser.add_argument("--critic-timeout-s", type=int, default=120)
+    parser.add_argument(
+        "--feral", action="store_true",
+        help="race strict vs feral-optimizer branches in isolated temp copies; copy back only the verified winner",
+    )
     args = parser.parse_args(argv)
 
     if args.command == "selftest" or args.selftest:
@@ -998,6 +1534,7 @@ def main(argv: list[str] | None = None) -> int:
         plan, cwd=cwd, max_rounds=args.max_rounds,
         timeout_s=args.timeout_s, verify_timeout_s=args.verify_timeout_s,
         critic=bool(args.critic), critic_timeout_s=int(args.critic_timeout_s),
+        feral_race=bool(args.feral),
     )
     print(json.dumps(result, indent=2, ensure_ascii=False, default=str))
     return 0 if result.get("ok") else 1

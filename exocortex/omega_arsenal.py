@@ -23,8 +23,9 @@ fallbacks instead of raising.
 CLI (all print clean JSON to stdout, exit 0 on success)::
 
     health
-    apex --goal "<goal>" [--offline]
+    apex --goal "<goal>" [--offline] [--feral]
     alien --goal "<goal>" [--offline]
+    feral "<goal>" [--offline]
     bayes --topic "<topic>" [--priors '<json>'] [--evidence '<json>'] [--options '<json>']
     decide --mode eig|sprt|ergodicity|conformal|fermi [--payload '<json>']
     verify --text "<claim_or_draft>"
@@ -463,6 +464,54 @@ def alien(goal: str, offline: bool = False) -> dict:
     return _persist("alien", result)
 
 
+def feral(goal: str, offline: bool = False) -> dict:
+    """Alien Space v3 Feral Recombinator: 2-Room swarm -> Cold Guillotine.
+
+    Offline (or OMEGA_HOME sandbox with unmocked seams) is deterministic and
+    never networks; online fans out 4 feral generators in parallel.
+    """
+    from omega_core import non_consensus_v2 as nc
+
+    goal = str(goal or "").strip()
+    if not goal:
+        return {"ok": False, "error": "goal_required"}
+    result = nc.run_feral_100x_swarm(goal, offline=offline)
+    if not isinstance(result, dict):
+        return {"ok": False, "error": "feral_unavailable"}
+    return _persist("feral", result)
+
+
+def _record_feral_winner_to_om(goal: str, feral_res: dict) -> bool:
+    winner = feral_res.get("proven_winner") if isinstance(feral_res, dict) else None
+    if not isinstance(winner, dict) or not winner:
+        return False
+    _om = None
+    try:
+        import observational_memory as _om  # type: ignore
+    except ImportError:
+        try:
+            from exocortex import observational_memory as _om  # type: ignore
+        except Exception:
+            _om = None
+    if _om is None or not callable(getattr(_om, "observe", None)):
+        return False
+    leap = feral_res.get("unasked_100x_leap") or {}
+    leap_tag = str(leap.get("tag") or "") if isinstance(leap, dict) else ""
+    entry = (
+        f"Feral Play for '{str(goal or '')[:100]}': "
+        f"{str(winner.get('label') or winner.get('mechanism') or '')[:160]} "
+        f"(generator={winner.get('generator')}, prior_p={winner.get('prior_p')}, "
+        f"fired_count={feral_res.get('fired_count')}"
+        + (f", unasked_leap={leap_tag}" if leap_tag else "")
+        + ")"
+    )
+    try:
+        om_res = _om.observe([entry], root=singularity_root(), force=True) or {}
+        return bool(om_res.get("ok") and int(om_res.get("added") or 0) > 0)
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------------------
 # apex — THE CHAINED ORACLE PIPELINE (Alien -> Bayesian/EIG/Ruin -> VeriHarness)
 # ---------------------------------------------------------------------------
@@ -722,6 +771,7 @@ def apex(
     *,
     record_memory: bool = True,
     conviction_floor: float = 0.15,
+    feral_mode: bool = False,
 ) -> dict:
     """THE CHAINED ORACLE PIPELINE: Alien Space -> Bayesian VOI/EIG + ruin-floor -> VeriHarness BS-check.
 
@@ -827,6 +877,18 @@ def apex(
                 om_recorded = bool(om_res.get("ok") and int(om_res.get("added") or 0) > 0)
             except Exception:
                 om_recorded = False
+    # Alien Space v3 feral mode: 2-Room swarm + Cold Guillotine merged in.
+    feral_res: dict[str, Any] = {}
+    feral_om_recorded = False
+    if feral_mode:
+        try:
+            feral_res = feral(goal, offline=offline) or {}
+        except Exception:
+            feral_res = {"ok": False, "error": "feral_unavailable"}
+        if not isinstance(feral_res, dict):
+            feral_res = {"ok": False, "error": "feral_unavailable"}
+        if record_memory and feral_res.get("proven_winner"):
+            feral_om_recorded = _record_feral_winner_to_om(goal, feral_res)
     result: dict[str, Any] = {
         "ok": apex_ok,
         **({"error": "all_survivors_ruin_vetoed"} if ruin_veto_all else ({"error": "veriharness_refuted"} if verdict == "REFUTED" else {})),
@@ -856,7 +918,16 @@ def apex(
         "ruin_veto_all": ruin_veto_all,
         "ruin_blocked": ruin_veto_all,
         "belief_id": scoring.get("belief_id") or "",
-        "om_recorded": om_recorded,
+        "om_recorded": bool(om_recorded or feral_om_recorded),
+        "feral_mode": bool(feral_mode),
+        "feral": feral_res,
+        "feral_survivors": feral_res.get("survivors") or [],
+        "feral_proven_winner": feral_res.get("proven_winner"),
+        "unasked_100x_leap": feral_res.get("unasked_100x_leap"),
+        "feral_fired_count": feral_res.get("fired_count", 0),
+        "fired_count": feral_res.get("fired_count", 0) if feral_mode else 0,
+        "fired_graveyard": feral_res.get("fired_graveyard") or [],
+        "feral_om_recorded": bool(feral_om_recorded),
         "ergodicity": {
             sid_row["id"]: sid_row.get("ruin_floor_check")
             for sid_row in scored
@@ -1163,10 +1234,16 @@ def main(argv: list[str] | None = None) -> int:
     p_apex = sub.add_parser("apex")
     p_apex.add_argument("--goal", required=True)
     p_apex.add_argument("--offline", action="store_true")
+    p_apex.add_argument("--feral", action="store_true")
 
     p_alien = sub.add_parser("alien")
     p_alien.add_argument("--goal", required=True)
     p_alien.add_argument("--offline", action="store_true")
+
+    p_feral = sub.add_parser("feral")
+    p_feral.add_argument("goal_pos", nargs="*")
+    p_feral.add_argument("--goal", dest="goal_opt", default="")
+    p_feral.add_argument("--offline", action="store_true")
 
     p_bayes = sub.add_parser("bayes")
     p_bayes.add_argument("--topic", required=True)
@@ -1189,9 +1266,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "health":
             result = health()
         elif args.cmd == "apex":
-            result = apex(args.goal, offline=bool(args.offline))
+            result = apex(args.goal, offline=bool(args.offline), feral_mode=bool(getattr(args, "feral", False)))
         elif args.cmd == "alien":
             result = alien(args.goal, offline=bool(args.offline))
+        elif args.cmd == "feral":
+            _goal = " ".join(getattr(args, "goal_pos", []) or []).strip() or str(getattr(args, "goal_opt", "") or "").strip()
+            result = feral(_goal, offline=bool(args.offline))
         elif args.cmd == "bayes":
             result = bayes(args.topic, priors=args.priors, evidence=args.evidence, options=args.options)
         elif args.cmd == "decide":

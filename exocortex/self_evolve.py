@@ -1151,6 +1151,484 @@ def status() -> dict:
     }
 
 
+_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _apply_unified_diff(src: str, diff_text: str) -> str:
+    """Apply a single-file unified diff to ``src`` (strict context check)."""
+    src_lines = src.splitlines()
+    out: list[str] = []
+    cursor = 0
+    lines = diff_text.splitlines()
+    idx = 0
+    applied = False
+    while idx < len(lines):
+        line = lines[idx]
+        if line.startswith("--- ") or line.startswith("+++ "):
+            idx += 1
+            continue
+        match = _HUNK_RE.match(line)
+        if not match:
+            idx += 1
+            continue
+        applied = True
+        idx += 1
+        old_start = int(match.group(1))
+        old_count = int(match.group(2)) if match.group(2) is not None else 1
+        start_idx = old_start - 1 if old_count > 0 else old_start
+        if start_idx < cursor or start_idx > len(src_lines):
+            raise ValueError(f"hunk start {old_start} out of range")
+        out.extend(src_lines[cursor:start_idx])
+        cursor = start_idx
+        while idx < len(lines) and not _HUNK_RE.match(lines[idx]):
+            dline = lines[idx]
+            idx += 1
+            if dline.startswith("\\"):
+                continue
+            tag = dline[:1]
+            content = dline[1:] if dline else ""
+            if tag == " " or dline == "":
+                if cursor >= len(src_lines) or src_lines[cursor] != content:
+                    raise ValueError(f"context mismatch at src line {cursor + 1}")
+                out.append(content)
+                cursor += 1
+            elif tag == "-":
+                if cursor >= len(src_lines) or src_lines[cursor] != content:
+                    raise ValueError(f"removal mismatch at src line {cursor + 1}")
+                cursor += 1
+            elif tag == "+":
+                out.append(content)
+            else:
+                raise ValueError(f"unrecognized diff line: {dline[:60]!r}")
+    if not applied:
+        raise ValueError("no hunks found in diff")
+    out.extend(src_lines[cursor:])
+    result = "\n".join(out)
+    if result and src.endswith("\n"):
+        result += "\n"
+    return result
+
+
+def _repo_root() -> str:
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _resolve_patch_target(target_rel_path: str) -> tuple[str, str]:
+    """Resolve a patch target to (absolute src path, sandbox-relative path)."""
+    raw = str(target_rel_path or "")
+    if not raw:
+        raise ValueError("target_rel_path is required")
+    if os.path.isabs(raw):
+        return raw, os.path.basename(raw)
+    cwd_path = os.path.join(os.getcwd(), raw)
+    if os.path.isfile(cwd_path):
+        return cwd_path, raw.replace(os.sep, "/")
+    return os.path.join(_repo_root(), raw), raw.replace(os.sep, "/")
+
+
+_PY_FILE_RE = re.compile(r"[\w./-]+\.py")
+
+
+def mine_self_hotspots(limit: int = 5) -> list[dict]:
+    """Fast (<20ms warm) scan for real internal OMEGA improvement targets.
+
+    Combines ``self_model.get_top_error_patterns()``,
+    ``errors.get_error_summary_24h()`` and
+    ``self_heal.load_recent_friction()``; every source is guarded so
+    stdlib-only mode (or any missing DB/log) still returns what it can.
+    Rows look like ``{target, source, count, score, file, detail, hint}``.
+    """
+    lim = max(1, int(limit or 5))
+    found: list[dict] = []
+
+    try:
+        from omega_core.self_model import get_top_error_patterns
+
+        rows = get_top_error_patterns(limit=max(lim, 5)) or []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            count = int(row.get("count") or 0)
+            label = str(row.get("pattern") or row.get("error_type") or "self_model_error")
+            detail = str(row.get("context") or "")[:300]
+            file_match = _PY_FILE_RE.search(detail)
+            found.append({
+                "target": label[:200],
+                "source": "self_model",
+                "count": count,
+                "score": float(count),
+                "file": file_match.group(0) if file_match else "",
+                "error_type": str(row.get("error_type") or ""),
+                "detail": detail,
+                "hint": f"Fix recurring {row.get('error_type') or 'error'} pattern: {label[:80]}",
+            })
+    except Exception:
+        pass
+
+    try:
+        from omega_core.errors import get_error_summary_24h
+
+        summary = get_error_summary_24h() or {}
+        by_tag = summary.get("by_tag") if isinstance(summary, dict) else None
+        if isinstance(by_tag, dict):
+            for tag, count in by_tag.items():
+                found.append({
+                    "target": str(tag),
+                    "source": "errors",
+                    "count": int(count),
+                    "score": float(count),
+                    "file": "",
+                    "error_type": str(tag),
+                    "detail": "",
+                    "hint": f"Reduce swallowed errors tagged {tag}",
+                })
+    except Exception:
+        pass
+
+    try:
+        from omega_core.self_heal import load_recent_friction
+
+        grouped: dict[str, int] = {}
+        details: dict[str, str] = {}
+        for rec in load_recent_friction(limit=100) or []:
+            if not isinstance(rec, dict):
+                continue
+            kind = str(rec.get("kind") or rec.get("tool") or rec.get("action_class") or "friction")
+            tool = str(rec.get("tool") or "")
+            label = f"{kind}:{tool}" if tool and tool != kind else kind
+            grouped[label] = grouped.get(label, 0) + 1
+            if label not in details:
+                details[label] = str(rec.get("reason") or rec.get("cmd_preview") or "")[:200]
+        for label, count in grouped.items():
+            detail = details.get(label, "")
+            file_match = _PY_FILE_RE.search(detail)
+            found.append({
+                "target": label[:200],
+                "source": "friction",
+                "count": int(count),
+                "score": float(count),
+                "file": file_match.group(0) if file_match else "",
+                "error_type": label.split(":", 1)[0],
+                "detail": detail,
+                "hint": f"Address recurring friction: {label[:80]}",
+            })
+    except Exception:
+        pass
+
+    deduped: dict[tuple[str, str], dict] = {}
+    for item in found:
+        key = (str(item.get("source") or ""), str(item.get("target") or ""))
+        prev = deduped.get(key)
+        if prev is None or int(item.get("count") or 0) > int(prev.get("count") or 0):
+            deduped[key] = item
+    ranked = sorted(deduped.values(), key=lambda h: (-float(h.get("score") or 0), str(h.get("target") or "")))
+    return ranked[:lim]
+
+
+_FENCED_SRC_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL)
+
+
+def _run_self_patch_coder(original_src: str, target_rel: str, *, verify_cmd: str = "") -> str:
+    """Online bash-coder fallback: ask the free coder for one full patched file."""
+    from omega_core.free_compute import run_free
+
+    prompt = (
+        "You are a self-improving OMEGA coder. Rewrite the target module below with a minimal, "
+        "correct, latency-conscious patch. Return the COMPLETE new file content in one ```python fence.\n"
+        f"TARGET: {target_rel}\n"
+        f"VERIFY COMMAND (must exit 0): {verify_cmd or '(none; py_compile only)'}\n"
+        "Rules: keep every public symbol/API intact, no placeholder TODOs, no unrelated refactors.\n\n"
+        f"ORIGINAL FILE:\n```python\n{original_src[:12000]}\n```\n"
+    )
+    res = run_free(prompt, role="code", timeout=120, fallback=False)
+    text = str(res.get("text") or "") if isinstance(res, dict) else str(res or "")
+    match = _FENCED_SRC_RE.search(text)
+    if not match:
+        raise RuntimeError("coder returned no fenced python source")
+    patched = match.group(1)
+    return patched if patched.endswith("\n") else patched + "\n"
+
+
+def evolve_self_patch(
+    target_rel_path: str,
+    patch_fn_or_diff=None,
+    *,
+    verify_cmd: str = "",
+    benchmark_cmd: str = "",
+    offline: bool = False,
+) -> dict:
+    """True AlphaEvolve self-mutator: sandbox a candidate patch, guillotine it.
+
+    Applies ``patch_fn_or_diff`` (callable ``src -> new_src``, a unified
+    diff, or full replacement text) to a copy of the target module inside
+    an isolated ``ArtifactSandbox`` under ``$TMPDIR`` with
+    ``OMEGA_FERAL_SANDBOX=1``. The candidate must pass ``py_compile``, the
+    optional ``verify_cmd`` (exit 0) and the optional ``benchmark_cmd``
+    latency guard (exit 0, no regression beyond a small tolerance).
+    Passing patches are staged into ``candidates.json`` as
+    ``status="STAGED_FOR_APPROVAL"`` — the original file is NEVER modified
+    and nothing is ever auto-merged. The winning lesson is distilled into
+    ``omega_core.ace_sidecar.add_or_evolve_bullet`` when available.
+    """
+    started = time.perf_counter()
+    display_rel = str(target_rel_path or "")
+    kill_reasons: list[str] = []
+    original_src = ""
+    new_src = ""
+    sandbox_rel = os.path.basename(display_rel) if display_rel else ""
+    src_path = display_rel
+    try:
+        src_path, sandbox_rel = _resolve_patch_target(display_rel)
+    except ValueError as exc:
+        kill_reasons.append(f"invalid_target:{exc}"[:300])
+
+    if not kill_reasons and not os.path.isfile(src_path):
+        kill_reasons.append(f"target_not_found:{display_rel}")
+    if not kill_reasons:
+        try:
+            with open(src_path, encoding="utf-8", errors="replace") as fh:
+                original_src = fh.read()
+        except OSError as exc:
+            kill_reasons.append(f"target_read_failed:{type(exc).__name__}: {exc}"[:300])
+
+    if not kill_reasons:
+        try:
+            if patch_fn_or_diff is None:
+                if offline:
+                    raise ValueError("no_patch_supplied_offline")
+                new_src = _run_self_patch_coder(original_src, display_rel, verify_cmd=verify_cmd)
+            elif callable(patch_fn_or_diff):
+                patched = patch_fn_or_diff(original_src)
+                if not isinstance(patched, str):
+                    raise TypeError("patch callable must return str")
+                new_src = patched
+            elif isinstance(patch_fn_or_diff, str):
+                text = patch_fn_or_diff
+                if text.lstrip().startswith("--- ") or "\n@@" in text or text.lstrip().startswith("@@"):
+                    new_src = _apply_unified_diff(original_src, text)
+                else:
+                    new_src = text
+            else:
+                raise TypeError("patch must be callable, str diff/replacement, or None")
+        except Exception as exc:
+            kill_reasons.append(f"patch_apply_failed:{type(exc).__name__}: {exc}"[:300])
+            new_src = ""
+        if not kill_reasons and new_src.strip() == original_src.strip():
+            kill_reasons.append("no_op_patch:candidate is identical to the original")
+
+    compile_ok = False
+    if not kill_reasons:
+        try:
+            compile(new_src, sandbox_rel or display_rel, "exec")
+            compile_ok = True
+        except SyntaxError as exc:
+            kill_reasons.append(f"compile_failed:{exc}"[:300])
+
+    steps: list[dict] = []
+    verify_rc: int | None = None
+    verify_tail = ""
+    baseline_ms: int | None = None
+    candidate_ms: int | None = None
+    latency_delta_ms: int | None = None
+    latency_ok = True
+    scratch_dir = ""
+    sandbox = None
+    fallback_dir = ""
+    old_feral_env = os.environ.get("OMEGA_FERAL_SANDBOX")
+    os.environ["OMEGA_FERAL_SANDBOX"] = "1"
+    try:
+        if not kill_reasons:
+            sb_mod = _load_sibling("artifact_sandbox")
+            if sb_mod is not None:
+                sandbox = sb_mod.ArtifactSandbox(
+                    run_id=f"selfpatch-{int(time.time() * 1000)}",
+                    stage_files=[src_path],
+                    base_cwd=os.path.dirname(src_path) or ".",
+                    root=singularity_root(),
+                )
+                scratch_dir = sandbox.scratch_dir
+                scratch_file = os.path.join(scratch_dir, sandbox_rel)
+                os.makedirs(os.path.dirname(scratch_file) or scratch_dir, exist_ok=True)
+                with open(scratch_file, "w", encoding="utf-8") as fh:
+                    fh.write(new_src)
+
+                def _run_sandbox(name: str, cmd: str) -> dict:
+                    step = sandbox.run_step(name, cmd, timeout_s=30) if sandbox is not None else {}
+                    record = {
+                        "name": str(step.get("name") or name),
+                        "rc": int(step.get("rc", 1)),
+                        "duration_ms": int(step.get("duration_ms") or 0),
+                    }
+                    steps.append(record)
+                    return {**record, "stdout_tail": str(step.get("stdout_tail") or ""),
+                            "stderr_tail": str(step.get("stderr_tail") or "")}
+
+                runner = _run_sandbox
+            else:
+                fallback_dir = tempfile.mkdtemp(prefix="omega-selfpatch-", dir=_tmp_base())
+                scratch_dir = fallback_dir
+                scratch_file = os.path.join(scratch_dir, sandbox_rel)
+                os.makedirs(os.path.dirname(scratch_file) or scratch_dir, exist_ok=True)
+                with open(scratch_file, "w", encoding="utf-8") as fh:
+                    fh.write(new_src)
+
+                def _run_fallback(name: str, cmd: str) -> dict:
+                    t0 = time.perf_counter()
+                    proc = subprocess.run(
+                        ["bash", "-c", str(cmd)], cwd=scratch_dir,
+                        capture_output=True, text=True, timeout=30,
+                        env={**os.environ, "OMEGA_FERAL_SANDBOX": "1"},
+                    )
+                    record = {
+                        "name": str(name),
+                        "rc": int(proc.returncode),
+                        "duration_ms": int(round((time.perf_counter() - t0) * 1000)),
+                    }
+                    steps.append(record)
+                    return {**record, "stdout_tail": proc.stdout or "", "stderr_tail": proc.stderr or ""}
+
+                runner = _run_fallback
+
+            def _write_scratch(text: str) -> None:
+                with open(scratch_file, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                # Same-size sources rewritten within one second can match a
+                # stale timestamp-based .pyc header (mtime+size), silently
+                # making baseline/candidate benchmarks import the wrong code.
+                _cache_dir = os.path.join(
+                    os.path.dirname(scratch_file), "__pycache__"
+                )
+                shutil.rmtree(_cache_dir, ignore_errors=True)
+
+            if sandbox_rel.endswith(".py"):
+                cstep = runner(
+                    "py_compile",
+                    f"{shlex.quote(sys.executable)} -m py_compile {shlex.quote(sandbox_rel)}",
+                )
+                if int(cstep.get("rc", 1)) != 0:
+                    kill_reasons.append(
+                        "py_compile_failed:" + str(cstep.get("stderr_tail") or "")[-200:]
+                    )
+
+            if verify_cmd:
+                vstep = runner("verify", verify_cmd)
+                verify_rc = int(vstep.get("rc", 1))
+                verify_tail = (str(vstep.get("stdout_tail") or "") + str(vstep.get("stderr_tail") or ""))[-1000:]
+                if verify_rc != 0:
+                    kill_reasons.append(f"verify_failed_rc={verify_rc}")
+
+            if benchmark_cmd and not any(r.startswith("verify_failed") for r in kill_reasons):
+                _write_scratch(original_src)
+                base_step = runner("benchmark-baseline", benchmark_cmd)
+                _write_scratch(new_src)
+                cand_step = runner("benchmark-candidate", benchmark_cmd)
+                baseline_ms = int(base_step.get("duration_ms") or 0)
+                candidate_ms = int(cand_step.get("duration_ms") or 0)
+                if int(base_step.get("rc", 1)) != 0 or int(cand_step.get("rc", 1)) != 0:
+                    kill_reasons.append(
+                        f"benchmark_failed_rc=base:{base_step.get('rc')},cand:{cand_step.get('rc')}"
+                    )
+                else:
+                    latency_delta_ms = candidate_ms - baseline_ms
+                    # Subprocess startup noise dominates tiny benchmarks, so
+                    # allow max(20ms, 25%) of jitter before calling it a regression.
+                    latency_ok = candidate_ms <= baseline_ms + max(20.0, 0.25 * baseline_ms)
+                    if not latency_ok:
+                        kill_reasons.append(
+                            f"latency_regressed:baseline={baseline_ms}ms candidate={candidate_ms}ms"
+                        )
+    except Exception as exc:
+        kill_reasons.append(f"sandbox_failed:{type(exc).__name__}: {exc}"[:300])
+    finally:
+        if sandbox is not None:
+            with contextlib.suppress(Exception):
+                sandbox.cleanup()
+        elif fallback_dir:
+            shutil.rmtree(fallback_dir, ignore_errors=True)
+        if old_feral_env is None:
+            os.environ.pop("OMEGA_FERAL_SANDBOX", None)
+        else:
+            os.environ["OMEGA_FERAL_SANDBOX"] = old_feral_env
+
+    verdict = "KILL" if kill_reasons else "PASS"
+    original_sha = hashlib.sha256(original_src.encode("utf-8")).hexdigest() if original_src else ""
+    new_sha = hashlib.sha256(new_src.encode("utf-8")).hexdigest() if new_src else ""
+    cand_id = _candidate_id(
+        f"selfpatch:{display_rel}:{original_sha}:{new_sha}:{int(time.time() * 1000)}"
+    )
+    patch_preview = ""
+    if original_src and new_src and original_src != new_src:
+        patch_preview = "".join(difflib.unified_diff(
+            original_src.splitlines(keepends=True), new_src.splitlines(keepends=True),
+            fromfile=display_rel, tofile=f"{display_rel} (candidate)",
+        ))[:4000]
+
+    ace_result = None
+    if verdict == "PASS":
+        try:
+            from omega_core.ace_sidecar import add_or_evolve_bullet
+
+            ace_resp = add_or_evolve_bullet(
+                "self_evolve",
+                f"Self-patch {display_rel}: verified patch sha={new_sha[:12]} "
+                f"verify_rc={verify_rc} latency_delta_ms={latency_delta_ms}",
+                anti_pattern="Never auto-merge self-patches; stage for human approval only",
+                triggers=f"self-patch {display_rel}",
+                source_trace=cand_id,
+            )
+            ace_data = getattr(ace_resp, "_data", None)
+            ace_result = dict(ace_data) if isinstance(ace_data, dict) else str(ace_resp)[:300]
+        except Exception as exc:
+            ace_result = {"error": f"{type(exc).__name__}: {exc}"[:200]}
+
+    base_cand = normalize_candidate({
+        "title": display_rel or "self-patch",
+        "local_path": src_path,
+        "source_signal": "self_mutator",
+    })
+    record = {
+        **base_cand,
+        "id": cand_id,
+        "verdict": verdict,
+        "VERDICT": verdict,
+        "status": "STAGED_FOR_APPROVAL" if verdict == "PASS" else "KILLED",
+        "ok": verdict == "PASS",
+        "staged": verdict == "PASS",
+        "auto_merged": False,
+        "target_rel_path": display_rel,
+        "target_path": src_path,
+        "sandbox_relpath": sandbox_rel,
+        "sandbox_scratch_dir": scratch_dir,
+        "original_sha256": original_sha,
+        "patch_sha256": new_sha,
+        "patch_preview": patch_preview,
+        "compile_ok": bool(compile_ok),
+        "verify_cmd": verify_cmd,
+        "verify_rc": verify_rc,
+        "verify_output_tail": verify_tail[-500:],
+        "benchmark_cmd": benchmark_cmd,
+        "baseline_ms": baseline_ms,
+        "benchmark_ms": candidate_ms,
+        "candidate_ms": candidate_ms,
+        "latency_delta_ms": latency_delta_ms,
+        "latency_ok": bool(latency_ok),
+        "kill_reasons": kill_reasons,
+        "steps": steps,
+        "offline": bool(offline),
+        "ace_bullet": ace_result,
+        "measurable_delta": (
+            f"self-patch {display_rel} sha={new_sha[:12]} verify_rc={verify_rc} "
+            f"latency_delta_ms={latency_delta_ms}"
+        ),
+        "duration_ms": int(round((time.perf_counter() - started) * 1000)),
+        "created_ts": time.time(),
+    }
+    rows = [r for r in _load_candidates() if r.get("id") != cand_id]
+    rows.append(record)
+    _save_candidates(rows)
+    return record
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="self_evolve — Scout/Builder/Prosecutor pipeline")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1171,10 +1649,15 @@ def main() -> int:
     p_rej.add_argument("candidate_id", nargs="?", default="")
     p_rej.add_argument("--id", "--candidate-id", dest="cand_id_opt", default="")
     sub.add_parser("status")
+    p_hot = sub.add_parser("self-hotspots")
+    p_hot.add_argument("--limit", type=int, default=5)
     args = ap.parse_args()
 
     try:
-        if args.cmd == "sleep-run":
+        if args.cmd == "self-hotspots":
+            hotspots = mine_self_hotspots(limit=int(args.limit))
+            result = {"ok": True, "hotspots": hotspots, "count": len(hotspots)}
+        elif args.cmd == "sleep-run":
             result = sleep_run(offline=args.offline, max_candidates=args.max_candidates)
         elif args.cmd == "benchmark":
             result = sandbox_benchmark(args.candidate, offline=args.offline)

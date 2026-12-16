@@ -771,17 +771,19 @@ def check_test_tampering(
 def infer_suite_key(cmd: str) -> str:
     """Normalize a test command into a stable scope key so targeted runs don't fight full peaks."""
     c = (cmd or "").strip()
-    low = c.lower()
+    # only inspect the command line itself (first line / before embedded JSON)
+    first_line = c.split("\n")[0].split("{")[0].split("[")[0]
+    low = first_line.lower()
     if "one_shot_gate.py" in low:
         return "one_shot_gate"
     if "omega suite" in low or "omega_core/suite.py" in low:
         return "omega_suite"
     if "run_tests_parallel.py" in low or ("unittest" in low and "discover" in low):
         return "discover"
-    files = sorted({os.path.basename(m) for m in _TEST_FILE_TOKEN_RX.findall(c)})
+    files = sorted({os.path.basename(m) for m in _TEST_FILE_TOKEN_RX.findall(first_line)})
     if files:
         return "file:" + ",".join(files[:4])
-    mods = sorted(set(re.findall(r"\btests\.test_[A-Za-z0-9_.]+\b", c)))
+    mods = sorted(set(re.findall(r"\btests\.test_[A-Za-z0-9_.]+\b", first_line)))
     if mods:
         return "mod:" + ",".join(mods[:4])
     if re.search(r"\bpytest\b", low):
@@ -995,6 +997,7 @@ def harvest_transcript_test_runs(
     file_mtime = float(stat.st_mtime)
     events: list[tuple[str, str, bool, float, int]] = []
     pending_cmd = ""
+    task_cmds: dict[str, str] = {}
     _seq = 0
     for line in raw.splitlines():
         line = line.strip()
@@ -1026,6 +1029,11 @@ def harvest_transcript_test_runs(
                 c = m_cmd.group(1).replace('\\"', '"')
                 if _TEST_CMD_RX.search(c) and not _READONLY_PREFIX_RX.match(c):
                     pending_cmd = c
+            # Track task background commands so intermediate non-test commands do not steal pending_cmd
+            m_tid = re.search(r"task-(\d+)", blob)
+            if pending_cmd and m_tid:
+                task_cmds[m_tid.group(1)] = pending_cmd
+                pending_cmd = ""
         if pending_cmd and (
             "Ran " in blob
             or "PARALLEL TESTS OK:" in blob
@@ -1047,13 +1055,43 @@ def harvest_transcript_test_runs(
                     _stack.extend(_cur.values())
                 elif isinstance(_cur, list):
                     _stack.extend(_cur)
-            out_txt = _out_direct or blob.replace("\\r\\n", "\n").replace("\\n", "\n").replace('\\"', '"')
-            ok_flag = "Command exited with code 0" in out_txt or "Command exited with code" not in out_txt
-            if _out_direct or parse_test_counts(out_txt) is not None or not ok_flag:
-                _ts_hint = obj.get("ts", obj.get("timestamp", obj.get("time")))
-                _ev_ts = float(_ts_hint) if isinstance(_ts_hint, (int, float)) and not isinstance(_ts_hint, bool) else file_mtime
-                events.append((pending_cmd, out_txt, ok_flag, _ev_ts, _seq))
-                _seq += 1
+            # When a notification line arrives about a task finishing,
+            # harvest the test counts for the task's pending command.
+            is_task_finished = bool(re.search(r"Task id .*task-\d+.*finished", blob))
+            is_sender_task = bool(re.search(r"sender=.*task-\d+", blob))
+            has_test_finish = "Command exited with code" in blob or bool(re.search(r"Ran\s+\d+\s+tests", blob))
+            if is_task_finished or (is_sender_task and has_test_finish):
+                tid_m = re.search(r"task-(\d+)", blob)
+                cmd_for_event = (task_cmds.pop(tid_m.group(1), "") or pending_cmd) if tid_m else pending_cmd
+                if cmd_for_event:
+                    _ts_hint = obj.get("ts", obj.get("timestamp", obj.get("time")))
+                    _ev_ts = float(_ts_hint) if isinstance(_ts_hint, (int, float)) and not isinstance(_ts_hint, bool) else file_mtime
+                    # Parse test counts from the blob as if it were the command's output
+                    _out_direct = ""
+                    _stack: list[Any] = [obj]
+                    while _stack:
+                        _cur = _stack.pop()
+                        if isinstance(_cur, str):
+                            if parse_test_counts(_cur) is not None:
+                                _out_direct = _cur
+                                break
+                        elif isinstance(_cur, dict):
+                            _stack.extend(_cur.values())
+                        elif isinstance(_cur, list):
+                            _stack.extend(_cur)
+                    out_txt = _out_direct or blob.replace("\\r\\n", "\n").replace("\\n", "\n").replace('\\"', '"')
+                    ok_flag = "Command exited with code 0" in out_txt or "Command exited with code" not in out_txt
+                    if _out_direct or parse_test_counts(out_txt) is not None or not ok_flag:
+                        events.append((cmd_for_event, out_txt, ok_flag, _ev_ts, _seq))
+                        _seq += 1
+            else:
+                out_txt = _out_direct or blob.replace("\\r\\n", "\n").replace("\\n", "\n").replace('\\"', '"')
+                ok_flag = "Command exited with code 0" in out_txt or "Command exited with code" not in out_txt
+                if _out_direct or parse_test_counts(out_txt) is not None or not ok_flag:
+                    _ts_hint = obj.get("ts", obj.get("timestamp", obj.get("time")))
+                    _ev_ts = float(_ts_hint) if isinstance(_ts_hint, (int, float)) and not isinstance(_ts_hint, bool) else file_mtime
+                    events.append((pending_cmd, out_txt, ok_flag, _ev_ts, _seq))
+                    _seq += 1
                 pending_cmd = ""
 
     sp = monitor_state_path(cid, paths)
