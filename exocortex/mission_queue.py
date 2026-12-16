@@ -14,8 +14,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import time
 import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _io_safety  # noqa: E402
 
 QUEUE = os.environ.get(
     "OMEGA_QUEUE", os.path.expanduser("~/.antigem/omega/queue/missions.json")
@@ -28,16 +32,12 @@ TIER_NAMES = {0: "TIER-0 unattended", 1: "TIER-1 one-tap", 2: "TIER-2 always-ask
 
 
 def _load() -> list:
-    if not os.path.exists(QUEUE):
-        return []
-    with open(QUEUE, encoding="utf-8") as f:
-        return json.load(f)
+    data = _io_safety.safe_json_load(QUEUE, [], list)
+    return [m for m in data if isinstance(m, dict)] if isinstance(data, list) else []
 
 
 def _save(missions: list) -> None:
-    os.makedirs(os.path.dirname(QUEUE) or ".", exist_ok=True)
-    with open(QUEUE, "w", encoding="utf-8") as f:
-        json.dump(missions, f, indent=2, ensure_ascii=False)
+    _io_safety.atomic_json_save(QUEUE, missions)
 
 
 def add(goal: str, tier: int = 0, domain: str = "general",
@@ -141,7 +141,7 @@ def bump_attempt(mission_id: str) -> dict:
 
 def next_queued(tier_max: int = 0) -> dict | None:
     for m in _load():
-        if m["status"] == "queued" and m["tier"] <= tier_max:
+        if m.get("status") == "queued" and m.get("tier", 0) <= tier_max:
             return m
     return None
 
@@ -166,23 +166,21 @@ def _deadline_tag(deadline: str | None) -> str:
 
 def render_action_queue() -> str:
     """One card per Tier-1/2 mission that needs a human. This is the ONLY ask surface."""
-    cards = [m for m in _load() if m["tier"] >= 1 and m["status"] in ("queued", "escalated")]
+    cards = [m for m in _load() if m.get("tier", 0) >= 1 and m.get("status") in ("queued", "escalated")]
     lines = ["# ACTION QUEUE", "",
              "Hub: [[Today]] · [[OMEGA-APEX]]", "",
              f"_Auto-rendered {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())} — "
              f"{len(cards)} decision(s) waiting. Nothing here blocks Tier-0 work._", ""]
     for m in cards:
         lines += [
-            f"## [{TIER_NAMES[m['tier']]}] {m['goal'][:110]}",
-            f"- id: `{m['id']}` · domain: {m['domain']} · source: {m['source']}"
+            f"## [{TIER_NAMES.get(m.get('tier', 0), 'TIER-1 one-tap')}] {str(m.get('goal') or '')[:110]}",
+            f"- id: `{m.get('id')}` · domain: {m.get('domain')} · source: {m.get('source')}"
             + _deadline_tag(m.get("deadline")),
-            f"- status: **{m['status']}**",
+            f"- status: **{m.get('status')}**",
             "- [ ] Approve   - [ ] Reject   - [ ] Edit & approve",
             "",
         ]
-    os.makedirs(os.path.dirname(ACTION_MD) or ".", exist_ok=True)
-    with open(ACTION_MD, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
+    _io_safety.atomic_text_save(ACTION_MD, "\n".join(lines))
     return ACTION_MD
 
 

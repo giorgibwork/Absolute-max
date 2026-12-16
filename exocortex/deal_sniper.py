@@ -9,21 +9,21 @@ status READY_FOR_HUMAN_SEND and auto_sent=False.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import csv
 import hashlib
 import html
-import importlib.util
 import io
 import json
 import os
 import re
 import sys
-import tempfile
 import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, UTC
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _io_safety  # noqa: E402
 
 EXCLUDED_PATTERNS = [
     re.compile(r"(?i)\bbounty\b"),
@@ -87,49 +87,36 @@ def _ensure_dir(path: str) -> None:
 
 
 def _atomic_write_text(path: str, text: str) -> None:
-    _ensure_dir(os.path.dirname(path) or ".")
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".tmp-", suffix=".part")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    _io_safety.atomic_text_save(path, text)
 
 
 def _atomic_write_json(path: str, data) -> None:
-    _atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True))
+    _io_safety.atomic_json_save(path, data)
 
 
-def _read_json(path: str, default):
-    if not os.path.exists(path):
-        return default
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (json.JSONDecodeError, ValueError, OSError):
-        return default
+def _read_json(path: str, default, expected_type=None):
+    return _io_safety.safe_json_load(path, default, expected_type)
 
 
 def _read_jsonl(path: str) -> list:
-    if not os.path.exists(path):
-        return []
     rows = []
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
                 try:
                     rows.append(json.loads(line))
                 except (json.JSONDecodeError, ValueError):
                     continue
+    except OSError:
+        return rows
     return rows
 
 
 def _load_deals() -> list:
-    data = _read_json(deals_path(), [])
+    data = _read_json(deals_path(), [], expected_type=(list, dict))
     if isinstance(data, dict):
         data = data.get("deals") or []
     return [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
@@ -310,38 +297,16 @@ _MIND_MODULE_TRIED = False
 
 
 def _load_mind_mirror():
-    """Sibling mind_mirror (cached): normal import, package import, then file path."""
+    """Sibling mind_mirror (cached) via load_sibling_safe; None on any failure."""
     global _MIND_MODULE, _MIND_MODULE_TRIED
     if _MIND_MODULE_TRIED:
         return _MIND_MODULE
     _MIND_MODULE_TRIED = True
     try:
-        import mind_mirror  # noqa: PLC0415 - sibling loaded lazily on purpose
-
-        _MIND_MODULE = mind_mirror
-        return _MIND_MODULE
+        _MIND_MODULE = _io_safety.load_sibling_safe(__file__, "mind_mirror")
     except Exception:
-        pass
-    try:
-        from exocortex import mind_mirror  # noqa: PLC0415
-
-        _MIND_MODULE = mind_mirror
-        return _MIND_MODULE
-    except Exception:
-        pass
-    sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mind_mirror.py")
-    if os.path.exists(sibling):
-        try:
-            spec = importlib.util.spec_from_file_location("mind_mirror", sibling)
-            if spec is not None and spec.loader is not None:
-                module = importlib.util.module_from_spec(spec)
-                sys.modules.setdefault("mind_mirror", module)
-                spec.loader.exec_module(module)
-                _MIND_MODULE = module
-                return _MIND_MODULE
-        except Exception:
-            pass
-    return None
+        _MIND_MODULE = None
+    return _MIND_MODULE
 
 
 _FALLBACK_BUYER_PATTERNS = tuple(re.compile(p, re.IGNORECASE) for p in (
@@ -387,6 +352,17 @@ def _is_still_money_buyer(text: str, source: str = "") -> bool:
     return any(p.search(cleaned) for p in _FALLBACK_BUYER_PATTERNS)
 
 
+def _safe_float_ts(value) -> float:
+    """float(ts) that never crashes on malformed timestamps; falls back to now."""
+    try:
+        ts = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return time.time()
+    if ts != ts or ts in (float("inf"), float("-inf")):
+        return time.time()
+    return ts
+
+
 def _mind_candidates() -> list:
     """Mind events that STILL classify as MONEY_BUYER after chrome cleaning.
 
@@ -412,7 +388,7 @@ def _mind_candidates() -> list:
             "body": text,
             "source": "mind",
             "url": str(ev.get("url") or ""),
-            "created_ts": float(ev.get("ts") or ev.get("created_ts") or time.time()),
+            "created_ts": _safe_float_ts(ev.get("ts") if ev.get("ts") not in (None, "") else ev.get("created_ts")),
         })
     return out
 
@@ -950,7 +926,12 @@ def build_proof(deal_id: str, custom_title: str = "", custom_body: str = "", off
     elif deal is None:
         return {"ok": False, "error": "deal_not_found", "deal_id": deal_id}
 
-    demo_dir = os.path.join(demos_dir(), deal_id)
+    # Filesystem identity is sanitized + containment-checked: a deal_id
+    # like '../escape' can never write outside demos_dir().
+    deal_id = _io_safety.safe_slug(deal_id, fallback="deal")
+    if isinstance(deal, dict):
+        deal["id"] = deal_id
+    demo_dir = _io_safety.safe_child_path(demos_dir(), deal_id)
     _ensure_dir(demo_dir)
     _ensure_dir(proofs_dir())
     html_path = os.path.join(demo_dir, "index.html")
@@ -1021,20 +1002,21 @@ def build_proof(deal_id: str, custom_title: str = "", custom_body: str = "", off
         "ev_per_hour": deal.get("ev_per_hour"),
         "created_ts": now,
     }
-    _atomic_write_json(os.path.join(proofs_dir(), f"{deal_id}.json"), proof)
+    proof_path = _io_safety.safe_child_path(proofs_dir(), f"{deal_id}.json")
+    _atomic_write_json(proof_path, proof)
 
     deals = _load_deals()
     current = _find_deal(deals, deal_id)
     if current is None:
         deal = dict(deal)
         deal["status"] = "proof_ready"
-        deal["proof_path"] = os.path.join(proofs_dir(), f"{deal_id}.json")
+        deal["proof_path"] = proof_path
         deal["demo_dir"] = demo_dir
         deal["reply_draft"] = reply_draft
         deals.append(deal)
     else:
         current["status"] = "proof_ready"
-        current["proof_path"] = os.path.join(proofs_dir(), f"{deal_id}.json")
+        current["proof_path"] = proof_path
         current["demo_dir"] = demo_dir
         current["reply_draft"] = reply_draft
         current["preview_path"] = html_path

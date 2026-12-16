@@ -23,7 +23,11 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _io_safety  # noqa: E402
 
 STORES = os.environ.get(
     "OMEGA_STORES", os.path.expanduser("~/.antigem/omega/stores.json")
@@ -45,10 +49,7 @@ def _fts_query(query: str) -> str:
 
 
 def load_stores() -> dict:
-    if os.path.exists(STORES):
-        with open(STORES, encoding="utf-8") as f:
-            return json.load(f)
-    return {"dbs": [], "dirs": []}
+    return _io_safety.safe_json_load(STORES, {"dbs": [], "dirs": []}, dict)
 
 
 def _ensure_notes_db() -> sqlite3.Connection:
@@ -86,8 +87,10 @@ def search(query: str, limit: int = 10) -> list:
         pass
 
     # 2. registered FTS5 dbs
-    for db in stores.get("dbs", []):
-        path = _expand(db["path"])
+    for db in stores.get("dbs", []) if isinstance(stores.get("dbs", []), list) else []:
+        if not isinstance(db, dict) or not db.get("path"):
+            continue
+        path = _expand(str(db["path"]))
         if not os.path.exists(path):
             continue
         try:
@@ -104,8 +107,10 @@ def search(query: str, limit: int = 10) -> list:
 
     # 3. registered text corpora (plain grep)
     q = query.lower()
-    for corp in stores.get("dirs", []):
-        pattern = os.path.join(_expand(corp["path"]), corp.get("glob", "*.md"))
+    for corp in stores.get("dirs", []) if isinstance(stores.get("dirs", []), list) else []:
+        if not isinstance(corp, dict) or not corp.get("path"):
+            continue
+        pattern = os.path.join(_expand(str(corp["path"])), corp.get("glob", "*.md"))
         for path in glob.glob(pattern)[:200]:
             try:
                 with open(path, encoding="utf-8", errors="replace") as f:
@@ -173,15 +178,32 @@ def ingest(path: str, source: str = None) -> dict:
 
 def export_bundle(out_path: str) -> dict:
     """Export queue + claim ledger + notes into one markdown bundle (full data portability)."""
-    import claim_ledger
-    import mission_queue
+    # load_sibling_safe works as a script (sibling dir on sys.path) and as
+    # a package (exocortex.claim_ledger / exocortex.mission_queue); a
+    # broken sibling degrades to an empty section instead of crashing.
+    claim_ledger = _io_safety.load_sibling_safe(__file__, "claim_ledger")
+    mission_queue = _io_safety.load_sibling_safe(__file__, "mission_queue")
     lines = ["# OMEGA memory export", f"_generated {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}_", ""]
     lines.append("## Missions")
-    for m in mission_queue._load():
-        lines.append(f"- [{m.get('status')}] T{m.get('tier')} {m.get('goal', '')[:120]}")
+    missions = []
+    if mission_queue is not None:
+        try:
+            missions = mission_queue._load()
+        except Exception:
+            missions = []
+    for m in missions:
+        if isinstance(m, dict):
+            lines.append(f"- [{m.get('status')}] T{m.get('tier')} {str(m.get('goal') or '')[:120]}")
     lines.append("\n## Claims")
-    for c in claim_ledger.load()[-200:]:
-        lines.append(f"- {c.get('ts')} {c.get('claim', '')[:120]}")
+    claims = []
+    if claim_ledger is not None:
+        try:
+            claims = claim_ledger.load()
+        except Exception:
+            claims = []
+    for c in claims[-200:]:
+        if isinstance(c, dict):
+            lines.append(f"- {c.get('ts')} {str(c.get('claim') or '')[:120]}")
     lines.append("\n## Notes")
     try:
         con = _ensure_notes_db()
@@ -190,20 +212,23 @@ def export_bundle(out_path: str) -> dict:
         con.close()
     except sqlite3.Error as e:
         lines.append(f"- notes unavailable: {e}")
-    with open(_expand(out_path), "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
+    _io_safety.atomic_text_save(_expand(out_path), "\n".join(lines))
     return {"ok": True, "out": out_path}
 
 
 def doctor() -> dict:
     stores = load_stores()
     report = {"notes_db": os.path.exists(NOTES_DB), "dbs": [], "dirs": []}
-    for db in stores.get("dbs", []):
-        path = _expand(db["path"])
-        ok = os.path.exists(path)
-        report["dbs"].append({"path": db["path"], "exists": ok})
-    for corp in stores.get("dirs", []):
-        path = _expand(corp["path"])
+    for db in stores.get("dbs", []) if isinstance(stores.get("dbs", []), list) else []:
+        if not isinstance(db, dict):
+            continue
+        raw_path = db.get("path") or ""
+        ok = bool(raw_path) and os.path.exists(_expand(str(raw_path)))
+        report["dbs"].append({"path": raw_path, "exists": ok})
+    for corp in stores.get("dirs", []) if isinstance(stores.get("dirs", []), list) else []:
+        if not isinstance(corp, dict) or not corp.get("path"):
+            continue
+        path = _expand(str(corp["path"]))
         report["dirs"].append({"path": corp["path"],
                                "files": len(glob.glob(os.path.join(path, corp.get("glob", "*.md"))))})
     return report

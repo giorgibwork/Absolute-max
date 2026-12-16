@@ -28,7 +28,8 @@ def _load_gemini_key() -> str:
     env_p = os.path.expanduser("~/.omega_env")
     if os.path.isfile(env_p):
         try:
-            txt = open(env_p, encoding="utf-8", errors="ignore").read()
+            with open(env_p, encoding="utf-8", errors="ignore") as _env_f:
+                txt = _env_f.read()
             m = re.search(r"^(?:export\s+)?GEMINI_API_KEY=([^\s#]+)", txt, re.M)
             if m:
                 return m.group(1).strip().strip('"').strip(chr(39))

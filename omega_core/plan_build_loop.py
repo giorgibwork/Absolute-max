@@ -590,14 +590,33 @@ def _default_critic(plan: BuildPlan, result: dict[str, Any], timeout_s: int = 12
     )
     res = run_deepseek_1214(prompt, timeout_s=int(timeout_s))
     text = str(res.get("text") or res.get("stdout") or res.get("stderr") or "")
+    model_used = str(res.get("model_used") or DEEPSEEK_V41_1214)
+    fallback_from = ""
+    if not res.get("ok") or _has_rate_limit_text(text):
+        try:
+            from omega_core.critic import call_gemini_rest
+
+            g_res = call_gemini_rest(prompt, timeout_s=min(int(timeout_s), 30))
+            if isinstance(g_res, dict) and g_res.get("ok") and str(g_res.get("text") or "").strip():
+                fallback_from = model_used
+                res = g_res
+                text = str(g_res.get("text") or "")
+                model_used = str(g_res.get("model") or "gemini-rest-critic")
+        except Exception as _exc:
+            from .errors import swallow
+
+            swallow("plan_build_loop.gemini_critic_fallback", _exc, hot=True)
     m = re.search(r"\b(PASS|FAIL)\b", text)
     verdict = m.group(1) if m else "FAIL"
-    return {
-        "model": str(res.get("model_used") or DEEPSEEK_V41_1214),
+    out = {
+        "model": model_used,
         "ok": bool(res.get("ok")) and verdict == "PASS",
         "verdict": verdict,
         "summary": text.strip()[:1000],
     }
+    if fallback_from:
+        out["fallback_from"] = fallback_from
+    return out
 
 
 _CODER_RATE_LIMIT_RE = re.compile(

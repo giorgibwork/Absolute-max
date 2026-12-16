@@ -47,7 +47,7 @@ def check(name: str, cond: bool, detail: str = "") -> None:
 def main() -> int:
     # --- mission queue ---
     m0 = mission_queue.add("research tendons", tier=0)
-    m1 = mission_queue.add("send summary to telegram", tier=1)
+    mission_queue.add("send summary to telegram", tier=1)
     check("queue.add tier0", m0["status"] == "queued" and m0["tier"] == 0)
     check("queue.add tier1 renders ACTION_QUEUE", os.path.exists(os.environ["OMEGA_ACTION_QUEUE"]))
     nxt = mission_queue.next_queued(0)
@@ -143,7 +143,8 @@ def main() -> int:
     mutation_runner.run_once(os.path.join(TMP, "tree"),
                              "echo SUITE-OUTPUT-VISIBLE; ! grep -q MUTATED omega_core/claim_ledger.py",
                              name="t")
-    st = json.load(open(os.environ["OMEGA_MUTATION_STATE"]))
+    with open(os.environ["OMEGA_MUTATION_STATE"], encoding="utf-8") as _st_f:
+        st = json.load(_st_f)
     check("mutation runner keeps tail on CAUGHT",
           "SUITE-OUTPUT-VISIBLE" in (st.get("tail") or ""), str(st.get("tail"))[:80])
 
@@ -165,7 +166,8 @@ def main() -> int:
                    "verify_cmd": f"echo tick >> {counter}"}, f)
     m2 = mission_queue.add("verify-once smoke", tier=0)
     st2 = orchestrator.process(m2, orchestrator.load_config(), log=lambda *_: None)
-    ticks = open(counter).read().count("tick")
+    with open(counter, encoding="utf-8") as _cnt_f:
+        ticks = _cnt_f.read().count("tick")
     check("orchestrator verify_cmd runs exactly once",
           st2 == "delivered" and ticks == 1, f"status={st2} ticks={ticks}")
 
@@ -274,7 +276,8 @@ def main() -> int:
     # --- export bundle: full data portability in one file ---
     out_md = os.path.join(TMP, "export.md")
     memory_door.export_bundle(out_md)
-    ex = open(out_md).read()
+    with open(out_md, encoding="utf-8") as _ex_f:
+        ex = _ex_f.read()
     check("memory_door.export_bundle", "## Missions" in ex and "## Claims" in ex and "## Notes" in ex)
 
     # --- time-budgeted depth: "scour for at least 30 minutes" -> 30-minute budget ---
@@ -324,7 +327,8 @@ def main() -> int:
         f.write("- `[OVERDUE]` **2020-01-01** (OVERDUE) — Test overdue tax filing\n- [ ] Confirm UK docs by Dec 15 2026\n")
     s1 = deadline_sync.sync_deadlines([dl_md])
     s2 = deadline_sync.sync_deadlines([dl_md])
-    aq_txt = open(os.environ["OMEGA_ACTION_QUEUE"], encoding="utf-8").read()
+    with open(os.environ["OMEGA_ACTION_QUEUE"], encoding="utf-8") as _aq_f:
+        aq_txt = _aq_f.read()
     check("deadline_sync imports + deduplicates + marks OVERDUE",
           s1["added"] == 2 and s2["added"] == 0 and "OVERDUE" in aq_txt,
           json.dumps({"s1": s1, "s2": s2}))

@@ -290,16 +290,56 @@ def atomic_json_write(path: str, data: Any, *, indent: int | None = None) -> Non
 
 
 def locked_file_op(lock_path: str, fn):
-    """Execute fn() while holding an exclusive advisory flock (prevents parallel hook RMW clobber)."""
-    import fcntl
+    """Execute fn() while holding an exclusive advisory flock (prevents parallel hook RMW clobber).
 
+    Android /sdcard FUSE rejects flock with ENOSYS/EOPNOTSUPP/EINVAL;
+    those errors mirror the lock to
+    tempfile.gettempdir()/omega_locks/<sha256[:16]>.lock (ExitStack,
+    no bare except:pass) instead of crashing the caller.
+    """
+    import contextlib
+    import errno
+    import fcntl
+    import hashlib
+    import tempfile
+
+    fuse_errnos = {errno.ENOSYS, errno.EOPNOTSUPP, errno.EINVAL}
+    if hasattr(errno, "ENOTSUP"):
+        fuse_errnos.add(errno.ENOTSUP)
     os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
-    with open(lock_path, "a+", encoding="utf-8") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+    with contextlib.ExitStack() as stack:
+        try:
+            lf = stack.enter_context(open(lock_path, "a+", encoding="utf-8"))
+        except OSError as exc:
+            if exc.errno not in fuse_errnos:
+                raise
+            lf = None
+        locked_file = None
+        if lf is not None:
+            try:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+                locked_file = lf
+            except OSError as exc:
+                if exc.errno not in fuse_errnos:
+                    raise
+        if locked_file is None:
+            mirror_dir = os.path.join(tempfile.gettempdir(), "omega_locks")
+            os.makedirs(mirror_dir, exist_ok=True)
+            digest = hashlib.sha256(os.path.abspath(lock_path).encode("utf-8")).hexdigest()[:16]
+            mirror_lf = stack.enter_context(open(os.path.join(mirror_dir, f"{digest}.lock"), "a+", encoding="utf-8"))
+            try:
+                fcntl.flock(mirror_lf.fileno(), fcntl.LOCK_EX)
+                locked_file = mirror_lf
+            except OSError as exc:
+                if exc.errno not in fuse_errnos:
+                    raise
+                locked_file = None
         try:
             return fn()
         finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+            if locked_file is not None:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(locked_file.fileno(), fcntl.LOCK_UN)
 
 
 def append_grepmem_fast(

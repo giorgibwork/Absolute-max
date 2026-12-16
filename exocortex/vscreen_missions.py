@@ -9,16 +9,16 @@ apps is hard-rejected with ValueError.
 from __future__ import annotations
 
 import argparse
-import contextlib
-import importlib.util
 import json
 import os
 import re
 import sys
-import tempfile
 import time
 import uuid
 from urllib.parse import urlparse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _io_safety  # noqa: E402
 
 ALLOWED_KINDS = {"FEED_SCOUT", "APP_CAPTURE", "URL_AUDIT"}
 ALLOWLIST_PACKAGES = {
@@ -79,31 +79,15 @@ def _ensure_dir(path: str) -> None:
 
 
 def _atomic_write_json(path: str, data) -> None:
-    _ensure_dir(os.path.dirname(path) or ".")
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".tmp-", suffix=".part")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False, sort_keys=True)
-            f.write("\n")
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    _io_safety.atomic_json_save(path, data)
 
 
-def _read_json(path: str, default):
-    if not os.path.exists(path):
-        return default
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (json.JSONDecodeError, ValueError, OSError):
-        return default
+def _read_json(path: str, default, expected_type=None):
+    return _io_safety.safe_json_load(path, default, expected_type)
 
 
 def _load_jobs() -> list:
-    data = _read_json(jobs_path(), [])
+    data = _read_json(jobs_path(), [], expected_type=(list, dict))
     if isinstance(data, dict):
         data = data.get("jobs") or []
     return [j for j in data if isinstance(j, dict)] if isinstance(data, list) else []
@@ -145,12 +129,11 @@ def _validate_recipe(kind: str, target_package: str, goal: str) -> str:
             raise ValueError(f"rejected_goal: read-only recipes cannot send/pay/enter credentials ({pattern.pattern})")
     if target:
         low_target = target.lower()
-        if low_target.startswith(("http://", "https://")):
-            if is_blocked_target(low_target):
-                raise ValueError("blocked_target: URL host is blocked")
-            # URL targets are valid for URL_AUDIT (and harmless elsewhere).
-            if normalized == "URL_AUDIT":
-                return normalized
+        # URL targets are valid for URL_AUDIT (and harmless elsewhere),
+        # but NEVER early-return here: the goal-URL blocked-host scan
+        # below must always run, even for URL_AUDIT recipes.
+        if low_target.startswith(("http://", "https://")) and is_blocked_target(low_target):
+            raise ValueError("blocked_target: URL host is blocked")
         if low_target not in ALLOWLIST_PACKAGES and not low_target.startswith(("http://", "https://")):
             raise ValueError(f"package_not_allowlisted: {target!r} is not in ALLOWLIST_PACKAGES")
         if low_target in ALLOWLIST_PACKAGES and normalized == "URL_AUDIT" and target:
@@ -208,32 +191,18 @@ def mark_running(job_id: str) -> dict:
 
 
 def _load_mind_mirror():
-    """Load sibling mind_mirror robustly (script dir, package import, or file path)."""
+    """Load sibling mind_mirror robustly; None on any loader failure, never raises."""
     try:
-        import mind_mirror  # noqa: PLC0415 - sibling loaded lazily on purpose
-
-        return mind_mirror
+        return _io_safety.load_sibling_safe(__file__, "mind_mirror")
     except Exception:
-        pass
-    try:
-        from exocortex import mind_mirror  # noqa: PLC0415
-
-        return mind_mirror
-    except Exception:
-        pass
-    sibling = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mind_mirror.py")
-    if os.path.exists(sibling):
-        spec = importlib.util.spec_from_file_location("_vscreen_mind_mirror", sibling)
-        if spec is not None and spec.loader is not None:
-            module = importlib.util.module_from_spec(spec)
-            sys.modules["_vscreen_mind_mirror"] = module
-            spec.loader.exec_module(module)
-            return module
-    return None
+        return None
 
 
 def _forward_to_mind(job: dict, items: list) -> tuple[int, int]:
-    mind = _load_mind_mirror()
+    try:
+        mind = _load_mind_mirror()
+    except Exception:
+        return 0, len(items)
     if mind is None:
         return 0, len(items)
     accepted = 0
@@ -253,10 +222,14 @@ def _forward_to_mind(job: dict, items: list) -> tuple[int, int]:
         if len(text) < 15:
             rejected += 1
             continue
-        if package.lower() in ALLOWLIST_PACKAGES and not package.lower().startswith("http"):
-            result = mind.ingest_event("scroll", package, text, url=url, dwell_ms=5000, action=action)
-        else:
-            result = mind.ingest_event("manual", package or "manual", text, url=url, dwell_ms=5000, action=action)
+        try:
+            if package.lower() in ALLOWLIST_PACKAGES and not package.lower().startswith("http"):
+                result = mind.ingest_event("scroll", package, text, url=url, dwell_ms=5000, action=action)
+            else:
+                result = mind.ingest_event("manual", package or "manual", text, url=url, dwell_ms=5000, action=action)
+        except Exception:
+            rejected += 1
+            continue
         if isinstance(result, dict) and result.get("accepted"):
             accepted += 1
         else:
@@ -279,8 +252,8 @@ def complete_job(job_id, items_captured, summary, feed_to_mind=True) -> dict:
         items_list = []
     forwarded = 0
     rejected = 0
-    if feed_to_mind and items_list:
-        forwarded, rejected = _forward_to_mind(job, items_list)
+    # Persist completion BEFORE forwarding: a broken mind_mirror loader
+    # must never lose the completed status or crash the caller.
     job["status"] = "completed"
     job["items_captured"] = count
     job["summary"] = summary or ""
@@ -288,6 +261,14 @@ def complete_job(job_id, items_captured, summary, feed_to_mind=True) -> dict:
     job["mind_rejected"] = rejected
     job["completed_ts"] = time.time()
     _save_jobs(jobs)
+    if feed_to_mind and items_list:
+        try:
+            forwarded, rejected = _forward_to_mind(job, items_list)
+        except Exception:
+            forwarded, rejected = 0, len(items_list)
+        job["mind_forwarded"] = forwarded
+        job["mind_rejected"] = rejected
+        _save_jobs(jobs)
     return {**job, "ok": True}
 
 

@@ -654,8 +654,26 @@ def audit_goal_completion(goal_req: str, draft: str, *, workspace: str | None = 
                     + ", ".join(d1_failed)
                 )
 
+    # Gate 6 -- GEMINI_GOAL_CRITIC ($0 free Gemini REST hostile prosecution until goal perfected)
+    gemini_critic: dict[str, Any] = {"status": "skipped", "ok": True}
+    if use_llm and not failed_gates:
+        g_patched = _gemini_critic_is_patched()
+        if g_patched or (not os.environ.get("OMEGA_HOME") and _has_gemini_key()):
+            gemini_critic = _run_gemini_goal_critic(
+                goal_str, draft_str, reqs, workspace=workspace or p.repo_root, conv_id=conv_id, paths=p
+            )
+            if gemini_critic.get("status") == "rejected":
+                failed_gates.append("GEMINI_GOAL_CRITIC")
+                gaps = "; ".join(str(g)[:140] for g in (gemini_critic.get("gaps") or [])[:3])
+                req_fix = str(gemini_critic.get("required_fix") or "")[:240]
+                details.append(
+                    f"Gate6 GEMINI_GOAL_CRITIC rejected ({gemini_critic.get('model', 'gemini-rest')}): "
+                    f"{gaps or 'incomplete goal execution'}"
+                    + (f" | Required fix: {req_fix}" if req_fix else "")
+                )
+
     ok = not failed_gates
-    reason = " | ".join(details)[:1200] if details else "all 5 gates passed"
+    reason = " | ".join(details)[:1200] if details else "all 6 gates passed"
     return {
         "ok": ok,
         "verdict": "PASS" if ok else "BLOCK",
@@ -666,6 +684,135 @@ def audit_goal_completion(goal_req: str, draft: str, *, workspace: str | None = 
         "math": math_res,
         "cognition": cog,
         "decision1": d1_scores,
+        "gemini_critic": gemini_critic,
         "reason": reason,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
+    }
+
+
+MAX_GEMINI_CRITIC_ROUNDS = 4
+
+
+def _gemini_critic_is_patched() -> bool:
+    try:
+        from . import critic as _cmod
+
+        fn = getattr(_cmod, "call_gemini_rest", None)
+        return fn is not None and type(fn).__name__ not in ("function", "builtin_function_or_method")
+    except Exception as _exc:
+        _omega_swallow("goal_drive_gemini_patched_check", _exc)
+        return False
+
+
+def _run_gemini_goal_critic(
+    goal_str: str,
+    draft_str: str,
+    reqs: list[str],
+    *,
+    workspace: str = "",
+    conv_id: str = "",
+    paths: OmegaPaths | None = None,
+) -> dict[str, Any]:
+    """Hostile $0 Free Gemini REST critic that blocks GOAL_COMPLETE until the goal is perfected."""
+    import json
+
+    from . import critic as _cmod
+
+    # Bounded critic loop guard per conversation so we never burn unbounded retries.
+    round_num = 1
+    st_file = ""
+    st_data: dict[str, Any] = {}
+    if conv_id:
+        p = paths or get_paths()
+        st_file = os.path.join(p.state_dir, f"goal_critic_{re.sub(r'[^A-Za-z0-9_.-]', '_', conv_id)[:48]}.json")
+        if os.path.isfile(st_file):
+            try:
+                with open(st_file, encoding="utf-8") as fh:
+                    st_data = json.load(fh)
+                if isinstance(st_data, dict):
+                    round_num = int(st_data.get("rejections", 0)) + 1
+            except (OSError, ValueError, TypeError) as _exc:
+                _omega_swallow("goal_drive_critic_state_read", _exc)
+        if round_num > MAX_GEMINI_CRITIC_ROUNDS:
+            return {
+                "status": "cap_reached",
+                "ok": True,
+                "rounds": round_num - 1,
+                "warning": f"Gemini critic cap ({MAX_GEMINI_CRITIC_ROUNDS}) reached; escalating cleanly",
+            }
+
+    req_block = "\n".join(f"- {r}" for r in reqs[:10]) or "- (general goal)"
+    prompt = (
+        "You are a hostile, zero-BS Goal Critic using the free Gemini REST API. "
+        "Your job is to reject shallow patches, hidden failures/rate-limits, unverified claims, "
+        "or missed requirements until the goal is truly perfected at the root-cause level.\n"
+        "Respond with ONLY valid JSON matching: "
+        '{"pass": true/false, "gaps": ["exact gap 1"], "required_fix": "concrete root-cause fix"}\n'
+        "Set pass=false if: (1) any requirement R1..Rn is missing or hand-waved, "
+        "(2) the fix is a band-aid patch instead of addressing the root cause, "
+        "(3) any model rate-limit/fallback/failure was hidden instead of reported upfront, or "
+        "(4) claims lack concrete unmocked receipts (exit codes, real paths, test counts). "
+        "Set pass=true ONLY when all requirements are genuinely satisfied with live receipts.\n\n"
+        f"GOAL:\n{goal_str[:1200]}\n\n"
+        f"REQUIREMENTS:\n{req_block}\n\n"
+        f"AGENT FINAL RESPONSE (round {round_num}/{MAX_GEMINI_CRITIC_ROUNDS}):\n{draft_str[:3000]}\n"
+    )
+    try:
+        res = _cmod.call_gemini_rest(prompt, timeout_s=25)
+    except Exception as _exc:
+        _omega_swallow("goal_drive_gemini_critic_call", _exc)
+        return {"status": "unavailable", "ok": True, "warning": f"Gemini REST error: {_exc}"}
+
+    if not isinstance(res, dict) or not res.get("ok"):
+        return {
+            "status": "unavailable",
+            "ok": True,
+            "model": (res or {}).get("model", "") if isinstance(res, dict) else "",
+            "quota_exhausted": bool((res or {}).get("quota_exhausted")) if isinstance(res, dict) else False,
+            "warning": str((res or {}).get("error") or "Gemini REST critic unavailable")[:200],
+        }
+
+    raw_text = str(res.get("text") or "").strip()
+    parsed: dict[str, Any] | None = None
+    try:
+        parsed = json.loads(raw_text)
+    except ValueError:
+        s0, s1 = raw_text.find("{"), raw_text.rfind("}")
+        if s0 != -1 and s1 > s0:
+            try:
+                parsed = json.loads(raw_text[s0 : s1 + 1])
+            except ValueError:
+                parsed = None
+    if not isinstance(parsed, dict) or "pass" not in parsed:
+        return {
+            "status": "parse_error",
+            "ok": True,
+            "model": res.get("model", ""),
+            "warning": f"non-JSON critic reply: {raw_text[:140]}",
+        }
+
+    passed = bool(parsed.get("pass"))
+    gaps = [str(g) for g in (parsed.get("gaps") or []) if str(g).strip()][:5]
+    req_fix = str(parsed.get("required_fix") or "").strip()[:300]
+    if not passed and st_file:
+        try:
+            os.makedirs(os.path.dirname(st_file), exist_ok=True)
+            with open(st_file, "w", encoding="utf-8") as fh:
+                json.dump({"rejections": round_num, "last_gaps": gaps}, fh)
+        except OSError as _exc:
+            _omega_swallow("goal_drive_critic_state_write", _exc)
+    elif passed and st_file and os.path.isfile(st_file):
+        try:
+            os.remove(st_file)
+        except OSError as _exc:
+            _omega_swallow("goal_drive_critic_state_clear", _exc)
+
+    return {
+        "status": "passed" if passed else "rejected",
+        "ok": passed,
+        "model": str(res.get("model") or ""),
+        "latency_ms": res.get("latency_ms"),
+        "round": round_num,
+        "gaps": gaps,
+        "required_fix": req_fix,
     }

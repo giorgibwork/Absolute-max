@@ -8,7 +8,6 @@ and are NEVER written into generated scraper/actor code.
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import re
@@ -18,6 +17,9 @@ import sys
 import tempfile
 import time
 import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _io_safety  # noqa: E402
 
 STATIC_EXTS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".css", ".js",
@@ -30,8 +32,17 @@ TRACKER_HOSTS = {
 }
 SECRET_HEADERS = {
     "authorization", "cookie", "x-api-key", "x-auth-token", "x-csrf-token",
-    "proxy-authorization", "set-cookie",
+    "proxy-authorization", "set-cookie", "x-access-token", "x-session-token",
+    "x-secret", "x-password",
 }
+
+_SECRET_HEADER_SUFFIXES = ("token", "secret", "apikey", "password", "passwd", "authorization", "cookie")
+_SECRET_HEADERS_NORM = frozenset(s.lower().replace("_", "").replace("-", "") for s in SECRET_HEADERS)
+
+
+def _is_secret_header_key(key) -> bool:
+    norm = str(key or "").lower().replace("_", "").replace("-", "")
+    return norm in _SECRET_HEADERS_NORM or norm.endswith(_SECRET_HEADER_SUFFIXES)
 
 
 def singularity_root() -> str:
@@ -60,34 +71,19 @@ def _ensure_dir(path: str) -> None:
 
 
 def _atomic_write_text(path: str, text: str) -> None:
-    _ensure_dir(os.path.dirname(path) or ".")
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".tmp-", suffix=".part")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
+    _io_safety.atomic_text_save(path, text)
 
 
 def _atomic_write_json(path: str, data) -> None:
-    _atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True))
+    _io_safety.atomic_json_save(path, data)
 
 
-def _read_json(path: str, default):
-    if not os.path.exists(path):
-        return default
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (json.JSONDecodeError, ValueError, OSError):
-        return default
+def _read_json(path: str, default, expected_type=None):
+    return _io_safety.safe_json_load(path, default, expected_type)
 
 
 def _load_blueprints() -> list:
-    data = _read_json(blueprints_path(), [])
+    data = _read_json(blueprints_path(), [], expected_type=(list, dict))
     if isinstance(data, dict):
         data = data.get("blueprints") or []
     return [b for b in data if isinstance(b, dict)] if isinstance(data, list) else []
@@ -109,7 +105,8 @@ def redact_headers(headers: dict) -> tuple[dict, list]:
         return redacted, env_vars
     for name, value in headers.items():
         key = str(name)
-        if key.lower() in SECRET_HEADERS:
+        norm = key.lower().replace("_", "").replace("-", "")
+        if norm in _SECRET_HEADERS_NORM or norm.endswith(_SECRET_HEADER_SUFFIXES):
             env_name = env_var_for_header(key)
             redacted[key] = "${" + env_name + "}"
             if env_name not in env_vars:
@@ -211,7 +208,16 @@ def _payload_score(item_count: int, top_keys: list, is_json: bool, is_graphql: b
 SECRET_BODY_KEYS = {
     "password", "passwd", "token", "access_token", "refresh_token", "secret",
     "api_key", "apikey", "api-key", "session", "cookie", "authorization",
+    "client_secret", "auth_token", "session_token", "session_id", "csrf_token",
+    "secret_key", "private_key", "access_key",
 }
+_SECRET_BODY_SUFFIXES = ("token", "secret", "apikey", "password", "passwd")
+_SECRET_BODY_KEYS_NORM = frozenset(s.lower().replace("_", "").replace("-", "") for s in SECRET_BODY_KEYS)
+
+
+def _is_secret_body_key(key) -> bool:
+    norm = str(key or "").lower().replace("_", "").replace("-", "")
+    return norm in _SECRET_BODY_KEYS_NORM or norm.endswith(_SECRET_BODY_SUFFIXES)
 CURSOR_KEYS = ("nextCursor", "endCursor", "hasNextPage", "next_page", "next", "offset", "cursor")
 PAGINATION_KEYS = CURSOR_KEYS
 
@@ -221,11 +227,17 @@ def _env_var_for_key(key: str) -> str:
 
 
 def redact_body(obj):
-    """Recursively redact sensitive JSON keys to ${ENV_VAR} placeholders. Zero raw secrets leak."""
+    """Recursively redact sensitive JSON keys to ${ENV_VAR} placeholders. Zero raw secrets leak.
+
+    Keys are normalized with lower().replace('_','').replace('-','')
+    so camelCase forms (accessToken, apiKey, refreshToken, ...) match
+    the snake_case secret list exactly like AccessToken does.
+    """
     if isinstance(obj, dict):
         out = {}
         for key, value in obj.items():
-            if str(key).lower() in SECRET_BODY_KEYS:
+            norm = str(key).lower().replace("_", "").replace("-", "")
+            if norm in _SECRET_BODY_KEYS_NORM or norm.endswith(_SECRET_BODY_SUFFIXES):
                 out[key] = "${" + _env_var_for_key(str(key)) + "}"
             else:
                 out[key] = redact_body(value)
@@ -245,7 +257,8 @@ def _body_env_vars(obj) -> list:
     names: list[str] = []
     if isinstance(obj, dict):
         for key, value in obj.items():
-            if str(key).lower() in SECRET_BODY_KEYS:
+            norm = str(key).lower().replace("_", "").replace("-", "")
+            if norm in _SECRET_BODY_KEYS_NORM or norm.endswith(_SECRET_BODY_SUFFIXES):
                 env_name = _env_var_for_key(str(key))
                 if env_name not in names:
                     names.append(env_name)
@@ -259,6 +272,53 @@ def _body_env_vars(obj) -> list:
                 if extra not in names:
                     names.append(extra)
     return names
+
+
+def _collect_secret_values(obj, out: set | None = None) -> set:
+    """Collect raw string values stored under secret body keys (recursively)."""
+    if out is None:
+        out = set()
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            if _is_secret_body_key(key) and isinstance(value, str) and value:
+                out.add(value)
+            _collect_secret_values(value, out)
+    elif isinstance(obj, list):
+        for item in obj:
+            _collect_secret_values(item, out)
+    return out
+
+
+def _collect_raw_secret_values(flows: list) -> set:
+    """Every raw secret value seen in captured headers/bodies, for the leak scan."""
+    secrets: set = set()
+    for flow in flows if isinstance(flows, list) else []:
+        if not isinstance(flow, dict):
+            continue
+        for header_key in ("request_headers", "headers", "request_header"):
+            headers = flow.get(header_key)
+            if isinstance(headers, dict):
+                for name, value in headers.items():
+                    if _is_secret_header_key(name) and isinstance(value, str) and value:
+                        secrets.add(value)
+        for body_key in ("request_body", "req_body", "requestBody", "reqBody", "body",
+                         "response_body", "body_preview", "response", "response_text"):
+            parsed, _is_json = _parse_body(flow.get(body_key))
+            if parsed is not None:
+                _collect_secret_values(parsed, secrets)
+    return secrets
+
+
+def _assert_no_raw_secrets(generated: str, raw_secrets: set) -> None:
+    """Raise RuntimeError if any collected raw secret appears in generated source."""
+    for secret in raw_secrets:
+        token = str(secret).strip()
+        candidates = [token]
+        if token.lower().startswith("bearer "):
+            candidates.append(token[7:].strip())
+        for candidate in candidates:
+            if len(candidate) >= 4 and candidate in generated:
+                raise RuntimeError("raw secret leaked into generated code")
 
 
 def _flow_request_body(flow: dict):
@@ -468,9 +528,9 @@ def _slugify(text: str) -> str:
 
 def _slug_for(candidate: dict, provided: str) -> str:
     if provided:
-        cleaned = re.sub(r"[^A-Za-z0-9_.\-]+", "-", provided.strip()).strip("-")
-        if cleaned:
-            return cleaned
+        # safe_slug strips '/', '..', etc.: slug='..' becomes the 'api'
+        # fallback, '../escape' becomes 'escape' — never a traversal.
+        return _io_safety.safe_slug(provided, fallback="api")
     host_label = str(candidate.get("host") or "api").split(".")[0]
     path_words = "-".join(w for w in re.split(r"[^a-z0-9]+", str(candidate.get("path") or "").lower()) if w)
     return _slugify(f"{host_label}-{path_words}")
@@ -841,9 +901,9 @@ def generate_artifacts(flows_path: str, slug: str = "") -> dict:
     if not candidates:
         return {"ok": False, "error": "no_candidates", "candidates": [], "count": 0}
     top = candidates[0]
-    final_slug = _slug_for(top, slug)
-    base_dir = os.path.join(ripper_dir(), final_slug)
-    actor_dir = os.path.join(base_dir, "apify_actor")
+    final_slug = _io_safety.safe_slug(_slug_for(top, slug), fallback="api")
+    base_dir = _io_safety.safe_child_path(ripper_dir(), final_slug)
+    actor_dir = _io_safety.safe_child_path(base_dir, "apify_actor")
     _ensure_dir(base_dir)
     _ensure_dir(actor_dir)
 
@@ -851,6 +911,11 @@ def generate_artifacts(flows_path: str, slug: str = "") -> dict:
     compile(scraper_src, "scraper.py", "exec")  # syntax verification before writing
     actor_src = _actor_main_source(top, final_slug)
     compile(actor_src, "main.py", "exec")
+    # HARD INVARIANT scan BEFORE writing/returning: no collected raw
+    # secret value (headers or bodies, any key casing) may appear in
+    # the generated scraper/actor source.
+    raw_secrets = _collect_raw_secret_values(flows)
+    _assert_no_raw_secrets(scraper_src + actor_src, raw_secrets)
 
     scraper_path = os.path.join(base_dir, "scraper.py")
     _atomic_write_text(scraper_path, scraper_src)
@@ -968,12 +1033,14 @@ def generate_artifacts(flows_path: str, slug: str = "") -> dict:
         "generated_ts": time.time(),
     }
 
-    # HARD INVARIANT self-check: no raw secret value may appear in generated code.
+    # HARD INVARIANT self-check (before returning): no raw secret value
+    # may appear in generated code, under any header/body key casing.
     generated = scraper_src + actor_src
+    _assert_no_raw_secrets(generated, raw_secrets)
     for header_name, raw_placeholder in (top.get("redacted_headers") or {}).items():
         if str(raw_placeholder).startswith("${") and len(str(raw_placeholder)) > 3:
             continue
-        if header_name.lower() in SECRET_HEADERS and str(raw_placeholder) in generated and "${" not in str(raw_placeholder):
+        if _is_secret_header_key(header_name) and str(raw_placeholder) in generated and "${" not in str(raw_placeholder):
             raise RuntimeError(f"secret header leaked into generated code: {header_name}")
 
     blueprints = [b for b in _load_blueprints() if b.get("slug") != final_slug]

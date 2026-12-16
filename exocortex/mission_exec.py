@@ -21,7 +21,6 @@ import os
 import py_compile
 import shutil
 import subprocess
-import sys
 import time
 
 DELIVERABLES_ROOT = os.environ.get(
@@ -163,7 +162,8 @@ def verify_mission(mission_id: str, goal: str = "") -> dict:
     elif not os.path.isfile(readme_path):
         errors.append(f"DELIVERABLE.md missing in {out_dir}")
     else:
-        body = open(readme_path, encoding="utf-8", errors="replace").read()
+        with open(readme_path, encoding="utf-8", errors="replace") as _readme_f:
+            body = _readme_f.read()
         if len(body.strip()) < 160:
             errors.append(f"DELIVERABLE.md too short ({len(body.strip())} bytes < 160)")
         low = body.lower()

@@ -23,6 +23,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _io_safety  # noqa: E402
 import claim_ledger  # noqa: E402
 import mission_queue  # noqa: E402
 
@@ -38,30 +39,32 @@ MAX_ATTEMPTS = 2
 STATES = ("compiled", "gathering", "building", "verifying")
 
 
+_DEFAULT_CONFIG = {
+    "decree_cmd": "true", "gather_cmd": "true", "build_cmd": "true",
+    "verify_cmd": "true", "budget_minutes_default": 60,
+}
+
+
 def load_config() -> dict:
-    if os.path.exists(CONFIG):
-        with open(CONFIG, encoding="utf-8") as f:
-            return json.load(f)
-    # Safe defaults: identity commands so the machine always runs.
-    return {
-        "decree_cmd": "true", "gather_cmd": "true", "build_cmd": "true",
-        "verify_cmd": "python3 -c 'print(1)'", "budget_minutes_default": 60,
-    }
+    # Safe defaults: identity commands so the machine always runs. The
+    # default verify_cmd is the placeholder "true" on purpose: process()
+    # refuses vacuous verification and escalates instead of delivering
+    # unverified work (a fake "python3 -c print(1)" verify would pass).
+    return _io_safety.safe_json_load(CONFIG, _DEFAULT_CONFIG, dict)
 
 
 def _checkpoint(mission_id: str, state: str, extra: dict = None) -> None:
-    data = {}
-    if os.path.exists(CHECKPOINT):
-        with open(CHECKPOINT, encoding="utf-8") as f:
-            data = json.load(f)
+    data = _io_safety.safe_json_load(CHECKPOINT, {}, dict)
     data[mission_id] = {"state": state, "ts": time.time(), **(extra or {})}
-    os.makedirs(os.path.dirname(CHECKPOINT), exist_ok=True)
-    with open(CHECKPOINT, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    _io_safety.atomic_json_save(CHECKPOINT, data)
 
 
 def _run_step(cmd: str, mission: dict, timeout: int) -> tuple:
     """Run one wired command. Returns (ok, tail). Fails loud, never silently."""
+    try:
+        timeout = max(1, int(timeout))
+    except (TypeError, ValueError, OverflowError):
+        timeout = 60
     full = cmd
     for key, val in (("GOAL", mission["goal"]), ("MISSION_ID", mission["id"]),
                      ("DOMAIN", mission.get("domain", "general")),
@@ -88,7 +91,10 @@ def process(mission: dict, cfg: dict, log=print) -> str:
             note="vacuous verification refused: verify_cmd is a placeholder - wire a real one")
         return "escalated"
     started = time.time()
-    timeout = int(mission.get("budget_minutes", 60) * 60 / 2)
+    try:
+        timeout = max(1, int(float(mission.get("budget_minutes", 60)) * 60 / 2))
+    except (TypeError, ValueError, OverflowError):
+        timeout = 60
     steps = (("compiled", cfg.get("decree_cmd", "true")),
              ("gathering", cfg.get("gather_cmd", "true")),
              ("building", cfg.get("build_cmd", "true")),
@@ -181,8 +187,7 @@ def main() -> int:
         print(json.dumps(results))
         return 0
     if args.cmd == "status":
-        if os.path.exists(CHECKPOINT):
-            print(json.dumps(json.load(open(CHECKPOINT)), indent=2))
+        print(json.dumps(_io_safety.safe_json_load(CHECKPOINT, {}, dict), indent=2))
         return 0
     return 2
 

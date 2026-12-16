@@ -140,7 +140,8 @@ def main() -> int:
         return 0 if result.get("ok") else 1
     if args.cmd == "status":
         if os.path.exists(STATE):
-            print(json.dumps(json.load(open(STATE)), indent=2))
+            with open(STATE, encoding="utf-8") as _state_f:
+                print(json.dumps(json.load(_state_f), indent=2))
         else:
             print('{"suite_status": "NEVER-TESTED"}')
         return 0

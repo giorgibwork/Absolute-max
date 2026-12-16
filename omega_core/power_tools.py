@@ -570,10 +570,13 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
             search_paths = list(site_dirs)
             pyvenv_cfg = os.path.join(REPO_ROOT, ".venv", "pyvenv.cfg")
             try:
-                if os.path.isfile(pyvenv_cfg) and "include-system-site-packages = true" in open(pyvenv_cfg, encoding="utf-8", errors="ignore").read().lower():
-                    for _sp in _site.getsitepackages():
-                        if os.path.isdir(_sp) and _sp not in search_paths:
-                            search_paths.append(_sp)
+                if os.path.isfile(pyvenv_cfg):
+                    with open(pyvenv_cfg, encoding="utf-8", errors="ignore") as _cfg_f:
+                        cfg_txt = _cfg_f.read().lower()
+                    if "include-system-site-packages = true" in cfg_txt:
+                        for _sp in _site.getsitepackages():
+                            if os.path.isdir(_sp) and _sp not in search_paths:
+                                search_paths.append(_sp)
             except OSError:
                 pass
             for sd in site_dirs:
@@ -675,7 +678,8 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
     bk_err = None
     if os.path.isfile(bk_fail):
         try:
-            bk_err = json.loads(open(bk_fail, encoding="utf-8").read())
+            with open(bk_fail, encoding="utf-8") as _bk_f:
+                bk_err = json.loads(_bk_f.read())
         except Exception:
             bk_err = {"error": "unreadable backup_fail.json"}
     checks["backup_health"] = {"ok": bk_err is None, "last_failure": bk_err}
@@ -685,7 +689,8 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
     omega_env_has = False
     oe = os.path.join(HOME, ".omega_env")
     if os.path.isfile(oe):
-        omega_env_has = "AGY_CLI_AUTO_COMPACT_OVERRIDE" in open(oe, encoding="utf-8", errors="ignore").read()
+        with open(oe, encoding="utf-8", errors="ignore") as _oe_f:
+            omega_env_has = "AGY_CLI_AUTO_COMPACT_OVERRIDE" in _oe_f.read()
     from .errors import get_error_summary_24h
     checks["silent_errors_24h"] = get_error_summary_24h()
 
@@ -695,7 +700,8 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
     _cli_creds = os.path.join(HOME, ".gemini-cli", ".gemini", "oauth_creds.json")
     g_rest_key = bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY"))
     if not g_rest_key and os.path.isfile(os.path.join(HOME, ".omega_env")):
-        oe_txt = open(os.path.join(HOME, ".omega_env"), encoding="utf-8", errors="ignore").read()
+        with open(os.path.join(HOME, ".omega_env"), encoding="utf-8", errors="ignore") as _oe_f:
+            oe_txt = _oe_f.read()
         g_rest_key = ("GEMINI_API_KEY=" in oe_txt) or ("GOOGLE_API_KEY=" in oe_txt)
     g_cli_auth = os.path.isfile(_cli_creds)
     # Google deprecated Gemini CLI OAuth for individuals; a marker records the live rejection.
