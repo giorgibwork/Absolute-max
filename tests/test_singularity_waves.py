@@ -170,8 +170,8 @@ class MindMirrorTests(IsolatedSingularityTest):
         cases = {
             "otp_short": "Your code is 482913 now thanks",
             "otp_mentioned": "Please enter the OTP 739201 for this longer verification step right away",
-            "api_key_sk": "REDACTED_TEST_TOKEN",
-            "github_token": "REDACTED_TEST_TOKEN",
+            "api_key_sk": "here is my rotated key " + "sk-" + "9f8e7d6c5b4a3210 for the dashboard service please",
+            "github_token": "token " + "ghp_" + "1234567890abcdefghij leaked into a public pastebin post today",
             "bearer": "header Bearer abcdefghijklmnopqrstuvwx1234567890 was copied from devtools today",
             "iban": "send it to DE89370400440532013000 when you get a chance please thanks",
             "card": "the card 4111 1111 1111 1111 was typed into the wrong form field yesterday",

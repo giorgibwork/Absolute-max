@@ -16,7 +16,7 @@ import time
 import types
 import unittest
 import urllib.parse
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from unittest.mock import MagicMock, patch
 
 from omega_core import get_paths
@@ -429,7 +429,7 @@ class TestSearchX(_PathsCase):
             {"text": "@someone mention", "author": "dan", "url": "https://x.com/dan/status/3", "isReply": False},
             {"full_text": "second fresh post", "username": "erin", "id": "4", "isReply": False},
         ]
-        expected_since = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d")
+        expected_since = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%d")
         with patch.object(omni_fetch, "run_apify_actor",
                           return_value={"ok": True, "items": raw}) as apify:
             r = search_x(["python agents"], max_items=10, since_days=7)

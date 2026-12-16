@@ -1,7 +1,6 @@
 """Tests for Ticket and Tool Projection (TICKET-AND-TOOLS v5.4)."""
 import unittest
 import tempfile
-import os
 
 from omega_core.ticket import (
     Ticket,
@@ -10,8 +9,6 @@ from omega_core.ticket import (
     truth_category,
     ticket_to_text,
     parse_ticket_text,
-    VALID_TOOL_CLASSES,
-    VALID_STATES,
     VALID_TRUTH_CATEGORIES,
 )
 from omega_core import get_paths

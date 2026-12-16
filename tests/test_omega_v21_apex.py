@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import subprocess
-import sys
 import unittest
 from pathlib import Path
 
@@ -71,7 +70,7 @@ class TestOmegaV21Apex(unittest.TestCase):
         lk = v21s.lookup_ast_symbol("verify_wiring")
         self.assertTrue(any(m["name"] == "verify_wiring" for m in lk["matches"]))
 
-        mh1 = v21s.model_health_record("test-bad-model", ok=False, ms=9000.0)
+        v21s.model_health_record("test-bad-model", ok=False, ms=9000.0)
         mh2 = v21s.model_health_record("test-bad-model", ok=False, ms=9500.0)
         self.assertTrue(mh2["cooldown_active"])
         rk = v21s.model_health_rank(["test-bad-model", "kilo-auto/free"])

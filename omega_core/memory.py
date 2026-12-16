@@ -175,6 +175,17 @@ def connect_vault(paths: OmegaPaths, *, read_only: bool = False) -> sqlite3.Conn
         _PROVENANCE_MIGRATED.add(paths.vault_db)
     mark_schema_bit(conn, SCHEMA_BIT_MEMORY)
     conn.commit()
+
+    # Idempotent vault upgrade (provenance columns, vault_docs index,
+    # vault_fts external-content index, sync triggers). A read-only connection
+    # never attempts DDL; a write connection runs it once then no-ops (<1 ms).
+    try:
+        if not read_only:
+            from .vault_upgrade import ensure_vault_schema
+            ensure_vault_schema(conn, repo_root=paths.repo_root, index_docs=True)
+    except Exception as _exc:
+        _omega_swallow("vault_upgrade_connect", _exc, hot=True)
+
     return conn
 
 

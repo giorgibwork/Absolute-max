@@ -14,8 +14,8 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from omega_core import ace_sidecar as ace
-from omega_core import get_paths
+from omega_core import ace_sidecar as ace  # noqa: E402
+from omega_core import get_paths  # noqa: E402
 
 
 class AceTestBase(unittest.TestCase):

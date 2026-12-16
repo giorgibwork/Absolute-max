@@ -13,7 +13,6 @@ import os
 import subprocess
 import unittest
 
-from omega_core import get_paths
 
 _REPO = os.environ.get("OMEGA_REPO") or os.path.expanduser("~/projects/Absolute-max")
 _PRE = os.path.join(_REPO, "native", "omega-pre-tool")

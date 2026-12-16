@@ -12,6 +12,7 @@ Node schema (all keys always present after append_node):
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
@@ -84,10 +85,8 @@ def append_node(tree_path: str, node: dict) -> dict:
     with open(path, "a", encoding="utf-8") as f:
         f.write(line + "\n")
         f.flush()
-        try:
+        with contextlib.suppress(OSError):
             os.fsync(f.fileno())
-        except OSError:
-            pass
     return out
 
 
@@ -239,7 +238,7 @@ def build_compacted_brief(nodes: list, leaf_id: str = None,
 
     leaf = lineage[-1].get("id", "")
     lines = [
-        "[compacted tree brief leaf={} nodes={}]".format(leaf, len(lineage)),
+        f"[compacted tree brief leaf={leaf} nodes={len(lineage)}]",
         "files_touched: " + (", ".join(files) if files else "(none)"),
         "last_green_sha: " + (last_green_sha or "none"),
     ]
@@ -267,7 +266,7 @@ def make_branch_summary(abandoned_nodes: list, reason: str) -> str:
     nodes = [n for n in (abandoned_nodes or []) if isinstance(n, dict)]
     head = "branch abandoned"
     if reason:
-        head += " ({})".format(reason[:200])
+        head += f" ({reason[:200]})"
     if not nodes:
         return head + ": no nodes recorded."
 

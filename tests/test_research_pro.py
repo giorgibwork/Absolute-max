@@ -13,9 +13,9 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-from omega_core import get_paths
-from omega_core.power_tools import repo_map
-from omega_core.research_pro import (
+from omega_core import get_paths  # noqa: E402
+from omega_core.power_tools import repo_map  # noqa: E402
+from omega_core.research_pro import (  # noqa: E402
     decompose_query_facets,
     extract_academic_ids,
     extract_best_passages,

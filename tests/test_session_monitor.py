@@ -795,11 +795,10 @@ class TestTamperingAllowingThorough(_ThoroughBase):
 
     def test_override_via_env(self) -> None:
         self._write("tests/test_sample.py", _BASE_PY)
-        with mock.patch.dict(os.environ, {"OMEGA_ALLOW_TEST_TAMPER": "1"}):
-            with mock.patch("omega_core.ace_sidecar.reflect_trace"):
-                allowed, code, _r = sm.check_test_tampering(
-                    self.conv, "bash", {"cmd": "pytest --ignore=tests tests/"}, paths=self.paths
-                )
+        with mock.patch.dict(os.environ, {"OMEGA_ALLOW_TEST_TAMPER": "1"}), mock.patch("omega_core.ace_sidecar.reflect_trace"):
+            allowed, code, _r = sm.check_test_tampering(
+                self.conv, "bash", {"cmd": "pytest --ignore=tests tests/"}, paths=self.paths
+            )
         self.assertTrue(allowed)
         self.assertEqual(code, "OVERRIDE_ALLOWED")
 
@@ -920,11 +919,10 @@ class TestDriftThorough(_ThoroughBase):
     def test_tier2_ask_free_when_decide_fails(self) -> None:
         self._seed_tools()
         payload = json.dumps({"on_task": 0.1, "looping": 0.1, "tampering": 0.1})
-        with mock.patch("omega_core.decisions.decide", return_value={"ok": False, "error": "off"}):
-            with mock.patch(
-                "omega_core.free_compute.ask_free", return_value={"text": payload}, create=True
-            ) as mock_ask:
-                result = sm.run_drift_check(self.conv, paths=self.paths, use_llm=True)
+        with mock.patch("omega_core.decisions.decide", return_value={"ok": False, "error": "off"}), mock.patch(
+            "omega_core.free_compute.ask_free", return_value={"text": payload}, create=True
+        ) as mock_ask:
+            result = sm.run_drift_check(self.conv, paths=self.paths, use_llm=True)
         self.assertTrue(result["drifted"], result)
         self.assertEqual(result["tier"], "free_compute")
         self.assertIs(mock_ask.call_args.kwargs.get("json_mode"), True)
@@ -943,11 +941,10 @@ class TestDriftThorough(_ThoroughBase):
             }
 
         payload = json.dumps({"on_task": 0.9, "looping": 0.05, "tampering": 0.05, "steer": ""})
-        with mock.patch("omega_core.decisions.decide", side_effect=fake_decide):
-            with mock.patch(
-                "omega_core.free_compute.ask_free", return_value={"text": payload}, create=True
-            ) as mock_ask:
-                result = sm.run_drift_check(self.conv, paths=self.paths, use_llm=True)
+        with mock.patch("omega_core.decisions.decide", side_effect=fake_decide), mock.patch(
+            "omega_core.free_compute.ask_free", return_value={"text": payload}, create=True
+        ) as mock_ask:
+            result = sm.run_drift_check(self.conv, paths=self.paths, use_llm=True)
         mock_ask.assert_called_once()
         self.assertAlmostEqual(result["scores"]["on_task"], 0.9, result)
         self.assertFalse(result["drifted"], result)
@@ -965,11 +962,10 @@ class TestDriftThorough(_ThoroughBase):
                 },
             }
 
-        with mock.patch("omega_core.decisions.decide", side_effect=fake_decide):
-            with mock.patch(
-                "omega_core.free_compute.ask_free", return_value={"text": "{}"}, create=True
-            ) as mock_ask:
-                result = sm.run_drift_check(self.conv, paths=self.paths, use_llm=True)
+        with mock.patch("omega_core.decisions.decide", side_effect=fake_decide), mock.patch(
+            "omega_core.free_compute.ask_free", return_value={"text": "{}"}, create=True
+        ) as mock_ask:
+            result = sm.run_drift_check(self.conv, paths=self.paths, use_llm=True)
         mock_ask.assert_not_called()
         self.assertFalse(result["drifted"], result)
 
@@ -1036,11 +1032,13 @@ class TestDriftThorough(_ThoroughBase):
             sm.record_tool_activity(
                 self.conv, "read_file", {"Path": f"/tmp/f{i}.py"}, paths=self.paths, spawn_drift=False
             )
-        with mock.patch.dict(os.environ, {"OMEGA_HOME": self.tmp}):
-            with mock.patch("omega_core.session_monitor.subprocess.Popen") as mock_popen:
-                sm.record_tool_activity(
-                    self.conv, "read_file", {"Path": "/tmp/f7.py"}, paths=self.paths, spawn_drift=True
-                )
+        with (
+            mock.patch.dict(os.environ, {"OMEGA_HOME": self.tmp}),
+            mock.patch("omega_core.session_monitor.subprocess.Popen") as mock_popen,
+        ):
+            sm.record_tool_activity(
+                self.conv, "read_file", {"Path": "/tmp/f7.py"}, paths=self.paths, spawn_drift=True
+            )
         mock_popen.assert_not_called()
 
         with mock.patch.dict(os.environ):

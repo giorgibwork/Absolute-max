@@ -415,6 +415,32 @@ def cmd_deepseek(args) -> None:
         sys.exit(1)
 
 
+
+def cmd_vault_recall(args) -> None:
+    """omega vault recall <query> — single-index FTS5 recall with provenance."""
+    from omega_core.vault_upgrade import vault_recall
+    res = vault_recall(
+        get_paths().vault_db,
+        " ".join(args.query),
+        limit=args.limit,
+        kind=args.kind,
+    )
+    _jprint(res)
+
+
+def cmd_vault_stats(args) -> None:
+    """omega vault stats — schema/index stats + integrity_check."""
+    import sqlite3
+    from omega_core.vault_upgrade import ensure_vault_schema, vault_stats
+    paths = get_paths()
+    conn = sqlite3.connect(paths.vault_db, timeout=5.0)
+    try:
+        ensure_vault_schema(conn, repo_root=paths.repo_root, index_docs=True)
+        _jprint(vault_stats(conn))
+    finally:
+        conn.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="omega", description="OMEGA APEX Sovereign Personal OS")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -478,6 +504,13 @@ def build_parser() -> argparse.ArgumentParser:
     pmc.add_argument("query", nargs="+")
     pmc.add_argument("--limit", type=int, default=6)
     pmc.set_defaults(func=cmd_mem)
+    pmvr = msub.add_parser("vault-recall", help="Recall from the single vault_docs FTS5 index (provenance + sha256)")
+    pmvr.add_argument("query", nargs="+")
+    pmvr.add_argument("--limit", "-n", type=int, default=5)
+    pmvr.add_argument("--kind", default=None)
+    pmvr.set_defaults(func=cmd_vault_recall)
+    pmvs = msub.add_parser("vault-stats", help="Print vault schema/index stats and integrity")
+    pmvs.set_defaults(func=cmd_vault_stats)
 
     po = sub.add_parser("obsidian", help="Obsidian vault sync & inbox ingest")
     osub = po.add_subparsers(dest="obs_cmd", required=True)

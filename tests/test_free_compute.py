@@ -298,12 +298,11 @@ class TestCodeAndVerify(IsolatedOmegaTest):
         with patch(
             "omega_core.free_compute.run_free",
             return_value={"ok": True, "rc": 0, "attempts": 1, "model_used": MUSE, "text": "wrote"},
-        ) as mock_run:
-            with patch(
-                "omega_core.free_compute._run_verify",
-                side_effect=[(124, "verify timed out"), (0, "PASS")],
-            ):
-                res = code_and_verify("write code", "pytest -q", max_retries=2)
+        ) as mock_run, patch(
+            "omega_core.free_compute._run_verify",
+            side_effect=[(124, "verify timed out"), (0, "PASS")],
+        ):
+            res = code_and_verify("write code", "pytest -q", max_retries=2)
         self.assertTrue(res["ok"], res)
         self.assertTrue(res["reverified"], res)
         self.assertEqual(res["attempts"], 1)
@@ -313,12 +312,11 @@ class TestCodeAndVerify(IsolatedOmegaTest):
         with patch(
             "omega_core.free_compute.run_free",
             return_value={"ok": True, "rc": 0, "attempts": 1, "model_used": MUSE, "text": "x"},
-        ) as mock_run:
-            with patch(
-                "omega_core.free_compute._run_verify",
-                side_effect=[(124, "timeout"), (1, "FAIL-tail"), (0, "PASS")],
-            ):
-                res = code_and_verify("write code", "pytest -q", max_retries=2)
+        ) as mock_run, patch(
+            "omega_core.free_compute._run_verify",
+            side_effect=[(124, "timeout"), (1, "FAIL-tail"), (0, "PASS")],
+        ):
+            res = code_and_verify("write code", "pytest -q", max_retries=2)
         self.assertTrue(res["verified"], res)
         self.assertFalse(res["reverified"], res)
         self.assertEqual(res["attempts"], 2)
@@ -675,7 +673,7 @@ class TestKiloGateway(IsolatedOmegaTest):
                 raise AssertionError("private prompt must never reach Kilo Gateway")
             return _proc("private-ok")
 
-        with patch("omega_core.free_compute.subprocess.run", side_effect=side) as m:
+        with patch("omega_core.free_compute.subprocess.run", side_effect=side):
             res = run_free("secret", gateway="kilo", role="private")
         self.assertTrue(res["ok"], res)
         self.assertTrue(res["privacy_kill_switch"])

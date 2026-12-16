@@ -117,7 +117,6 @@ class PersistentRunnerTest(unittest.TestCase):
     def test_happy_path_sleeping_then_done_with_claims(self) -> None:
         marker = os.path.join(self.root, "out.txt")
         counter = os.path.join(self.root, "counter.txt")
-        deliverables = self.env["OMEGA_DELIVERABLES"]
         success = (
             f"open({marker!r}, 'w').write('persistent proof output for the reviewer\\n')\n"
             "mid = os.environ.get('MISSION_ID', '')\n"
