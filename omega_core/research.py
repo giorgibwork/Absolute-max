@@ -74,10 +74,13 @@ ObsidianSync = _LazyAttr(lambda: __import__("omega_core.obsidian", fromlist=["Ob
 DEFAULT_VAULT_DIR = os.path.join("/sdcard", "Documents", "OmegaVault")
 
 MODE_CAPS = {
-    "FAST": {"max_urls": 8, "timeout_s": 25, "deep_indexes": True, "use_jury": False},
-    "STANDARD": {"max_urls": 20, "timeout_s": 55, "deep_indexes": True, "use_jury": False},
-    "DEEP": {"max_urls": 80, "timeout_s": 180, "deep_indexes": True, "use_jury": True},
-    "MASSIVE": {"max_urls": 120, "timeout_s": 210, "deep_indexes": True, "use_jury": False},
+    # NO FAST/SKIM MODE: FAST & STANDARD promote directly to 300-page DEEP Non-Consensus Max;
+    # MASSIVE / APEX push to the full 500-page ceiling.
+    "FAST": {"max_urls": 300, "timeout_s": 240, "deep_indexes": True, "use_jury": True},
+    "STANDARD": {"max_urls": 300, "timeout_s": 240, "deep_indexes": True, "use_jury": True},
+    "DEEP": {"max_urls": 300, "timeout_s": 240, "deep_indexes": True, "use_jury": True},
+    "MASSIVE": {"max_urls": 500, "timeout_s": 300, "deep_indexes": True, "use_jury": True},
+    "APEX": {"max_urls": 500, "timeout_s": 300, "deep_indexes": True, "use_jury": True},
 }
 
 
@@ -180,7 +183,7 @@ ZH_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?:react|next|typescript|web|frontend|css|browser|chrome|devtools)\b", re.IGNORECASE), "前端 性能 实战 踩坑 源码"),
     (re.compile(r"\b(?:gpu|cuda|vram|chip|npu|snapdragon|quantization|gguf|vllm)\b", re.IGNORECASE), "骁龙8Gen2 显卡 推理 量化 实测"),
     (re.compile(r"\b(?:docker|kubernetes|cloud|firebase|deploy|ci|github\s*actions|serverless)\b", re.IGNORECASE), "云原生 部署 架构 实战 踩坑"),
-    (re.compile(r"\b(?:game|roblox|tsb|combo|input|frame|ping|network)\b", re.IGNORECASE), "游戏 触控延迟 帧率波动 网络抖动 优化"),
+    (re.compile(r"\b(?:roblox|tsb|strongest\s+battlegrounds|combo|input[- ]?(?:lag|latency|delay)|frame[- ]?(?:rate|pacing|data|time)|ping|network[- ]?(?:jitter|latency))\b", re.IGNORECASE), "游戏 触控延迟 帧率波动 网络抖动 优化"),
     (re.compile(r"\b(?:linux|bash|zsh|shell|cli|terminal|ssh|git|worktree)\b", re.IGNORECASE), "终端 命令行 效率 脚本 技巧"),
     (re.compile(r"\b(?:paper|arxiv|research|study|proof|theorem|science|biology)\b", re.IGNORECASE), "论文 复现 评测 实验 分析"),
     (re.compile(r"\b(?:visa|ielts|uk|immigration|tax|finance|bank)\b", re.IGNORECASE), "攻略 经验 避坑 实测"),
@@ -194,7 +197,7 @@ JA_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
 ]
 
 RU_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\b(?:poco\s+f6(?:\s+pro)?|vermeer|redmi\s*k70|touch|swipe|thermal|throttl\w*|frame\s*pacing|bufferbloat|jitter)\b", re.IGNORECASE), "задержка касания троттлинг фреймтайм джиттер оптимизация"),
+    (re.compile(r"\b(?:poco\s+f6(?:\s+pro)?|vermeer|redmi\s*k70|touch[- ]?(?:latency|sampling|delay)|thermal\s*throttl\w*|frame\s*pacing|bufferbloat|network\s*jitter)\b", re.IGNORECASE), "задержка касания троттлинг фреймтайм джиттер оптимизация"),
     (re.compile(r"\b(?:agent|llm|ai|gemini|antigravity|mcp|rag|prompt|harness)\b", re.IGNORECASE), "языковые модели ИИ агенты архитектура нейросети"),
     (re.compile(r"\b(?:android|hyperos|shizuku|axmanager|poco|kernel|linux|security|reverse[- ]?engineer\w*|sqlite|rust|fts5|cache)\b", re.IGNORECASE), "Android Linux ядро оптимизация производительность бенчмарк"),
     (re.compile(r"\b(?:armwrestling|arm\s*wrestl|pronation|supination|riser|cupping|backpressure|sidepressure|hook|toproll|tendon|wrist|forearm)\b", re.IGNORECASE), "армрестлинг тренировка пронация предплечье связки биомеханика"),
@@ -1175,7 +1178,7 @@ def _discover_arxiv(query: str, limit: int = 4) -> list[dict[str, str]]:
     # and constrain technical queries to CS categories so generic tokens don't
     # pull off-topic physics papers.
     _dom = _classify_query_domain(query)
-    if _dom == "sports_health":
+    if _dom != "tech_code" and not re.search(r"\b(?:arxiv|theorem|proof|quantum|physics|cryptography|algorithm)\b", query, re.IGNORECASE):
         return []
     _cats = "(cat:cs.AI OR cat:cs.CL OR cat:cs.SE OR cat:cs.LG OR cat:cs.CR OR cat:cs.RO OR cat:cs.DC OR cat:cs.MA)"
     _sq = f"{_cats} AND all:{query}"
@@ -1637,10 +1640,14 @@ def _discover_reddit_arctic(query: str, limit: int = 4) -> list[dict[str, str]]:
     _dom0 = _classify_query_domain(query)
     if _dom0 == "sports_health":
         _subs0 = ("armwrestling", "weightlifting")
+    elif _dom0 == "finance_legal":
+        _subs0 = ("UKPersonalFinance", "ukvisa")
+    elif _dom0 == "gaming_perf":
+        _subs0 = ("roblox", "Fighters")
     elif _dom0 == "tech_code":
         _subs0 = ("LocalLLaMA", "programming")
     else:
-        _subs0 = ("technology", "programming")
+        _subs0 = ("AskScience", "explainlikeimfive")
     _subs0 = _subs0[:2]
     toks = {t.lower() for t in tokenize_multilingual(query, min_latin=3, max_tokens=8) if t.lower() not in STOPWORDS}
 
@@ -1954,11 +1961,27 @@ MED_COLLISION_RX = re.compile(r"\b(?:ischemia|cultivation|ginkgo|biloba|soil|pat
 ARM_CPU_COLLISION_RX = re.compile(r"(?:ARM体系结构|ARM64|ARMv[789]|Cortex-[AMR]|微处理器|嵌入式|单片机|assembly\s+arm|arm\s+processor|arm\s+architecture)", re.IGNORECASE)
 
 
+FINANCE_LEGAL_RX = re.compile(
+    r"\b(?:visa|immigration|uk\s+spouse|marriage|tax|grant|finance|financial|bank|invest\w*|trading|quant|polymarket|crypto|arbitrage|contract|legal|law|mortgage|startup|revenue|monetize|salary|budget)\b",
+    re.IGNORECASE,
+)
+GAMING_PERF_RX = re.compile(
+    r"\b(?:roblox|tsb|strongest\s+battlegrounds|saitama|hitbox|frame\s*data|esports|combo\s+guide|m1\s+trade)\b",
+    re.IGNORECASE,
+)
+
+
 def _classify_query_domain(query: str) -> str:
     is_sports = bool(SPORTS_RX.search(query))
     is_tech = bool(TECH_RX.search(query))
+    is_fin = bool(FINANCE_LEGAL_RX.search(query))
+    is_game = bool(GAMING_PERF_RX.search(query))
     if is_sports and not is_tech:
         return "sports_health"
+    if is_fin and not is_tech:
+        return "finance_legal"
+    if is_game and not is_tech:
+        return "gaming_perf"
     if is_tech and not is_sports:
         return "tech_code"
     return "general"
@@ -2326,7 +2349,7 @@ class ResearchEngine:
         export_obsidian: bool = False,
         vault_dir: str = DEFAULT_VAULT_DIR,
     ) -> dict[str, Any]:
-        m = {"QUICK": "STANDARD", "MAX": "DEEP", "APEX": "DEEP"}.get(mode.upper().strip(), mode.upper().strip())
+        m = {"FAST": "DEEP", "QUICK": "DEEP", "STANDARD": "DEEP", "MAX": "APEX", "APEX": "APEX"}.get(mode.upper().strip(), mode.upper().strip())
         if m not in MODE_CAPS:
             raise ValueError(f"Unsupported research mode: {mode}. Choose FAST, STANDARD, or DEEP.")
         cfg = MODE_CAPS[m]

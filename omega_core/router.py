@@ -294,10 +294,12 @@ def classify_user_intent(user_input: str) -> list[dict[str, str]]:
         })
     elif FAST_RESEARCH_RX.search(txt):
         routes.append({
-            "intent": "FAST_RESEARCH",
+            "intent": "DEEP_RESEARCH",
             "directive": (
-                "[Omega->FAST] Run `omega crawl \"<topic>\" --query-only` (<5ms, 0 tokens) and `omega research \"<topic>\"` "
-                "(native CN 红米K70/澎湃OS/触控采样率 & RU practitioner expansion) before `search_web` (cap <=2 gap-fills; never obvious English spam)."
+                "[Omega->DEEP] NO FAST MODE: ALWAYS run deep 300-500 page Non-Consensus Max via "
+                "`omega research \"<topic>\" --mode DEEP` (300p) or `--mode APEX` (500p) + "
+                "`omega non-consensus \"<topic>\"` (HyperResearch 8-source scholar + pre-RRF syndication audit + vault-recall + Move-37). "
+                "Domain-agnostic: auto-routes sports/health, finance/legal, gaming, tech/code, and general queries with zero tech token leakage."
             ),
         })
 
