@@ -148,6 +148,9 @@ class TestJudge1000xAntiNiceness(IsolatedOmegaTest):
         fake, seen = self._fake({"anti_sycophancy_pushback": 0.40, "falsifier_present": 0.50})
         with patch.object(decisions, "decide", fake):
             res = decisions.judge_1000x_anti_niceness("goal", "draft", threshold=0.72)
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["api_ok"])
+        self.assertFalse(res["passed"])
         self.assertEqual(res["failed_axes"], ["anti_sycophancy_pushback", "falsifier_present"])
         self.assertEqual(res["weakest_axis"], "anti_sycophancy_pushback")
         self.assertEqual(res["passed_count"], 10)
@@ -453,6 +456,11 @@ class TestResearchPruneHelper(IsolatedOmegaTest):
             self.assertEqual(hits, self.HITS[:1])
             self.assertTrue(meta["used"])
             self.assertEqual(meta["dropped"], 1)
+            with patch.object(decisions, "prune_context_batch",
+                              return_value={"pruned": True, "items": [], "model": "models/gemini-decision-2"}):
+                hits_empty, meta_empty = research.prune_hits_with_decision2("q", self.HITS)
+            self.assertEqual(hits_empty, self.HITS)
+            self.assertTrue(meta_empty["starvation_guard"])
             with patch.object(decisions, "prune_context_batch",
                               return_value={"pruned": False, "items": self.HITS}):
                 hits2, meta2 = research.prune_hits_with_decision2("q", self.HITS)

@@ -20,6 +20,9 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _io_safety  # noqa: E402
+
 STATE = os.environ.get(
     "OMEGA_MUTATION_STATE",
     os.path.expanduser("~/.antigem/omega/ledger/mutation_status.json"),
@@ -36,8 +39,8 @@ DEFAULT_MUTATIONS = [
      "find": 'ok = proc.returncode == entry.get("exit_code") == 0',
      "replace": "ok = True  # MUTATED: verify always passes"},
     {"name": "tier-gate-off", "path": "exocortex/mission_queue.py",
-     "find": 'if m["status"] == "queued" and m["tier"] <= tier_max:',
-     "replace": 'if m["tier"] <= tier_max:  # MUTATED: tier gate off'},
+     "find": 'if m.get("status") == "queued" and m.get("tier", 0) <= tier_max:',
+     "replace": 'if m.get("tier", 0) <= tier_max:  # MUTATED: tier gate off'},
     {"name": "budget-off", "path": "exocortex/orchestrator.py",
      "find": "return (time.time() - started) > limit",
      "replace": "return False  # MUTATED: budget never trips"},
@@ -59,9 +62,10 @@ def resolve_target(tree: str, rel_path: str) -> str | None:
 def _load_mutations(tree: str) -> list:
     path = os.path.join(tree, "mutations.json")
     if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    return DEFAULT_MUTATIONS
+        loaded = _io_safety.safe_json_load(path, DEFAULT_MUTATIONS, list)
+        if loaded:
+            return loaded
+    return list(DEFAULT_MUTATIONS)
 
 
 def _apply(tree: str, mut: dict):
@@ -84,9 +88,7 @@ def _restore(target: str, backup: str) -> None:
 
 
 def _save_state(state: dict) -> None:
-    os.makedirs(os.path.dirname(STATE) or ".", exist_ok=True)
-    with open(STATE, "w", encoding="utf-8") as f:
-        json.dump(state, f, indent=2)
+    _io_safety.atomic_json_save(STATE, state)
 
 
 def run_once(tree: str, test_cmd: str, name: str = None, timeout: int = 900) -> dict:
@@ -140,8 +142,8 @@ def main() -> int:
         return 0 if result.get("ok") else 1
     if args.cmd == "status":
         if os.path.exists(STATE):
-            with open(STATE, encoding="utf-8") as _state_f:
-                print(json.dumps(json.load(_state_f), indent=2))
+            st = _io_safety.safe_json_load(STATE, {"suite_status": "CORRUPT-STATE"}, dict)
+            print(json.dumps(st, indent=2))
         else:
             print('{"suite_status": "NEVER-TESTED"}')
         return 0

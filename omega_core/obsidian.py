@@ -297,9 +297,17 @@ class ObsidianSync:
 
         # 1. All 13 Canonical Subsystems from ledger/status.json
         ledger_path = os.path.join(self.paths.repo_root, "ledger", "status.json")
+        ledger: dict = {}
         if os.path.exists(ledger_path):
-            with open(ledger_path, encoding="utf-8") as f:
-                ledger = json.load(f)
+            try:
+                with open(ledger_path, encoding="utf-8") as f:
+                    loaded_ledger = json.load(f)
+                if isinstance(loaded_ledger, dict):
+                    ledger = loaded_ledger
+            except (OSError, ValueError) as _exc:
+                from .errors import swallow
+                swallow("obsidian.status_ledger_load", _exc)
+        if ledger:
             plane_hubs: dict[str, list[str]] = {}
             for s in ledger.get("subsystems", []):
                 sname = f"Sys-{_slug(s['id'])}-{_slug(s['name'])[:28]}"

@@ -700,8 +700,12 @@ def main(argv=None):
     ap.add_argument("--self-test", dest="self_test", default="")
     args = ap.parse_args(argv)
     if args.self_test:
-        with open(args.self_test, encoding="utf-8") as f:
-            sample = json.load(f)
+        try:
+            with open(args.self_test, encoding="utf-8") as f:
+                sample = json.load(f)
+        except (OSError, ValueError) as exc:
+            print(json.dumps({"ok": False, "error": str(exc), "extracted_items": 0}))
+            return 1
         items, path, pagination = _discover(sample)
         print(json.dumps({"extracted_items": len(items), "items": len(items), "written": len(items), "list_path": path, "pagination": pagination}))
         return 0 if len(items) >= 1 else 1

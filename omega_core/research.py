@@ -82,18 +82,19 @@ MODE_CAPS = {
 
 
 def prune_hits_with_decision2(query, hits, *, threshold=0.70):
-    """Opt-in Decision-2 semantic prune of research hits before downstream use.
+    """Always-on online Decision-2 semantic prune of research hits before downstream use.
 
-    Skipped (hits unchanged) when ``OMEGA_HOME`` isolation is set or Decision-2
-    is unavailable/offline. Returns ``(hits, meta)`` mirroring the rerank
-    convention. Auto-wired into the research flow only behind the
-    ``OMEGA_PRUNE_HITS_DECISION2=1`` opt-in env flag.
+    Skipped (hits unchanged) when ``OMEGA_HOME`` isolation is set, ``OMEGA_PRUNE_HITS_DECISION2=0``,
+    or Decision-2 is unavailable/offline. If every hit falls below ``threshold``, keeps up to
+    3 top hits (starvation guard) so downstream synthesis is never starved.
     """
     hits_list = list(hits or [])
     if not hits_list:
         return hits_list, {"used": False}
     if os.environ.get("OMEGA_HOME"):
         return hits_list, {"used": False, "skipped": True, "reason": "OMEGA_HOME"}
+    if os.environ.get("OMEGA_PRUNE_HITS_DECISION2", "1") == "0":
+        return hits_list, {"used": False, "skipped": True, "reason": "disabled"}
     try:
         from .decisions import prune_context_batch
 
@@ -103,10 +104,15 @@ def prune_hits_with_decision2(query, hits, *, threshold=0.70):
         return hits_list, {"used": False, "error": type(_exc).__name__}
     if isinstance(res, dict) and res.get("pruned") and isinstance(res.get("items"), list):
         kept = res["items"]
+        starvation_guard = False
+        if not kept:
+            kept = hits_list[: min(3, len(hits_list))]
+            starvation_guard = True
         return kept, {
             "used": True,
             "kept": len(kept),
             "dropped": len(hits_list) - len(kept),
+            "starvation_guard": starvation_guard,
             "model": res.get("model"),
         }
     return hits_list, {"used": False, "pruned": False}
@@ -2540,9 +2546,9 @@ class ResearchEngine:
             except Exception as _exc:
                 _omega_swallow("research_decisions", _exc)
 
-        # Step 11.6: Opt-in Decision-2 semantic prune (OMEGA_PRUNE_HITS_DECISION2=1 only;
+        # Step 11.6: Auto-on online Decision-2 semantic prune (opt-out OMEGA_PRUNE_HITS_DECISION2=0;
         # skipped under OMEGA_HOME isolation / offline inside the helper).
-        if not offline and os.environ.get("OMEGA_PRUNE_HITS_DECISION2") == "1" and top_passages:
+        if not offline and os.environ.get("OMEGA_PRUNE_HITS_DECISION2", "1") != "0" and top_passages:
             try:
                 top_passages, _prune_meta = prune_hits_with_decision2(question, top_passages)
             except Exception as _exc:

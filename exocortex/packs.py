@@ -17,15 +17,27 @@ import argparse
 import json
 import os
 import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _io_safety  # noqa: E402
 
 PACKS_FILE = os.environ.get(
     "OMEGA_PACKS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "packs.json")
 )
 
 
+_FALLBACK_PACKS = [{"name": "general", "keywords": [], "tier": 0, "hard_rails": []}]
+
+
 def load() -> list:
-    with open(PACKS_FILE, encoding="utf-8") as f:
-        return json.load(f)["packs"]
+    data = _io_safety.safe_json_load(PACKS_FILE, {}, dict)
+    packs = data.get("packs")
+    if isinstance(packs, list) and packs:
+        valid = [p for p in packs if isinstance(p, dict) and "keywords" in p and "name" in p]
+        if valid:
+            return valid
+    return [dict(p) for p in _FALLBACK_PACKS]
 
 
 def match(text: str) -> dict:

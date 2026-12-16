@@ -29,7 +29,6 @@ import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC
 from typing import Any
 
 try:
@@ -108,18 +107,10 @@ OPENCODE_FREE_POOL: tuple[str, ...] = (
 
 
 def active_role_chain(role: str, today_iso: str | None = None) -> list[str]:
-    """Return live role chain; after 2026-12-15 promotes DeepSeek V4.1 Flash (1214) to #1 coder."""
-    from datetime import datetime
-    day = today_iso or datetime.now(UTC).strftime("%Y-%m-%d")
+    """Return deterministic live role chain (runtime rate-limits handled dynamically by drift_state + OPENCODE_FREE_POOL)."""
+    _ = today_iso  # kept for backwards signature compatibility; zero hardcoded calendar time-bombs
     effective_role = "audit" if role == "critic" else role
     base_chain = ROLE_CHAINS.get(effective_role) or ROLE_CHAINS["code"]
-    if day > "2026-12-15":
-        filtered = [m for m in base_chain if "muse-ember-1.1-free" not in m]
-        if effective_role in ("code", "fast") and DEEPSEEK_V41_1214 not in filtered[:1]:
-            filtered = [DEEPSEEK_V41_1214] + [m for m in filtered if m != DEEPSEEK_V41_1214]
-        if effective_role in ("code", "reason") and MIMO_V26_FLASH_FREE not in filtered:
-            filtered.append(MIMO_V26_FLASH_FREE)
-        return filtered or [DEEPSEEK_V41_1214, MIMO_V26_FLASH_FREE]
     return list(base_chain)
 
 
@@ -691,16 +682,7 @@ def council_vote(
     If decide() is unavailable/offline, the longest structured response wins.
     """
     t0 = time.perf_counter()
-    if models is not None:
-        council_models = list(models)
-    else:
-        from datetime import datetime
-        if datetime.now(UTC).strftime('%Y-%m-%d') > '2026-12-15':
-            council_models = [m for m in _DEFAULT_COUNCIL_MODELS if 'muse-ember-1.1-free' not in m]
-            if 'opencode/nemotron-3.5-lightning-free' not in council_models:
-                council_models.insert(0, 'opencode/nemotron-3.5-lightning-free')
-        else:
-            council_models = list(_DEFAULT_COUNCIL_MODELS)
+    council_models = list(models) if models is not None else list(_DEFAULT_COUNCIL_MODELS)
     prompt = (
         f"Question: {question}\n"
         "Answer concisely (<=120 words total): state (1) the concrete mechanism, "

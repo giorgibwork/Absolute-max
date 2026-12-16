@@ -91,10 +91,11 @@ class TestFreeComputeRateLimitAndPool(IsolatedOmegaTest):
         self.assertIn(MIMO, res["models_tried"])
 
     def test_active_role_chain_includes_mimo_post_dec15(self) -> None:
-        chain = fc.active_role_chain("code", today_iso="2026-12-16")
-        self.assertEqual(chain[0], DEEPSEEK)
-        self.assertIn(MIMO, chain)
-        self.assertNotIn(MUSE, chain)
+        chain_dec15 = fc.active_role_chain("code", today_iso="2026-12-15")
+        chain_dec16 = fc.active_role_chain("code", today_iso="2026-12-16")
+        self.assertEqual(chain_dec15, chain_dec16)
+        self.assertEqual(chain_dec16[0], MUSE)
+        self.assertEqual(fc.active_role_chain("critic"), list(fc.ROLE_CHAINS["audit"]))
         self.assertIn(MIMO, fc.OPENCODE_FREE_POOL)
 
     def test_code_and_verify_never_passes_when_run_free_fails(self) -> None:

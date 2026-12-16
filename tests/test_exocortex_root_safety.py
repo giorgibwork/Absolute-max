@@ -348,5 +348,43 @@ class ExocortexRootSafetyTests(unittest.TestCase):
         self.assertEqual(omega_core.locked_file_op(lock_path, lambda: "real"), "real")
 
 
+    def test_corrupt_routing_packs_mutation_runner_and_obsidian_status(self):
+        import mutation_runner
+        import packs
+        import routing
+        from omega_core.obsidian import ObsidianSync
+
+        bad_cfg = os.path.join(self.iso, "bad_routing.json")
+        bad_spend = os.path.join(self.iso, "bad_spend.json")
+        bad_packs = os.path.join(self.iso, "bad_packs.json")
+        bad_mut = os.path.join(self.iso, "mutations.json")
+        for fp in (bad_cfg, bad_spend, bad_packs, bad_mut):
+            self.write_text(fp, "{corrupt json")
+
+        with mock.patch.object(routing, "CONFIG", bad_cfg), mock.patch.object(routing, "SPEND", bad_spend):
+            picked = routing.pick("gather")
+            self.assertTrue(picked["ok"], picked)
+            rep = routing.report()
+            self.assertIn("caps", rep)
+
+        with mock.patch.object(packs, "PACKS_FILE", bad_packs):
+            matched = packs.match("random request")
+            self.assertEqual(matched["name"], "general")
+
+        loaded_muts = mutation_runner._load_mutations(self.iso)
+        self.assertTrue(loaded_muts)
+
+        import dataclasses
+
+        fake_repo = os.path.join(self.iso, "fake_repo")
+        os.makedirs(os.path.join(fake_repo, "ledger"), exist_ok=True)
+        self.write_text(os.path.join(fake_repo, "ledger", "status.json"), "{corrupt status")
+        fake_vault = os.path.join(self.iso, "fake_vault")
+        paths = dataclasses.replace(omega_core.get_paths(), repo_root=fake_repo)
+        obs = ObsidianSync(vault_dir=fake_vault, paths=paths)
+        res = obs.sync_all(include_corpus_highlights=False)
+        self.assertTrue(res.get("ok", True))
+
+
 if __name__ == "__main__":
     unittest.main()

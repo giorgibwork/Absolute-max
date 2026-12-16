@@ -453,8 +453,10 @@ def run_mutation_gate(
             if scratch.exists():
                 shutil.rmtree(scratch, ignore_errors=True)
             _farm(root, scratch, rel_parts if mut_src is not None else [], mut_src)
+            repo_root = Path(__file__).resolve().parent.parent
             old_pp = os.environ.get("PYTHONPATH", "")
-            pythonpath = f"{scratch}:{root}" + (f":{old_pp}" if old_pp else "")
+            base_pp = f"{scratch}:{root}"
+            pythonpath = base_pp if root.resolve() != repo_root else base_pp + (f":{old_pp}" if old_pp else "")
             farm_home = scratch / ".omega_mut_home"
             farm_home.mkdir(parents=True, exist_ok=True)
             env = {

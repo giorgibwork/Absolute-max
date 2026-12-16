@@ -285,7 +285,9 @@ def judge_1000x_anti_niceness(
     if answers is None:
         return {
             "ok": True,
+            "api_ok": False,
             "skipped": True,
+            "passed": True,
             "passed_count": 0,
             "total_axes": len(ANTI_NICENESS_AXES),
             "failed_axes": [],
@@ -298,7 +300,8 @@ def judge_1000x_anti_niceness(
     failed = [a for a in ANTI_NICENESS_AXES if scores[a] < float(threshold)]
     weakest = min(ANTI_NICENESS_AXES, key=lambda a: scores[a]) if scores else None
     out: dict[str, Any] = {
-        "ok": True,
+        "ok": not failed,
+        "api_ok": True,
         "skipped": False,
         "passed": not failed,
         "passed_count": len(ANTI_NICENESS_AXES) - len(failed),

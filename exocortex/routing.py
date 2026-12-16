@@ -22,12 +22,16 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import copy
 import importlib
 import importlib.util
 import json
 import os
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _io_safety  # noqa: E402
 
 CONFIG = os.environ.get(
     "OMEGA_EXOCORTEX_CONFIG",
@@ -64,13 +68,12 @@ DEFAULT_LADDER = {
 
 
 def _load() -> dict:
-    if os.path.exists(CONFIG):
-        with open(CONFIG, encoding="utf-8") as f:
-            cfg = json.load(f)
-        cfg.setdefault("stages", DEFAULT_LADDER["stages"])
-        cfg.setdefault("sparing_daily_caps", DEFAULT_LADDER["sparing_daily_caps"])
-        return cfg
-    return DEFAULT_LADDER
+    cfg = _io_safety.safe_json_load(CONFIG, DEFAULT_LADDER, dict)
+    if not isinstance(cfg.get("stages"), dict):
+        cfg["stages"] = copy.deepcopy(DEFAULT_LADDER["stages"])
+    if not isinstance(cfg.get("sparing_daily_caps"), dict):
+        cfg["sparing_daily_caps"] = dict(DEFAULT_LADDER["sparing_daily_caps"])
+    return cfg
 
 
 _VIBE_MODULE = None
@@ -118,11 +121,9 @@ def _today() -> str:
 
 
 def _spend_file() -> dict:
-    if os.path.exists(SPEND):
-        with open(SPEND, encoding="utf-8") as f:
-            data = json.load(f)
-        if data.get("day") == _today():
-            return data
+    data = _io_safety.safe_json_load(SPEND, {}, dict)
+    if data.get("day") == _today() and isinstance(data.get("counts"), dict):
+        return data
     return {"day": _today(), "counts": {}}
 
 
@@ -167,9 +168,7 @@ def spend(stage: str) -> dict:
               file=sys.stderr)
         raise SystemExit(3)
     data["counts"][stage] = used + 1
-    os.makedirs(os.path.dirname(SPEND) or ".", exist_ok=True)
-    with open(SPEND, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    _io_safety.atomic_json_save(SPEND, data)
     return data
 
 
