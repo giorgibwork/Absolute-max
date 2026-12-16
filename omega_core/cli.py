@@ -417,6 +417,34 @@ def cmd_deepseek(args) -> None:
 
 
 
+def cmd_lang(args) -> None:
+    from omega_core.power_kit import lang_studio
+    res = lang_studio(args.text, to=args.to, source=args.source, speak_path=args.speak, voice=args.voice)
+    _jprint(res)
+
+
+def cmd_yt(args) -> None:
+    from omega_core.power_kit import yt_transcript
+    langs = tuple(x.strip() for x in args.langs.split(",") if x.strip())
+    res = yt_transcript(args.url, langs=langs, translate_to=args.to)
+    if args.json:
+        _jprint(res)
+    else:
+        print(res.get("translated_text") or res.get("text") or json.dumps(res, indent=2, ensure_ascii=False))
+
+
+def cmd_doc2md(args) -> None:
+    from omega_core.power_kit import doc_to_markdown
+    res = doc_to_markdown(args.target)
+    if args.output and res.get("markdown"):
+        Path(os.path.expanduser(args.output)).write_text(res["markdown"], encoding="utf-8")
+        res["saved_to"] = args.output
+    if args.json or args.output:
+        _jprint({k: v for k, v in res.items() if k != "markdown"} | {"preview": (res.get("markdown") or "")[:240]})
+    else:
+        print(res.get("markdown") or json.dumps(res, indent=2, ensure_ascii=False))
+
+
 def cmd_translate(args) -> None:
     from omega_core.translate import translate_text
 
@@ -634,6 +662,27 @@ def build_parser() -> argparse.ArgumentParser:
     ptr.add_argument("--to", default="zh-CN", help="Comma-separated target languages (e.g. zh-CN,ru,fr,ja)")
     ptr.add_argument("--source", default="auto")
     ptr.set_defaults(func=cmd_translate)
+
+    plang = sub.add_parser("lang", help="$0 multilingual studio: translate + jieba + pypinyin + zhconv + edge-tts MP3")
+    plang.add_argument("text")
+    plang.add_argument("--to", default="", help="Target language (e.g. zh-CN, fr, ru, ka, en)")
+    plang.add_argument("--source", default="auto")
+    plang.add_argument("--speak", default="", help="Optional output MP3 path for neural TTS pronunciation")
+    plang.add_argument("--voice", default="", help="Optional Edge TTS voice override")
+    plang.set_defaults(func=cmd_lang)
+
+    pyt = sub.add_parser("yt", help="$0 instant YouTube transcript + metadata extractor")
+    pyt.add_argument("url")
+    pyt.add_argument("--langs", default="en,zh-Hans,zh-CN,zh,ru,fr,ka")
+    pyt.add_argument("--to", default="", help="Optional translate transcript to language")
+    pyt.add_argument("--json", action="store_true")
+    pyt.set_defaults(func=cmd_yt)
+
+    pd2m = sub.add_parser("doc2md", help="$0 universal PDF/DOCX/XLSX/HTML/EPUB/RSS/URL -> Markdown converter")
+    pd2m.add_argument("target")
+    pd2m.add_argument("-o", "--output", default="")
+    pd2m.add_argument("--json", action="store_true")
+    pd2m.set_defaults(func=cmd_doc2md)
 
     return p
 
