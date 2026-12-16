@@ -80,6 +80,37 @@ MODE_CAPS = {
     "MASSIVE": {"max_urls": 120, "timeout_s": 210, "deep_indexes": True, "use_jury": False},
 }
 
+
+def prune_hits_with_decision2(query, hits, *, threshold=0.70):
+    """Opt-in Decision-2 semantic prune of research hits before downstream use.
+
+    Skipped (hits unchanged) when ``OMEGA_HOME`` isolation is set or Decision-2
+    is unavailable/offline. Returns ``(hits, meta)`` mirroring the rerank
+    convention. Auto-wired into the research flow only behind the
+    ``OMEGA_PRUNE_HITS_DECISION2=1`` opt-in env flag.
+    """
+    hits_list = list(hits or [])
+    if not hits_list:
+        return hits_list, {"used": False}
+    if os.environ.get("OMEGA_HOME"):
+        return hits_list, {"used": False, "skipped": True, "reason": "OMEGA_HOME"}
+    try:
+        from .decisions import prune_context_batch
+
+        res = prune_context_batch(str(query or ""), hits_list, threshold=float(threshold))
+    except Exception as _exc:
+        _omega_swallow("research_prune_decision2", _exc)
+        return hits_list, {"used": False, "error": type(_exc).__name__}
+    if isinstance(res, dict) and res.get("pruned") and isinstance(res.get("items"), list):
+        kept = res["items"]
+        return kept, {
+            "used": True,
+            "kept": len(kept),
+            "dropped": len(hits_list) - len(kept),
+            "model": res.get("model"),
+        }
+    return hits_list, {"used": False, "pruned": False}
+
 DATE_SENSITIVE_RX = re.compile(
     r"\b(?:latest|newest|current|recent|today|now|release|version|2025|2026|2027|price|roadmap|update|benchmark)\b",
     re.IGNORECASE,
@@ -2508,6 +2539,14 @@ class ResearchEngine:
                 top_passages, decision_rerank = rerank_passages_with_decisions(question, top_passages, paths=self.paths)
             except Exception as _exc:
                 _omega_swallow("research_decisions", _exc)
+
+        # Step 11.6: Opt-in Decision-2 semantic prune (OMEGA_PRUNE_HITS_DECISION2=1 only;
+        # skipped under OMEGA_HOME isolation / offline inside the helper).
+        if not offline and os.environ.get("OMEGA_PRUNE_HITS_DECISION2") == "1" and top_passages:
+            try:
+                top_passages, _prune_meta = prune_hits_with_decision2(question, top_passages)
+            except Exception as _exc:
+                _omega_swallow("research_prune_decision2", _exc)
 
         # Step 12: Optional Pure Gemini Cross-Pool Parallel Asymmetric Jury
         do_jury = cfg["use_jury"] if challenge is None else bool(challenge)

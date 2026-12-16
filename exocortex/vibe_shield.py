@@ -254,6 +254,67 @@ def check_quota_floor(
     }
 
 
+def quota_floor_status(
+    *, floor_pct: float = 5.0, warn_pct: float = 8.0, root: str | None = None, max_age_sec: float = 21600.0
+) -> dict:
+    """Live quota snapshot -> min_remaining_pct/action (alias of check_quota_floor)."""
+    return check_quota_floor(floor_pct=floor_pct, warn_pct=warn_pct, root=root, max_age_sec=max_age_sec)
+
+
+def decide_tier(prompt, *, root: str | None = None, quota_remaining_pct=None) -> dict:
+    """Bridge the quota floor + Decision-2 4-tier arbiter into one clean API.
+
+    Hard rule: at <=5% remaining quota the tier is NEVER NEON_MAX (the arbiter
+    enforces it; this bridge re-enforces it defensively).
+    """
+    quota: dict = {}
+    try:
+        quota = quota_floor_status(root=root) or {}
+    except Exception:
+        quota = {}
+    pct = quota_remaining_pct
+    if pct is None and isinstance(quota, dict):
+        mp = quota.get("min_remaining_pct")
+        if isinstance(mp, (int, float)) and not isinstance(mp, bool):
+            pct = float(mp)
+    try:
+        from omega_core.decisions import route_4tier_arbiter
+
+        res = route_4tier_arbiter(str(prompt or ""), quota_remaining_pct=pct)
+    except Exception:
+        res = {"ok": True, "tier": "FREE_OPENCODE", "quota_override": False, "offline": True, "scores": {}, "model": ""}
+    if not isinstance(res, dict):
+        res = {"ok": True, "tier": "FREE_OPENCODE", "quota_override": False, "offline": True, "scores": {}, "model": ""}
+    tier = str(res.get("tier") or "FREE_OPENCODE")
+    quota_override = bool(res.get("quota_override"))
+    try:
+        pct_f = float(pct) if pct is not None else None
+    except (TypeError, ValueError):
+        pct_f = None
+    if pct_f is not None and pct_f <= 5.0 and tier == "NEON_MAX":
+        tier = "FREE_OPENCODE"
+        quota_override = True
+    quota_summary = {}
+    if isinstance(quota, dict):
+        quota_summary = {
+            "action": quota.get("action"),
+            "min_remaining_pct": quota.get("min_remaining_pct"),
+            "metered": quota.get("metered"),
+            "allow_sparing_neon": quota.get("allow_sparing_neon"),
+        }
+    return {
+        "ok": True,
+        "tier": tier,
+        "quota_override": quota_override,
+        "quota_remaining_pct": pct_f,
+        "quota": quota_summary,
+        "scores": res.get("scores") or {},
+        "model": str(res.get("model") or ""),
+        "offline": bool(res.get("offline")),
+        "arbiter": res,
+    }
+
+
 def _strip_code_and_regex(text: str) -> str:
     """Remove fenced/inline code, URLs, regex literals, ALL_CAPS_CONSTS, and UPPER_FILENAMES."""
     s = re.sub(r"```[\s\S]*?```", " ", text)

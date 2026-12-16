@@ -126,6 +126,35 @@ ANDROID_UID2000_RX = re.compile(
     re.IGNORECASE,
 )
 
+# 1000x always-on bar (<240 chars): root-cause architecture, zero hidden
+# failures/rate-limit waste, bash free-first compute, unmocked live proof.
+OMEGA_1000X_BAR = (
+    "<omega_1000x_bar>1000x: root-cause architecture, zero hidden failures or "
+    "rate-limit waste; bash free-first compute (Decision-2 / Muse Ember / "
+    "Gemini REST); unmocked live proof.</omega_1000x_bar>"
+)
+
+_ANCHOR_MARKERS = (
+    "[Omega Lossless Anchor",
+    "[Omega Goal State",
+    "<omega_goal_contract",
+    "<omega_tools",
+    "<omega_drift_monitor",
+    "<omega_auto_intent",
+    "<omega_auto_error",
+    "<depth_contract",
+    "<attention_heads_max",
+    "<vibe_frustration_halt",
+    "<quota_floor_guard",
+    "<self_heal_alert",
+    "<omega_1000x_bar>",
+)
+
+
+def _is_anchor_part(part: str, flagged_anchor: bool = False) -> bool:
+    """True when a part is exempt from the 2800-char mirror eviction + dedup."""
+    return bool(flagged_anchor) or any(m in part for m in _ANCHOR_MARKERS)
+
 
 KV_WATCHED_CONFIGS = (
     "~/.gemini/config/GEMINI.md",
@@ -1143,6 +1172,15 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                         lane_b.append((str(_ah["directive"]), True, "attention_heads", None))
                 except Exception as _exc:
                     _omega_swallow("router_attention_heads", _exc, hot=True)
+                # 1000x always-on bar on deep/systems/coding/strategy prompts
+                # (anchor-exempt from the 2800-char eviction; <240 chars).
+                if tier in ("deep", "max") or (
+                    CODING_RX.search(user_input)
+                    or APEX_STRATEGY_RX.search(user_input)
+                    or DEEP_RESEARCH_RX.search(user_input)
+                    or DEBUG_RX.search(user_input)
+                ):
+                    lane_b.append((OMEGA_1000X_BAR, True, "omega_1000x_bar", None))
 
             # Still silently record explicit user pushbacks to negative_constraints.json (zero prompt spam)
             try:
@@ -1177,20 +1215,7 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         filtered: list[str] = []
         budget = 2800
         for part, flagged_anchor, kind, commit_cb in lane_a + lane_b:
-            is_anchor = flagged_anchor or (
-                "[Omega Lossless Anchor" in part
-                or "[Omega Goal State" in part
-                or "<omega_goal_contract" in part
-                or "<omega_tools" in part
-                or "<omega_drift_monitor" in part
-                or "<omega_auto_intent" in part
-                or "<omega_auto_error" in part
-                or "<depth_contract" in part
-                or "<attention_heads_max" in part
-                or "<vibe_frustration_halt" in part
-                or "<quota_floor_guard" in part
-                or "<self_heal_alert" in part
-            )
+            is_anchor = _is_anchor_part(part, flagged_anchor)
             hsh = _hl.sha1(part.encode("utf-8", errors="ignore")).hexdigest()[:12]
             if not is_anchor and hsh in seen_hashes:
                 continue

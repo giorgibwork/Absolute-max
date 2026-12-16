@@ -1140,6 +1140,40 @@ def run_selftest() -> dict:
         shutil.rmtree(td, ignore_errors=True)
 
 
+def semantic_prune_items(focus, items, *, threshold=0.70):
+    """Decision-2 relevance prune of memory items against ``focus``.
+
+    Thin wrapper over ``omega_core.decisions.prune_context_batch``; any import
+    or API failure degrades gracefully to all items unchanged (``pruned=False``)
+    so memory recall never loses items to a dead judge.
+    """
+    all_items = list(items or [])
+    thr = float(threshold)
+    fallback = {
+        "ok": True,
+        "skipped": True,
+        "items": all_items,
+        "kept_items": all_items,
+        "scores": [],
+        "pruned": False,
+        "model": "models/gemini-decision-2",
+        "kept_count": len(all_items),
+        "input_count": len(all_items),
+        "threshold": thr,
+    }
+    try:
+        from omega_core.decisions import prune_context_batch
+    except Exception:
+        return fallback
+    try:
+        res = prune_context_batch(str(focus or ""), all_items, threshold=thr)
+    except Exception:
+        return fallback
+    if isinstance(res, dict) and isinstance(res.get("items"), list):
+        return res
+    return fallback
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="observational_memory — 3-date OM + FTS5 raw log")
     sub = ap.add_subparsers(dest="cmd", required=True)

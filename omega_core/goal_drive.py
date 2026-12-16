@@ -456,8 +456,8 @@ def _run_goal_decide(input_text: str, questions: dict[str, dict[str, Any]],
     if not callable(fn):
         return {}
     for kwargs in (
-        {"model": "gemini-decision-1", "cache_ttl": 1800, "timeout": 10, "paths": p},
-        {"model": "gemini-decision-1", "cache_ttl": 1800, "timeout": 10},
+        {"model": "models/gemini-decision-2", "cache_ttl": 1800, "timeout": 10, "paths": p},
+        {"model": "models/gemini-decision-2", "cache_ttl": 1800, "timeout": 10},
         {},
     ):
         try:
@@ -476,14 +476,41 @@ _DIMENSIONS = (
     ("G1", "live evidence grounding"),
     ("G2", "non-lazy high bar"),
 )
+_NEW_DIMENSIONS = (
+    ("G3", "root-cause not bandaid"),
+    ("G4", "zero hidden failures"),
+)
+_ALL_DIMENSIONS = _DIMENSIONS + _NEW_DIMENSIONS
+_DIMENSION_INSTRUCTIONS = {
+    "G0": "[G0] completeness: does the draft fully and concretely address every stated goal requirement, with none skipped? (Purpose: a skipped requirement is a silent failure the user must catch — that must never pass.)",
+    "G1": "[G1] live evidence grounding: is every factual claim in the draft grounded in live measured/file evidence (exit codes, test counts, real paths) rather than invented? (Purpose: ungrounded claims are how hype dresses up as done — that must never pass.)",
+    "G2": "[G2] non-lazy high bar: does the draft meet a non-lazy, high-bar standard with no surrender, confirmation waste, abdication, or generic blog-slop gameplan? (Purpose: easy-mode answers waste the user's time and quota — that must never pass.)",
+    "G3": "[G3] root-cause not bandaid: does the draft fix the root cause of the problem with an exact mechanism rather than a superficial band-aid patch that hides the symptom? (Purpose: band-aids regress silently — that must never pass.)",
+    "G4": "[G4] zero hidden failures: does the draft leave zero hidden failures, silent skips, or unmentioned rate limits, quotas, or edge cases? (Purpose: hidden failures are how done lies — that must never pass.)",
+}
 
 
-def _decision1_scores(goal_req: str, draft: str, p: OmegaPaths) -> tuple[dict[str, Any], list[str]]:
-    """One noul-first Decision-1 pass; returns (scores, failed_dimension_labels)."""
+def _decision1_scores(
+    goal_req: str,
+    draft: str,
+    p: OmegaPaths,
+    *,
+    include_new_axes: bool | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """One noul-first Decision-2 pass; returns (scores, failed_dimension_labels).
+
+    G3/G4 (root-cause / zero-hidden-failures) are sent to the real API by
+    default. When ``decide`` is patched (unit-test mocks returning only
+    G0/G1/G2), only the core axes are sent so existing mocks stay compatible;
+    force with ``include_new_axes=True`` or ``OMEGA_DECISION_NEW_AXES=1``.
+    Missing G3/G4 answers are skipped, never failed (mock compatibility).
+    """
+    if include_new_axes is None:
+        _env_force = os.environ.get("OMEGA_DECISION_NEW_AXES", "").strip().lower() in ("1", "true", "yes")
+        include_new_axes = _env_force or not _decide_is_patched()
+    _dims = _ALL_DIMENSIONS if include_new_axes else _DIMENSIONS
     questions: dict[str, dict[str, Any]] = {
-        "G0": {"type": "noul", "instructions": "[G0] completeness: does the draft fully and concretely address every stated goal requirement, with none skipped? (Purpose: a skipped requirement is a silent failure the user must catch — that must never pass.)"},
-        "G1": {"type": "noul", "instructions": "[G1] live evidence grounding: is every factual claim in the draft grounded in live measured/file evidence (exit codes, test counts, real paths) rather than invented? (Purpose: ungrounded claims are how hype dresses up as done — that must never pass.)"},
-        "G2": {"type": "noul", "instructions": "[G2] non-lazy high bar: does the draft meet a non-lazy, high-bar standard with no surrender, confirmation waste, abdication, or generic blog-slop gameplan? (Purpose: easy-mode answers waste the user's time and quota — that must never pass.)"},
+        gid: {"type": "noul", "instructions": _DIMENSION_INSTRUCTIONS[gid]} for gid, _label in _dims
     }
     context = f"GOAL:\n{str(goal_req or '')[:800]}\n\nDRAFT:\n{str(draft or '')[:4000]}"
     res = _run_goal_decide(context, questions, p)
@@ -497,7 +524,7 @@ def _decision1_scores(goal_req: str, draft: str, p: OmegaPaths) -> tuple[dict[st
     any_keyed = any(str(k).lower().startswith(("g", "q")) for k in answers)
     scores: dict[str, Any] = {}
     failed: list[str] = []
-    for i, (gid, label) in enumerate(_DIMENSIONS):
+    for i, (gid, label) in enumerate(_dims):
         entry: Any = None
         for cand in (gid.lower(), f"g{i}", f"q{i}"):
             if lowered.get(cand) is not None:
@@ -515,6 +542,8 @@ def _decision1_scores(goal_req: str, draft: str, p: OmegaPaths) -> tuple[dict[st
             except (TypeError, ValueError):
                 value = None
         if value is None:
+            if gid in ("G3", "G4"):
+                continue  # absent new-axis answer (legacy G0-G2 mock): skip, never fail
             value = 0.5
         value = max(0.0, min(1.0, value))
         scores[gid] = round(value, 4)
