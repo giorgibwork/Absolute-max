@@ -26,6 +26,7 @@ CLI (all print clean JSON to stdout, exit 0 on success)::
     apex --goal "<goal>" [--offline] [--feral]
     alien --goal "<goal>" [--offline]
     feral "<goal>" [--offline]
+    prescreen --text "<copied_text>"
     bayes --topic "<topic>" [--priors '<json>'] [--evidence '<json>'] [--options '<json>']
     decide --mode eig|sprt|ergodicity|conformal|fermi [--payload '<json>']
     verify --text "<claim_or_draft>"
@@ -479,6 +480,49 @@ def feral(goal: str, offline: bool = False) -> dict:
     if not isinstance(result, dict):
         return {"ok": False, "error": "feral_unavailable"}
     return _persist("feral", result)
+
+
+def prescreen(text: str) -> dict:
+    """Decision-2 clipboard pre-screen (0 output tokens).
+
+    Scores one copied text for scout-worthiness in ONE batched Decision-2
+    call (``prune_context_batch``, threshold 0.70). Offline/keyless runs
+    degrade to ``kept=True`` (fail-open: the caller's local sensitive and
+    gatekeeper fences already ran first). Persisted via ``_persist`` so
+    the AntiGem watcher reads the verdict back from ``last_runs.json``;
+    ``text_hash`` matches the Kotlin ``Contract.textHash`` normalization
+    (lowercase, whitespace-collapsed, SHA-256 hex) for race detection.
+    """
+    import hashlib
+
+    raw = str(text or "")
+    normalized = " ".join(raw.lower().split())
+    text_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    if not normalized:
+        return _persist("prescreen", {
+            "ok": True, "text_hash": text_hash, "kept": True, "score": None,
+            "skipped": True, "pruned": False, "model": "", "threshold": 0.70,
+            "empty": True,
+        })
+    from omega_core.decisions import prune_context_batch
+
+    verdict = prune_context_batch(
+        "OMEGA scout signal: a copied repo link, tool, buyer post, or AI/tech item worth scouting",
+        [raw[:2000]],
+        threshold=0.70,
+    )
+    scores = verdict.get("all_scores") or verdict.get("scores") or []
+    result = {
+        "ok": True,
+        "text_hash": text_hash,
+        "kept": int(verdict.get("kept_count") or 0) > 0,
+        "score": scores[0] if scores else None,
+        "skipped": bool(verdict.get("skipped")),
+        "pruned": bool(verdict.get("pruned")),
+        "model": str(verdict.get("model") or ""),
+        "threshold": verdict.get("threshold"),
+    }
+    return _persist("prescreen", result)
 
 
 def _record_feral_winner_to_om(goal: str, feral_res: dict) -> bool:
@@ -1258,6 +1302,9 @@ def main(argv: list[str] | None = None) -> int:
     p_verify = sub.add_parser("verify")
     p_verify.add_argument("--text", required=True)
 
+    p_prescreen = sub.add_parser("prescreen")
+    p_prescreen.add_argument("--text", required=True)
+
     sub.add_parser("status")
 
     args = ap.parse_args(argv)
@@ -1278,6 +1325,8 @@ def main(argv: list[str] | None = None) -> int:
             result = decide(args.mode, payload=args.payload)
         elif args.cmd == "verify":
             result = verify(args.text)
+        elif args.cmd == "prescreen":
+            result = prescreen(args.text)
         else:  # status
             result = status()
     except (json.JSONDecodeError, ValueError, TypeError) as exc:

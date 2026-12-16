@@ -9,6 +9,7 @@ Run: python3 -m unittest tests.test_alien_feral_v3 -v
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -321,6 +322,44 @@ class ArsenalAndCliTests(IsolatedFeralTest):
         res = json.loads(proc.stdout)
         self.assertTrue(res["ok"], res)
         self.assertEqual(len(res["survivors"]), 4)
+
+    def test_prescreen_mocked_prune_keep_drop_and_hash(self):
+        calls = []
+
+        def fake_prune(query, items, **kw):
+            calls.append((query, items, kw))
+            if "keepme" in items[0].lower():
+                return {"kept_count": 1, "scores": [0.91], "all_scores": [0.91],
+                        "model": "models/gemini-decision-2", "threshold": 0.7}
+            return {"kept_count": 0, "scores": [], "all_scores": [0.2],
+                    "model": "models/gemini-decision-2", "threshold": 0.7}
+
+        with mock.patch("omega_core.decisions.prune_context_batch", side_effect=fake_prune):
+            kept = omega_arsenal.prescreen("  KeepMe   NOW ")
+            dropped = omega_arsenal.prescreen("generic filler text")
+        self.assertTrue(kept["kept"], kept)
+        self.assertEqual(kept["score"], 0.91)
+        # Hash matches the Kotlin Contract.textHash normalization.
+        self.assertEqual(
+            kept["text_hash"], hashlib.sha256(b"keepme now").hexdigest()
+        )
+        self.assertFalse(dropped["kept"], dropped)
+        self.assertEqual(dropped["score"], 0.2)
+        self.assertEqual(calls[0][2].get("threshold"), 0.70)
+
+    def test_prescreen_cli_keyless_fail_open(self):
+        env = {k: v for k, v in os.environ.items() if k != "GEMINI_API_KEY"}
+        env["HOME"] = self.iso  # no ~/.omega_env fallback key
+        proc = subprocess.run(
+            [sys.executable, os.path.join(_EXO, "omega_arsenal.py"), "prescreen",
+             "--text", "https://github.com/foo/bar repo"],
+            capture_output=True, text=True, timeout=60, cwd=_ROOT, env=env,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr[-800:])
+        res = json.loads(proc.stdout)
+        self.assertTrue(res["ok"], res)
+        self.assertTrue(res["kept"], res)  # keyless -> skipped fail-open
+        self.assertTrue(res["skipped"], res)
 
     def test_cli_nc_feral_and_apex_feral(self):
         nc_res = self._cli("nc", "--feral", "--offline", GOAL)
