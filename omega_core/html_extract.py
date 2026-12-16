@@ -64,7 +64,9 @@ class _SimpleHTML(html.parser.HTMLParser):
 
 
 def _is_gated(html_txt: str) -> bool:
-    low = (html_txt or "")[:3500].lower()
+    if not html_txt or len(html_txt) > 45000:
+        return False
+    low = html_txt[:3500].lower()
     return any(sig in low for sig in BLOCKED_SIGNATURES)
 
 

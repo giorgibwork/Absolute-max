@@ -1373,14 +1373,291 @@ class IdentityStore:
 # ---------------------------------------------------------------------------
 
 
-class StealthFetcher:
-    """Session-coherent multi-tier fetcher.
+_WIKI_UA = "OMEGA-Research/15.0 (+https://github.com/giorgibwork/Absolute-max; contact: research@local)"
+_WIKI_HOSTS = ("wikipedia.org", "wikimedia.org", "wiktionary.org", "wikisource.org")
+_ACADEMIC_HOSTS = (
+    "doi.org", "dx.doi.org", "sciencedirect.com", "ieeexplore.ieee.org",
+    "link.springer.com", "springer.com", "onlinelibrary.wiley.com", "wiley.com",
+    "nature.com", "tandfonline.com", "journals.lww.com", "lww.com",
+    "peerj.com", "biorxiv.org", "medrxiv.org", "academic.oup.com", "sagepub.com",
+)
+_DOI_RE = re.compile(r"10\.\d{4,9}/[-._;()/:A-Za-z0-9]+")
 
-    Usage:
-        sf = StealthFetcher()
-        r = sf.get("https://example.com/")
-        if r.ok: use r.text
-        else: r.error / r.blocked_reason explains honestly why
+
+def _is_wikimedia(url: str) -> bool:
+    h = _host_of(url)
+    return any(h == w or h.endswith("." + w) for w in _WIKI_HOSTS)
+
+
+def _extract_doi(url: str) -> str:
+    m = _DOI_RE.search(url or "")
+    if not m:
+        return ""
+    doi = m.group(0).rstrip(".,;)")
+    # Strip trailing PeerJ figure/table suffixes for work lookup
+    doi = re.sub(r"/(?:fig|table|supp)-\d+$", "", doi, flags=re.IGNORECASE)
+    return doi
+
+
+def _reconstruct_openalex_abstract(inv: Any) -> str:
+    if not isinstance(inv, dict) or not inv:
+        return ""
+    pairs: list[tuple[int, str]] = []
+    for word, positions in inv.items():
+        if isinstance(positions, list):
+            for pos in positions:
+                if isinstance(pos, int):
+                    pairs.append((pos, str(word)))
+    pairs.sort(key=lambda x: x[0])
+    return " ".join(w for _, w in pairs).strip()
+
+
+def _academic_oa_resolve(url: str, timeout: int = 8) -> tuple[str, str, str, list[str]]:
+    """Zero-cost OpenAlex/Europe PMC Open-Access resolver for paywalled/blocked academic DOIs.
+
+    Returns (title, text, final_url, links) or ("", "", url, []).
+    """
+    doi = _extract_doi(url)
+    if not doi:
+        return "", "", url, []
+    import json as _json
+    import urllib.parse as _up
+    import urllib.request as _ur
+
+    api_url = f"https://api.openalex.org/works/https://doi.org/{_up.quote(doi, safe='/')}"
+    try:
+        req = _ur.Request(api_url, headers={"User-Agent": _WIKI_UA, "Accept": "application/json"})
+        with _ur.urlopen(req, timeout=min(timeout, 8)) as resp:
+            data = _json.loads(resp.read(262144).decode("utf-8", "replace"))
+    except Exception:
+        return "", "", url, []
+
+    if not isinstance(data, dict) or not data.get("title"):
+        return "", "", url, []
+
+    title = str(data.get("title") or "").strip()
+    year = data.get("publication_year") or ""
+    cites = data.get("cited_by_count") or 0
+    venue = ""
+    prim = data.get("primary_location") or {}
+    if isinstance(prim, dict):
+        src_obj = prim.get("source") or {}
+        if isinstance(src_obj, dict):
+            venue = str(src_obj.get("display_name") or "").strip()
+    authors: list[str] = []
+    for au in (data.get("authorships") or [])[:6]:
+        if isinstance(au, dict):
+            name = ((au.get("author") or {}).get("display_name") or "").strip()
+            if name:
+                authors.append(name)
+    abstract = _reconstruct_openalex_abstract(data.get("abstract_inverted_index"))
+
+    links: list[str] = []
+    oa_pdf = ""
+    best_oa = data.get("best_oa_location") or {}
+    if isinstance(best_oa, dict):
+        for k in ("pdf_url", "landing_page_url"):
+            u = str(best_oa.get(k) or "").strip()
+            if u.startswith(("http://", "https://")) and u not in links:
+                links.append(u)
+        oa_pdf = str(best_oa.get("pdf_url") or "").strip()
+
+    parts = [f"Title: {title}"]
+    meta_bits = []
+    if year:
+        meta_bits.append(f"Year: {year}")
+    if venue:
+        meta_bits.append(f"Venue: {venue}")
+    if cites:
+        meta_bits.append(f"Citations: {cites}")
+    if authors:
+        meta_bits.append(f"Authors: {', '.join(authors)}")
+    meta_bits.append(f"DOI: {doi}")
+    parts.append(" | ".join(meta_bits))
+    if abstract:
+        parts.append(f"Abstract: {abstract}")
+    if oa_pdf:
+        parts.append(f"Open-Access PDF: {oa_pdf}")
+
+    text = "\n".join(parts).strip()
+    if len(text) < 80:
+        return "", "", url, []
+    return title, text, str(data.get("doi") or url), links
+
+
+def _cdp_chrome_fetch(url: str, timeout: int = 10) -> tuple[int, str, str, str]:
+    """Pure-stdlib RFC 6455 WebSocket client for local Ego Chrome 159 CDP (127.0.0.1:19333).
+
+    Opens an ephemeral tab, navigates, waits for DOM load, extracts outerHTML, and closes the tab.
+    Returns (status, final_url, html, error). Never leaks tabs.
+    """
+    import base64 as _b64
+    import json as _json
+    import os as _os
+    import socket as _sock
+    import struct as _struct
+    import urllib.parse as _up
+    import urllib.request as _ur
+
+    port = int(_os.environ.get("OMEGA_CDP_PORT", "19333"))
+    base = f"http://127.0.0.1:{port}"
+    tab_id = ""
+    ws_url = ""
+    try:
+        req = _ur.Request(f"{base}/json/new?about:blank", method="PUT")
+        with _ur.urlopen(req, timeout=2.5) as resp:
+            info = _json.loads(resp.read(32768).decode("utf-8", "replace"))
+        tab_id = str(info.get("id") or "")
+        ws_url = str(info.get("webSocketDebuggerUrl") or "")
+        if not ws_url:
+            return 0, url, "", "cdp_no_ws_url"
+    except Exception as e:
+        return 0, url, "", f"cdp_unavailable:{type(e).__name__}"
+
+    sock = None
+    try:
+        pu = _up.urlparse(ws_url)
+        host = pu.hostname or "127.0.0.1"
+        ws_port = pu.port or port
+        path = pu.path + (f"?{pu.query}" if pu.query else "")
+        sock = _sock.create_connection((host, ws_port), timeout=max(3.0, float(timeout)))
+        key = _b64.b64encode(_os.urandom(16)).decode("ascii")
+        handshake = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}:{ws_port}\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        ).encode("ascii")
+        sock.sendall(handshake)
+        hdr = b""
+        while b"\r\n\r\n" not in hdr:
+            chunk = sock.recv(4096)
+            if not chunk:
+                return 0, url, "", "cdp_handshake_eof"
+            hdr += chunk
+        if b"101" not in hdr.split(b"\r\n", 1)[0]:
+            return 0, url, "", "cdp_handshake_rejected"
+
+        def _ws_send(obj: dict[str, Any]) -> None:
+            payload = _json.dumps(obj).encode("utf-8")
+            mask = _os.urandom(4)
+            n = len(payload)
+            frame = bytearray([0x81])
+            if n < 126:
+                frame.append(0x80 | n)
+            elif n < 65536:
+                frame.append(0x80 | 126)
+                frame.extend(_struct.pack("!H", n))
+            else:
+                frame.append(0x80 | 127)
+                frame.extend(_struct.pack("!Q", n))
+            frame.extend(mask)
+            frame.extend(bytes(b ^ mask[i & 3] for i, b in enumerate(payload)))
+            sock.sendall(frame)
+
+        buf = bytearray(hdr.split(b"\r\n\r\n", 1)[1])
+
+        def _recv_exact(n: int) -> bytes:
+            while len(buf) < n:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    raise EOFError("ws_eof")
+                buf.extend(chunk)
+            out = bytes(buf[:n])
+            del buf[:n]
+            return out
+
+        def _ws_recv(deadline: float) -> dict[str, Any] | None:
+            while time.monotonic() < deadline:
+                rem = max(0.2, deadline - time.monotonic())
+                sock.settimeout(rem)
+                b0, b1 = _recv_exact(2)
+                op = b0 & 0x0F
+                masked = bool(b1 & 0x80)
+                length = b1 & 0x7F
+                if length == 126:
+                    length = _struct.unpack("!H", _recv_exact(2))[0]
+                elif length == 127:
+                    length = _struct.unpack("!Q", _recv_exact(8))[0]
+                mkey = _recv_exact(4) if masked else b""
+                data = _recv_exact(length)
+                if masked:
+                    data = bytes(b ^ mkey[i & 3] for i, b in enumerate(data))
+                if op == 8:
+                    return None
+                if op == 9:  # ping -> pong
+                    continue
+                if op == 1:
+                    return _json.loads(data.decode("utf-8", "replace"))
+            return None
+
+        deadline = time.monotonic() + min(float(timeout), 12.0)
+        _ws_send({"id": 1, "method": "Page.enable"})
+        _ws_send({"id": 2, "method": "Page.navigate", "params": {"url": url}})
+
+        # Wait briefly for loadEventFired or nav ack + DOM settle
+        loaded = False
+        while time.monotonic() < min(deadline, time.monotonic() + 5.5):
+            try:
+                msg = _ws_recv(min(deadline, time.monotonic() + 2.5))
+            except Exception:
+                break
+            if not msg:
+                break
+            if msg.get("method") in ("Page.loadEventFired", "Page.domContentEventFired"):
+                loaded = True
+                break
+        if loaded:
+            time.sleep(0.4)
+
+        _ws_send({
+            "id": 3,
+            "method": "Runtime.evaluate",
+            "params": {
+                "expression": "JSON.stringify({url: location.href, html: document.documentElement ? document.documentElement.outerHTML : ''})",
+                "returnByValue": True,
+            },
+        })
+        while time.monotonic() < deadline:
+            try:
+                msg = _ws_recv(deadline)
+            except Exception:
+                break
+            if not msg:
+                break
+            if msg.get("id") == 3:
+                val = (((msg.get("result") or {}).get("result") or {}).get("value")) or ""
+                if isinstance(val, str) and val:
+                    parsed = _json.loads(val)
+                    return 200, str(parsed.get("url") or url), str(parsed.get("html") or ""), ""
+                break
+        return 0, url, "", "cdp_eval_timeout"
+    except Exception as e:
+        return 0, url, "", f"cdp_err:{type(e).__name__}:{e}"
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except Exception:
+                pass
+        if tab_id:
+            try:
+                _ur.urlopen(f"{base}/json/close/{tab_id}", timeout=1.5).read()
+            except Exception:
+                pass
+
+
+class StealthFetcher:
+    """Session-coherent multi-tier Scrapling-first stealth fetcher.
+
+    Tiers:
+      0. Scrapling 0.5.2 Fetcher (curl_cffi TLS/JA4 Chrome impersonation + browserforge stealth headers)
+      1. curl_cffi direct impersonation fallback
+      2. httpx HTTP/2 (domain-smart headers: Wikimedia UA on Wikipedia, Chrome headers elsewhere) + urllib
+      3. Academic Open-Access Resolver (OpenAlex OA/abstract recovery for paywalled DOIs)
+      4. Ego Chrome 159 CDP (127.0.0.1:19333) headless DOM render + Scrapling Selector
     """
 
     def __init__(self, paths: Any | None = None, max_attempts: int = 4, timeout: int = 15):
@@ -1394,8 +1671,23 @@ class StealthFetcher:
         self._md_mirror = maybe_markdown_mirror_url
         self._cr = None
         self._cr_checked = False
+        self._scrapling = None
+        self._scrapling_checked = False
 
-    # -- lazy curl_cffi binding (fail-closed if absent) --
+    def _scrapling_fetcher(self):
+        if not self._scrapling_checked:
+            self._scrapling_checked = True
+            try:
+                import logging
+                logging.getLogger("scrapling").setLevel(logging.WARNING)
+                from scrapling.core.utils import log as _slog  # type: ignore
+                _slog.setLevel(logging.WARNING)
+                from scrapling.fetchers import Fetcher as _SF  # type: ignore
+                self._scrapling = _SF
+            except Exception:
+                self._scrapling = None
+        return self._scrapling
+
     def _curl_cffi(self):
         if not self._cr_checked:
             self._cr_checked = True
@@ -1407,119 +1699,187 @@ class StealthFetcher:
         return self._cr
 
     def has_impersonation(self) -> bool:
-        return self._curl_cffi() is not None
+        return (self._scrapling_fetcher() is not None) or (self._curl_cffi() is not None)
 
-    # -- public API --
     def get(self, url: str, *, timeout: int | None = None, max_attempts: int | None = None) -> StealthResult:
         t0 = time.monotonic()
         timeout = timeout or self.timeout
         max_attempts = max(1, int(max_attempts or self.max_attempts))
         attempts: list[dict[str, Any]] = []
-        cr = self._curl_cffi()
-
-        if cr is None:
-            # No impersonation available — be explicit, then fall back to plain tiers
-            attempts.append({"tier": "curl_cffi", "ok": False, "reason": "curl_cffi_not_installed"})
-            return self._fallback(url, timeout, attempts, t0, reason="impersonation_unavailable")
 
         md_url = self._md_mirror(url)
         target = md_url or url
         host = _host_of(target)
+        is_wiki = _is_wikimedia(target)
+
+        sf = self._scrapling_fetcher()
+        cr = self._curl_cffi()
+
+        if sf is None and cr is None:
+            attempts.append({"tier": "scrapling_curl_cffi", "ok": False, "reason": "impersonation_unavailable"})
+            return self._fallback(url, timeout, attempts, t0, reason="impersonation_unavailable")
 
         last_block = ""
         consecutive_errors = 0
         for i in range(max_attempts):
             profile = self.identities.get_profile(host) if i == 0 else self.identities.escalate(host)
-            # Pace escalations: a human switching identity cannot happen in
-            # zero time, and hammering the same host is itself a bot signal.
             if i > 0:
-                time.sleep(0.75)
-            try:
-                # NOTE: do NOT pass custom headers on an impersonated request —
-                # curl_cffi sets the browser's exact header set/order (JA4H) itself.
-                # Overriding them desynchronizes the fingerprint. Headers are only
-                # added on the non-impersonated fallback tiers below.
-                r = cr.get(
-                    target,
-                    impersonate=profile,
-                    timeout=timeout,
-                    allow_redirects=True,
-                )
-                body = r.text
-                block = detect_block(r.status_code, body)
-                attempts.append({
-                    "attempt": i + 1,
-                    "profile": profile,
-                    "status": r.status_code,
-                    "bytes": len(body),
-                    "blocked": block or None,
-                })
-                consecutive_errors = 0
-                if not block and r.status_code < 400 and len(body) > 80:
-                    # success — pin this coherent identity for the host
-                    self.identities.set_identity(host, profile, self.identities.get_tier(host))
-                    return self._finish(r, url, profile, attempts, t0)
-                last_block = block or f"http_{r.status_code}"
-            except Exception as e:  # noqa: BLE001 — network/TLS error, fail closed
-                attempts.append({"attempt": i + 1, "profile": profile, "error": f"{type(e).__name__}: {e}"})
-                last_block = f"exception:{type(e).__name__}"
-                consecutive_errors += 1
-                if consecutive_errors >= 2:
-                    # Endpoint is failing at the transport layer — stop escalating,
-                    # report honestly. Continuing would be hammering.
-                    break
+                time.sleep(0.5)
 
-        # escalate one more rung so the next call starts from a fresh identity
+            # Tier 0: Scrapling 0.5.2 Fetcher (TLS impersonation + stealthy headers + adaptive Selector)
+            if sf is not None:
+                try:
+                    kw: dict[str, Any] = {
+                        "impersonate": profile,
+                        "timeout": timeout,
+                        "follow_redirects": True,
+                    }
+                    if is_wiki:
+                        kw["headers"] = {"User-Agent": _WIKI_UA}
+                        kw["stealthy_headers"] = False
+                    else:
+                        kw["stealthy_headers"] = True
+                    sr = sf.get(target, **kw)
+                    status = int(getattr(sr, "status", 0) or 0)
+                    raw_body = getattr(sr, "body", b"") or b""
+                    text_body = raw_body.decode("utf-8", "replace") if isinstance(raw_body, (bytes, bytearray)) else str(raw_body)
+                    block = detect_block(status, text_body)
+                    attempts.append({
+                        "attempt": i + 1, "tier": "scrapling", "profile": profile,
+                        "status": status, "bytes": len(raw_body), "blocked": block or None,
+                    })
+                    consecutive_errors = 0
+                    if not block and status in (200, 203, 206) and len(raw_body) > 80:
+                        res = self._finish_raw(
+                            raw_body, str(getattr(sr, "url", target) or target), url, status,
+                            dict(getattr(sr, "headers", {}) or {}), "scrapling_stealth", profile, attempts, t0,
+                        )
+                        if res.ok and len(res.text) >= 180:
+                            self.identities.set_identity(host, profile, self.identities.get_tier(host))
+                            return res
+                        last_block = res.error or "thin_or_redirect_stub"
+                        break
+                    last_block = block or f"http_{status}"
+                    if status == 202:
+                        break
+                    continue
+                except Exception as e:
+                    attempts.append({"attempt": i + 1, "tier": "scrapling", "profile": profile, "error": f"{type(e).__name__}: {str(e)[:120]}"})
+                    last_block = f"scrapling_exc:{type(e).__name__}"
+
+            # Tier 1: Direct curl_cffi fallback
+            if cr is not None:
+                try:
+                    c_kw: dict[str, Any] = {"impersonate": profile, "timeout": timeout, "allow_redirects": True}
+                    if is_wiki:
+                        c_kw["headers"] = {"User-Agent": _WIKI_UA}
+                    r = cr.get(target, **c_kw)
+                    body = r.text
+                    block = detect_block(r.status_code, body)
+                    attempts.append({
+                        "attempt": i + 1, "tier": "curl_cffi", "profile": profile,
+                        "status": r.status_code, "bytes": len(body), "blocked": block or None,
+                    })
+                    consecutive_errors = 0
+                    if not block and r.status_code < 400 and len(body) > 80:
+                        self.identities.set_identity(host, profile, self.identities.get_tier(host))
+                        return self._finish(r, url, profile, attempts, t0)
+                    last_block = block or f"http_{r.status_code}"
+                except Exception as e:
+                    attempts.append({"attempt": i + 1, "tier": "curl_cffi", "profile": profile, "error": f"{type(e).__name__}: {e}"})
+                    last_block = f"exception:{type(e).__name__}"
+                    consecutive_errors += 1
+                    if consecutive_errors >= 2:
+                        break
+
         try:
             self.identities.escalate(host)
         except Exception as _exc:
             _omega_swallow("stealth", _exc)
         return self._fallback(url, timeout, attempts, t0, reason=last_block or "all_impersonation_attempts_blocked")
 
-    # -- shared finish path (content extraction is delegated to omni) --
-    def _finish(self, r: Any, url: str, profile: str, attempts: list[dict[str, Any]], t0: float) -> StealthResult:
+    def _finish_raw(
+        self, raw_bytes: bytes, final_url: str, orig_url: str, status: int,
+        headers: dict[str, Any], engine: str, profile: str, attempts: list[dict[str, Any]], t0: float,
+    ) -> StealthResult:
         from .html_extract import MAX_PAGE_BYTES, _extract_response_content
         ct = ""
-        try:
-            ct = r.headers.get("content-type", "") or ""
-        except Exception as _exc:
-            _omega_swallow("stealth", _exc)
-        is_pdf = ("pdf" in ct.lower()) or str(url).lower().endswith(".pdf") or (hasattr(r, "content") and r.content[:5] == b"%PDF-")
+        for k, v in headers.items():
+            if str(k).lower() == "content-type":
+                ct = str(v or "")
+                break
+        is_pdf = ("pdf" in ct.lower()) or str(final_url).lower().endswith(".pdf") or raw_bytes[:5] == b"%PDF-"
         byte_cap = (4 * 1024 * 1024) if is_pdf else MAX_PAGE_BYTES
-        raw = r.content[:byte_cap] if hasattr(r, "content") else r.text.encode("utf-8", "replace")
-        title, text, links, err = _extract_response_content(raw, str(r.url), ct)
+        title, text, links, err = _extract_response_content(raw_bytes[:byte_cap], final_url, ct)
         if err:
             return StealthResult(
-                ok=False, url=url, final_url=str(r.url), status=r.status_code,
-                engine="curl_cffi_stealth", profile=profile, error=err,
+                ok=False, url=orig_url, final_url=final_url, status=status,
+                engine=engine, profile=profile, error=err,
                 ms=round((time.monotonic() - t0) * 1000.0, 1), attempts=attempts,
             )
         return StealthResult(
-            ok=bool(len(text) > 80), url=url, final_url=str(r.url), status=r.status_code,
-            engine="curl_cffi_stealth", profile=profile,
-            title=title or str(r.url), text=text[:10000], links=links,
+            ok=bool(len(text) > 80), url=orig_url, final_url=final_url, status=status,
+            engine=engine, profile=profile,
+            title=title or final_url, text=text[:10000], links=links,
             sha256=hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
             ms=round((time.monotonic() - t0) * 1000.0, 1), attempts=attempts,
         )
 
-    # -- degraded tiers (only when impersonation is unavailable or exhausted) --
+    def _finish(self, r: Any, url: str, profile: str, attempts: list[dict[str, Any]], t0: float) -> StealthResult:
+        raw = r.content if hasattr(r, "content") else r.text.encode("utf-8", "replace")
+        hdrs = dict(getattr(r, "headers", {}) or {})
+        return self._finish_raw(raw, str(r.url), url, int(r.status_code), hdrs, "curl_cffi_stealth", profile, attempts, t0)
+
     def _fallback(self, url: str, timeout: int, attempts: list[dict[str, Any]], t0: float, reason: str) -> StealthResult:
-        # Tier 2: httpx with browser-like headers
+        hdrs = {"User-Agent": _WIKI_UA} if _is_wikimedia(url) else _profile_headers("chrome")
+
+        # Tier 2: httpx HTTP/2 with domain-smart headers
         try:
             import httpx  # type: ignore
-            with httpx.Client(http2=True, follow_redirects=True, timeout=timeout, headers=_profile_headers("chrome")) as cli:
+            with httpx.Client(http2=True, follow_redirects=True, timeout=timeout, headers=hdrs) as cli:
                 r = cli.get(url)
-                if r.status_code < 400 and len(r.content) > 80:
-                    attempts.append({"tier": "httpx", "status": r.status_code, "ok": True})
-                    return self._finish(r, url, "httpx", attempts, t0)
-                attempts.append({"tier": "httpx", "status": r.status_code, "ok": False, "reason": reason})
-        except Exception as e:  # noqa: BLE001
+                block = detect_block(r.status_code, r.text)
+                if not block and r.status_code in (200, 203, 206) and len(r.content) > 80:
+                    res = self._finish(r, url, "httpx", attempts, t0)
+                    if res.ok and len(res.text) >= 180:
+                        attempts.append({"tier": "httpx", "status": r.status_code, "ok": True})
+                        return res
+                attempts.append({"tier": "httpx", "status": r.status_code, "ok": False, "reason": block or f"http_{r.status_code}"})
+        except Exception as e:
             attempts.append({"tier": "httpx", "error": f"{type(e).__name__}: {e}"})
 
-        # Tier 3: stdlib urllib
+        # Tier 3: Academic Open-Access Resolver (OpenAlex OA + full abstract for paywalled/blocked DOIs)
+        host = _host_of(url)
+        if _extract_doi(url) or any(host == ah or host.endswith("." + ah) for ah in _ACADEMIC_HOSTS):
+            title, text, final_u, links = _academic_oa_resolve(url, timeout=timeout)
+            if title and len(text) > 80:
+                attempts.append({"tier": "openalex_oa", "ok": True, "bytes": len(text)})
+                return StealthResult(
+                    ok=True, url=url, final_url=final_u, status=200,
+                    engine="openalex_oa", profile="openalex",
+                    title=title, text=text[:10000], links=links,
+                    sha256=hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
+                    ms=round((time.monotonic() - t0) * 1000.0, 1), attempts=attempts,
+                )
+            attempts.append({"tier": "openalex_oa", "ok": False})
+
+        # Tier 4: Ego Chrome 159 CDP (127.0.0.1:19333) headless render + Scrapling Selector
+        cdp_status, cdp_final, cdp_html, cdp_err = _cdp_chrome_fetch(url, timeout=min(timeout, 10))
+        if cdp_status == 200 and len(cdp_html) > 200 and not detect_block(200, cdp_html):
+            attempts.append({"tier": "ego_chrome_cdp", "status": 200, "ok": True, "bytes": len(cdp_html)})
+            res = self._finish_raw(
+                cdp_html.encode("utf-8", "replace"), cdp_final, url, 200,
+                {"content-type": "text/html; charset=utf-8"}, "ego_chrome_cdp", "chrome159", attempts, t0,
+            )
+            if res.ok:
+                return res
+        elif cdp_err:
+            attempts.append({"tier": "ego_chrome_cdp", "ok": False, "reason": cdp_err})
+
+        # Tier 5: stdlib urllib (last resort)
         try:
             import urllib.request
-            req = urllib.request.Request(url, headers=_profile_headers("chrome"))
+            req = urllib.request.Request(url, headers=hdrs)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read(self._max_bytes)
                 attempts.append({"tier": "urllib", "status": getattr(resp, "status", 200), "ok": True})
@@ -1533,7 +1893,7 @@ class StealthFetcher:
                                      title=title or url, text=text[:10000], links=links,
                                      sha256=hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
                                      ms=round((time.monotonic() - t0) * 1000.0, 1), attempts=attempts)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             attempts.append({"tier": "urllib", "error": f"{type(e).__name__}: {e}"})
 
         return StealthResult(
