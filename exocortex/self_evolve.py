@@ -1629,6 +1629,371 @@ def evolve_self_patch(
     return record
 
 
+
+
+# ---------------------------------------------------------------------------
+# HyperResearch: Karpathy-style single-file scalar-metric git ratchet loop
+# ---------------------------------------------------------------------------
+def _extract_scalar_metric(output: str, pattern: str) -> float | None:
+    """Extract the last float matched by ``pattern`` (capture group 1 or full match)."""
+    matches = list(re.finditer(pattern, output or "", re.MULTILINE))
+    if not matches:
+        return None
+    m = matches[-1]
+    raw = m.group(1) if m.lastindex else m.group(0)
+    try:
+        return float(raw.strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def should_keep_hyperresearch(
+    best_metric: float,
+    new_metric: float,
+    best_loc: int,
+    new_loc: int,
+    *,
+    direction: str = "lower",
+    tie_eps: float = 1e-6,
+) -> tuple[bool, str]:
+    """Karpathy keep/discard decision with Simplicity Criterion tie-breaker."""
+    dir_norm = (direction or "lower").strip().lower()
+    if dir_norm not in ("lower", "higher"):
+        raise ValueError(f"direction must be 'lower' or 'higher', got {direction!r}")
+    diff = (best_metric - new_metric) if dir_norm == "lower" else (new_metric - best_metric)
+    if diff > tie_eps:
+        return True, "improved"
+    if abs(diff) <= tie_eps and new_loc < best_loc:
+        return True, "simplicity_win"
+    if abs(diff) <= tie_eps:
+        return False, "tie_no_simplification"
+    return False, "regressed"
+
+
+def _default_hyperresearch_proposer(
+    code: str,
+    target_rel: str,
+    metric_cmd: str,
+    direction: str,
+    history: list[dict],
+) -> tuple[str, str]:
+    """Ask the unlocked free model pool for one atomic single-file optimization."""
+    from omega_core.free_compute import run_free
+
+    hist_lines = [
+        f"iter={r['iter']} status={r['status']} metric={r['metric']} loc={r['loc']} hyp={r['hypothesis']}"
+        for r in history[-8:]
+    ]
+    prompt = (
+        f"You are running OMEGA HyperResearch on ONE file: {target_rel}\n"
+        f"Goal: optimize scalar metric ({direction} is better) measured by: {metric_cmd}\n"
+        f"Simplicity rule: equal metric with fewer lines is a WIN; ugly bloat is DISCARDED.\n"
+        f"History so far:\n" + ("\n".join(hist_lines) if hist_lines else "(baseline only)") + "\n\n"
+        f"Return JSON ONLY with keys `hypothesis` (1 short sentence) and `code` (complete updated file text).\n"
+        f"CURRENT FILE:\n```\n{code[:24000]}\n```"
+    )
+    res = run_free(prompt, role="code", gateway="kilo", timeout=60, fallback=True)
+    text = str(res.get("text") or "")
+    m = re.search(r"\{[\s\S]*\}", text)
+    if not m:
+        return "", ""
+    try:
+        parsed = json.loads(m.group(0))
+        return str(parsed.get("hypothesis") or "").strip(), str(parsed.get("code") or "")
+    except Exception:
+        return "", ""
+
+
+def run_hyperresearch(
+    target_file: str,
+    metric_cmd: str,
+    *,
+    metric_regex: str = r"metric\s*[:=]\s*([-+]?\d+(?:\.\d+)?)",
+    direction: str = "lower",
+    iterations: int = 5,
+    budget_sec: int = 60,
+    verify_cmd: str = "",
+    repo_dir: str = "",
+    tag: str = "",
+    results_tsv: str = "",
+    offline: bool = False,
+    proposer=None,
+) -> dict:
+    """Autonomous Karpathy-style single-file experiment loop with git ratchet & simplicity criterion.
+
+    Creates/switches to an isolated ``hyperresearch/<tag>`` branch in ``repo_dir``,
+    measures baseline, runs up to ``iterations`` atomic hypotheses with fixed
+    ``budget_sec`` timeout, keeps strictly better or simpler-tie commits, and
+    rolls back regressions/crashes immediately while logging every run to an
+    untracked ``results.tsv``.
+    """
+    target_abs = os.path.abspath(target_file)
+    if not os.path.isfile(target_abs):
+        return {"ok": False, "error": f"target_file not found: {target_abs}"}
+
+    if repo_dir:
+        repo_abs = os.path.abspath(repo_dir)
+    else:
+        probe = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=os.path.dirname(target_abs),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if probe.returncode != 0:
+            return {"ok": False, "error": "target_file is not inside a git repository"}
+        repo_abs = probe.stdout.strip()
+
+    target_rel = os.path.relpath(target_abs, repo_abs)
+    run_tag = tag or time.strftime("%Y%m%d_%H%M%S")
+    branch_name = f"hyperresearch/{run_tag}"
+
+    orig_branch_p = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=repo_abs,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    orig_branch = orig_branch_p.stdout.strip() or "main"
+
+    br_res = subprocess.run(
+        ["git", "checkout", "-b", branch_name],
+        cwd=repo_abs,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if br_res.returncode != 0:
+        return {"ok": False, "error": f"git branch failed: {br_res.stderr.strip()}"}
+
+    tsv_path = results_tsv or os.path.join(repo_abs, f"hyperresearch_{run_tag}.tsv")
+    with open(tsv_path, "w", encoding="utf-8") as tf:
+        tf.write("iter\tcommit\tmetric\tdelta\tloc\tloc_delta\tstatus\tms\thypothesis\n")
+
+    def _measure() -> tuple[bool, float | None, int, str]:
+        t0 = time.perf_counter()
+        try:
+            r = subprocess.run(
+                metric_cmd,
+                shell=True,
+                cwd=repo_abs,
+                capture_output=True,
+                text=True,
+                timeout=max(1, int(budget_sec)),
+            )
+            ms = int(round((time.perf_counter() - t0) * 1000))
+            out = (r.stdout or "") + "\n" + (r.stderr or "")
+            if r.returncode != 0:
+                return False, None, ms, out[-400:]
+            val = _extract_scalar_metric(out, metric_regex)
+            return (val is not None), val, ms, out[-400:]
+        except subprocess.TimeoutExpired:
+            ms = int(round((time.perf_counter() - t0) * 1000))
+            return False, None, ms, f"timeout>{budget_sec}s"
+
+    def _loc() -> int:
+        with open(target_abs, encoding="utf-8", errors="ignore") as f:
+            return sum(1 for ln in f if ln.strip())
+
+    def _head_sha() -> str:
+        r = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=repo_abs, capture_output=True, text=True, timeout=10)
+        return r.stdout.strip()
+
+    base_ok, base_val, base_ms, base_tail = _measure()
+    if not base_ok or base_val is None:
+        return {
+            "ok": False,
+            "branch": branch_name,
+            "orig_branch": orig_branch,
+            "error": "baseline_metric_failed",
+            "tail": base_tail,
+        }
+
+    base_loc = _loc()
+    best_metric = float(base_val)
+    best_loc = int(base_loc)
+    history: list[dict] = [
+        {
+            "iter": 0,
+            "commit": _head_sha(),
+            "metric": best_metric,
+            "delta": 0.0,
+            "loc": best_loc,
+            "loc_delta": 0,
+            "status": "baseline",
+            "ms": base_ms,
+            "hypothesis": "baseline",
+        }
+    ]
+    with open(tsv_path, "a", encoding="utf-8") as tf:
+        tf.write(f"0\t{history[0]['commit']}\t{best_metric}\t0.0\t{best_loc}\t0\tbaseline\t{base_ms}\tbaseline\n")
+
+    kept = 0
+    discarded = 0
+    crashed = 0
+
+    for i in range(1, max(0, int(iterations)) + 1):
+        with open(target_abs, encoding="utf-8", errors="ignore") as _cf:
+            cur_code = _cf.read()
+        if callable(proposer):
+            hyp, new_code = proposer(cur_code, history)
+        elif offline:
+            break
+        else:
+            hyp, new_code = _default_hyperresearch_proposer(cur_code, target_rel, metric_cmd, direction, history)
+
+        hyp = (hyp or f"iter-{i}").replace("\t", " ").replace("\n", " ")[:120]
+        if not new_code or new_code == cur_code:
+            discarded += 1
+            row = {
+                "iter": i,
+                "commit": _head_sha(),
+                "metric": best_metric,
+                "delta": 0.0,
+                "loc": best_loc,
+                "loc_delta": 0,
+                "status": "noop",
+                "ms": 0,
+                "hypothesis": hyp,
+            }
+            history.append(row)
+            with open(tsv_path, "a", encoding="utf-8") as tf:
+                tf.write(f"{i}\t{row['commit']}\t{best_metric}\t0.0\t{best_loc}\t0\tnoop\t0\t{hyp}\n")
+            continue
+
+        with open(target_abs, "w", encoding="utf-8") as _cf:
+            _cf.write(new_code)
+        new_loc = _loc()
+
+        # Syntax check for Python files + optional verify_cmd gate
+        gate_ok = True
+        gate_err = ""
+        if target_abs.endswith(".py"):
+            chk = subprocess.run(
+                [sys.executable, "-m", "py_compile", target_abs],
+                cwd=repo_abs,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if chk.returncode != 0:
+                gate_ok = False
+                gate_err = "py_compile_failed"
+        if gate_ok and verify_cmd:
+            try:
+                vr = subprocess.run(
+                    verify_cmd,
+                    shell=True,
+                    cwd=repo_abs,
+                    capture_output=True,
+                    text=True,
+                    timeout=max(1, int(budget_sec)),
+                )
+                if vr.returncode != 0:
+                    gate_ok = False
+                    gate_err = f"verify_rc={vr.returncode}"
+            except subprocess.TimeoutExpired:
+                gate_ok = False
+                gate_err = "verify_timeout"
+
+        if not gate_ok:
+            crashed += 1
+            subprocess.run(["git", "checkout", "--", target_rel], cwd=repo_abs, capture_output=True, timeout=10)
+            row = {
+                "iter": i,
+                "commit": _head_sha(),
+                "metric": None,
+                "delta": None,
+                "loc": new_loc,
+                "loc_delta": new_loc - best_loc,
+                "status": f"crash:{gate_err}",
+                "ms": 0,
+                "hypothesis": hyp,
+            }
+            history.append(row)
+            with open(tsv_path, "a", encoding="utf-8") as tf:
+                tf.write(f"{i}\t{row['commit']}\tNA\tNA\t{new_loc}\t{new_loc - best_loc}\tcrash:{gate_err}\t0\t{hyp}\n")
+            continue
+
+        m_ok, m_val, m_ms, _ = _measure()
+        if not m_ok or m_val is None:
+            crashed += 1
+            subprocess.run(["git", "checkout", "--", target_rel], cwd=repo_abs, capture_output=True, timeout=10)
+            row = {
+                "iter": i,
+                "commit": _head_sha(),
+                "metric": None,
+                "delta": None,
+                "loc": new_loc,
+                "loc_delta": new_loc - best_loc,
+                "status": "crash:metric",
+                "ms": m_ms,
+                "hypothesis": hyp,
+            }
+            history.append(row)
+            with open(tsv_path, "a", encoding="utf-8") as tf:
+                tf.write(f"{i}\t{row['commit']}\tNA\tNA\t{new_loc}\t{new_loc - best_loc}\tcrash:metric\t{m_ms}\t{hyp}\n")
+            continue
+
+        keep, reason = should_keep_hyperresearch(
+            best_metric, float(m_val), best_loc, new_loc, direction=direction
+        )
+        delta = round(float(m_val) - best_metric, 6)
+        loc_delta = new_loc - best_loc
+        if keep:
+            subprocess.run(["git", "add", target_rel], cwd=repo_abs, capture_output=True, timeout=10)
+            subprocess.run(
+                ["git", "commit", "-m", f"hyperresearch({run_tag}): {hyp} ({best_metric} -> {m_val})"],
+                cwd=repo_abs,
+                capture_output=True,
+                timeout=15,
+            )
+            best_metric = float(m_val)
+            best_loc = int(new_loc)
+            kept += 1
+            status_str = f"keep:{reason}"
+        else:
+            subprocess.run(["git", "checkout", "--", target_rel], cwd=repo_abs, capture_output=True, timeout=10)
+            discarded += 1
+            status_str = f"discard:{reason}"
+
+        sha = _head_sha()
+        row = {
+            "iter": i,
+            "commit": sha,
+            "metric": float(m_val),
+            "delta": delta,
+            "loc": new_loc,
+            "loc_delta": loc_delta,
+            "status": status_str,
+            "ms": m_ms,
+            "hypothesis": hyp,
+        }
+        history.append(row)
+        with open(tsv_path, "a", encoding="utf-8") as tf:
+            tf.write(f"{i}\t{sha}\t{m_val}\t{delta}\t{new_loc}\t{loc_delta}\t{status_str}\t{m_ms}\t{hyp}\n")
+
+    return {
+        "ok": True,
+        "branch": branch_name,
+        "orig_branch": orig_branch,
+        "target_file": target_rel,
+        "direction": direction,
+        "baseline_metric": float(base_val),
+        "best_metric": best_metric,
+        "total_delta": round(best_metric - float(base_val), 6),
+        "baseline_loc": base_loc,
+        "best_loc": best_loc,
+        "kept": kept,
+        "discarded": discarded,
+        "crashed": crashed,
+        "results_tsv": tsv_path,
+        "history": history,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="self_evolve — Scout/Builder/Prosecutor pipeline")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1651,12 +2016,34 @@ def main() -> int:
     sub.add_parser("status")
     p_hot = sub.add_parser("self-hotspots")
     p_hot.add_argument("--limit", type=int, default=5)
+    p_hr = sub.add_parser("hyperresearch", help="Karpathy-style single-file scalar-metric git ratchet loop")
+    p_hr.add_argument("target_file")
+    p_hr.add_argument("--metric-cmd", required=True)
+    p_hr.add_argument("--metric-regex", default=r"metric\s*[:=]\s*([-+]?\d+(?:\.\d+)?)")
+    p_hr.add_argument("--direction", choices=("lower", "higher"), default="lower")
+    p_hr.add_argument("--iterations", type=int, default=5)
+    p_hr.add_argument("--budget-sec", type=int, default=60)
+    p_hr.add_argument("--verify-cmd", default="")
+    p_hr.add_argument("--tag", default="")
+    p_hr.add_argument("--offline", action="store_true")
     args = ap.parse_args()
 
     try:
         if args.cmd == "self-hotspots":
             hotspots = mine_self_hotspots(limit=int(args.limit))
             result = {"ok": True, "hotspots": hotspots, "count": len(hotspots)}
+        elif args.cmd == "hyperresearch":
+            result = run_hyperresearch(
+                args.target_file,
+                args.metric_cmd,
+                metric_regex=args.metric_regex,
+                direction=args.direction,
+                iterations=int(args.iterations),
+                budget_sec=int(args.budget_sec),
+                verify_cmd=args.verify_cmd,
+                tag=args.tag,
+                offline=bool(args.offline),
+            )
         elif args.cmd == "sleep-run":
             result = sleep_run(offline=args.offline, max_candidates=args.max_candidates)
         elif args.cmd == "benchmark":
