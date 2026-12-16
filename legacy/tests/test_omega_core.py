@@ -937,7 +937,7 @@ class OmegaCoreTests(unittest.TestCase):
     def test_kernel_alias_and_ring_bypass_closed(self):
         """Command/path aliases, deep secrets, unknown verbs, and out-of-range rings must fail closed."""
         from omega_core.kernel import evaluate_tool_call
-        deep = {"l1": {"l2": {"l3": {"l4": {"l5": {"l6": {"l7": "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}}}}}}
+        deep = {"l1": {"l2": {"l3": {"l4": {"l5": {"l6": {"l7": "REDACTED_TEST_TOKEN"}}}}}}}
         cases = [
             ({"toolCall": {"name": "run_command", "args": {"commandLine": "rm -rf /"}}}, 2, "deny"),
             ({"toolCall": {"name": "write_file", "args": {"filePath": "/root/.mcp_secret"}}}, 2, "force_ask"),
