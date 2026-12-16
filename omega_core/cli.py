@@ -629,6 +629,12 @@ def build_parser() -> argparse.ArgumentParser:
     pds.add_argument("--timeout", type=int, default=120)
     pds.set_defaults(func=cmd_deepseek)
 
+    ptr = sub.add_parser("translate", help="$0 cached real-time multilingual translator")
+    ptr.add_argument("text")
+    ptr.add_argument("--to", default="zh-CN", help="Comma-separated target languages (e.g. zh-CN,ru,fr,ja)")
+    ptr.add_argument("--source", default="auto")
+    ptr.set_defaults(func=cmd_translate)
+
     return p
 
 
