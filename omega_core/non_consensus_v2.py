@@ -1104,6 +1104,12 @@ def run_non_consensus_v2(
         if "query_ru" in _axis_keys or _axis_ru_q or _tech_goal:
             _ru_q = _axis_ru_q or str(decomp.get("native_ru") or _goal_anchor(goal))
             tasks.append(("habr_ru", lambda _q=_ru_q: _probe_habr_ru(_q, 3)))
+        if not probes_mocked:
+            _hr_q = _goal_anchor(goal) or goal
+            def _probe_hr(_q: str = _hr_q) -> list[dict[str, Any]]:
+                from .research_pro import hyperresearch_scholar_search
+                return hyperresearch_scholar_search(_q, limit=3, timeout_s=4.0)
+            tasks.append(("hyperresearch_scholar", _probe_hr))
 
         with ThreadPoolExecutor(max_workers=6) as ex:
             futs = {ex.submit(fn): name for name, fn in tasks}
@@ -1113,6 +1119,12 @@ def run_non_consensus_v2(
                     evidence.extend(rows)
                 except Exception as _exc:
                     _omega_swallow(f"nc_probe_{futs[fut]}", _exc)
+        if evidence:
+            try:
+                from .research_pro import cluster_syndicated_sources
+                evidence, _ = cluster_syndicated_sources(evidence)
+            except Exception as _exc:
+                _omega_swallow("nc_syndication_cluster", _exc)
 
     # Deduplicate by URL, drop stale >3yr noise, enforce topical relevance & negative-constraint filter
     anchor_words = _extract_meaningful_tokens(
@@ -2193,6 +2205,9 @@ def _feral_research_pro_bridge(
                     res = expand_fn(items)
                 if isinstance(res, list):
                     hop2 = [r for r in res if isinstance(r, dict)]
+                    cluster_fn = getattr(rp, "cluster_syndicated_sources", None)
+                    if hop2 and callable(cluster_fn):
+                        hop2, _ = cluster_fn(hop2)
         except Exception as _exc:
             _omega_swallow("feral_hop2_expand", _exc)
     try:

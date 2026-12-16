@@ -203,7 +203,10 @@ def rrf_stage_aware_rerank(
             anchor_adj -= 15.0
 
         # Multi-index consensus bonus (appears in >=2 independent indexes!)
-        consensus_bonus = 3.5 * (len(d["confirmed_by"]) - 1)
+        # Syndicated wire reprints get zero consensus bonus + hard penalty.
+        is_synd = bool(d.get("is_syndicated_copy"))
+        consensus_bonus = 0.0 if is_synd else 3.5 * (len(d["confirmed_by"]) - 1)
+        synd_penalty = -8.0 if is_synd else 0.0
         quant_bonus = 1.5 if _QUANT_RX.search(blob) else 0.0
         rrf_scaled = d["_rrf"] * 220.0  # ~4-15 pts range
 
@@ -213,6 +216,7 @@ def rrf_stage_aware_rerank(
             + idf_cov * 10.0
             + title_cov * 6.0
             + consensus_bonus
+            + synd_penalty
             + quant_bonus
             + anchor_adj
         )

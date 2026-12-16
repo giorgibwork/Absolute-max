@@ -2343,12 +2343,37 @@ class ResearchEngine:
         errors: list[str] = []
         cache_hits = 0
 
-        # Step 2: Prior knowledge & multilingual memory retrieval BEFORE paying rediscovery cost (pass raw question!)
+        # Step 2: Prior knowledge, Vault FTS5+semantic recall & negative constraints BEFORE rediscovery
         prior_mems = self.kf.search_memory(question, task_family=task_family, limit=5) if question.strip() else []
         if prior_mems:
             t_first = round((time.monotonic() - t0) * 1000.0, 1)
             for pm in prior_mems:
                 positive_snippets.append(f"[prior:{pm['key']}|auth={pm['authority']}] {pm['text'][:300]}")
+        vault_prior_hits: list[dict[str, Any]] = []
+        negative_constraints: list[dict[str, Any]] = []
+        non_consensus_axes: list[dict[str, Any]] = []
+        if question.strip():
+            try:
+                from .vault_upgrade import vault_recall
+                vdb = getattr(getattr(self.kf, "paths", None), "vault_db", None)
+                if vdb and os.path.exists(str(vdb)):
+                    vr = vault_recall(vdb, question, limit=4)
+                    vault_prior_hits = list(vr.get("hits") or [])
+                    for vh in vault_prior_hits[:3]:
+                        vtxt = str(vh.get("snippet") or vh.get("content") or vh.get("title") or "")[:260]
+                        if vtxt:
+                            positive_snippets.append(f"[vault:{vh.get('kind','doc')}] {vtxt}")
+            except Exception as _exc:
+                _omega_swallow("research_vault_recall", _exc)
+            try:
+                from .non_consensus_v2 import decompose_move37_axes, match_negative_constraints
+                vpaths = getattr(self.kf, "paths", None)
+                negative_constraints = match_negative_constraints(question, limit=4, paths=vpaths) or []
+                if m in {"DEEP", "APEX"}:
+                    nc_decomp = decompose_move37_axes(question, use_llm=False, paths=vpaths) or {}
+                    non_consensus_axes = list(nc_decomp.get("axes") or [])[:4]
+            except Exception as _exc:
+                _omega_swallow("research_nc_bridge", _exc)
 
         # In-process local SQLite FTS5 corpus query (<5ms, $0.00, 0 subprocess overhead)
         cq = (corpus_query or question).strip()
@@ -2396,7 +2421,8 @@ class ResearchEngine:
             )
             # Live discovery replaces the list: re-promote explicit primary sources.
             _promote_explicit_urls(urls, discovered_meta, indexes_hit)
-            # SAGE 2026 2-Hop Citation Graph Expansion on Hop-1 arXiv/DOI seeds
+            # SAGE 2026 2-Hop Citation Graph + HyperResearch 8-source Scholar + Pre-RRF Syndication Audit
+            syndication_stats: dict[str, int] = {"total": len(discovered_meta), "independent": len(discovered_meta), "syndicated_copies": 0}
             if discovered_meta and m != "FAST":
                 try:
                     from .research_pro import (
@@ -2408,16 +2434,19 @@ class ResearchEngine:
                     h2 = hop2_citation_expand(discovered_meta[:10], max_seeds=3, per_seed_limit=3, timeout_s=4)
                     hpr_hits = hyperresearch_scholar_search(question, limit=3, timeout_s=5.0)
                     extra_hits = (h2 or []) + (hpr_hits or [])
-                    if extra_hits:
+                    pool = discovered_meta + extra_hits
+                    pool, syndication_stats = cluster_syndicated_sources(pool)
+                    if extra_hits or syndication_stats.get("syndicated_copies", 0) > 0:
                         hop2_added = len(extra_hits)
                         discovered_meta = rrf_stage_aware_rerank(
                             question,
-                            discovered_meta + extra_hits,
+                            pool,
                             source_precision_fn=_get_index_precision,
                             leverage_fn=_score_leverage,
                         )
                         indexes_hit = sorted(set(indexes_hit) | {str(x.get("source") or "") for x in extra_hits if x.get("source")})
-                    discovered_meta, _ = cluster_syndicated_sources(discovered_meta)
+                    else:
+                        discovered_meta = pool
                 except Exception as _exc:
                     _omega_swallow("research", _exc)
             if discovered_meta and t_first is None:
@@ -2614,12 +2643,21 @@ class ResearchEngine:
                 distinct_domains.add(host)
         selected_lanes = sorted({url_lane_map.get(u.strip().rstrip("/"), "user") for u in dedup_urls})
         total_disc = max(1, len(discovered_meta))
+        _synd_stats = locals().get("syndication_stats") or {
+            "total": len(discovered_meta),
+            "independent": len(discovered_meta),
+            "syndicated_copies": 0,
+        }
         non_consensus_signal = {
             "orthogonal_lanes_discovered": len(lane_counts),
             "selected_fetch_lanes": selected_lanes,
             "hostile_ratio": round(lane_counts.get("hostile", 0) / total_disc, 3),
             "multilingual_hits": lane_counts.get("multilingual", 0),
             "distinct_domains": len(distinct_domains),
+            "independent_sources": _synd_stats.get("independent", len(discovered_meta)),
+            "syndicated_copies_collapsed": _synd_stats.get("syndicated_copies", 0),
+            "move37_axes_count": len(non_consensus_axes),
+            "negative_constraints_active": len(negative_constraints),
         }
         return {
             "mode": m,
@@ -2637,6 +2675,10 @@ class ResearchEngine:
             "non_consensus_signal": non_consensus_signal,
             "hostile_snippets_count": len(hostile_snippets),
             "prior_memory_hits": len(prior_mems),
+            "vault_prior_hits": len(vault_prior_hits),
+            "negative_constraints": negative_constraints,
+            "non_consensus_axes": non_consensus_axes,
+            "syndication_stats": _synd_stats,
             "live_discovered_urls": len(discovered_meta),
             "hop2_citations_added": hop2_added,
             "top_hits": [

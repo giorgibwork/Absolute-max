@@ -73,7 +73,7 @@ CRITIC_RX = re.compile(
 
 # Tightened research regexes (eliminates per-turn spam on common dev words like "current"/"compare"/"bug"/"error")
 DEEP_RESEARCH_RX = re.compile(
-    r"\b(?:deep\s+research|dig\s+deep|full\s+breakdown|investigate\s+deeply|absolute\s+ceiling|eye\s+of\s+god|research\s+everything|comprehensive\s+research|hyperresearch)\b",
+    r"\b(?:deep\s+research|dig\s+deep|full\s+breakdown|investigate\s+deeply|absolute\s+ceiling|eye\s+of\s+god|research\s+everything|comprehensive\s+research|hyperresearch|alien\s+space|non[- ]consensus\s+research)\b",
     re.IGNORECASE,
 )
 FAST_RESEARCH_RX = re.compile(
@@ -288,6 +288,7 @@ def classify_user_intent(user_input: str) -> list[dict[str, str]]:
                 "(32 live EN/CN/RU/JP/Academic/Hostile indexes with native CN/RU practitioner expansion; "
                 "device truth: POCO F6 Pro = Redmi K70 / 红米K70 / vermeer -> 澎湃OS/触控采样率/跟手性/温控). "
                 "NEVER spam obvious English `search_web` (`site:source.android.com`, generic `\"POCO F6 Pro\"`); cap `search_web` <=2 gap-fills. "
+                "Connected stack: `omega mem vault-recall` -> `omega research` (HyperResearch 8-source scholar + pre-RRF syndication audit + curl_cffi/Scrapling stealth fetch + negative constraints) -> `omega non-consensus` (Move-37 + Alien Space) -> Decision-2 citation gate. "
                 "Also chain `omega deep-harvest \"<topic>\" --pages 500` + `omega expert \"<topic>\" --acquire --markdown`."
             ),
         })

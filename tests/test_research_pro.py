@@ -178,6 +178,27 @@ class TestResearchPro(unittest.TestCase):
         self.assertEqual(hits[0]["oa_url"], "https://oa.example.org/p1.pdf")
         self.assertEqual(hits[0]["year"], 2009)
 
+    def test_rrf_downweights_syndicated_copies(self) -> None:
+        items = [
+            {
+                "title": "Acme Quantum Widget Launch",
+                "url": "https://wire.example.com/orig",
+                "snippet": "Acme Quantum Widget improves edge latency by 25% under load.",
+                "source": "web",
+            },
+            {
+                "title": "Acme Quantum Widget Launch - Reprint",
+                "url": "https://mirror.example.com/reprint",
+                "snippet": "Acme Quantum Widget improves edge latency by 25% under load.",
+                "source": "web",
+            },
+        ]
+        clustered, stats = cluster_syndicated_sources(items)
+        self.assertEqual(stats["syndicated_copies"], 1)
+        ranked = rrf_stage_aware_rerank("Acme Quantum Widget latency", clustered)
+        self.assertEqual(ranked[0]["url"], "https://wire.example.com/orig")
+        self.assertGreater(ranked[0]["final_score"], ranked[1]["final_score"] + 5.0)
+
 
 if __name__ == "__main__":
     unittest.main()
