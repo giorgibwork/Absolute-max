@@ -625,3 +625,127 @@ def rerank_passages_with_decisions(
         "cached": res.get("cached"),
         "input_tokens": (res.get("usage") or {}).get("total_input_tokens", 0),
     }
+
+
+# ---------------------------------------------------------------------------
+# Post-Edit Semantic Linter (>15-line diffs via Gemini Decision 2)
+# ---------------------------------------------------------------------------
+SEMANTIC_LINT_MIN_LINES = 15
+SEMANTIC_LINT_THRESHOLD = 0.72
+
+SEMANTIC_LINT_RULES: dict[str, str] = {
+    "reinvented_library": (
+        "Does this code edit reinvent functionality from scratch that already exists in "
+        "Python's standard library or an existing omega_core/exocortex helper?"
+    ),
+    "silent_exception_swallow": (
+        "Does this code edit silently swallow exceptions (e.g. bare except or except: pass) "
+        "without logging or structured error handling?"
+    ),
+    "mocked_or_faked_gate": (
+        "Does this code edit hardcode, fake, or bypass a real verification gate, test check, "
+        "or status result instead of computing it?"
+    ),
+    "fts5_insert_or_replace": (
+        "Does this code edit use INSERT OR REPLACE on an FTS5 or SQLite table where "
+        "ON CONFLICT DO UPDATE should be used to preserve rowids?"
+    ),
+    "android_tmp_hardcode": (
+        "Does this code edit hardcode /tmp/ paths instead of using TMPDIR or tempfile.gettempdir()?"
+    ),
+    "dead_code_or_unused_params": (
+        "Does this code edit introduce dead code, unreachable branches, or unused variables/parameters?"
+    ),
+    "bandaid_over_root_cause": (
+        "Does this code edit apply a superficial sleep, retry hack, or band-aid instead of fixing the root cause?"
+    ),
+    "hardcoded_secret_or_key": (
+        "Does this code edit embed a literal API key, token, or credential instead of loading it from env?"
+    ),
+    "unguarded_external_io": (
+        "Does this code edit perform network or subprocess calls without an explicit timeout or error handling?"
+    ),
+    "duplicated_source_of_truth": (
+        "Does this code edit duplicate constants, config, or business logic that already belongs in a single source of truth?"
+    ),
+    "scope_creep_unrelated_edits": (
+        "Does this code edit contain unrelated formatting churn or out-of-scope refactors?"
+    ),
+    "missing_edge_case_guard": (
+        "Does this code edit leave obvious None, empty-input, or malformed-data crash paths unguarded?"
+    ),
+}
+
+
+def semantic_lint_diff(
+    diff_text: str,
+    *,
+    file_path: str = "",
+    min_lines: int = SEMANTIC_LINT_MIN_LINES,
+    threshold: float = SEMANTIC_LINT_THRESHOLD,
+    rules: dict[str, str] | None = None,
+    timeout: int = 10,
+    paths: OmegaPaths | None = None,
+) -> dict[str, Any]:
+    """Run one parallel Gemini Decision 2 pass over a >15-line code edit.
+
+    Bypasses cleanly during Room 1 Feral Sandbox (`OMEGA_FERAL_SANDBOX=1`) and
+    on small edits (<= min_lines). Zero output tokens; returns flagged rules
+    with calibrated probabilities.
+    """
+    from .cognitive_kernel import is_feral_sandbox_phase
+
+    if is_feral_sandbox_phase():
+        return {"ok": True, "skipped": True, "reason": "feral_sandbox_phase", "violations": []}
+
+    lines = [ln for ln in (diff_text or "").splitlines() if ln.strip()]
+    if len(lines) <= int(min_lines):
+        return {
+            "ok": True,
+            "skipped": True,
+            "reason": f"below_min_lines:{len(lines)}<={min_lines}",
+            "lines": len(lines),
+            "violations": [],
+        }
+
+    active_rules = rules or SEMANTIC_LINT_RULES
+    questions = {
+        name: {"type": "noul", "instructions": instr}
+        for name, instr in active_rules.items()
+    }
+    header = f"FILE: {file_path}\n" if file_path else ""
+    res = decide(header + (diff_text or "")[:16000], questions, timeout=timeout, paths=paths)
+    if not isinstance(res, dict) or not res.get("ok"):
+        return {
+            "ok": False,
+            "skipped": False,
+            "error": str((res or {}).get("error") or "decide_failed") if isinstance(res, dict) else "decide_failed",
+            "lines": len(lines),
+            "violations": [],
+        }
+
+    answers = res.get("answers") or {}
+    violations: list[dict[str, Any]] = []
+    scores: dict[str, float] = {}
+    for name in active_rules:
+        ans = answers.get(name) or {}
+        p_yes = float(ans.get("noul", 0.0)) if isinstance(ans, dict) else 0.0
+        scores[name] = round(p_yes, 4)
+        if p_yes >= float(threshold):
+            violations.append({
+                "rule": name,
+                "prob": round(p_yes, 4),
+                "instruction": active_rules[name],
+            })
+    violations.sort(key=lambda x: x["prob"], reverse=True)
+    return {
+        "ok": True,
+        "skipped": False,
+        "model": res.get("model", DEFAULT_DECISION_MODEL),
+        "file": file_path,
+        "lines": len(lines),
+        "threshold": float(threshold),
+        "clean": len(violations) == 0,
+        "violations": violations,
+        "scores": scores,
+    }

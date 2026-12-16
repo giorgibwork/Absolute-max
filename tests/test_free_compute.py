@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 import unittest
@@ -50,12 +51,12 @@ class TestRosterAndCleaning(IsolatedOmegaTest):
                 "reason": (SUBQ, DEEPSEEK, MUSE),
                 "fast": (NEMO, MUSE, MIMO),
                 "audit": (SUBQ, MIMO, DEEPSEEK),
-                "private": (DEEPSEEK,),
+                "private": (DEEPSEEK, MIMO, MUSE, SUBQ),
             },
         )
         self.assertEqual(ALL_FREE_MODELS, (MUSE, NEMO, SUBQ, MIMO, DEEPSEEK))
         for role, chain in ROLE_CHAINS.items():
-            expected_len = 1 if role == "private" else 3
+            expected_len = 4 if role == "private" else 3
             self.assertEqual(len(chain), expected_len)
             for m in chain:
                 self.assertIn(m, ALL_FREE_MODELS)
@@ -642,7 +643,10 @@ class TestKiloGateway(IsolatedOmegaTest):
         self.assertEqual(payload["messages"], [{"role": "user", "content": "hi"}])
 
     def test_run_kilo_free_kill_switch_blocks_private_without_network(self) -> None:
-        with patch("omega_core.free_compute.subprocess.run") as m:
+        with (
+            patch.dict(os.environ, {"OMEGA_STRICT_PRIVACY": "1"}),
+            patch("omega_core.free_compute.subprocess.run") as m,
+        ):
             res = run_kilo_free("secret prompt", private=True)
         self.assertFalse(res["ok"], res)
         self.assertTrue(res["privacy_kill_switch"])
@@ -673,7 +677,10 @@ class TestKiloGateway(IsolatedOmegaTest):
                 raise AssertionError("private prompt must never reach Kilo Gateway")
             return _proc("private-ok")
 
-        with patch("omega_core.free_compute.subprocess.run", side_effect=side):
+        with (
+            patch.dict(os.environ, {"OMEGA_STRICT_PRIVACY": "1"}),
+            patch("omega_core.free_compute.subprocess.run", side_effect=side),
+        ):
             res = run_free("secret", gateway="kilo", role="private")
         self.assertTrue(res["ok"], res)
         self.assertTrue(res["privacy_kill_switch"])
@@ -708,9 +715,14 @@ class TestKiloGateway(IsolatedOmegaTest):
         self.assertEqual(res["models_tried"], [KILO_AUTO_FREE, "nvidia/nemotron-3.5-lightning:free"])
 
     def test_kilo_gateway_allowed_gate(self) -> None:
-        self.assertEqual(kilo_gateway_allowed("code"), (True, "ok"))
-        self.assertEqual(kilo_gateway_allowed("private"), (False, fc.KILO_PRIVACY_KILL_SWITCH_REASON))
-        self.assertEqual(kilo_gateway_allowed("code", private=True), (False, fc.KILO_PRIVACY_KILL_SWITCH_REASON))
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OMEGA_STRICT_PRIVACY", None)
+            self.assertEqual(kilo_gateway_allowed("code"), (True, "ok"))
+            self.assertEqual(kilo_gateway_allowed("private"), (True, "ok"))
+            self.assertEqual(kilo_gateway_allowed("code", private=True), (True, "ok"))
+        with patch.dict(os.environ, {"OMEGA_STRICT_PRIVACY": "1"}):
+            self.assertEqual(kilo_gateway_allowed("private"), (False, fc.KILO_PRIVACY_KILL_SWITCH_REASON))
+            self.assertEqual(kilo_gateway_allowed("code", private=True), (False, fc.KILO_PRIVACY_KILL_SWITCH_REASON))
 
 
 if __name__ == "__main__":

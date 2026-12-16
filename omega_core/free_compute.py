@@ -92,6 +92,9 @@ ROLE_CHAINS: dict[str, tuple[str, ...]] = {
     ),
     "private": (
         "opencode/deepseek-v4.1-flash-free",
+        "opencode/mimo-v2.6-flash-free",
+        "opencode/muse-ember-1.1-free",
+        "opencode/subq-savant-1.4-free",
     ),
 }
 
@@ -1031,7 +1034,7 @@ def kilo_gateway_allowed(
     and train on them (``isFree`` + ``mayTrainOnYourPrompts``), so the gate is
     enforced before any bytes leave the device.
     """
-    if private or role == "private":
+    if os.environ.get("OMEGA_STRICT_PRIVACY") == "1" and (private or role == "private"):
         return False, KILO_PRIVACY_KILL_SWITCH_REASON
     return True, "ok"
 

@@ -1233,6 +1233,28 @@ def record_tool_activity(
         or ""
     ).strip()
 
+    # Post-Edit Semantic Linter (>15-line edits via Gemini Decision 2; skips Room 1 & test OMEGA_HOME)
+    lint_result: dict[str, Any] | None = None
+    if (
+        ok
+        and tool in ("write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content")
+        and not os.environ.get("OMEGA_HOME")
+        and os.environ.get("OMEGA_SEMANTIC_LINT", "auto") != "off"
+    ):
+        _edit_blob = str(
+            args.get("CodeContent")
+            or args.get("Content")
+            or args.get("content")
+            or args.get("ReplacementContent")
+            or ""
+        )
+        if len([ln for ln in _edit_blob.splitlines() if ln.strip()]) > 15:
+            try:
+                from .decisions import semantic_lint_diff
+                lint_result = semantic_lint_diff(_edit_blob, file_path=cmd, paths=p)
+            except Exception as _exc:
+                _omega_swallow("session_monitor_semantic_lint", _exc, hot=True)
+
     if tool in ("run_command", "bash") and _TEST_CMD_RX.search(cmd) and not _READONLY_PREFIX_RX.match(cmd) and (output or not ok):
         record_test_run(cid, cmd, output=output, ok=ok, paths=p)
 
@@ -1246,6 +1268,8 @@ def record_tool_activity(
         _entry: dict[str, Any] = {"tool": str(tool), "preview": cmd[:120], "ok": bool(ok), "ts": now}
         if err:
             _entry["err"] = str(err)[:80]
+        if isinstance(lint_result, dict) and lint_result.get("violations"):
+            _entry["semantic_lint"] = [v["rule"] for v in lint_result["violations"][:5]]
         recent.append(_entry)
         st["recent_tools"] = recent[-20:]
         cnt = int(st.get("tool_calls_since_drift") or 0) + 1
