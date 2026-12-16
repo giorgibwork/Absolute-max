@@ -2147,6 +2147,7 @@ def stop() -> dict:
     state["mode"] = "STOPPED"
     state["phase"] = "STOPPED"
     state["active"] = False
+    state["last_error"] = ""
     add_history(state, "STOPPED", False, "stopped via control flag")
     save_state(state)
     # Terminate the detached loop only if it really is this runner (SIGTERM).

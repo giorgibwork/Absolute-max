@@ -196,7 +196,7 @@ JA_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
 RU_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?:poco\s+f6(?:\s+pro)?|vermeer|redmi\s*k70|touch|swipe|thermal|throttl\w*|frame\s*pacing|bufferbloat|jitter)\b", re.IGNORECASE), "задержка касания троттлинг фреймтайм джиттер оптимизация"),
     (re.compile(r"\b(?:agent|llm|ai|gemini|antigravity|mcp|rag|prompt|harness)\b", re.IGNORECASE), "языковые модели ИИ агенты архитектура нейросети"),
-    (re.compile(r"\b(?:android|hyperos|shizuku|axmanager|poco|kernel|linux|security|reverse|sqlite|rust|fts5|cache)\b", re.IGNORECASE), "Android Linux ядро оптимизация производительность бенчмарк"),
+    (re.compile(r"\b(?:android|hyperos|shizuku|axmanager|poco|kernel|linux|security|reverse[- ]?engineer\w*|sqlite|rust|fts5|cache)\b", re.IGNORECASE), "Android Linux ядро оптимизация производительность бенчмарк"),
     (re.compile(r"\b(?:armwrestling|arm\s*wrestl|pronation|supination|riser|cupping|backpressure|sidepressure|hook|toproll|tendon|wrist|forearm)\b", re.IGNORECASE), "армрестлинг тренировка пронация предплечье связки биомеханика"),
     (re.compile(r"\b(?:weightlifting|strength|powerlifting|hypertrophy|gym|program|split|schedule|workout|cut|fat\s*loss|recovery)\b", re.IGNORECASE), "силовая тренировка периодизация микроцикл биомеханика спортнаука"),
     (re.compile(r"\b(?:trading|quant|polymarket|crypto|market|arbitrage)\b", re.IGNORECASE), "алгоритмический трейдинг кванты стратегия рынок"),
@@ -1948,9 +1948,9 @@ SLOP_DOMAINS = (
     "brainly.", "chegg.", "coursehero.", "scribd.", "slideshare.",
     "w3schools.com", "geeksforgeeks.org",
 )
-SPORTS_RX = re.compile(r"\b(?:armwrestl|pronation|supination|tendon|forearm|wrist|hypertrophy|weightlift|powerlift|strength|biomechanic|periodization|workout|gym|muscle|fat\s*loss|diet|nutrition|recovery|athletic)\b", re.IGNORECASE)
+SPORTS_RX = re.compile(r"\b(?:armwrestl\w*|pronation|supination|tendon\w*|forearm\w*|wrist\w*|hypertrophy|weightlift\w*|powerlift\w*|strength|biomechanic\w*|periodization|workout\w*|gym|muscle\w*|pectoralis|clavicular|sternal|deltoid\w*|bicep\w*|tricep\w*|bench\s*press|squat\w*|deadlift\w*|grip|emg|electromyograph\w*|barbell|dumbbell|pulley|fat\s*loss|diet|nutrition|recovery|athletic\w*|rehab\w*|mobility)\b", re.IGNORECASE)
 TECH_RX = re.compile(r"\b(?:python|rust|c\+\+|sqlite|fts5|kernel|linux|android|hyperos|llm|agent|harness|kv\s*cache|rag|mcp|github|code|coding|compiler|scraper|scrapling|http|api|cli|database|benchmark|neural|transformer|docker|gpu)\b", re.IGNORECASE)
-MED_COLLISION_RX = re.compile(r"\b(?:ischemia|cultivation|ginkgo|biloba|soil|patient|clinical\s+trial|chemotherapy|carcinoma|tumor|arterial\s+occlusive)\b", re.IGNORECASE)
+MED_COLLISION_RX = re.compile(r"\b(?:ischemia|cultivation|ginkgo|biloba|soil|patient|clinical\s+trial|chemotherapy|carcinoma|tumor|arterial\s+occlusive|arthroplasty|prosthesis)\b", re.IGNORECASE)
 ARM_CPU_COLLISION_RX = re.compile(r"(?:ARM体系结构|ARM64|ARMv[789]|Cortex-[AMR]|微处理器|嵌入式|单片机|assembly\s+arm|arm\s+processor|arm\s+architecture)", re.IGNORECASE)
 
 
