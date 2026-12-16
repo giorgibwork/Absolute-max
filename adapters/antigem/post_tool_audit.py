@@ -21,14 +21,14 @@ _REPO = os.path.expanduser("~/projects/Absolute-max")
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
-from omega_core import (
+from omega_core import (  # noqa: E402
     append_grepmem_fast,
     atomic_json_write,
     ensure_dirs,
     get_paths,
     locked_file_op,
 )
-from omega_core.compact_anchor import update_anchor_from_tool
+from omega_core.compact_anchor import update_anchor_from_tool  # noqa: E402
 
 MAX_AUDIT_LINES = 500
 
@@ -122,10 +122,11 @@ def main() -> None:
         _sw("post_tool_cog", _exc, hot=True)
 
     # 1c. Local Session Monitor activity + test-peak tracking + async $0 drift check
+    _mon_res = {}
     try:
         from omega_core.session_monitor import record_tool_activity
         _out_txt = str(payload.get("output") or payload.get("result") or payload.get("stdout") or "")
-        record_tool_activity(conv_id, tool, args, ok=not bool(err), err=err, output=_out_txt, paths=paths)
+        _mon_res = record_tool_activity(conv_id, tool, args, ok=not bool(err), err=err, output=_out_txt, paths=paths)
     except Exception as _exc:
         from omega_core.errors import swallow as _sw
         _sw("post_tool_monitor", _exc, hot=True)
@@ -148,7 +149,7 @@ def main() -> None:
         with open(paths.audit_log, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         if os.path.getsize(paths.audit_log) > 120_000:
-            with open(paths.audit_log, "r", encoding="utf-8", errors="replace") as f:
+            with open(paths.audit_log, encoding="utf-8", errors="replace") as f:
                 lines = f.readlines()
             keep = min(MAX_AUDIT_LINES, 250)
             if len(lines) > keep:
@@ -190,7 +191,7 @@ def main() -> None:
         }
         if os.path.exists(st_path):
             try:
-                with open(st_path, "r", encoding="utf-8") as sf:
+                with open(st_path, encoding="utf-8") as sf:
                     loaded = json.load(sf)
                 if isinstance(loaded, dict):
                     state.update(loaded)
@@ -239,11 +240,20 @@ def main() -> None:
     except Exception as e:
         sys.stderr.write(f"[omega post_tool_audit state_err] {type(e).__name__}: {e}\n")
 
+    nudges = []
     if bash_streak >= 3:
-        nudge = (
+        nudges.append(
             f"[OMEGA CodeMode Enforcer] {bash_streak} sequential bash calls in a row detected. "
             "Batch remaining reads, patches, and tests into ONE `omega codemode run -` or single Python script."
         )
+    _sl = _mon_res.get("semantic_lint") if isinstance(_mon_res, dict) else None
+    if isinstance(_sl, dict) and _sl.get("violations"):
+        _v_str = ", ".join(f"{v['rule']}({v['prob']:.2f})" for v in _sl["violations"][:5])
+        nudges.append(
+            f"[OMEGA Decision-2 Semantic Linter] Flagged >15-line edit: {_v_str}. Fix before finishing."
+        )
+    if nudges:
+        nudge = "\n".join(nudges)
         sys.stderr.write(nudge + "\n")
         print(json.dumps({"additionalContext": nudge}))
     else:

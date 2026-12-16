@@ -1315,7 +1315,7 @@ def record_tool_activity(
         except Exception as _exc:
             _omega_swallow("session_monitor_spawn_drift", _exc, hot=True)
 
-    return {"recorded": True, "spawned_drift": spawned}
+    return {"semantic_lint": lint_result, "recorded": True, "spawned_drift": spawned}
 
 
 def _deterministic_drift_eval(recent_tools: list[dict[str, Any]]) -> dict[str, Any]:
