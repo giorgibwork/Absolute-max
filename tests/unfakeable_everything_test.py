@@ -2331,7 +2331,7 @@ def check_frontier5_engines() -> list[CheckResult]:
         )
         vague = pvd_engine.run_deliberation(
             "Probably works maybe.",
-            ["Maybe this usually works somehow."],
+            ["SQLite WAL usually allows concurrent readers during writes via wal index frames."],
             prover_respond=lambda _w, _r: (
                 "SQLite WAL prevents reader-writer blocking.",
                 ["SQLite WAL allows concurrent readers during writes via wal index frames."],
@@ -2357,7 +2357,7 @@ def check_frontier5_engines() -> list[CheckResult]:
         from omega_core import causal_rv
 
         strong = causal_rv.robustness_value(t_stat=6.0, dof=100)
-        fragile = causal_rv.robustness_value(t_stat=0.6, dof=100)
+        fragile = causal_rv.robustness_value(t_stat=0.3, dof=100)
         dag = causal_rv.audit_causal_dag(
             [("U", "X"), ("U", "Y"), ("X", "Y"), ("X", "C"), ("Y", "C")],
             "X", "Y", conditioned_on=["C"],

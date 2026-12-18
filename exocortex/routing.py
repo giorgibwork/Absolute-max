@@ -72,8 +72,14 @@ def _load() -> dict:
     cfg = _io_safety.safe_json_load(CONFIG, DEFAULT_LADDER, dict)
     if not isinstance(cfg.get("stages"), dict):
         cfg["stages"] = copy.deepcopy(DEFAULT_LADDER["stages"])
+    else:
+        for _k, _v in DEFAULT_LADDER["stages"].items():
+            cfg["stages"].setdefault(_k, list(_v))
     if not isinstance(cfg.get("sparing_daily_caps"), dict):
         cfg["sparing_daily_caps"] = dict(DEFAULT_LADDER["sparing_daily_caps"])
+    else:
+        for _k, _v in DEFAULT_LADDER["sparing_daily_caps"].items():
+            cfg["sparing_daily_caps"].setdefault(_k, _v)
     return cfg
 
 
@@ -153,7 +159,7 @@ def pick(stage: str) -> dict:
 
 
 def spend(stage: str) -> dict:
-    if stage in ("synth", "review"):
+    if stage in ("orchestrate", "synth", "review"):
         quota = _quota_shield()
         if not quota.get("allow_sparing_neon", True):
             print(f"QUOTA FLOOR for {stage}: {quota.get('min_remaining_pct')}% remaining "
