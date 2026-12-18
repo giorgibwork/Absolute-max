@@ -1116,7 +1116,7 @@ def check_research_and_valuation_tools(fast: bool) -> list[CheckResult]:
 
 
 def check_nextgen_modules_behavior(fast: bool) -> list[CheckResult]:
-    from omega_core import dro_robas, llm_pool
+    from omega_core import active_efe, conformal_evalue, dro_robas, llm_pool
     from omega_core.qd_evolve import MAPElitesArchive
 
     sec = "25_behav_nextgen"
@@ -1219,6 +1219,114 @@ def check_nextgen_modules_behavior(fast: bool) -> list[CheckResult]:
         run_check(sec, "qd_diverse_parents_and_qd_score", _qd_diverse_parents_and_score),
         run_check(sec, "llm_pool_multi_provider_zero_openrouter", _pool_no_openrouter_and_multi),
         run_check(sec, "llm_pool_circuit_breaker_cooldown", _pool_circuit_breaker),
+    ])
+
+    # Active-EFE (4 checks)
+    def _efe_difficulty_sep() -> tuple[bool, str]:
+        simple = active_efe.estimate_difficulty("What time is it?")
+        hard = active_efe.estimate_difficulty(
+            "Prove a formal minimax counterfactual theorem for distributed concurrency "
+            "race condition optimization and adversarial Bayesian conformal architecture"
+        )
+        ok = (
+            simple["difficulty"] < 0.30
+            and simple["tier"] == "simple"
+            and hard["difficulty"] >= 0.70
+            and hard["tier"] == "hard"
+        )
+        return ok, f"simple={simple['difficulty']}({simple['tier']}) hard={hard['difficulty']}({hard['tier']})"
+
+    def _efe_epistemic_rewards_info() -> tuple[bool, str]:
+        prior = {"A": 0.5, "B": 0.5}
+        out = {"good": 0.8, "bad": 0.2}
+        prefs = {"good": 0.9, "bad": 0.1}
+        uninf = active_efe.expected_free_energy(prior, [(1.0, {"A": 0.5, "B": 0.5})], out, prefs)
+        inf = active_efe.expected_free_energy(
+            prior,
+            [(0.5, {"A": 0.95, "B": 0.05}), (0.5, {"A": 0.05, "B": 0.95})],
+            out,
+            prefs,
+        )
+        ok = uninf["epistemic_value"] == 0.0 and inf["epistemic_value"] > 0.4 and inf["G"] < uninf["G"]
+        return ok, f"uninf_G={uninf['G']} inf_G={inf['G']} epi={inf['epistemic_value']}"
+
+    def _efe_compute_cost_penalty() -> tuple[bool, str]:
+        prior = {"A": 0.5, "B": 0.5}
+        post = [(1.0, {"A": 0.8, "B": 0.2})]
+        out = {"good": 0.7, "bad": 0.3}
+        prefs = {"good": 0.9, "bad": 0.1}
+        low = active_efe.expected_free_energy(prior, post, out, prefs, compute_cost=0.0)
+        high = active_efe.expected_free_energy(prior, post, out, prefs, compute_cost=0.5)
+        ok = abs((high["G"] - low["G"]) - 0.5) < 1e-5
+        return ok, f"low_G={low['G']} high_G={high['G']}"
+
+    def _efe_select_best() -> tuple[bool, str]:
+        prior = {"A": 0.5, "B": 0.5}
+        out = {"good": 0.8, "bad": 0.2}
+        prefs = {"good": 0.9, "bad": 0.1}
+        res = active_efe.select_best_policy([
+            {
+                "name": "expensive_blind",
+                "prior_beliefs": prior,
+                "predicted_posteriors": [(1.0, {"A": 0.5, "B": 0.5})],
+                "outcome_probs": out,
+                "target_prefs": prefs,
+                "compute_cost": 0.4,
+            },
+            {
+                "name": "cheap_informative",
+                "prior_beliefs": prior,
+                "predicted_posteriors": [(0.5, {"A": 0.95, "B": 0.05}), (0.5, {"A": 0.05, "B": 0.95})],
+                "outcome_probs": out,
+                "target_prefs": prefs,
+                "compute_cost": 0.05,
+            },
+        ])
+        ok = res["best_policy"] == "cheap_informative" and res["rankings"][0]["G"] < res["rankings"][1]["G"]
+        return ok, f"best={res['best_policy']} G0={res['rankings'][0]['G']} G1={res['rankings'][1]['G']}"
+
+    # Conformal-EValue (4 checks)
+    def _conf_quantile_exact() -> tuple[bool, str]:
+        scores = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+        q20 = conformal_evalue.conformal_quantile(scores, alpha=0.20)
+        q10 = conformal_evalue.conformal_quantile(scores, alpha=0.10)
+        ok = abs(q20 - 0.8) < 1e-9 and abs(q10 - 0.9) < 1e-9
+        return ok, f"q20={q20} q10={q10}"
+
+    def _conf_prediction_set_winner() -> tuple[bool, str]:
+        scores = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+        res = conformal_evalue.conformal_prediction_set(
+            scores,
+            {"best": 0.15, "bad1": 0.85, "bad2": 0.95},
+            alpha=0.20,
+        )
+        ok = (
+            res["decisive_single_winner"] is True
+            and res["winner"] == "best"
+            and res["prediction_set"] == ["best"]
+            and res["set_size"] == 1
+        )
+        return ok, f"winner={res['winner']} set={res['prediction_set']} q_hat={res['q_hat']}"
+
+    def _eproc_exact_stop() -> tuple[bool, str]:
+        res = conformal_evalue.anytime_valid_eprocess([2.0, 2.5, 4.0, 3.0], alpha=0.05)
+        ok = res["reject_null"] is True and res["stopped_at_step"] == 3 and abs(res["peak_M"] - 60.0) < 1e-4
+        return ok, f"reject={res['reject_null']} step={res['stopped_at_step']} peak_M={res['peak_M']}"
+
+    def _eproc_no_false_reject() -> tuple[bool, str]:
+        res = conformal_evalue.anytime_valid_eprocess([0.6, 0.9], alpha=0.05)
+        ok = res["reject_null"] is False and res["stopped_at_step"] is None and abs(res["final_M"] - 0.54) < 1e-4
+        return ok, f"reject={res['reject_null']} step={res['stopped_at_step']} final_M={res['final_M']}"
+
+    results.extend([
+        run_check(sec, "efe_difficulty_separates_simple_vs_hard", _efe_difficulty_sep),
+        run_check(sec, "efe_epistemic_kl_lowers_G", _efe_epistemic_rewards_info),
+        run_check(sec, "efe_compute_cost_penalizes_G", _efe_compute_cost_penalty),
+        run_check(sec, "efe_select_best_policy_picks_min_G", _efe_select_best),
+        run_check(sec, "conformal_quantile_exact_finite_sample", _conf_quantile_exact),
+        run_check(sec, "conformal_prediction_set_decisive_winner", _conf_prediction_set_winner),
+        run_check(sec, "eprocess_rejects_at_exact_stopping_step", _eproc_exact_stop),
+        run_check(sec, "eprocess_no_false_reject_weak_evidence", _eproc_no_false_reject),
     ])
 
     if not fast:
