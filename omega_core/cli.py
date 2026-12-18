@@ -340,6 +340,95 @@ def cmd_game(args) -> None:
         sys.exit(1)
 
 
+def cmd_frontier2(args) -> None:
+    try:
+        payload = json.loads(args.payload) if getattr(args, "payload", None) else {}
+        if not isinstance(payload, dict):
+            raise ValueError("payload must be a JSON object")
+        op = args.op
+        if op == "redna":
+            from omega_core.redna_diverge import build_redna_prompt
+            res = build_redna_prompt(
+                str(payload.get("target") or ""),
+                failed_attempts=payload.get("failed_attempts") or (),
+                goal=str(payload.get("goal") or ""),
+                threshold=int(payload.get("threshold", 2)),
+            )
+        elif op == "momentum":
+            from omega_core.redna_diverge import divergence_momentum
+            res = divergence_momentum(
+                str(payload.get("candidate") or ""),
+                consensus_pool=payload.get("consensus_pool") or (),
+                evidence_terms=payload.get("evidence_terms") or (),
+            )
+        elif op == "minority":
+            from omega_core.minority_sentinel import audit_debate_minority
+            res = audit_debate_minority(payload.get("responses") or ())
+        elif op == "dissent":
+            from omega_core.minority_sentinel import should_stop_debate
+            res = should_stop_debate(
+                payload.get("prev") or (),
+                payload.get("curr") or (),
+                min_info_gain=float(payload.get("min_info_gain", 0.08)),
+                round_num=int(payload.get("round_num", 1)),
+                max_rounds=int(payload.get("max_rounds", 4)),
+            )
+        elif op == "split_control":
+            from omega_core.minority_sentinel import split_control_action
+            res = split_control_action(
+                float(payload.get("agreement_rate", 0.5)),
+                float(payload.get("error_prob", 0.3)),
+                int(payload.get("evidence_count", 1)),
+                reversible=bool(payload.get("reversible", True)),
+            )
+        elif op == "world_record":
+            from omega_core.world_evolver import record_transition
+            res = record_transition(
+                str(payload.get("action") or ""),
+                str(payload.get("predicted") or ""),
+                str(payload.get("actual") or ""),
+                counterfactual=str(payload.get("counterfactual") or ""),
+            )
+        elif op == "world_warn":
+            from omega_core.world_evolver import predict_and_warn
+            res = predict_and_warn(str(payload.get("action") or ""))
+        elif op == "belief_cap":
+            from omega_core.belief_calibrator import capped_belief_update
+            res = capped_belief_update(
+                float(payload.get("prior", 0.5)),
+                float(payload.get("lr", 1.0)),
+                source_reliability=float(payload.get("reliability", 0.6)),
+                max_log_odds_shift=float(payload.get("max_shift", 1.5)),
+            )
+        elif op == "goodhart":
+            from omega_core.belief_calibrator import goodhart_gap
+            res = goodhart_gap(
+                float(payload.get("observed", 0.0)),
+                float(payload.get("hidden", 0.0)),
+                max_gap=float(payload.get("max_gap", 0.15)),
+            )
+        elif op == "probe_hacks":
+            from omega_core.belief_calibrator import probe_near_miss_hacks
+            res = probe_near_miss_hacks(str(payload.get("text") or ""))
+        elif op == "varentropy":
+            from omega_core.tool_chain_router import varentropy_route
+            res = varentropy_route(payload.get("probs") or ())
+        elif op == "islands":
+            from omega_core.tool_chain_router import islands_select
+            res = islands_select(
+                payload.get("population") or (),
+                n_islands=int(payload.get("n_islands", 3)),
+                per_island=int(payload.get("per_island", 2)),
+            )
+        else:
+            res = {"ok": False, "error": f"unknown_op: {op}"}
+    except (json.JSONDecodeError, TypeError, ValueError, KeyError) as exc:
+        res = {"ok": False, "error": f"invalid_input: {exc}"}
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
 def cmd_nc(args) -> None:
     arsenal = _load_arsenal()
     if getattr(args, "feral", False):
@@ -629,6 +718,11 @@ def build_parser() -> argparse.ArgumentParser:
     pnc.add_argument("--offline", action="store_true")
     pnc.add_argument("--feral", action="store_true", help="Alien Space v3 feral swarm + Cold Guillotine (omega_arsenal feral)")
     pnc.set_defaults(func=cmd_nc)
+
+    pf2 = sub.add_parser("frontier2", help="Wave-2 frontier engines: ReDNA, Minority Sentinel, WorldEvolver, Belief/Goodhart, ODAR/CodeEvolve")
+    pf2.add_argument("op", choices=["redna", "momentum", "minority", "dissent", "split_control", "world_record", "world_warn", "belief_cap", "goodhart", "probe_hacks", "varentropy", "islands"])
+    pf2.add_argument("--payload", default="{}", help="JSON object payload")
+    pf2.set_defaults(func=cmd_frontier2)
 
     pcaus = sub.add_parser("causal", help="Cinelli-Hazlett RV_q & Pearl DAG collider audit (causal_rv)")
     pcaus.add_argument("--t-stat", type=float, default=None)
