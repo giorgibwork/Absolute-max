@@ -8,6 +8,7 @@ atomic (tmp file in same dir + os.replace) or a locked append to JSONL.
 """
 from __future__ import annotations
 
+import logging
 import argparse
 import contextlib
 import hashlib
@@ -22,6 +23,8 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, UTC
 from urllib.parse import urlparse
+
+_OMEGA_LOG = logging.getLogger(__name__)
 
 # Make ``omega_core`` importable when run as a plain script from exocortex/.
 for _cand in (
@@ -928,8 +931,8 @@ def _topic_posteriors(events: list, keyword_weights: dict) -> tuple[dict, list]:
                     top_key = next(iter(rounded))
                     rounded[top_key] = round(rounded[top_key] + (1.0 - sum(rounded.values())), 6)
                 return rounded, rejected
-    except Exception:
-        pass  # clean log-sum-exp fallback below
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at mind_mirror.py:931: %s", type(_exc).__name__, _exc)  # clean log-sum-exp fallback below
     # Damped log-sum-exp fallback (bayesian_engine unavailable / failed).
     log_w: dict[str, float] = {t: 0.0 for t in topics}
     for lr, present in capped_events:

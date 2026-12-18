@@ -29,7 +29,9 @@ Usage:
 """
 from __future__ import annotations
 
+import logging
 import argparse
+import contextlib
 import fcntl
 import inspect
 import json
@@ -43,6 +45,8 @@ import sys
 import threading
 import time
 
+_OMEGA_LOG = logging.getLogger(__name__)
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import claim_ledger  # noqa: E402
 import decree  # noqa: E402
@@ -51,7 +55,6 @@ import mission_queue  # noqa: E402
 import orchestrator  # noqa: E402
 import persistent_supervisor  # noqa: E402
 import persistent_tree  # noqa: E402
-import contextlib
 
 __all__ = [
     "state_path", "queue_path", "ledger_path", "checkpoint_path",
@@ -357,8 +360,8 @@ def classify_tier(goal: str, forced: int = None, mission_tier: int = None) -> in
     try:
         import packs
         tier = max(tier, int(packs.match(goal or "").get("tier_floor", 0)))
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at persistent_runner.py:360: %s", type(_exc).__name__, _exc)
     return tier
 
 
@@ -409,8 +412,8 @@ def _write_checkpoint(mission_id: str, phase: str, extra: dict = None) -> None:
     try:
         orchestrator._checkpoint(mission_id, phase, extra or {})  # noqa: SLF001
         return
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at persistent_runner.py:412: %s", type(_exc).__name__, _exc)
     # Fallback: write the same shape directly to OMEGA_CHECKPOINT.
     try:
         cp = checkpoint_path()
@@ -424,8 +427,8 @@ def _write_checkpoint(mission_id: str, phase: str, extra: dict = None) -> None:
             os.makedirs(parent, exist_ok=True)
         with open(cp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at persistent_runner.py:427: %s", type(_exc).__name__, _exc)
 
 
 def _record_claim(mission_id: str, claim: str, command, exit_code, output) -> str:
@@ -784,8 +787,8 @@ def _sync_pending_to_state_file(s_count: int = None, f_count: int = None) -> Non
             save_state(st)
 
         _locked_op(state_path(), _op)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at persistent_runner.py:787: %s", type(_exc).__name__, _exc)
 
 
 def enqueue_steer(message: str) -> dict:

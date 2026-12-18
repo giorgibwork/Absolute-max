@@ -14,11 +14,14 @@ Usage:
 """
 from __future__ import annotations
 
+import logging
 import argparse
 import json
 import os
 import re
 import sys
+
+_OMEGA_LOG = logging.getLogger(__name__)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mission_queue  # noqa: E402
@@ -106,15 +109,15 @@ def compile_decree(raw: str, tier: int = None, domain: str = None,
         import memory_door
         probe = " ".join(re.findall(r"\w+", raw))[:120]
         context = [h.get("snippet", "")[:300] for h in memory_door.search(probe, limit=3)]
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at decree.py:109: %s", type(_exc).__name__, _exc)
     pack = None
     try:
         import packs
         pack = packs.match(raw)
         context.extend(packs.rails_text(pack))
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at decree.py:116: %s", type(_exc).__name__, _exc)
     fields = {"context": context}
     if pack:
         fields["pack"] = pack["name"]

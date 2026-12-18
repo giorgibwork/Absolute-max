@@ -11,6 +11,7 @@ FUSE filesystems (where flock raises ENOSYS/EOPNOTSUPP/EINVAL).
 """
 from __future__ import annotations
 
+import logging
 import contextlib
 import copy
 import errno
@@ -23,6 +24,8 @@ import re
 import sys
 import tempfile
 import threading
+
+_OMEGA_LOG = logging.getLogger(__name__)
 
 try:
     import fcntl
@@ -271,8 +274,8 @@ def load_sibling_safe(base_file, mod_name):
         sys.path.insert(0, sibling_dir)
         try:
             return importlib.import_module(tail)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _OMEGA_LOG.debug("suppressed %s at _io_safety.py:274: %s", type(_exc).__name__, _exc)
     if sibling_dir:
         sibling_file = os.path.join(sibling_dir, f"{tail}.py")
         if os.path.isfile(sibling_file):

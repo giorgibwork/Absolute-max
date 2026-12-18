@@ -8,6 +8,7 @@ status READY_FOR_HUMAN_SEND and auto_sent=False.
 """
 from __future__ import annotations
 
+import logging
 import argparse
 import csv
 import hashlib
@@ -26,6 +27,8 @@ import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, UTC
+
+_OMEGA_LOG = logging.getLogger(__name__)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _io_safety  # noqa: E402
@@ -338,8 +341,8 @@ def _cleaned_mind_text(text: str, mind) -> str:
     if mind is not None and hasattr(mind, "strip_social_ui_chrome"):
         try:
             return str(mind.strip_social_ui_chrome(text or ""))
-        except Exception:
-            pass
+        except Exception as _exc:
+            _OMEGA_LOG.debug("suppressed %s at deal_sniper.py:341: %s", type(_exc).__name__, _exc)
     return str(text or "").strip()
 
 
@@ -361,10 +364,10 @@ def _is_still_money_buyer(text: str, source: str = "") -> bool:
         except TypeError:
             try:
                 return mind.classify_text(cleaned) == "MONEY_BUYER"
-            except Exception:
-                pass
-        except Exception:
-            pass
+            except Exception as _exc:
+                _OMEGA_LOG.debug("suppressed %s at deal_sniper.py:364: %s", type(_exc).__name__, _exc)
+        except Exception as _exc:
+            _OMEGA_LOG.debug("suppressed %s at deal_sniper.py:366: %s", type(_exc).__name__, _exc)
     return any(p.search(cleaned) for p in _FALLBACK_BUYER_PATTERNS)
 
 
@@ -745,8 +748,8 @@ def _fetch_live_page(url: str, timeout: float = 6.0) -> str:
         resp = _creq.get(url, impersonate="chrome131", timeout=timeout, headers=headers)
         if getattr(resp, "status_code", 200) == 200 and getattr(resp, "text", ""):
             return str(resp.text)[:300000]
-    except Exception:
-        pass  # deterministic urllib fallback below
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at deal_sniper.py:748: %s", type(_exc).__name__, _exc)  # deterministic urllib fallback below
     try:
         req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -1046,8 +1049,8 @@ def _load_artifact_sandbox():
         import artifact_sandbox as _sb  # type: ignore
 
         return _sb
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at deal_sniper.py:1049: %s", type(_exc).__name__, _exc)
     try:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "artifact_sandbox.py")
         if not os.path.isfile(path):

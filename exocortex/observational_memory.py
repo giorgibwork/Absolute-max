@@ -13,6 +13,7 @@ the end of the file so the prefix bytes stay stable for KV-cache hits.
 """
 from __future__ import annotations
 
+import logging
 import argparse
 import contextlib
 import json
@@ -23,6 +24,8 @@ import sys
 import tempfile
 import time
 from datetime import date, datetime, timedelta
+
+_OMEGA_LOG = logging.getLogger(__name__)
 
 OBS_HEADER = "# Observational Memory\nPart of [[OMEGA-APEX]]\n"
 FREE_POOL = ["opencode/muse-ember-1.1-free", "opencode/deepseek-v4.1-flash-free"]
@@ -167,8 +170,8 @@ def _mind_mirror_mod():
         import mind_mirror as _mm
         _MIND_MIRROR_MOD = _mm
         return _mm
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at observational_memory.py:170: %s", type(_exc).__name__, _exc)
     try:
         import importlib.util
 
@@ -180,8 +183,8 @@ def _mind_mirror_mod():
                 sys.modules.setdefault("_om_mind_mirror", mod)
                 spec.loader.exec_module(mod)
                 _MIND_MIRROR_MOD = mod
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at observational_memory.py:183: %s", type(_exc).__name__, _exc)
     return _MIND_MIRROR_MOD
 
 

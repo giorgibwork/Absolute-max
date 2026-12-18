@@ -18,6 +18,7 @@ Usage:
 """
 from __future__ import annotations
 
+import logging
 import argparse
 import contextlib
 import glob
@@ -28,6 +29,8 @@ import re
 import sqlite3
 import sys
 import time
+
+_OMEGA_LOG = logging.getLogger(__name__)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _io_safety  # noqa: E402
@@ -241,8 +244,8 @@ def compound_ingest(kind: str, summary: str, source: str = "omega_os", metadata:
             if callable(observe):
                 observe([text])
                 updated.append("observational_memory")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _OMEGA_LOG.debug("suppressed %s at memory_door.py:244: %s", type(_exc).__name__, _exc)
     try:
         from omega_core.episodes import record_episode as _record_episode
     except Exception:
@@ -301,8 +304,8 @@ def compound_ingest(kind: str, summary: str, source: str = "omega_os", metadata:
                 else:
                     _record_episode(text)
                 updated.append("episodes")
-        except Exception:
-            pass
+        except Exception as _exc:
+            _OMEGA_LOG.debug("suppressed %s at memory_door.py:304: %s", type(_exc).__name__, _exc)
     return {"ok": True, "kind": kind, "stores_updated": updated}
 
 
@@ -402,8 +405,8 @@ def _unify_and_dedup(hits: list[dict], query: str, limit: int) -> list[dict]:
                     "_norm": _normalize_snippet(snip),
                     "_authority": 4,  # after notes, before episodes
                 })
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at memory_door.py:405: %s", type(_exc).__name__, _exc)
 
     # (b) omega_core.episodes.episode_recall
     try:
@@ -419,8 +422,8 @@ def _unify_and_dedup(hits: list[dict], query: str, limit: int) -> list[dict]:
                 "_norm": _normalize_snippet(snip),
                 "_authority": 5,
             })
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at memory_door.py:422: %s", type(_exc).__name__, _exc)
 
     # (c) omega_core.dsh_engines.admem_retrieve
     try:
@@ -435,8 +438,8 @@ def _unify_and_dedup(hits: list[dict], query: str, limit: int) -> list[dict]:
                 "_norm": _normalize_snippet(snip),
                 "_authority": 6,
             })
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at memory_door.py:438: %s", type(_exc).__name__, _exc)
 
     # Merge original hits (authority 1-3) with additional hits
     all_hits: list[dict] = []

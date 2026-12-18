@@ -9,6 +9,7 @@ updated_ts.
 """
 from __future__ import annotations
 
+import logging
 import argparse
 import importlib
 import importlib.util
@@ -18,6 +19,8 @@ import re
 import sys
 import time
 from datetime import datetime, UTC
+
+_OMEGA_LOG = logging.getLogger(__name__)
 
 
 def singularity_root() -> str:
@@ -540,8 +543,8 @@ def _load_sibling(name: str):
     if os.path.exists(sibling):
         try:
             return importlib.import_module(pkg_name)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _OMEGA_LOG.debug("suppressed %s at singularity_hub.py:543: %s", type(_exc).__name__, _exc)
         spec = importlib.util.spec_from_file_location(name, sibling)
         if spec is not None and spec.loader is not None:
             module = importlib.util.module_from_spec(spec)

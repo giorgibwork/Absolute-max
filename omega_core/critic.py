@@ -16,6 +16,7 @@ or code change can be evaluated against the user's ACTUAL request via 3 clean ti
 """
 from __future__ import annotations
 
+import logging
 import json
 import math
 import os
@@ -27,6 +28,8 @@ from typing import Any
 
 from . import OmegaPaths, get_paths, tokenize_multilingual
 from .fabric import invoke_agy
+
+_OMEGA_LOG = logging.getLogger(__name__)
 
 DEFAULT_CRITIC_MODEL = "gemini-4-carbon-high"
 FALLBACK_CRITIC_MODELS = ("gemini-4-hydrogen-xhigh", "gemini-4-neon-high")
@@ -531,8 +534,8 @@ def call_gemini_rest(
                     "ms": float(pool_res.get("ms") or 0.0),
                     "quota_exhausted": False,
                 }
-        except Exception:
-            pass
+        except Exception as _exc:
+            _OMEGA_LOG.debug("suppressed %s at critic.py:534: %s", type(_exc).__name__, _exc)
 
     api_key = _load_gemini_api_key()
     if not api_key:

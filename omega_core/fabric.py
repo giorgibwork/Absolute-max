@@ -8,6 +8,7 @@ Implements:
 """
 from __future__ import annotations
 
+import logging
 import json
 import os
 import re
@@ -28,6 +29,8 @@ from . import (
     schema_has_bit,
     tune_sqlite,
 )
+
+_OMEGA_LOG = logging.getLogger(__name__)
 
 PRIMARY_MODEL = "gemini-4-neon-high"
 CRITIC_MODEL = "gemini-4-carbon-high"
@@ -343,8 +346,8 @@ def _invoke_gemini_api_fallback(prompt: str, timeout_s: int = 12, model_name: st
                 "usage": {"provider": str(pool_res.get("provider") or "llm_pool")},
                 "error": "",
             }
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at fabric.py:346: %s", type(_exc).__name__, _exc)
 
     api_key = _load_fabric_gemini_key()
     if not api_key or _GEMINI_API_FAILED_ONCE:

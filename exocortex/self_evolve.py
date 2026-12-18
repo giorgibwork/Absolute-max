@@ -13,6 +13,7 @@ Stdlib-only. Implements Scout -> Builder -> Hostile Prosecutor:
 """
 from __future__ import annotations
 
+import logging
 import argparse
 import contextlib
 import difflib
@@ -28,6 +29,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+_OMEGA_LOG = logging.getLogger(__name__)
 
 # Make ``omega_core`` importable when run as a plain script from exocortex/.
 for _cand in (
@@ -452,8 +455,8 @@ def _run_unittests(repo_dir: str, test_files: list, timeout: int = 60) -> tuple[
                     if proc2.returncode != 0 and worst_rc == 0:
                         worst_rc = proc2.returncode
                     tails.append(out2)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    _OMEGA_LOG.debug("suppressed %s at self_evolve.py:455: %s", type(_exc).__name__, _exc)
         else:
             total_ran += ran
             if proc.returncode != 0 and worst_rc == 0:
@@ -835,8 +838,8 @@ def sandbox_benchmark(candidate, offline: bool = False) -> dict:
                     "trajectory_path": result["trajectory_path"],
                     "summary": handoff.get("summary"),
                 }
-            except Exception:
-                pass
+            except Exception as _exc:
+                _OMEGA_LOG.debug("suppressed %s at self_evolve.py:838: %s", type(_exc).__name__, _exc)
             finally:
                 sandbox.cleanup()
         else:
@@ -1268,8 +1271,8 @@ def mine_self_hotspots(limit: int = 5) -> list[dict]:
                 "detail": detail,
                 "hint": f"Fix recurring {row.get('error_type') or 'error'} pattern: {label[:80]}",
             })
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at self_evolve.py:1271: %s", type(_exc).__name__, _exc)
 
     try:
         from omega_core.errors import get_error_summary_24h
@@ -1288,8 +1291,8 @@ def mine_self_hotspots(limit: int = 5) -> list[dict]:
                     "detail": "",
                     "hint": f"Reduce swallowed errors tagged {tag}",
                 })
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at self_evolve.py:1291: %s", type(_exc).__name__, _exc)
 
     try:
         from omega_core.self_heal import load_recent_friction
@@ -1318,8 +1321,8 @@ def mine_self_hotspots(limit: int = 5) -> list[dict]:
                 "detail": detail,
                 "hint": f"Address recurring friction: {label[:80]}",
             })
-    except Exception:
-        pass
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at self_evolve.py:1321: %s", type(_exc).__name__, _exc)
 
     deduped: dict[tuple[str, str], dict] = {}
     for item in found:
@@ -1855,10 +1858,10 @@ def evolve_from_os_telemetry(error_log_path: str | None = None, *, distilled_out
                 except TypeError:
                     with contextlib.suppress(Exception):
                         compound("self_evolve_distilled", summary)
-                except Exception:
-                    pass
-    except Exception:
-        pass
+                except Exception as _exc:
+                    _OMEGA_LOG.debug("suppressed %s at self_evolve.py:1858: %s", type(_exc).__name__, _exc)
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed %s at self_evolve.py:1860: %s", type(_exc).__name__, _exc)
     return {"ok": True, "clusters": len(clusters), "rules_distilled": len(rules), "staged_ids": staged_ids}
 
 

@@ -12,6 +12,7 @@ state (stdlib-only, atomic writes); the loop itself is deterministic JS.
 """
 from __future__ import annotations
 
+import logging
 import argparse
 import json
 import os
@@ -19,6 +20,8 @@ import re
 import sys
 import time
 import contextlib
+
+_OMEGA_LOG = logging.getLogger(__name__)
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -59,8 +62,8 @@ def _atomic_json(path: str, obj: dict) -> None:
         try:
             _io_safety.atomic_json_save(path, obj)
             return
-        except Exception:
-            pass
+        except Exception as _exc:
+            _OMEGA_LOG.debug("suppressed %s at oc_persist.py:62: %s", type(_exc).__name__, _exc)
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
@@ -147,8 +150,8 @@ def save(state: dict) -> dict:
                 "source": "opencode",
             }
             _atomic_json(_shared_state_path(), payload)
-        except Exception:
-            pass
+        except Exception as _exc:
+            _OMEGA_LOG.debug("suppressed %s at oc_persist.py:150: %s", type(_exc).__name__, _exc)
     return state
 
 
