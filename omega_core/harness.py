@@ -15,6 +15,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -75,7 +76,15 @@ def _load_key(name: str) -> str:
 
 def list_providers() -> dict[str, Any]:
     """Return live provider readiness without exposing secret values."""
+    agy_bin = shutil.which("agy") or str(Path.home() / ".local" / "bin" / "agy")
+    agy_ready = bool(agy_bin and Path(agy_bin).is_file())
     out: dict[str, Any] = {
+        "agy_native": {
+            "ready": agy_ready,
+            "binary": agy_bin if agy_ready else None,
+            "transport": "native_agy_print_json",
+            "note": "Unmodified native agy binary (ToS-compliant; no reverse-proxy OAuth shim)",
+        },
         "gemini_rest": {
             "ready": bool(_load_key("GEMINI_API_KEY")),
             "models": sorted(GEMINI_REST_MODELS),
@@ -105,6 +114,39 @@ def call_provider(
     """Unified direct-HTTP call across Gemini REST and all OpenAI-compatible gateways."""
     t0 = time.monotonic()
     spec = (model_spec or "gemini-3.5-flash-lite").strip()
+
+    # 0. Native unmodified agy binary (ToS-compliant; never reverse-proxy or spoof OAuth; never xhigh on Neon)
+    if spec == "agy" or spec.startswith("agy/"):
+        agy_bin = shutil.which("agy") or str(Path.home() / ".local" / "bin" / "agy")
+        if not agy_bin or not Path(agy_bin).is_file():
+            return {"ok": False, "model": spec, "transport": "agy_native", "text": "", "ms": 0.0, "error": "agy_not_installed"}
+        sub_model = spec.split("/", 1)[1].strip() if "/" in spec else ""
+        # Flatten messages into a single prompt for --print
+        prompt_str = "\n\n".join(f"[{m.get('role','user').upper()}] {m.get('content','')}" for m in messages)
+        cmd = [
+            agy_bin,
+            "--output-format", "json",
+            "--disable-slash-commands",
+            "--effort", "high",
+            "--print-timeout", f"{max(5, int(timeout_s))}s",
+        ]
+        if sub_model:
+            cmd.extend(["--model", sub_model])
+        cmd.append(f"--print={prompt_str}")
+        try:
+            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout_s + 5.0)
+            raw_out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            parsed = et._extract_json(proc.stdout or "")
+            if isinstance(parsed, dict) and parsed.get("status") == "ERROR":
+                return {"ok": False, "model": spec, "transport": "agy_native", "text": "", "ms": round((time.monotonic() - t0) * 1000, 1), "error": str(parsed.get("error") or "agy_error")[:180]}
+            resp_txt = str(parsed.get("response") or "").strip() if isinstance(parsed, dict) else (proc.stdout or "").strip()
+            ok = proc.returncode == 0 and bool(resp_txt)
+            err = "" if ok else raw_out.strip()[-180:]
+            return {"ok": ok, "model": spec, "transport": "agy_native", "text": resp_txt if ok else "", "ms": round((time.monotonic() - t0) * 1000, 1), "error": err}
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "model": spec, "transport": "agy_native", "text": "", "ms": round((time.monotonic() - t0) * 1000, 1), "error": "timeout"}
+        except Exception as exc:
+            return {"ok": False, "model": spec, "transport": "agy_native", "text": "", "ms": round((time.monotonic() - t0) * 1000, 1), "error": f"{type(exc).__name__}: {str(exc)[:120]}"}
 
     # 1. Direct Gemini REST
     if spec in GEMINI_REST_MODELS:
