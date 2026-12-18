@@ -64,7 +64,7 @@ DEFAULT_LADDER = {
         "synth": ["agy/gemini-4-neon-high"],
         "review": ["agy/gemini-4-carbon-high"],
     },
-    "sparing_daily_caps": {"orchestrate": 25, "synth": 10, "review": 15},
+    "sparing_daily_caps": {"orchestrate": 25, "synth": 5, "review": 10},
 }
 
 
