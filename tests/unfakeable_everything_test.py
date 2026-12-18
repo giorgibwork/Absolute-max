@@ -1500,6 +1500,118 @@ def check_run1_10mods_and_wiring() -> list[CheckResult]:
     return results
 
 
+
+
+def check_run2_10mods() -> list[CheckResult]:
+    sec = "27_behav_run2_10mods"
+    results: list[CheckResult] = []
+    tmp_base = Path(os.environ.get("TMPDIR", str(HOME / ".antigem" / "tmp")))
+    tmp_base.mkdir(parents=True, exist_ok=True)
+
+    # 1. goal_drive
+    def _m11_goal_drive() -> tuple[bool, str]:
+        from omega_core import get_paths, goal_drive
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_gd_") as td:
+            op_ = get_paths(td)
+            goal_drive.set_drive("Verify echo", "echo gd_ok", paths=op_)
+            chk = goal_drive.check(paths=op_, force=True, budget_s=5.0)
+            goal_drive.clear_drive(paths=op_)
+            ok = bool(chk.get("met")) and "gd_ok" in str(chk.get("output", ""))
+            return ok, f"met={chk.get('met')} out={str(chk.get('output',''))[:20]}"
+
+    # 2. mission
+    def _m12_mission() -> tuple[bool, str]:
+        from omega_core import get_paths, mission
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_mk_") as td:
+            op_ = get_paths(td)
+            mk = mission.MissionKernel(paths=op_)
+            ms = mk.list_missions()
+            ok = isinstance(ms, list) and callable(getattr(mk, "compile_intent", None))
+            return ok, f"missions={len(ms)}"
+
+    # 3. daemon
+    def _m13_daemon() -> tuple[bool, str]:
+        from omega_core import daemon
+        sp = daemon.default_socket_path()
+        g_yes = daemon.is_foreground_gaming("u0_a123 1234 1 com.roblox.client")
+        g_no = daemon.is_foreground_gaming("u0_a123 1234 1 com.termux")
+        ok = bool(sp) and g_yes and (not g_no)
+        return ok, f"roblox={g_yes} termux={g_no}"
+
+    # 4. vault_upgrade
+    def _m14_vault_upgrade() -> tuple[bool, str]:
+        from omega_core import vault_upgrade as vu
+        h1 = vu.sha256_text("omega")
+        h2 = vu.sha256_text("omega")
+        h3 = vu.sha256_text("other")
+        ok = len(h1) == 64 and h1 == h2 and h1 != h3
+        return ok, f"sha={h1[:12]}"
+
+    # 5. v21_brain
+    def _m15_v21_brain() -> tuple[bool, str]:
+        from omega_core import v21_brain as vb
+        res = vb.playbook_search("nonexistent_probe_xyz_999", limit=2)
+        ok = isinstance(res, dict) and callable(vb.run_ironclad_gate)
+        return ok, f"keys={list(res.keys())[:4]}"
+
+    # 6. fabric
+    def _m16_fabric() -> tuple[bool, str]:
+        from omega_core import fabric
+        fam = fabric.infer_family("gemini-3.5-flash")
+        tier = fabric.infer_effort_tier("claude-sonnet-4-high")
+        src = (REPO / "omega_core" / "fabric.py").read_text(encoding="utf-8", errors="ignore")
+        has_pool = "llm_pool.call_free_llm" in src
+        ok = bool(fam) and tier == "high" and has_pool
+        return ok, f"fam={fam} tier={tier} llm_pool={has_pool}"
+
+    # 7. cli
+    def _m17_cli() -> tuple[bool, str]:
+        from omega_core import cli
+        ok = all(callable(getattr(cli, fn, None)) for fn in ("cmd_status", "cmd_doctor", "cmd_research", "cmd_apex"))
+        return ok, f"handlers_ok={ok}"
+
+    # 8. decisions
+    def _m18_decisions() -> tuple[bool, str]:
+        from omega_core import decisions
+        arb = decisions.route_4tier_arbiter("What is 2+2?")
+        ok = bool(arb.get("ok")) and bool(arb.get("tier"))
+        return ok, f"tier={arb.get('tier')}"
+
+    # 9. research_pro
+    def _m19_research_pro() -> tuple[bool, str]:
+        from omega_core import research_pro as rp
+        facets = rp.decompose_query_facets("Compare conformal prediction vs Bayesian DRO on mobile")
+        aids = rp.extract_academic_ids([{"url": "https://arxiv.org/abs/2602.23681", "title": "ODAR"}])
+        ok = len(facets) >= 3 and ("arxiv", "2602.23681") in aids
+        return ok, f"facets={len(facets)} aids={aids}"
+
+    # 10. omni
+    def _m20_omni() -> tuple[bool, str]:
+        from omega_core import omni
+        ck = omni.canonical_url_key("https://Example.COM/path/?utm_source=x&a=1#frag")
+        kept, dropped = omni.collapse_syndicated_mirrors([
+            {"url": "https://a.com/1", "snippet": "same exact body text repeated verbatim across both mirrors here today"},
+            {"url": "https://b.com/2", "snippet": "same exact body text repeated verbatim across both mirrors here today"},
+            {"url": "https://c.com/3", "snippet": "completely different independent primary source analysis with unique data"},
+        ])
+        ok = "utm_source" not in ck and len(kept) == 2 and dropped == 1
+        return ok, f"kept={len(kept)} dropped={dropped} ck={ck[:35]}"
+
+    results.extend([
+        run_check(sec, "mod11_goal_drive_acceptance_roundtrip", _m11_goal_drive),
+        run_check(sec, "mod12_mission_kernel_init", _m12_mission),
+        run_check(sec, "mod13_daemon_gaming_detection", _m13_daemon),
+        run_check(sec, "mod14_vault_upgrade_sha256", _m14_vault_upgrade),
+        run_check(sec, "mod15_v21_brain_playbook_api", _m15_v21_brain),
+        run_check(sec, "mod16_fabric_infer_and_llm_pool", _m16_fabric),
+        run_check(sec, "mod17_cli_core_handlers", _m17_cli),
+        run_check(sec, "mod18_decisions_4tier_arbiter", _m18_decisions),
+        run_check(sec, "mod19_research_pro_facets_and_arxiv", _m19_research_pro),
+        run_check(sec, "mod20_omni_mirror_collapse_snippet_safe", _m20_omni),
+    ])
+    return results
+
+
 def main() -> int:
     args = set(sys.argv[1:])
     if "-h" in args or "--help" in args:
@@ -1546,6 +1658,7 @@ def main() -> int:
     all_results.extend(check_research_and_valuation_tools(fast=fast))
     all_results.extend(check_nextgen_modules_behavior(fast=fast))
     all_results.extend(check_run1_10mods_and_wiring())
+    all_results.extend(check_run2_10mods())
 
     total = len(all_results)
     passed = sum(1 for r in all_results if r.ok)

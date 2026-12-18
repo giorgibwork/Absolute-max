@@ -290,12 +290,19 @@ from .corpus_store import (  # noqa: F401
 
 
 def canonical_url_key(url: str) -> str:
-    """Epistemic Guard mirror normalization (arXiv:2611.27095): collapse arXiv abs/html & regional URL mirrors."""
+    """Epistemic Guard mirror normalization (arXiv:2611.27095): collapse arXiv abs/html, tracking params & regional mirrors."""
     u = (url or "").strip().split("#")[0]
     m = re.search(r"arxiv\.org/(?:abs|html|pdf)/(\d{4}\.\d{4,5})(?:v\d+)?", u, re.IGNORECASE)
     if m:
         return f"arxiv:{m.group(1)}"
     u = re.sub(r"/loc/[a-z0-9_-]+/", "/", u, flags=re.IGNORECASE)
+    if "?" in u:
+        base, qs = u.split("?", 1)
+        kept = [
+            kv for kv in qs.split("&")
+            if kv and not re.match(r"^(?:utm_[a-z0-9_]+|fbclid|gclid|mc_cid|mc_eid)=", kv, re.IGNORECASE)
+        ]
+        u = f"{base}?{'&'.join(kept)}" if kept else base
     return u.rstrip("/").lower()
 
 
@@ -309,23 +316,26 @@ def content_shingles(text: str, n: int = 5) -> set[str]:
 
 def collapse_syndicated_mirrors(rows: list[dict[str, str]], jaccard_threshold: float = 0.65) -> tuple[list[dict[str, str]], int]:
     """Collapse URL mirrors & verbatim/lightly-edited syndicated copies (Epistemic Guard, arXiv:2611.27095)."""
+    def _row_text(row: dict[str, str]) -> str:
+        return str(row.get("text") or row.get("snippet") or row.get("body") or "")
+
     by_canon: dict[str, dict[str, str]] = {}
     collapsed = 0
     for r in rows:
-        ck = canonical_url_key(r["url"])
+        ck = canonical_url_key(str(r.get("url") or ""))
         if ck in by_canon:
             collapsed += 1
-            if len(r["text"]) > len(by_canon[ck]["text"]):
+            if len(_row_text(r)) > len(_row_text(by_canon[ck])):
                 by_canon[ck] = r
         else:
             by_canon[ck] = r
 
     # Process longer texts first so richest canonical source always wins
-    candidates = sorted(by_canon.values(), key=lambda x: len(x["text"]), reverse=True)
+    candidates = sorted(by_canon.values(), key=lambda x: len(_row_text(x)), reverse=True)
     kept: list[dict[str, str]] = []
     kept_shingles: list[set[str]] = []
     for r in candidates:
-        sh = content_shingles(r["text"])
+        sh = content_shingles(_row_text(r))
         if not sh:
             kept.append(r)
             continue

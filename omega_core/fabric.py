@@ -329,6 +329,23 @@ def _invoke_gemini_api_fallback(prompt: str, timeout_s: int = 12, model_name: st
     import urllib.error
     import urllib.request
 
+    # Try multi-provider $0 llm_pool first (zero OpenRouter) before Gemini REST
+    try:
+        from . import llm_pool
+        pool_res = llm_pool.call_free_llm(prompt, timeout_s=min(float(timeout_s), 12.0))
+        if pool_res.get("ok") and pool_res.get("text"):
+            return {
+                "ok": True,
+                "rc": 0,
+                "latency_ms": float(pool_res.get("ms") or 0.0),
+                "text": str(pool_res["text"]),
+                "structured_output": None,
+                "usage": {"provider": str(pool_res.get("provider") or "llm_pool")},
+                "error": "",
+            }
+    except Exception:
+        pass
+
     api_key = _load_fabric_gemini_key()
     if not api_key or _GEMINI_API_FAILED_ONCE:
         return {"ok": False, "rc": 401, "latency_ms": 0.0, "text": "", "structured_output": None, "usage": {}, "error": "no_gemini_api_key"}
