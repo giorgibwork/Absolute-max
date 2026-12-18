@@ -504,7 +504,7 @@ def match_negative_constraints(user_input: str, *, limit: int = 3, paths: OmegaP
     items = list_negative_constraints(paths=paths)
     if not items:
         return []
-    words = _extract_meaningful_tokens(user_input)
+    words = {w for w in _extract_meaningful_tokens(user_input) if not w.isdigit()}
     if not words:
         return []
     os_research_query = bool(words & {"research", "non_consensus", "hook", "skill", "omega", "slop"})
@@ -516,11 +516,13 @@ def match_negative_constraints(user_input: str, *, limit: int = 3, paths: OmegaP
         if reason == _AUTO_PUSHBACK_BOILERPLATE:
             reason = ""
         blob = f"{dom} {banned} {reason}"
-        it_words = _extract_meaningful_tokens(blob)
-        dom_words = _extract_meaningful_tokens(f"{dom} {banned}")
+        it_words = {w for w in _extract_meaningful_tokens(blob) if not w.isdigit()}
+        dom_words = {w for w in _extract_meaningful_tokens(f"{dom} {banned}") if not w.isdigit()}
         ov = len(words & it_words)
         dom_ov = len(words & dom_words)
         if dom == "os_research" and not os_research_query and ov < 2:
+            continue
+        if dom == "general" and ov < 2:
             continue
         if dom_ov >= 1 or ov >= 2:
             scored.append((ov + dom_ov, it))

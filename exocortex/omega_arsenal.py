@@ -689,7 +689,15 @@ def _score_survivors_with_bayes(
     from omega_core import bayesian_engine as be
     from omega_core import decision_engines as de
 
-    pool = [s for s in (survivors or []) if isinstance(s, dict)][:6] or [{
+    def _is_valid_survivor(s: dict) -> bool:
+        mv = str(s.get("move") or "").strip().lower()
+        mech = str(s.get("mechanism") or "").strip().lower()
+        url = str(s.get("url") or "").strip().lower()
+        if not mv or mech in {"[removed]", "[deleted]", "removed", "deleted"}:
+            return False
+        return not (mv.startswith("[for hire]") or ("reddit.com/r/forhire" in url and "[for hire]" in mv))
+
+    pool = [s for s in (survivors or []) if isinstance(s, dict) and _is_valid_survivor(s)][:6] or [{
         "move": goal[:120] or "goal play", "mechanism": "", "url": "", "prior_p": 0.5,
         "first_48h_test": "Ship cheapest killable prototype within 48h",
     }]
@@ -836,6 +844,19 @@ def apex(
         return alien_result
     survivors = alien_result.get("survivors") or []
     # 2. Bayesian VOI/EIG + ergodicity ruin-floor (2000 GEL principal protected).
+    _asw = alien_result.get("alien_space_winner") or {}
+    if isinstance(_asw, dict) and _asw.get("label") and _asw.get("mechanism"):
+        _asw_entry = {
+            "move": str(_asw.get("label")),
+            "axis": "alien_space_winner",
+            "mechanism": str(_asw.get("mechanism")),
+            "url": str(_asw.get("url") or ""),
+            "prior_p": _asw.get("prior_p", 0.06),
+            "first_48h_test": str(_asw.get("falsifier") or alien_result.get("first_48h_test") or "Run <24h falsification test"),
+        }
+        _existing_moves = {str(x.get("move") or "").lower() for x in survivors if isinstance(x, dict)}
+        if _asw_entry["move"].lower() not in _existing_moves:
+            survivors = [_asw_entry] + list(survivors)
     scoring = _score_survivors_with_bayes(
         survivors,
         goal,

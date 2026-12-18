@@ -2,18 +2,18 @@
 
 Replaces single-endpoint Gemini REST fragility with a live-verified multi-provider
 fallback chain:
-  1. Pollinations Gen API (gen.pollinations.ai/v1/chat/completions) — no key/no CC
-  2. Pollinations OpenAI Mirror (text.pollinations.ai/openai) — no key/no CC
-  3. LLM7.io (api.llm7.io/v1/chat/completions) — no key/no CC
-  4. Optional env-keyed high-quota free tiers (Groq, NVIDIA NIM) if set
-  5. Local Snapdragon omega-llm (127.0.0.1:8080/v1/chat/completions) — unlimited
-  6. Gemini REST (only as last-resort fallback if GEMINI_API_KEY is set)
+  1. Optional env-keyed high-quota free tiers (Groq, NVIDIA NIM) if set
+  2. Local Snapdragon omega-llm (127.0.0.1:8080/v1/chat/completions) — unlimited, fast, /no_think
+  3. Pollinations Gen API (gen.pollinations.ai/v1/chat/completions) — no key/no CC
+  4. Pollinations OpenAI Mirror (text.pollinations.ai/openai) — no key/no CC
+  5. LLM7.io (api.llm7.io/v1/chat/completions) — no key/no CC
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import urllib.request
@@ -22,6 +22,15 @@ from typing import Any
 _LOCK = threading.Lock()
 _COOLDOWN_UNTIL: dict[str, float] = {}
 _COOLDOWN_SEC = 120.0
+_THINK_RE = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL | re.IGNORECASE)
+
+
+def _strip_thinking(text: str) -> str:
+    """Remove leaked chain-of-thought tags so only the final answer is returned."""
+    if not text:
+        return ""
+    cleaned = _THINK_RE.sub("", text).strip()
+    return cleaned
 
 
 def _in_cooldown(name: str) -> bool:
@@ -40,29 +49,7 @@ def reset_cooldowns() -> None:
 
 
 def _build_providers() -> list[dict[str, Any]]:
-    providers: list[dict[str, Any]] = [
-        {
-            "name": "pollinations_gen",
-            "url": "https://gen.pollinations.ai/v1/chat/completions",
-            "model": os.environ.get("OMEGA_POLLINATIONS_MODEL", "openai"),
-            "api_key": os.environ.get("POLLINATIONS_API_KEY", ""),
-            "timeout_s": 14.0,
-        },
-        {
-            "name": "pollinations_text",
-            "url": "https://text.pollinations.ai/openai",
-            "model": "openai",
-            "api_key": os.environ.get("POLLINATIONS_API_KEY", ""),
-            "timeout_s": 14.0,
-        },
-        {
-            "name": "llm7_io",
-            "url": "https://api.llm7.io/v1/chat/completions",
-            "model": "default",
-            "api_key": "",
-            "timeout_s": 14.0,
-        },
-    ]
+    providers: list[dict[str, Any]] = []
 
     if os.environ.get("GROQ_API_KEY"):
         providers.append({
@@ -70,7 +57,7 @@ def _build_providers() -> list[dict[str, Any]]:
             "url": "https://api.groq.com/openai/v1/chat/completions",
             "model": "llama-3.3-70b-versatile",
             "api_key": os.environ["GROQ_API_KEY"],
-            "timeout_s": 12.0,
+            "timeout_s": 10.0,
         })
 
     if os.environ.get("NVIDIA_API_KEY"):
@@ -79,7 +66,7 @@ def _build_providers() -> list[dict[str, Any]]:
             "url": "https://integrate.api.nvidia.com/v1/chat/completions",
             "model": "meta/llama-3.3-70b-instruct",
             "api_key": os.environ["NVIDIA_API_KEY"],
-            "timeout_s": 14.0,
+            "timeout_s": 12.0,
         })
 
     providers.append({
@@ -87,8 +74,32 @@ def _build_providers() -> list[dict[str, Any]]:
         "url": "http://127.0.0.1:8080/v1/chat/completions",
         "model": "qwen3-local",
         "api_key": "local",
-        "timeout_s": 18.0,
+        "timeout_s": 16.0,
     })
+
+    providers.extend([
+        {
+            "name": "pollinations_gen",
+            "url": "https://gen.pollinations.ai/v1/chat/completions",
+            "model": os.environ.get("OMEGA_POLLINATIONS_MODEL", "openai"),
+            "api_key": os.environ.get("POLLINATIONS_API_KEY", ""),
+            "timeout_s": 6.0,
+        },
+        {
+            "name": "pollinations_text",
+            "url": "https://text.pollinations.ai/openai",
+            "model": "openai",
+            "api_key": os.environ.get("POLLINATIONS_API_KEY", ""),
+            "timeout_s": 6.0,
+        },
+        {
+            "name": "llm7_io",
+            "url": "https://api.llm7.io/v1/chat/completions",
+            "model": "default",
+            "api_key": "",
+            "timeout_s": 6.0,
+        },
+    ])
 
     return providers
 
@@ -116,12 +127,18 @@ def _call_openai_compat(
     timeout_s: float | None = None,
     json_mode: bool = False,
 ) -> str:
+    user_prompt = prompt
     payload: dict[str, Any] = {
         "model": provider["model"],
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": [{"role": "user", "content": user_prompt}],
         "max_tokens": max_tokens,
         "temperature": 0.4,
     }
+    if provider["name"] == "local_omega_llm":
+        # Suppress Qwen3 thinking monologue so max_tokens is spent on the actual answer.
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+        if not user_prompt.lstrip().startswith("/no_think"):
+            payload["messages"][0]["content"] = f"/no_think\n{user_prompt}"
     if json_mode and provider["name"] not in {"pollinations_text", "local_omega_llm"}:
         payload["response_format"] = {"type": "json_object"}
 
@@ -145,8 +162,9 @@ def _call_openai_compat(
     if not choices:
         return ""
     msg = choices[0].get("message") or {}
-    text = (msg.get("content") or msg.get("reasoning_content") or "").strip()
-    return text
+    # Never fall back to raw reasoning_content (internal CoT leak).
+    raw_content = msg.get("content") or ""
+    return _strip_thinking(str(raw_content))
 
 
 def call_free_llm(

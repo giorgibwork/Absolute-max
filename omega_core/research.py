@@ -173,7 +173,8 @@ RU_CONCEPT_ALIASES: list[tuple[re.Pattern[str], str, tuple[str, ...]]] = [
 # Idiomatic Chinese expansion map across 14 technical & personal domains
 ZH_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?:poco\s+f6(?:\s+pro)?|vermeer|redmi\s*k70)\b", re.IGNORECASE), "红米K70 触控采样率 温控 澎湃OS 酷安"),
-    (re.compile(r"\b(?:android|hyperos|miui|xiaomi|poco|vermeer|kernel|touch|latency|fps|termux)\b", re.IGNORECASE), "澎湃OS 触控采样率 温控 调度 延迟 酷安"),
+    (re.compile(r"\b(?:hyperos|miui|xiaomi|poco|vermeer|touch\s*sampling|touch\s*latency|touchscreen)\b", re.IGNORECASE), "澎湃OS 触控采样率 温控 调度 延迟 酷安"),
+    (re.compile(r"\b(?:android|kernel|termux|lmdb|wal|fsync|flash|ufs|emmc|io_uring)\b", re.IGNORECASE), "Android Linux 内核 性能优化 实测 源码"),
     (re.compile(r"\b(?:agent|harness|memory|llm|ai|model|gemini|antigravity|rag|mcp|prompt)\b", re.IGNORECASE), "智能体 工程架构 上下文工程 实测 优化"),
     (re.compile(r"\b(?:trading|quant|polymarket|kelly|market|crypto|alpha|arbitrage|defi|ton)\b", re.IGNORECASE), "量化 交易 策略 预测市场 实战"),
     (re.compile(r"\b(?:armwrestling|gym|hypertrophy|strength|protein|fat\s*loss|workout|pronation|tendon)\b", re.IGNORECASE), "腕力 力量训练 增肌 减脂 生物力学"),
@@ -193,7 +194,8 @@ JA_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?:agent|llm|ai|gemini|antigravity|mcp|rag|cli)\b", re.IGNORECASE), "エージェント 実践 検証 開発"),
     (re.compile(r"\b(?:python|rust|sqlite|performance|cache|database)\b", re.IGNORECASE), "高速化 実装 ベンチマーク"),
     (re.compile(r"\b(?:security|sandbox|audit|injection)\b", re.IGNORECASE), "セキュリティ 対策 検証"),
-    (re.compile(r"\b(?:android|hyperos|poco|vermeer|touch|thermal|linux|termux|git|docker)\b", re.IGNORECASE), "Android タッチ遅延 サーマルスロットリング 検証"),
+    (re.compile(r"\b(?:hyperos|poco|vermeer|touch|thermal)\b", re.IGNORECASE), "Android タッチ遅延 サーマルスロットリング 検証"),
+    (re.compile(r"\b(?:android|linux|termux|git|docker|lmdb|wal|fsync)\b", re.IGNORECASE), "Android Linux 実装 検証 ベンチマーク"),
 ]
 
 RU_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
@@ -2785,7 +2787,16 @@ class ResearchEngine:
             )
             jury_out["dossier_path"] = obs.export_dossier(question[:80], body, tags=[m.lower(), "multi-index"])
 
-        conflicts = self.kf.detect_claim_conflicts(mission_id) if mission_id else []
+        db_conflicts = self.kf.detect_claim_conflicts(mission_id) if mission_id else []
+        conflicts = list(db_conflicts)
+        if not conflicts and hostile_snippets:
+            top_pos = (discovered_meta[0].get("title") or discovered_meta[0].get("url") or "mainstream") if discovered_meta else "mainstream"
+            for hs in hostile_snippets[:3]:
+                conflicts.append({
+                    "kind": "hostile_counter_evidence",
+                    "mainstream_source": str(top_pos)[:160],
+                    "counter_evidence": str(hs)[:280],
+                })
         total_verified = fetched_ok + cache_hits
         if offline:
             stop_reason = "offline_mode_prior_and_local_only"
@@ -2806,7 +2817,7 @@ class ResearchEngine:
 
         _launched_n = int(_LAST_DISCOVERY_TELEMETRY.get("launched") or 30)
         _req_idx = max(4, min(12, int(_launched_n * 0.40)))
-        if total_verified >= 2 and not conflicts and (offline or not live_search or len(indexes_hit) >= _req_idx):
+        if total_verified >= 2 and not db_conflicts and (offline or not live_search or len(indexes_hit) >= _req_idx):
             readiness = "VERIFIED"
         elif discovered_meta or prior_mems or evidence_ids:
             readiness = "PARTIAL"
