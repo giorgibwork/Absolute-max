@@ -302,14 +302,17 @@ def _load_arsenal():
 def cmd_causal(args) -> None:
     from omega_core.causal_rv import audit_causal_dag, robustness_value
 
-    if getattr(args, "edges", None) and getattr(args, "treatment", None) and getattr(args, "outcome", None):
-        edges = json.loads(args.edges)
-        adj = [x.strip() for x in (args.adjust or "").split(",") if x.strip()]
-        res = audit_causal_dag(edges, args.treatment, args.outcome, adj)
-    elif getattr(args, "t_stat", None) is not None and getattr(args, "dof", None) is not None:
-        res = robustness_value(args.t_stat, args.dof, q=float(args.q))
-    else:
-        res = {"ok": False, "error": "Provide (--t-stat and --dof) or (--edges, --treatment, --outcome)"}
+    try:
+        if getattr(args, "edges", None) and getattr(args, "treatment", None) and getattr(args, "outcome", None):
+            edges = json.loads(args.edges)
+            adj = [x.strip() for x in (args.adjust or "").split(",") if x.strip()]
+            res = audit_causal_dag(edges, args.treatment, args.outcome, adj)
+        elif getattr(args, "t_stat", None) is not None and getattr(args, "dof", None) is not None:
+            res = robustness_value(args.t_stat, args.dof, q=float(args.q))
+        else:
+            res = {"ok": False, "error": "Provide (--t-stat and --dof) or (--edges, --treatment, --outcome)"}
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        res = {"ok": False, "error": f"invalid_input: {exc}"}
     _jprint(res)
     if not res.get("ok"):
         sys.exit(1)
@@ -319,16 +322,19 @@ def cmd_game(args) -> None:
     from omega_core.stackelberg_cfr import solve_cfr_plus, solve_stackelberg
 
     mode = (getattr(args, "mode", "stackelberg") or "stackelberg").lower()
-    if mode == "cfr":
-        payoffs = json.loads(args.p1_payoffs)
-        res = solve_cfr_plus(payoffs, iterations=int(args.iters))
-    else:
-        res = solve_stackelberg(
-            json.loads(args.leader),
-            json.loads(args.follower),
-            json.loads(args.p1_payoffs),
-            json.loads(args.p2_payoffs),
-        )
+    try:
+        if mode == "cfr":
+            payoffs = json.loads(args.p1_payoffs)
+            res = solve_cfr_plus(payoffs, iterations=int(args.iters))
+        else:
+            res = solve_stackelberg(
+                json.loads(args.leader),
+                json.loads(args.follower),
+                json.loads(args.p1_payoffs),
+                json.loads(args.p2_payoffs),
+            )
+    except (json.JSONDecodeError, TypeError, ValueError, IndexError) as exc:
+        res = {"ok": False, "error": f"invalid_input: {exc}"}
     _jprint(res)
     if not res.get("ok"):
         sys.exit(1)
