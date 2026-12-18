@@ -95,12 +95,24 @@ _ORTHOGONAL_PROOF_RX = re.compile(
 )
 
 
+_SLOP_EDITOR_RX = re.compile(
+    r"\b(?:slop[- ]?editor|strip\s+ai\s+slop|ai\s+slop|remove\s+slop|human[- ]?first\s+edit|cut\s+dead\s+weight)\b",
+    re.IGNORECASE,
+)
+_HARNESS_AUDIT_RX = re.compile(
+    r"\b(?:harness[- ]?audit|prompt[- ]?audit|earn[- ]?your[- ]?tokens|audit\s+(?:our|the|my)\s+harness|prune\s+bloated|bloat(?:ed)?\s+instructions)\b",
+    re.IGNORECASE,
+)
+
+
 def route_attention_heads(user_input: str, *, tier: str = "standard") -> dict[str, Any]:
     """Deterministically route a turn through the Attention Heads Max orchestrator (<0.5ms)."""
     txt = (user_input or "").strip()
     if tier == "trivial" or len(txt) < 12:
         return {"active": False, "route": "bypass_trivial", "skills": [], "directive": ""}
 
+    hit_slop = bool(_SLOP_EDITOR_RX.search(txt))
+    hit_harness = bool(_HARNESS_AUDIT_RX.search(txt))
     hit_full = bool(_FULL_STACK_RX.search(txt))
     hit_m37 = bool(_MOVE37_RX.search(txt))
     hit_si = bool(_SUPERINTELLIGENT_RX.search(txt))
@@ -109,6 +121,29 @@ def route_attention_heads(user_input: str, *, tier: str = "standard") -> dict[st
 
     axes_hit = sum([hit_m37, hit_si, hit_del, hit_amb])
 
+    if hit_harness and not hit_full:
+        return {
+            "active": True,
+            "route": "harness-audit",
+            "skills": ["harness-audit", "earn-your-tokens"],
+            "directive": (
+                '<attention_heads_max route="harness-audit" auto="true">'
+                "Harness Audit & Earn Your Tokens active: inspect real files with file:line citations, "
+                "flag stale workarounds and bloated prose, replace prose rules with executable gates, minimal diff."
+                "</attention_heads_max>"
+            ),
+        }
+    if hit_slop and not hit_full:
+        return {
+            "active": True,
+            "route": "slop-editor",
+            "skills": ["slop-editor"],
+            "directive": (
+                '<attention_heads_max route="slop-editor" auto="true">'
+                "Slop Editor active: diagnose structural weaknesses, cut >=10% dead weight, strip AI slop, preserve user voice."
+                "</attention_heads_max>"
+            ),
+        }
     if hit_full or (hit_m37 and hit_si) or axes_hit >= 3:
         route = "full_stack"
         skills = ["be-superintelligent", "move-37", "be-delusional", "be-ambitious"]

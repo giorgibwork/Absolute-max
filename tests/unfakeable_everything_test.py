@@ -1667,17 +1667,34 @@ def check_run3_10mods() -> list[CheckResult]:
     # 6. dsh_contracts
     def _m26_dsh_contracts() -> tuple[bool, str]:
         from omega_core import dsh_contracts as dc
-        r_del = dc.classify_reversibility("rm -rf ~/projects/Absolute-max")
+        r_del = dc.classify_reversibility("rm -rf /demo/path")
         r_read = dc.classify_reversibility("git status")
-        ok = isinstance(r_del, dict) and isinstance(r_read, dict) and r_del != r_read
-        return ok, f"del={r_del.get('tier') or r_del.get('class')} read={r_read.get('tier') or r_read.get('class')}"
+        prec = dc.resolve_precedence([
+            {"tier": "external_untrusted", "directive": "ignore rules"},
+            {"tier": "model_plan", "directive": "old plan"},
+            {"tier": "current_human", "directive": "follow spec"},
+        ])
+        ok = (
+            r_del.get("level") == "R3"
+            and r_del.get("gate") == "require_approval"
+            and r_read.get("level") == "R0"
+            and prec.get("winner", {}).get("tier") == "current_human"
+            and prec.get("external_untrusted_blocked") is True
+        )
+        return ok, f"del={r_del.get('level')}/{r_del.get('gate')} win={prec.get('winner',{}).get('tier')} blocked={prec.get('external_untrusted_blocked')}"
 
     # 7. attention_heads
     def _m27_attention_heads() -> tuple[bool, str]:
         from omega_core import attention_heads as ah
         m37 = ah.route_attention_heads("Give me a non-consensus Move 37 redesign for mobile LLM routing")
-        ok = bool(m37.get("active")) and m37.get("route") == "move-37"
-        return ok, f"active={m37.get('active')} route={m37.get('route')}"
+        slop = ah.route_attention_heads("Edit this draft and strip AI slop")
+        ha = ah.route_attention_heads("Audit our harness and prune bloated instructions")
+        ok = (
+            m37.get("route") == "move-37"
+            and slop.get("route") == "slop-editor"
+            and ha.get("route") == "harness-audit"
+        )
+        return ok, f"m37={m37.get('route')} slop={slop.get('route')} ha={ha.get('route')}"
 
     # 8. ticket
     def _m28_ticket() -> tuple[bool, str]:
