@@ -43,10 +43,10 @@ DEFAULT_CATALOG: list[dict[str, Any]] = [
     {"model_id": "gemini-4-neon-high", "provider_id": "antigravity", "family": "gemini-neon", "roles": ["deep_arch", "coding"], "billing_status": "free"},
     {"model_id": "gemini-4-neon-medium", "provider_id": "antigravity", "family": "gemini-neon", "roles": ["coding", "general"], "billing_status": "free"},
     {"model_id": "gemini-4-neon-low", "provider_id": "antigravity", "family": "gemini-neon", "roles": ["fast_default", "general"], "billing_status": "free"},
-    {"model_id": "gemini-4-hydrogen-xhigh", "provider_id": "antigravity", "family": "gemini-hydrogen", "roles": ["judge", "deep_arch", "coding"], "billing_status": "free"},
-    {"model_id": "gemini-4-hydrogen-high", "provider_id": "antigravity", "family": "gemini-hydrogen", "roles": ["coding", "general"], "billing_status": "free"},
-    {"model_id": "gemini-4-hydrogen-medium", "provider_id": "antigravity", "family": "gemini-hydrogen", "roles": ["general", "utility"], "billing_status": "free"},
-    {"model_id": "gemini-4-hydrogen-low", "provider_id": "antigravity", "family": "gemini-hydrogen", "roles": ["fast_default", "utility"], "billing_status": "free"},
+    {"model_id": "gemini-helium-xhigh", "provider_id": "antigravity", "family": "gemini-helium", "roles": ["judge", "deep_arch", "coding"], "billing_status": "free"},
+    {"model_id": "gemini-helium-high", "provider_id": "antigravity", "family": "gemini-helium", "roles": ["coding", "general"], "billing_status": "free"},
+    {"model_id": "gemini-helium-medium", "provider_id": "antigravity", "family": "gemini-helium", "roles": ["general", "utility"], "billing_status": "free"},
+    {"model_id": "gemini-helium-low", "provider_id": "antigravity", "family": "gemini-helium", "roles": ["fast_default", "utility"], "billing_status": "free"},
     {"model_id": "gemini-3.5-flash-lite-high", "provider_id": "antigravity", "family": "gemini-flash-lite", "roles": ["fast_reasoning", "utility"], "billing_status": "free"},
     {"model_id": "gemini-3.5-flash-lite-medium", "provider_id": "antigravity", "family": "gemini-flash-lite", "roles": ["fast_default", "utility"], "billing_status": "free"},
     {"model_id": "gemini-3.5-flash-lite-low", "provider_id": "antigravity", "family": "gemini-flash-lite", "roles": ["fast_default", "ultra_fast"], "billing_status": "free"},
@@ -59,7 +59,7 @@ ROUTE_RULES: list[tuple[str, re.Pattern[str], list[str]]] = [
 (
         "deep_arch",
         re.compile(r"\b(?:architect|refactor|debug|patch|complex|multi[- ]?file|migration)\b", re.IGNORECASE),
-        ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-hydrogen-xhigh"],
+        ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-helium-xhigh"],
     ),
 (
         "orchestrator",
@@ -69,12 +69,12 @@ ROUTE_RULES: list[tuple[str, re.Pattern[str], list[str]]] = [
 (
         "security_audit",
         re.compile(r"\b(?:audit|security|verify|adversarial|red[- ]?team|hostile|injection|critic|skeptic(?:al)?)\b", re.IGNORECASE),
-        ["gemini-4-carbon-high", "gemini-4-neon-high", "gemini-4-hydrogen-xhigh", "gemini-4-carbon-medium"],
+        ["gemini-4-carbon-high", "gemini-4-neon-high", "gemini-helium-xhigh", "gemini-4-carbon-medium"],
     ),
     (
         "fast_default",
         re.compile(r".*"),
-        ["gemini-4-neon-high", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-low"],
+        ["gemini-4-neon-high", "gemini-helium-xhigh", "gemini-helium-low"],
     ),
 ]
 
@@ -97,8 +97,8 @@ def infer_family(model_id: str) -> str:
         return "gemini-carbon"
     if "neon" in m:
         return "gemini-neon"
-    if "hydrogen" in m:
-        return "gemini-hydrogen"
+    if "helium" in m or "hydrogen" in m:
+        return "gemini-helium"
     if "flash-lite" in m or "flash" in m:
         return "gemini-flash-lite"
     return "gemini-other"
@@ -120,7 +120,7 @@ def infer_effort_tier(model_id: str) -> str:
 
 
 def infer_quota_pool(model_id: str) -> str:
-    """Group pure Gemini 4 endpoints into frontier (Carbon/Neon/Orchestrator) vs fast (Hydrogen/Flash-Lite) tiers."""
+    """Group pure Gemini 4 endpoints into frontier (Carbon/Neon/Orchestrator) vs fast (Helium/Flash-Lite) tiers."""
     m = model_id.lower()
     if any(k in m for k in ("carbon", "neon", "orchestrator")):
         return "gemini_frontier"

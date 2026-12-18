@@ -116,7 +116,7 @@ def _decision_confidence(ans: Any) -> float:
 
 _NC_MODEL_CASCADE: tuple[str, ...] = (
     "gemini-3.5-flash-lite",
-    "gemini-4-hydrogen",
+    "gemini-helium",
 )
 _OPENCODE_MOVE37_CHAIN: tuple[str, ...] = (
     "opencode/deepseek-v4.1-flash-free",
@@ -254,7 +254,7 @@ def _call_free_gemini(
     """Call $0 Gemini REST directly via stdlib with bounded thinkingBudget (~0.8-2.0s!).
 
     Live model fallback cascade: ``OMEGA_NC_MODEL`` env override first, then
-    gemini-3.5-flash-lite -> gemini-4-hydrogen. When ``GEMINI_API_KEY`` is
+    gemini-3.5-flash-lite -> gemini-helium. When ``GEMINI_API_KEY`` is
     missing or all Gemini REST attempts fail/429/timeout within the shared
     monotonic deadline, falls through directly to OpenCode ``$0`` failover
     (DeepSeek-V4.1-Flash -> MiMo-V2.6-Flash -> Muse-Ember -> SubQ-Savant).
@@ -294,7 +294,7 @@ def _call_free_gemini(
                     _rest_failover = True
                     break
                 _max_out = max(max_tokens, thinking_budget + 384)
-                if model == "gemini-4-hydrogen":
+                if model == "gemini-helium":
                     # Thinking tokens count against the output budget and can
                     # truncate JSON below 2048 -- floor it.
                     _max_out = max(_max_out, 2048)
@@ -304,7 +304,7 @@ def _call_free_gemini(
                 }
                 # gemini-3.5-flash-lite returns HTTP 200 JSON without
                 # thinkingConfig; never send it for that model.
-                if _attempt == 0 and model != "gemini-3.5-flash-lite":
+                if _attempt == 0 and model not in {"gemini-3.5-flash-lite", "gemini-helium"}:
                     gen_cfg["thinkingConfig"] = {"thinkingBudget": int(thinking_budget)}
                 if json_mode:
                     gen_cfg["responseMimeType"] = "application/json"
@@ -324,7 +324,7 @@ def _call_free_gemini(
                         data = json.loads(resp.read().decode("utf-8", errors="replace"))
                 except urllib.error.HTTPError as _exc:
                     _last_rest_exc = _exc
-                    if _exc.code == 400 and _attempt == 0 and model != "gemini-3.5-flash-lite":
+                    if _exc.code == 400 and _attempt == 0 and model not in {"gemini-3.5-flash-lite", "gemini-helium"}:
                         continue  # retry this model once without thinkingConfig
                     # 429 / 5xx (503, 502, 500, 504): cool down 60s and fail over directly to $0 llm_pool
                     if _exc.code == 429 or _exc.code >= 500:

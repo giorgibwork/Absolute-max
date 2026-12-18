@@ -260,7 +260,7 @@ class TestOmegaV15Singularity(unittest.TestCase):
         self.assertNotAlmostEqual(_decision_confidence(ans), 0.989, places=3)
         # Confidence-only payloads (legacy fakes) still fall back cleanly.
         self.assertAlmostEqual(_decision_confidence({"confidence": 0.7}), 0.7, places=3)
-        self.assertEqual(_NC_MODEL_CASCADE, ("gemini-3.5-flash-lite", "gemini-4-hydrogen"))
+        self.assertEqual(_NC_MODEL_CASCADE, ("gemini-3.5-flash-lite", "gemini-helium"))
 
         answers = {
             "q_slop": {"noul": 0.96, "confidence": 0.96},

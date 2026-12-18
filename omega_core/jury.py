@@ -64,7 +64,7 @@ class AsymmetricJury:
         hostile_evidence: str,
         builder_model: str = "gemini-4-neon-high",
         prosecutor_model: str = "gemini-4-carbon-high",
-        judge_model: str = "gemini-4-hydrogen-xhigh",
+        judge_model: str = "gemini-helium-xhigh",
         timeout_s: int = 45,
         export_obsidian: bool = False,
         vault_dir: str = DEFAULT_VAULT_DIR,

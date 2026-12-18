@@ -9,7 +9,7 @@ or code change can be evaluated against the user's ACTUAL request via 3 clean ti
    without passing test/tool evidence), whitewashed tool errors, consensus fluff clichés,
    missing citations on research/audit tasks, and model-policy violations.
 2. Tier 1 — Separate Headless Gemini Critic via `agy -p` (`gemini-4-carbon-high` ->
-   `gemini-4-hydrogen-xhigh`, isolated clean-slate context, `--output-format json` +
+   `gemini-helium-xhigh`, isolated clean-slate context, `--output-format json` +
    strict `--json-schema` verdict).
 3. Tier 2 — Direct Gemini REST API Critic (`GEMINI_API_KEY` / `GOOGLE_API_KEY`, pure
    Python stdlib `urllib.request`, `responseMimeType: application/json` + JSON schema).
@@ -32,7 +32,7 @@ from .fabric import invoke_agy
 _OMEGA_LOG = logging.getLogger(__name__)
 
 DEFAULT_CRITIC_MODEL = "gemini-4-carbon-high"
-FALLBACK_CRITIC_MODELS = ("gemini-4-hydrogen-xhigh", "gemini-4-neon-high")
+FALLBACK_CRITIC_MODELS = ("gemini-helium-xhigh", "gemini-4-neon-high")
 
 CRITIC_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -501,7 +501,7 @@ def _record_critic_evolution(user_request: str, result: dict[str, Any]) -> None:
 
 REST_CRITIC_CHAIN = (
     "gemini-3.5-flash-lite",
-    "gemini-4-hydrogen",
+    "gemini-helium",
     "gemini-4-neon",
 )
 
