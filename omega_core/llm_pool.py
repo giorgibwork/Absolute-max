@@ -206,7 +206,8 @@ def call_free_llm(
             _mark_failed(prov["name"], 30.0)
             attempts.append({"provider": prov["name"], "status": "empty_response"})
         except Exception as exc:
-            _mark_failed(prov["name"], _COOLDOWN_SEC)
+            cd = 5.0 if (prov["name"] == "local_omega_llm" and isinstance(exc, TimeoutError)) else _COOLDOWN_SEC
+            _mark_failed(prov["name"], cd)
             attempts.append({
                 "provider": prov["name"],
                 "status": "error",

@@ -221,6 +221,9 @@ def _extract_json_obj(text: str) -> dict[str, Any] | None:
     return None
 
 
+_GEMINI_REST_COOLDOWN_UNTIL: float = 0.0
+
+
 def _call_free_gemini(
     prompt: str,
     *,
@@ -238,23 +241,10 @@ def _call_free_gemini(
     (DeepSeek-V4.1-Flash -> MiMo-V2.6-Flash -> Muse-Ember -> SubQ-Savant).
     The API key travels in the ``x-goog-api-key`` header, never the URL.
     """
-    # Primary: multi-provider $0 fallback pool (Pollinations -> LLM7 -> Groq/NIM -> local omega-llm)
-    # Demotes fragile Gemini REST to last-resort fallback only.
-    try:
-        from omega_core.llm_pool import call_free_llm
-
-        pool_res = call_free_llm(
-            prompt,
-            max_tokens=max_tokens,
-            timeout_s=min(float(timeout_s), 12.0),
-            json_mode=json_mode,
-        )
-        if pool_res.get("ok") and pool_res.get("text"):
-            return str(pool_res["text"])
-    except Exception:
-        pass
-
     deadline = time.monotonic() + max(1.0, float(timeout_s))
+    _last_rest_exc: Exception | None = None
+    _patched_rf = globals().get("run_free")
+
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         env_p = Path.home() / ".omega_env"
@@ -263,7 +253,11 @@ def _call_free_gemini(
                 if "GEMINI_API_KEY=" in ln and not ln.lstrip().startswith("#"):
                     api_key = ln.split("=", 1)[1].strip().strip('"').strip("'")
                     break
-    if api_key:
+
+    global _GEMINI_REST_COOLDOWN_UNTIL
+    # Primary: direct Gemini REST with bounded per-call timeout; on HTTP 429/5xx
+    # or timeout, break immediately (and cool down 60s) to fail over directly to $0 llm_pool.
+    if api_key and time.monotonic() >= _GEMINI_REST_COOLDOWN_UNTIL:
         models: list[str] = []
         env_model = (os.environ.get("OMEGA_NC_MODEL") or "").strip()
         if env_model:
@@ -271,10 +265,12 @@ def _call_free_gemini(
         for _m in _NC_MODEL_CASCADE:
             if _m not in models:
                 models.append(_m)
+        _rest_failover = False
         for model in models:
             for _attempt in range(2):
                 rem = deadline - time.monotonic()
-                if rem <= 0.3:
+                if rem <= 0.5:
+                    _rest_failover = True
                     break
                 _max_out = max(max_tokens, thinking_budget + 384)
                 if model == "gemini-4-hydrogen":
@@ -303,15 +299,21 @@ def _call_free_gemini(
                     method="POST",
                 )
                 try:
-                    with urllib.request.urlopen(req, timeout=max(1.0, min(float(timeout_s), rem))) as resp:
+                    with urllib.request.urlopen(req, timeout=max(1.0, min(2.5, float(timeout_s), rem))) as resp:
                         data = json.loads(resp.read().decode("utf-8", errors="replace"))
                 except urllib.error.HTTPError as _exc:
-                    _omega_swallow("nc_gemini_rest", _exc)
+                    _last_rest_exc = _exc
                     if _exc.code == 400 and _attempt == 0 and model != "gemini-3.5-flash-lite":
                         continue  # retry this model once without thinkingConfig
-                    break  # 429/5xx/other HTTP errors: advance to the next model cleanly
-                except Exception as _exc:  # timeout / URLError / decode failure: advance cleanly
-                    _omega_swallow("nc_gemini_rest", _exc)
+                    # 429 / 5xx (503, 502, 500, 504): cool down 60s and fail over directly to $0 llm_pool
+                    if _exc.code == 429 or _exc.code >= 500:
+                        _GEMINI_REST_COOLDOWN_UNTIL = time.monotonic() + 60.0
+                        _rest_failover = True
+                    break
+                except Exception as _exc:  # timeout / URLError / decode failure: fail over directly
+                    _last_rest_exc = _exc
+                    _GEMINI_REST_COOLDOWN_UNTIL = time.monotonic() + 60.0
+                    _rest_failover = True
                     break
                 if not isinstance(data, dict):
                     break  # malformed 200 body (list/str/null): advance to next model, never throw
@@ -324,13 +326,41 @@ def _call_free_gemini(
                 # 200 OK with empty text (e.g. thinking tokens exhausted the
                 # budget): advance to the next model instead of returning "".
                 break
-            if deadline - time.monotonic() <= 0.3:
+            if _rest_failover or deadline - time.monotonic() <= 0.5:
                 break
+
+    # Direct failover: $0 multi-provider llm_pool (local Snapdragon omega-llm ->
+    # Groq/NIM -> Pollinations -> LLM7) unless run_free is explicitly mocked.
+    if not callable(_patched_rf) and deadline - time.monotonic() > 1.0:
+        rem_pool = max(1.5, min(14.0, deadline - time.monotonic()))
+        try:
+            from omega_core.llm_pool import call_free_llm
+
+            pool_res = call_free_llm(
+                prompt,
+                max_tokens=max_tokens,
+                timeout_s=rem_pool,
+                json_mode=json_mode,
+            )
+            if pool_res.get("ok") and pool_res.get("text"):
+                return str(pool_res["text"])
+        except Exception:
+            pass
+    if _last_rest_exc is not None and not callable(_patched_rf):
+        # Transient 429/5xx/timeout upstream failovers are handled cleanly; only log unexpected defects.
+        _is_transient = (
+            isinstance(_last_rest_exc, (TimeoutError, urllib.error.URLError))
+            or (isinstance(_last_rest_exc, urllib.error.HTTPError) and (_last_rest_exc.code == 429 or _last_rest_exc.code >= 500))
+        )
+        if not _is_transient:
+            _omega_swallow("nc_gemini_rest", _last_rest_exc)
 
     # Final fallback: missing GEMINI_API_KEY or every Gemini REST model failed.
     # Always allow when not in an unmocked OMEGA_HOME sandbox or when run_free /
     # subprocess.run is mocked.
     if os.environ.get("OMEGA_NO_MUSE_FALLBACK"):
+        return ""
+    if not callable(_patched_rf) and deadline - time.monotonic() <= 1.5:
         return ""
     try:
         _patched_run_free = globals().get("run_free")
@@ -601,7 +631,7 @@ def decompose_move37_axes(goal: str, *, use_llm: bool = True, paths: OmegaPaths 
             "No clichés. Every query must target primary sources, live APIs, real code, or measured benchmarks."
         )
         try:
-            raw = _call_free_gemini(prompt, max_tokens=700, timeout_s=12)
+            raw = _call_free_gemini(prompt, max_tokens=700, timeout_s=8)
         except Exception as _exc:  # API/503/429/patch failure must never throw: deterministic fallback below
             _omega_swallow("nc_decompose_llm", _exc)
             raw = ""
@@ -1204,7 +1234,7 @@ def run_non_consensus_v2(
             '{"kill_log": [{"option": "...", "why_killed": "exact math/evidence"}], '
             '"survivors": [{"move": "...", "axis": "...", "prior_p": 0.12, "mechanism": "WHY/HOW it works", "url": "...", "first_48h_test": "..."}]}'
         )
-        raw = _call_free_gemini(p_prompt, max_tokens=850, timeout_s=14)
+        raw = _call_free_gemini(p_prompt, max_tokens=850, timeout_s=8)
         parsed = _extract_json_obj(raw)
         if parsed and isinstance(parsed.get("survivors"), list):
             kept_survivors: list[dict[str, Any]] = []
@@ -1716,7 +1746,7 @@ def verbalized_sample_candidates(goal: str, *, k: int = 5, use_llm: bool = True)
         )
         raw = ""
         try:
-            raw = _call_free_gemini(prompt, max_tokens=1024, timeout_s=22) or ""
+            raw = _call_free_gemini(prompt, max_tokens=1024, timeout_s=10) or ""
         except Exception as _exc:
             _omega_swallow("nc_verbalized_llm", _exc)
             raw = ""

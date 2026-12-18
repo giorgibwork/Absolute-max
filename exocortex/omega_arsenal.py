@@ -385,8 +385,13 @@ def _run_alien(goal: str, offline: bool = False) -> dict:
     try:
         from omega_core import non_consensus_v2 as nc
 
-        live = nc.run_non_consensus_v2(goal, use_llm=True)
-        vs = nc.verbalized_sample_candidates(goal, k=5, use_llm=True)
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=2) as _pool:
+            _f_live = _pool.submit(nc.run_non_consensus_v2, goal, use_llm=True)
+            _f_vs = _pool.submit(nc.verbalized_sample_candidates, goal, k=5, use_llm=True)
+            live = _f_live.result()
+            vs = _f_vs.result()
         winner = vs.get("alien_space_winner") or {}
         cands = vs.get("candidates") or []
         survivors = []
