@@ -1,0 +1,3 @@
+# stackelberg_cfr
+
+An output only satisfies this module if it wins even when a smart, self-interested opponent sees your strategy coming and executes their sharpest possible counter-move. It must abandon naive best-case plans that only work when nobody pushes back, anticipate the counterparty's exact rational response in negotiations, markets, or competition, and deliver either a commitment move that locks in advantage anyway or an unexploitable mixed strategy that leaves zero predictable weak spots. If a recommended play collapses the instant the other side adapts or calls your bluff, the output fails completely.

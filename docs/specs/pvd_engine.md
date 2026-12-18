@@ -1,0 +1,3 @@
+# pvd_engine
+
+An output only satisfies this module if no fluent bluff, half-baked proof, or quietly revised guess can ever wear the badge of high confidence. It must force every answer to stand on bare, independently checkable claims stripped of persuasive filler, expose the single weakest link under blind skeptical questioning, and reserve full conviction strictly for answers that survive hostile cross-examination without a single backtrack or silent rewrite. If a smooth-sounding explanation passes while hiding an unverified leap, or if a shaky answer that had to correct itself under pressure is still handed to you as certain, the output fails completely.

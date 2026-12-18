@@ -60,10 +60,11 @@ DEFAULT_LADDER = {
             "opencode/deepseek-v4.1-flash-free",
             "opencode/subq-savant-1.4-free",
         ],
+        "orchestrate": ["agy/gemini-4-neon-xhigh"],
         "synth": ["agy/gemini-4-neon-xhigh"],
         "review": ["agy/gemini-4-carbon-high"],
     },
-    "sparing_daily_caps": {"synth": 5, "review": 10},
+    "sparing_daily_caps": {"orchestrate": 25, "synth": 10, "review": 15},
 }
 
 
@@ -128,7 +129,7 @@ def _spend_file() -> dict:
 
 
 def pick(stage: str) -> dict:
-    if stage in ("synth", "review"):
+    if stage in ("orchestrate", "synth", "review"):
         quota = _quota_shield()
         if not quota.get("allow_sparing_neon", True):
             return {"ok": True, "engine": "opencode/deepseek-v4.1-flash-free",

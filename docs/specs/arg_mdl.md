@@ -1,0 +1,3 @@
+# arg_mdl
+
+An output only satisfies this module if contradictions are settled by airtight defeasible logic rather than popularity contests and bloated, overfitted theories are crushed by razor-sharp first-principles explanations. It must map every clash between claims and counter-evidence into an explicit chain of defeat and reinstatement so only logically undefeated conclusions survive, while rewarding the simplest explanation that genuinely accounts for the facts and exposing deep structural parallels hidden across unrelated fields. If a verbose, cargo-cult story beats a tighter real mechanism, or if two clashing claims are blurred together into a vague compromise, the output fails completely.

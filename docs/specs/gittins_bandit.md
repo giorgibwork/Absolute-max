@@ -1,0 +1,3 @@
+# gittins_bandit
+
+An output only satisfies this module if it eliminates sunk-cost grinding and indecisive dabbling across every competing bet, project, compute lane, or research path in your life. It must weigh upside potential, remaining uncertainty, and real time cost simultaneously to tell you with mathematical coldness which single option deserves your very next hour, which dead ends to kill immediately without nostalgia, and the exact moment further exploration stops paying for itself. If it leaves you splitting effort evenly across mediocre options, keeps feeding a dying path out of habit, or wastes time over-testing a clear winner, the output fails completely.
