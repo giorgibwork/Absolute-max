@@ -429,6 +429,23 @@ def cmd_frontier2(args) -> None:
         sys.exit(1)
 
 
+def cmd_think(args) -> None:
+    from omega_core.enforced_think import run_enforced_think
+
+    models = [m.strip() for m in (args.models or "").split(",") if m.strip()] or None
+    fails = [f.strip() for f in (args.failures or "").split(";") if f.strip()] or None
+    res = run_enforced_think(
+        args.target,
+        args.goal,
+        failed_attempts=fails,
+        models=models,
+        timeout_s=float(args.timeout),
+    )
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
 def cmd_nc(args) -> None:
     arsenal = _load_arsenal()
     if getattr(args, "feral", False):
@@ -718,6 +735,14 @@ def build_parser() -> argparse.ArgumentParser:
     pnc.add_argument("--offline", action="store_true")
     pnc.add_argument("--feral", action="store_true", help="Alien Space v3 feral swarm + Cold Guillotine (omega_arsenal feral)")
     pnc.set_defaults(func=cmd_nc)
+
+    pth = sub.add_parser("think", help="Enforced 4-stage ReDNA -> WorldEvolver -> Minority Sentinel -> Goodhart loop on real models")
+    pth.add_argument("target", help="Object / substrate (goal is physically withheld in Stage 1)")
+    pth.add_argument("--goal", required=True, help="Actual goal (only revealed in Stage 2 narrowing)")
+    pth.add_argument("--models", default="gemini-3.5-flash-lite,gemini-helium,opencode/deepseek-v4.1-flash-free,kilo/openrouter/free", help="Comma-separated model specs")
+    pth.add_argument("--failures", default="retry 1 failed;retry 2 failed", help="Semicolon-separated prior failed attempts")
+    pth.add_argument("--timeout", type=float, default=22.0)
+    pth.set_defaults(func=cmd_think)
 
     pf2 = sub.add_parser("frontier2", help="Wave-2 frontier engines: ReDNA, Minority Sentinel, WorldEvolver, Belief/Goodhart, ODAR/CodeEvolve")
     pf2.add_argument("op", choices=["redna", "momentum", "minority", "dissent", "split_control", "world_record", "world_warn", "belief_cap", "goodhart", "probe_hacks", "varentropy", "islands"])
