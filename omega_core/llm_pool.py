@@ -20,6 +20,7 @@ import urllib.request
 from typing import Any
 
 _LOCK = threading.Lock()
+_LOCAL_LLM_LOCK = threading.Lock()
 _COOLDOWN_UNTIL: dict[str, float] = {}
 _COOLDOWN_SEC = 120.0
 _THINK_RE = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL | re.IGNORECASE)
@@ -77,12 +78,21 @@ def _build_providers() -> list[dict[str, Any]]:
         "timeout_s": 16.0,
     })
 
-    providers.extend([
-        {
+    if os.environ.get("POLLINATIONS_API_KEY"):
+        providers.append({
             "name": "pollinations_gen",
             "url": "https://gen.pollinations.ai/v1/chat/completions",
             "model": os.environ.get("OMEGA_POLLINATIONS_MODEL", "openai"),
-            "api_key": os.environ.get("POLLINATIONS_API_KEY", ""),
+            "api_key": os.environ["POLLINATIONS_API_KEY"],
+            "timeout_s": 6.0,
+        })
+
+    providers.extend([
+        {
+            "name": "llm7_io",
+            "url": "https://api.llm7.io/v1/chat/completions",
+            "model": "default",
+            "api_key": "",
             "timeout_s": 6.0,
         },
         {
@@ -90,13 +100,6 @@ def _build_providers() -> list[dict[str, Any]]:
             "url": "https://text.pollinations.ai/openai",
             "model": "openai",
             "api_key": os.environ.get("POLLINATIONS_API_KEY", ""),
-            "timeout_s": 6.0,
-        },
-        {
-            "name": "llm7_io",
-            "url": "https://api.llm7.io/v1/chat/completions",
-            "model": "default",
-            "api_key": "",
             "timeout_s": 6.0,
         },
     ])
@@ -132,14 +135,15 @@ def _call_openai_compat(
         "model": provider["model"],
         "messages": [{"role": "user", "content": user_prompt}],
         "max_tokens": max_tokens,
-        "temperature": 0.4,
     }
+    if provider["name"] != "pollinations_text":
+        payload["temperature"] = 0.4
     if provider["name"] == "local_omega_llm":
         # Suppress Qwen3 thinking monologue so max_tokens is spent on the actual answer.
         payload["chat_template_kwargs"] = {"enable_thinking": False}
         if not user_prompt.lstrip().startswith("/no_think"):
             payload["messages"][0]["content"] = f"/no_think\n{user_prompt}"
-    if json_mode and provider["name"] not in {"pollinations_text", "local_omega_llm"}:
+    if json_mode and provider["name"] not in {"pollinations_text", "pollinations_gen", "local_omega_llm"}:
         payload["response_format"] = {"type": "json_object"}
 
     headers = {
@@ -185,6 +189,13 @@ def call_free_llm(
             attempts.append({"provider": prov["name"], "status": "skipped_cooldown"})
             continue
         t0 = time.monotonic()
+        is_local = prov["name"] == "local_omega_llm"
+        local_acquired = False
+        if is_local:
+            local_acquired = _LOCAL_LLM_LOCK.acquire(blocking=False)
+            if not local_acquired:
+                attempts.append({"provider": prov["name"], "status": "skipped_busy"})
+                continue
         try:
             text = _call_openai_compat(
                 prov,
@@ -206,13 +217,21 @@ def call_free_llm(
             _mark_failed(prov["name"], 30.0)
             attempts.append({"provider": prov["name"], "status": "empty_response"})
         except Exception as exc:
-            cd = 5.0 if (prov["name"] == "local_omega_llm" and isinstance(exc, TimeoutError)) else _COOLDOWN_SEC
+            if prov["name"] == "local_omega_llm":
+                cd = 15.0 if isinstance(exc, TimeoutError) else 10.0
+            elif prov["name"] == "pollinations_text" and "402" in str(exc):
+                cd = 45.0
+            else:
+                cd = _COOLDOWN_SEC
             _mark_failed(prov["name"], cd)
             attempts.append({
                 "provider": prov["name"],
                 "status": "error",
                 "error": f"{type(exc).__name__}: {str(exc)[:100]}",
             })
+        finally:
+            if local_acquired:
+                _LOCAL_LLM_LOCK.release()
 
     return {
         "ok": False,

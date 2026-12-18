@@ -28,6 +28,7 @@ import json
 import os
 import re
 import shlex
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -221,7 +222,25 @@ def _extract_json_obj(text: str) -> dict[str, Any] | None:
     return None
 
 
+_GEMINI_REST_LOCK = threading.Lock()
 _GEMINI_REST_COOLDOWN_UNTIL: float = 0.0
+
+
+def _log_failover(tag: str, exc: BaseException) -> None:
+    """Record expected upstream 429/5xx/timeout failovers separately from hard errors."""
+    try:
+        fo_path = Path.home() / ".antigem" / "state" / "failovers.jsonl"
+        fo_path.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "ts": int(time.time()),
+            "tag": tag,
+            "type": type(exc).__name__,
+            "msg": str(exc)[:160],
+        }
+        with fo_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+    except OSError:
+        return
 
 
 def _call_free_gemini(
@@ -255,9 +274,11 @@ def _call_free_gemini(
                     break
 
     global _GEMINI_REST_COOLDOWN_UNTIL
+    with _GEMINI_REST_LOCK:
+        _rest_ready = time.monotonic() >= _GEMINI_REST_COOLDOWN_UNTIL
     # Primary: direct Gemini REST with bounded per-call timeout; on HTTP 429/5xx
     # or timeout, break immediately (and cool down 60s) to fail over directly to $0 llm_pool.
-    if api_key and time.monotonic() >= _GEMINI_REST_COOLDOWN_UNTIL:
+    if api_key and _rest_ready:
         models: list[str] = []
         env_model = (os.environ.get("OMEGA_NC_MODEL") or "").strip()
         if env_model:
@@ -307,12 +328,14 @@ def _call_free_gemini(
                         continue  # retry this model once without thinkingConfig
                     # 429 / 5xx (503, 502, 500, 504): cool down 60s and fail over directly to $0 llm_pool
                     if _exc.code == 429 or _exc.code >= 500:
-                        _GEMINI_REST_COOLDOWN_UNTIL = time.monotonic() + 60.0
+                        with _GEMINI_REST_LOCK:
+                            _GEMINI_REST_COOLDOWN_UNTIL = time.monotonic() + 60.0
                         _rest_failover = True
                     break
                 except Exception as _exc:  # timeout / URLError / decode failure: fail over directly
                     _last_rest_exc = _exc
-                    _GEMINI_REST_COOLDOWN_UNTIL = time.monotonic() + 60.0
+                    with _GEMINI_REST_LOCK:
+                        _GEMINI_REST_COOLDOWN_UNTIL = time.monotonic() + 60.0
                     _rest_failover = True
                     break
                 if not isinstance(data, dict):
@@ -343,16 +366,19 @@ def _call_free_gemini(
                 json_mode=json_mode,
             )
             if pool_res.get("ok") and pool_res.get("text"):
+                if _last_rest_exc is not None:
+                    _log_failover("nc_gemini_rest_to_pool", _last_rest_exc)
                 return str(pool_res["text"])
-        except Exception:
-            pass
+        except Exception as _pool_exc:
+            _omega_swallow("nc_llm_pool", _pool_exc)
     if _last_rest_exc is not None and not callable(_patched_rf):
-        # Transient 429/5xx/timeout upstream failovers are handled cleanly; only log unexpected defects.
         _is_transient = (
             isinstance(_last_rest_exc, (TimeoutError, urllib.error.URLError))
             or (isinstance(_last_rest_exc, urllib.error.HTTPError) and (_last_rest_exc.code == 429 or _last_rest_exc.code >= 500))
         )
-        if not _is_transient:
+        if _is_transient:
+            _log_failover("nc_gemini_rest", _last_rest_exc)
+        else:
             _omega_swallow("nc_gemini_rest", _last_rest_exc)
 
     # Final fallback: missing GEMINI_API_KEY or every Gemini REST model failed.
