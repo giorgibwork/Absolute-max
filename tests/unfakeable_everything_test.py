@@ -1652,7 +1652,7 @@ def check_run3_10mods() -> list[CheckResult]:
             lp = Path(td) / "grepmem.jsonl"
             de.grepmem_append("assistant", "fixed frame_watch threading lock bug", session_id="s1", log_path=lp)
             res = de.grep_history("frame_watch", log_path=lp)
-            hits = res.get("hits") if isinstance(res, dict) else res
+            hits = res.get("matches") if isinstance(res, dict) else res
             ok = bool(hits) and len(hits) >= 1
             return ok, f"hits={len(hits) if hits else 0}"
 
@@ -1687,7 +1687,9 @@ def check_run3_10mods() -> list[CheckResult]:
             reg = ticket.TicketRegistry(op)
             tk = ticket.Ticket(goal="Patch bug", success="exit=0", fail="nonzero", max_turns=5, tool_class="READ")
             txt = ticket.ticket_to_text(tk)
-            ok = reg is not None and "Patch bug" in txt and bool(ticket.check_tool_class_allowed("READ", "READ"))
+            allow_ok, _ = ticket.check_tool_class_allowed(tk, "read_file")
+            deny_ok, _ = ticket.check_tool_class_allowed(tk, "write_file")
+            ok = reg is not None and "Patch bug" in txt and allow_ok and (not deny_ok)
             return ok, f"txt_len={len(txt)}"
 
     # 9. corpus_store
