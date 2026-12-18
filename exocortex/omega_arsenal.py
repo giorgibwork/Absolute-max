@@ -821,12 +821,15 @@ def apex(
 
     Persists one structured record to ``arsenal/history.jsonl`` + ``last_runs.json``.
     """
-    from omega_core import veriharness as vh
+    from omega_core import active_efe, conformal_evalue, dro_robas, veriharness as vh
+    from omega_core.qd_evolve import MAPElitesArchive
 
     t0 = time.perf_counter()
     goal = str(goal or "").strip()
     if not goal:
         return {"ok": False, "error": "goal_required"}
+    # 0. Active-EFE difficulty-gated routing (ODAR)
+    efe_routing = active_efe.estimate_difficulty(goal)
     # 1. Alien Space (non_consensus_v2): banned defaults + 4 axes + survivors/kill log.
     alien_result = _run_alien(goal, offline=offline)
     if not alien_result.get("ok"):
@@ -840,6 +843,58 @@ def apex(
         record_belief=bool(record_memory),
     )
     scored = scoring.get("scored_survivors") or []
+    # 2b. DRO-RoBAS worst-case valuation + Conformal E-Process + QD MAP-Elites archive
+    dro_res: dict[str, Any] = {"ok": False, "reason": "no_survivors"}
+    conformal_gate: dict[str, Any] = {"ok": False, "reason": "no_survivors"}
+    qd_summary: dict[str, Any] = {"ok": False, "reason": "no_survivors"}
+    if scored:
+        _opt_names = [str(s.get("id") or f"s{i}") for i, s in enumerate(scored)]
+        _payoff_mat: dict[str, dict[str, float]] = {}
+        _nonconf: dict[str, float] = {}
+        _e_vals: list[float] = []
+        _qd_arch = MAPElitesArchive(os.path.join(singularity_root(), "arsenal", "qd_archive.json"), bins_x=4, bins_y=4)
+        _qd_accepted = 0
+        for i, s in enumerate(scored):
+            _oid = _opt_names[i]
+            _post = max(0.01, min(0.99, float(s.get("posterior") or 0.25)))
+            _eig = max(0.0, float(s.get("eig_bits") or 0.1))
+            _ruin = bool(s.get("RUIN_VETO"))
+            _payoff_mat[_oid] = {
+                "favorable": round(100.0 * (0.5 + _post + 0.25 * _eig), 2),
+                "adverse": -800.0 if _ruin else round(-120.0 * (1.0 - _post), 2),
+            }
+            _nonconf[_oid] = round(1.0 - _post, 4)
+            _e_vals.append(round(0.6 + 2.4 * _post, 4))
+            _qdr = _qd_arch.submit(
+                candidate_id=f"{goal[:24]}:{_oid}",
+                payload={"goal": goal[:120], "move": str(s.get("move") or "")[:200]},
+                fitness=round(_post + 0.1 * _eig, 4),
+                behavior_x=min(1.0, _post),
+                behavior_y=min(1.0, _eig / 2.0),
+            )
+            if _qdr.get("accepted"):
+                _qd_accepted += 1
+        dro_res = dro_robas.evaluate_dro_robas(
+            options=_opt_names,
+            states=["favorable", "adverse"],
+            posterior_probs={"favorable": 0.65, "adverse": 0.35},
+            payoff_matrix=_payoff_mat,
+            radius_delta=0.20,
+            bankroll=float(_RUIN_FLOOR_GEL),
+            ruin_floor=float(_RUIN_FLOOR_GEL) * 0.75,
+        )
+        _cal = [0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75, 0.85, 0.92]
+        _cset = conformal_evalue.conformal_prediction_set(_cal, _nonconf, alpha=0.20)
+        _eproc = conformal_evalue.anytime_valid_eprocess(_e_vals, alpha=0.05)
+        conformal_gate = {"ok": True, "prediction_set": _cset, "eprocess": _eproc}
+        qd_summary = {
+            "ok": True,
+            "submitted": len(scored),
+            "accepted": _qd_accepted,
+            "coverage": _qd_arch.coverage(),
+            "qd_score": _qd_arch.qd_score(),
+            "best_overall": (_qd_arch.best_overall() or {}).get("id", ""),
+        }
     winner = next((s for s in scored if not s.get("RUIN_VETO")), None)
     ruin_veto_all = winner is None
     if ruin_veto_all:
@@ -992,6 +1047,11 @@ def apex(
         "cheapest_falsification_test_lt24h": cheapest_lt24h,
         "falsification_test_lt24h": cheapest_lt24h,
         "falsification_test": cheapest_lt24h,
+        # Stage 4 — Next-Gen Engines (Active-EFE, DRO-RoBAS, Conformal E-Process, QD MAP-Elites)
+        "efe_routing": efe_routing,
+        "dro_robas": dro_res,
+        "conformal_gate": conformal_gate,
+        "qd_archive": qd_summary,
     }
     return _persist("apex", result)
 

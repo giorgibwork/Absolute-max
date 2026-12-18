@@ -1340,6 +1340,166 @@ def check_nextgen_modules_behavior(fast: bool) -> list[CheckResult]:
     return results
 
 
+
+
+def check_run1_10mods_and_wiring() -> list[CheckResult]:
+    sec = "26_behav_run1_10mods"
+    results: list[CheckResult] = []
+    tmp_base = Path(os.environ.get("TMPDIR", str(HOME / ".antigem" / "tmp")))
+    tmp_base.mkdir(parents=True, exist_ok=True)
+
+    # E2E Wiring (2 checks)
+    def _e2e_apex_4_engines() -> tuple[bool, str]:
+        exo_dir = str(REPO / "exocortex")
+        if exo_dir not in sys.path:
+            sys.path.insert(0, exo_dir)
+        import omega_arsenal
+        r = omega_arsenal.apex(
+            "Prove formal minimax counterfactual optimization for mobile LLM routing",
+            offline=True,
+            record_memory=False,
+        )
+        ok = (
+            bool(r.get("ok"))
+            and (r.get("efe_routing") or {}).get("tier") == "hard"
+            and bool((r.get("dro_robas") or {}).get("dro_robas_winner"))
+            and bool((r.get("conformal_gate") or {}).get("ok"))
+            and bool((r.get("qd_archive") or {}).get("ok"))
+        )
+        return ok, f"tier={(r.get('efe_routing') or {}).get('tier')} dro={(r.get('dro_robas') or {}).get('dro_robas_winner')} qd={(r.get('qd_archive') or {}).get('coverage')}"
+
+    def _e2e_research_2_engines() -> tuple[bool, str]:
+        from omega_core.cli import get_paths
+        from omega_core.research import ResearchEngine
+        rr = ResearchEngine(get_paths()).run(
+            "Compare formal minimax theorem vs Bayesian estimation",
+            mode="DEEP",
+            offline=True,
+            live_search=False,
+            web_ground=False,
+        )
+        ok = (
+            (rr.get("efe_routing") or {}).get("tier") == "hard"
+            and bool((rr.get("conformal_eprocess") or {}).get("ok"))
+        )
+        return ok, f"tier={(rr.get('efe_routing') or {}).get('tier')} eproc_ok={(rr.get('conformal_eprocess') or {}).get('ok')}"
+
+    # 1. non_consensus_v2
+    def _m01_non_consensus() -> tuple[bool, str]:
+        from omega_core import non_consensus_v2 as nc
+        axes = nc.decompose_move37_axes("Build an offline local vector index")
+        parsed = nc._extract_json_obj('junk {"k": 42} trailing {"extra": 1}')
+        ok = len(axes) >= 4 and parsed == {"k": 42}
+        return ok, f"axes={len(axes)} parsed={parsed}"
+
+    # 2. plan_build_loop
+    def _m02_plan_build_loop() -> tuple[bool, str]:
+        from omega_core import plan_build_loop as pbl
+        plan = pbl.BuildPlan(goal="test goal", target_files=["foo.py"], spec="fix foo", verify_cmd="pytest")
+        diag = pbl.diagnose_failure(plan, 1, "local", 1, "ModuleNotFoundError: No module named 'foo'")
+        ok = isinstance(diag, dict) and bool(diag)
+        return ok, f"keys={list(diag.keys())[:5]}"
+
+    # 3. power_tools
+    def _m03_power_tools() -> tuple[bool, str]:
+        from omega_core import power_tools as pt
+        rc = pt.run_compressed("echo omega_pt_ok", timeout=5)
+        cs = pt.code_slice(str(REPO / "omega_core" / "dro_robas.py"), "evaluate_dro_robas")
+        src = (REPO / "omega_core" / "power_tools.py").read_text(encoding="utf-8", errors="ignore")
+        no_or = "openrouter.ai" not in src.lower()
+        ok = bool(rc.get("ok")) and "omega_pt_ok" in str(rc.get("output", "")) and bool(cs.get("ok")) and no_or
+        return ok, f"rc_ok={rc.get('ok')} cs_ok={cs.get('ok')} no_openrouter={no_or}"
+
+    # 4. ace_sidecar
+    def _m04_ace_sidecar() -> tuple[bool, str]:
+        from omega_core import ace_sidecar as ace
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_ace_") as td:
+            db = Path(td) / "ace.db"
+            ace.ensure_seeded(db_path=db)
+            b = ace.add_or_evolve_bullet("coding", "Always run ruff before commit", db_path=db)
+            bid = b.bullet_id if hasattr(b, "bullet_id") else (b.get("bullet_id") or b.get("id"))
+            ace.record_outcome(bid, "helpful", db_path=db)
+            got = ace.get_bullet(bid, db_path=db)
+            ok = bool(bid) and got is not None
+            return ok, f"bid={bid} found={got is not None}"
+
+    # 5. obsidian
+    def _m05_obsidian() -> tuple[bool, str]:
+        from omega_core import obsidian as obs
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_obs_") as td:
+            qp = obs.ensure_action_queue(td)
+            items = obs.read_action_queue(td)
+            ok = os.path.exists(qp) and isinstance(items, list)
+            return ok, f"exists={os.path.exists(qp)} items={len(items)}"
+
+    # 6. free_compute
+    def _m06_free_compute() -> tuple[bool, str]:
+        from omega_core import free_compute as fc
+        chain = fc.active_role_chain("coding")
+        no_or = all("openrouter" not in str(m).lower() for m in chain)
+        ok = len(chain) >= 2 and no_or and fc.is_rate_limit_error("HTTP 429 Too Many Requests") and (not fc.is_rate_limit_error("SyntaxError"))
+        return ok, f"chain={len(chain)} no_openrouter={no_or}"
+
+    # 7. self_heal
+    def _m07_self_heal() -> tuple[bool, str]:
+        from omega_core import self_heal as sh
+        from omega_core import get_paths
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_sh_") as td:
+            op = get_paths(td)
+            sh.record_friction("tool_timeout", tool="probe", reason="timeout", conv_id="c1", paths=op)
+            rec = sh.load_recent_friction(conv_id="c1", paths=op)
+            alert_txt, _ts = sh.build_friction_alert("c1", paths=op)
+            ok = len(rec) >= 1 and isinstance(alert_txt, str)
+            return ok, f"rec={len(rec)} alert_len={len(alert_txt)}"
+
+    # 8. memory
+    def _m08_memory() -> tuple[bool, str]:
+        from omega_core import memory as mem
+        from omega_core import get_paths
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_mem_") as td:
+            op = get_paths(td)
+            con = mem.connect_vault(op)
+            con.close()
+            mem.add_past_fix("ImportError: missing_xyz", "not installed", "pip install xyz", paths=op)
+            hits = mem.search_past_fixes("missing_xyz", paths=op)
+            ok = len(hits) >= 1
+            return ok, f"hits={len(hits)}"
+
+    # 9. cognitive_kernel
+    def _m09_cognitive_kernel() -> tuple[bool, str]:
+        from omega_core import cognitive_kernel as ck
+        good = ck.audit_non_pessimism("Patch root cause directly and verify exit=0.")
+        bad = ck.audit_non_pessimism("This is impossible and cannot be done due to platform limits.")
+        ok = good.get("verdict") == "PASS" and bad.get("verdict") == "REVISE"
+        return ok, f"good={good.get('verdict')} bad={bad.get('verdict')}"
+
+    # 10. critic
+    def _m10_critic() -> tuple[bool, str]:
+        from omega_core import critic as cr
+        no_tests = cr.deterministic_critique("Fix bug", "All fixed!", code_edited=True, tests_passed=False, verification_ran=False)
+        slop = cr.deterministic_critique("Fix bug", "Great question! I would be happy to help!")
+        codes_nt = [d.get("code") for d in no_tests.get("defects", [])]
+        codes_slop = [d.get("code") for d in slop.get("defects", [])]
+        ok = ("code_edit_without_tests" in codes_nt) and ("sycophantic_filler_opener" in codes_slop)
+        return ok, f"no_tests={codes_nt} slop={codes_slop}"
+
+    results.extend([
+        run_check(sec, "e2e_apex_runs_all_4_nextgen_engines", _e2e_apex_4_engines),
+        run_check(sec, "e2e_research_runs_efe_and_conformal", _e2e_research_2_engines),
+        run_check(sec, "mod01_non_consensus_v2_axes_and_json", _m01_non_consensus),
+        run_check(sec, "mod02_plan_build_loop_diagnose", _m02_plan_build_loop),
+        run_check(sec, "mod03_power_tools_exec_slice_no_openrouter", _m03_power_tools),
+        run_check(sec, "mod04_ace_sidecar_persist_outcome", _m04_ace_sidecar),
+        run_check(sec, "mod05_obsidian_action_queue", _m05_obsidian),
+        run_check(sec, "mod06_free_compute_chain_no_openrouter", _m06_free_compute),
+        run_check(sec, "mod07_self_heal_friction_roundtrip", _m07_self_heal),
+        run_check(sec, "mod08_memory_past_fix_roundtrip", _m08_memory),
+        run_check(sec, "mod09_cognitive_kernel_non_pessimism", _m09_cognitive_kernel),
+        run_check(sec, "mod10_critic_no_tests_and_slop_caught", _m10_critic),
+    ])
+    return results
+
+
 def main() -> int:
     args = set(sys.argv[1:])
     if "-h" in args or "--help" in args:
@@ -1385,6 +1545,7 @@ def main() -> int:
     all_results.extend(check_runtime_errors_detail())
     all_results.extend(check_research_and_valuation_tools(fast=fast))
     all_results.extend(check_nextgen_modules_behavior(fast=fast))
+    all_results.extend(check_run1_10mods_and_wiring())
 
     total = len(all_results)
     passed = sum(1 for r in all_results if r.ok)

@@ -218,6 +218,16 @@ def deterministic_critique(
 
     if not resp:
         defects.append({"severity": "P0", "code": "empty_response", "detail": "Draft response is empty."})
+    elif re.match(
+        r"^(?:great question|sure[,!]?\s+i(?:'d| would| can)|i(?:'d| would) be happy to help|certainly[!,.]|absolutely[!,.])",
+        resp,
+        re.IGNORECASE,
+    ):
+        defects.append({
+            "severity": "P1",
+            "code": "sycophantic_filler_opener",
+            "detail": "Draft opens with banned sycophantic/validation filler instead of leading with the verdict.",
+        })
 
     # 1. Code edited without passing verification tests
     if code_edited and not tests_passed and not verification_ran:
@@ -503,6 +513,27 @@ def call_gemini_rest(
     model_id: str = "",
 ) -> dict[str, Any]:
     """General-purpose $0 Gemini 3 REST helper with automatic model fallback chain + multimodal inlineData."""
+    # Route text-only calls through multi-provider $0 llm_pool first (zero OpenRouter)
+    if not inline_parts and prompt:
+        try:
+            from . import llm_pool
+            pool_res = llm_pool.call_free_llm(
+                prompt,
+                temperature=float(temperature),
+                timeout_s=min(float(timeout_s), 15.0),
+            )
+            if pool_res.get("ok") and pool_res.get("text"):
+                return {
+                    "ok": True,
+                    "text": str(pool_res["text"]),
+                    "model": str(pool_res.get("model") or pool_res.get("provider") or "llm_pool"),
+                    "provider": str(pool_res.get("provider") or "llm_pool"),
+                    "ms": float(pool_res.get("ms") or 0.0),
+                    "quota_exhausted": False,
+                }
+        except Exception:
+            pass
+
     api_key = _load_gemini_api_key()
     if not api_key:
         return {"ok": False, "error": "no_gemini_api_key", "quota_exhausted": False}

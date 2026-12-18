@@ -2501,9 +2501,12 @@ class ResearchEngine:
         if m not in MODE_CAPS:
             raise ValueError(f"Unsupported research mode: {mode}. Choose DEEP or APEX (FAST/QUICK/STANDARD auto-promote to DEEP).")
         cfg = MODE_CAPS[m]
+        from . import active_efe as _active_efe, conformal_evalue as _conformal_evalue
+
         t0 = time.monotonic()
         t_first: float | None = None
         today = time.strftime("%Y-%m-%d")
+        efe_routing = _active_efe.estimate_difficulty(question)
         date_sens = is_date_sensitive(question)
         freshness_ttl_s = 3600 if date_sens else 86400
         zh_query = expand_chinese_query(question)
@@ -2837,8 +2840,15 @@ class ResearchEngine:
             "move37_axes_count": len(non_consensus_axes),
             "negative_constraints_active": len(negative_constraints),
         }
+        _ev_ratios = [
+            round(1.0 + max(0.0, float(d.get("final_score") or 0.0)), 4)
+            for d in discovered_meta[:12]
+        ] or [1.0]
+        conformal_eprocess = _conformal_evalue.anytime_valid_eprocess(_ev_ratios, alpha=0.05)
         return {
             "mode": m,
+            "efe_routing": efe_routing,
+            "conformal_eprocess": conformal_eprocess,
             "date": today,
             "date_sensitive": date_sens,
             "chinese_query": zh_query,
