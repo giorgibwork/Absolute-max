@@ -1990,6 +1990,110 @@ def check_run5_10mods() -> list[CheckResult]:
     return results
 
 
+
+
+def check_run6_10exo() -> list[CheckResult]:
+    sec = "31_behav_run6_10exo"
+    results: list[CheckResult] = []
+    tmp_base = Path(os.environ.get("TMPDIR", str(HOME / ".antigem" / "tmp")))
+    tmp_base.mkdir(parents=True, exist_ok=True)
+    exo_dir = str(REPO / "exocortex")
+    if exo_dir not in sys.path:
+        sys.path.insert(0, exo_dir)
+
+    # 1. deal_sniper
+    def _e01_deal_sniper() -> tuple[bool, str]:
+        import deal_sniper
+        now = time.time()
+        hi = deal_sniper.score_opportunity("Need urgent Python automation script today", "Budget $500 urgent delivery", "upwork", now)
+        lo = deal_sniper.score_opportunity("Unpaid internship exposure", "No budget free work", "reddit", now - 86400 * 10)
+        ok = (not hi.get("excluded")) and hi.get("score", 0) >= 60 and lo.get("excluded") is True and lo.get("score", 1) == 0
+        return ok, f"hi={hi.get('score')} lo={lo.get('score')}(excl={lo.get('excluded')})"
+
+    # 2. observational_memory
+    def _e02_observational_memory() -> tuple[bool, str]:
+        import observational_memory as om
+        sc = om.scrub_secrets("token=sk-1234567890abcdefghijklmnop Bearer eyJhbGciOiJIUzI1NiJ9.abc.def")
+        cls = om.classify_observation("Decided to ban OpenRouter permanently and use $0 llm_pool")
+        ok = ("sk-12345" not in sc) and ("eyJhb" not in sc) and cls[1] == "decision"
+        return ok, f"scrubbed={sc} cls={cls[1]}"
+
+    # 3. netcap_ripper
+    def _e03_netcap_ripper() -> tuple[bool, str]:
+        import netcap_ripper as nr
+        red, envs = nr.redact_headers({"Authorization": "Bearer secret123", "Cookie": "sid=xyz", "Accept": "application/json"})
+        ok = ("secret123" not in str(red)) and ("sid=xyz" not in str(red)) and red.get("Accept") == "application/json" and len(envs) == 2
+        return ok, f"envs={envs}"
+
+    # 4. singularity_hub
+    def _e04_singularity_hub() -> tuple[bool, str]:
+        import singularity_hub as sh
+        st = sh.get_status()
+        ok = bool(st.get("ok")) and callable(sh.morning_brief)
+        return ok, f"ok={st.get('ok')}"
+
+    # 5. vibe_shield
+    def _e05_vibe_shield() -> tuple[bool, str]:
+        import vibe_shield as vs
+        low = vs.decide_tier("Fix everything right now", quota_remaining_pct=5.0)
+        hi = vs.decide_tier("Prove formal minimax counterfactual architecture", quota_remaining_pct=80.0)
+        ok = bool(low.get("ok")) and low.get("tier") == "FREE_OPENCODE" and bool(hi.get("ok")) and bool(hi.get("tier"))
+        return ok, f"low={low.get('tier')} hi={hi.get('tier')}"
+
+    # 6. memory_door
+    def _e06_memory_door() -> tuple[bool, str]:
+        import memory_door as md
+        stores = md.load_stores()
+        sr = md.search("omega", limit=3)
+        hits = sr.get("hits", []) if isinstance(sr, dict) else sr
+        ok = len(stores) >= 1 and len(hits) >= 1
+        return ok, f"stores={len(stores)} hits={len(hits)}"
+
+    # 7. artifact_sandbox
+    def _e07_artifact_sandbox() -> tuple[bool, str]:
+        import artifact_sandbox as asb
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_sbx_") as td:
+            sb = asb.ArtifactSandbox(run_id="probe_r6", root=td)
+            ok = sb is not None and callable(asb.diff_trajectories)
+            return ok, f"run_id={getattr(sb, 'run_id', 'ok')}"
+
+    # 8. selftest
+    def _e08_selftest() -> tuple[bool, str]:
+        import selftest
+        ok = callable(selftest.check) and callable(selftest.main)
+        return ok, f"callable={ok}"
+
+    # 9. persistent_supervisor
+    def _e09_persistent_supervisor() -> tuple[bool, str]:
+        import persistent_supervisor as ps
+        done = ps.supervise_pass("fix bug", 1, True, "ALL PASS", "+1 -1", "", [], 0)
+        halt = ps.supervise_pass("fix bug", 3, False, "ImportError", "", "", [], 3, max_same_error=3)
+        ok = done.get("action") == "APPROVE" and halt.get("action") == "ESCALATE"
+        return ok, f"done={done.get('action')} halt={halt.get('action')}"
+
+    # 10. vscreen_missions
+    def _e10_vscreen_missions() -> tuple[bool, str]:
+        import vscreen_missions as vm
+        b_bank = vm.is_blocked_target("https://mybank.com/login")
+        b_ok = vm.is_blocked_target("https://arxiv.org/abs/2602.23681")
+        ok = b_bank is True and b_ok is False
+        return ok, f"bank_blocked={b_bank} arxiv_blocked={b_ok}"
+
+    results.extend([
+        run_check(sec, "exo01_deal_sniper_scores_real_vs_unpaid", _e01_deal_sniper),
+        run_check(sec, "exo02_observational_memory_scrubs_and_classifies", _e02_observational_memory),
+        run_check(sec, "exo03_netcap_ripper_redacts_auth_headers", _e03_netcap_ripper),
+        run_check(sec, "exo04_singularity_hub_live_status", _e04_singularity_hub),
+        run_check(sec, "exo05_vibe_shield_quota_floor_routing", _e05_vibe_shield),
+        run_check(sec, "exo06_memory_door_multi_store_search", _e06_memory_door),
+        run_check(sec, "exo07_artifact_sandbox_isolated_init", _e07_artifact_sandbox),
+        run_check(sec, "exo08_selftest_live_entrypoint", _e08_selftest),
+        run_check(sec, "exo09_persistent_supervisor_approve_and_escalate", _e09_persistent_supervisor),
+        run_check(sec, "exo10_vscreen_missions_blocks_login_allows_arxiv", _e10_vscreen_missions),
+    ])
+    return results
+
+
 def main() -> int:
     args = set(sys.argv[1:])
     if "-h" in args or "--help" in args:
@@ -2040,6 +2144,7 @@ def main() -> int:
     all_results.extend(check_run3_10mods())
     all_results.extend(check_run4_10mods())
     all_results.extend(check_run5_10mods())
+    all_results.extend(check_run6_10exo())
 
     total = len(all_results)
     passed = sum(1 for r in all_results if r.ok)
