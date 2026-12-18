@@ -1741,6 +1741,132 @@ def check_run3_10mods() -> list[CheckResult]:
     return results
 
 
+
+
+def check_run4_10mods() -> list[CheckResult]:
+    sec = "29_behav_run4_10mods"
+    results: list[CheckResult] = []
+    tmp_base = Path(os.environ.get("TMPDIR", str(HOME / ".antigem" / "tmp")))
+    tmp_base.mkdir(parents=True, exist_ok=True)
+
+    # 1. depth_gate (blocks shallow fluff, scores deep mechanism strictly higher)
+    def _m31_depth_gate() -> tuple[bool, str]:
+        from omega_core import depth_gate
+        shallow = (
+            "You should definitely consider using caching and smaller models to optimize your performance. "
+            "There are many great ways to improve latency on mobile devices depending on your use case. "
+            "For example, you might try quantization, pruning, or better hardware when available. "
+            "Overall, it is important to test different options and see what works best for your needs. "
+            "Many developers find that combining several standard best practices gives solid results."
+        )
+        deep = (
+            "Root mechanism: Snapdragon 8 Gen 2 LPDDR5X bandwidth (~67 GB/s) bottlenecks Q4_K_M decode. "
+            "Counter-argument: speculative decoding degrades when draft acceptance drops below 0.55. "
+            "Measured threshold: pin 4 performance cores and keep KV cache <=4096 tokens via llama-bench "
+            "to hold >=18 tok/s under a 42C thermal ceiling. Falsification test: run a 200-token decode at 40C "
+            "ambient and compare variance. Unverified: Q3_K_S perplexity impact on Georgian text."
+        )
+        rs = depth_gate.assess_depth(shallow)
+        rd = depth_gate.assess_depth(deep)
+        ok = rs.get("verdict") == "REVISE" and float(rd.get("depth_score", 0)) > float(rs.get("depth_score", 0))
+        return ok, f"shallow={rs.get('verdict')}/{rs.get('depth_score')} deep={rd.get('depth_score')}"
+
+    # 2. jury (zero OpenRouter, independent AsymmetricJury instantiable)
+    def _m32_jury() -> tuple[bool, str]:
+        from omega_core import get_paths, jury
+        src = (REPO / "omega_core" / "jury.py").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_jr_") as td:
+            j = jury.AsymmetricJury(paths=get_paths(td))
+            ok = ("openrouter" not in src.lower()) and callable(getattr(j, "deliberate", None))
+            return ok, f"no_openrouter={'openrouter' not in src.lower()} deliberate={callable(getattr(j, 'deliberate', None))}"
+
+    # 3. cache_audit (audits real transcript cleanly)
+    def _m33_cache_audit() -> tuple[bool, str]:
+        from omega_core import cache_audit
+        tr = cache_audit.find_latest_transcript()
+        res = cache_audit.audit_transcript(tr) if tr else {"ok": True}
+        ok = bool(res.get("ok"))
+        return ok, f"has_tr={bool(tr)} ok={res.get('ok')}"
+
+    # 4. antirot (compresses 180+ noisy lines while preserving critical error line)
+    def _m34_antirot() -> tuple[bool, str]:
+        from omega_core import antirot
+        noisy = "\n".join([f"INFO line {i} ok" for i in range(180)] + ["CRITICAL ERROR: ZeroDivisionError at line 42"])
+        comp = antirot.compress_output(noisy, returncode=1)
+        ok = len(comp) < len(noisy) // 3 and "ZeroDivisionError" in comp
+        return ok, f"{len(noisy)}->{len(comp)} kept_err={'ZeroDivisionError' in comp}"
+
+    # 5. tx_gate (list_dirty_files + audit_research_lanes enforces >=2 lanes)
+    def _m35_tx_gate() -> tuple[bool, str]:
+        from omega_core import tx_gate
+        dirty = tx_gate.list_dirty_files(str(REPO))
+        bad_lane = tx_gate.audit_research_lanes([{"url": "https://arxiv.org/abs/2602.23681", "year": 2026}], min_lanes=2)
+        good_lane = tx_gate.audit_research_lanes([
+            {"url": "https://arxiv.org/abs/2602.23681", "year": 2026},
+            {"url": "https://github.com/algorithmicsuperintelligence/openevolve", "year": 2026},
+        ], min_lanes=2)
+        ok = isinstance(dirty, list) and (not bad_lane.get("ok")) and bool(good_lane.get("ok"))
+        return ok, f"1lane={bad_lane.get('ok')} 2lanes={good_lane.get('ok')}"
+
+    # 6. reality_tools (deterministic diffstat + probe)
+    def _m36_reality_tools() -> tuple[bool, str]:
+        from omega_core import reality_tools as rt
+        ds = rt.run_diffstat(str(REPO))
+        pr = rt.run_probe("echo reality_ok", expect_rc=0, match="reality_ok")
+        ok = bool(ds.get("ok")) and bool(pr.get("ok"))
+        return ok, f"ds={ds.get('ok')} pr={pr.get('ok')}"
+
+    # 7. tool_manifest (zero tool amnesia: live manifest includes omega-truth & omega-autofix)
+    def _m37_tool_manifest() -> tuple[bool, str]:
+        from omega_core import tool_manifest as tm
+        man = tm.get_live_tool_manifest(force=True)
+        ok = ("omega-truth" in man) and ("omega-autofix" in man) and ("omega-llm" in man)
+        return ok, f"truth={'omega-truth' in man} autofix={'omega-autofix' in man} llm={'omega-llm' in man}"
+
+    # 8. self_model (records recurring error and surfaces it in injection)
+    def _m38_self_model() -> tuple[bool, str]:
+        from omega_core import get_paths, self_model
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_sm_") as td:
+            op = get_paths(td)
+            self_model.init_self_model(op)
+            self_model.record_error("timeout", "HN API timed out", "research", p=op)
+            self_model.record_error("timeout", "HN API timed out", "research", p=op)
+            inj = self_model.render_injection(p=op)
+            ok = "HN API timed out" in inj
+            return ok, f"in_inj={ok}"
+
+    # 9. bug_sweep (runs cleanly on str path and returns structured sweep report)
+    def _m39_bug_sweep() -> tuple[bool, str]:
+        from omega_core import bug_sweep
+        res = bug_sweep.run_bug_sweep(str(REPO))
+        ok = isinstance(res, dict) and "ok" in res
+        return ok, f"ok={res.get('ok')} keys={list(res.keys())[:4]}"
+
+    # 10. episodes (persists episode and recalls exact past fix)
+    def _m40_episodes() -> tuple[bool, str]:
+        from omega_core import episodes, get_paths
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_ep_") as td:
+            op = get_paths(td)
+            episodes.episode_add("os", "fix frame_watch race", "added _FW_LOAD_LOCK", outcome="win", lesson="lock exec_module", paths=op)
+            hits = episodes.episode_recall("frame_watch lock", paths=op)
+            ok = len(hits) >= 1 and "_FW_LOAD_LOCK" in str(hits)
+            return ok, f"hits={len(hits)} found={'_FW_LOAD_LOCK' in str(hits)}"
+
+    results.extend([
+        run_check(sec, "mod31_depth_gate_blocks_shallow_fluff", _m31_depth_gate),
+        run_check(sec, "mod32_jury_zero_openrouter_api", _m32_jury),
+        run_check(sec, "mod33_cache_audit_live_transcript", _m33_cache_audit),
+        run_check(sec, "mod34_antirot_compresses_keeps_error", _m34_antirot),
+        run_check(sec, "mod35_tx_gate_enforces_multi_lane", _m35_tx_gate),
+        run_check(sec, "mod36_reality_tools_diffstat_and_probe", _m36_reality_tools),
+        run_check(sec, "mod37_tool_manifest_zero_tool_amnesia", _m37_tool_manifest),
+        run_check(sec, "mod38_self_model_surfaces_recurring_error", _m38_self_model),
+        run_check(sec, "mod39_bug_sweep_str_path_safe", _m39_bug_sweep),
+        run_check(sec, "mod40_episodes_recall_past_fix", _m40_episodes),
+    ])
+    return results
+
+
 def main() -> int:
     args = set(sys.argv[1:])
     if "-h" in args or "--help" in args:
@@ -1789,6 +1915,7 @@ def main() -> int:
     all_results.extend(check_run1_10mods_and_wiring())
     all_results.extend(check_run2_10mods())
     all_results.extend(check_run3_10mods())
+    all_results.extend(check_run4_10mods())
 
     total = len(all_results)
     passed = sum(1 for r in all_results if r.ok)

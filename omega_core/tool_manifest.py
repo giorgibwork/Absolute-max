@@ -126,6 +126,7 @@ def _format_manifest(inv: dict[str, Any]) -> str:
         f"AUTO-SKILLS: {skills}",
         "FAST-PATHS: `omega hub connect` · `omega apex <goal>` · `omega mind context` · `omega sniper scan` · `omega build selftest` · `omega om block` · `omega vibe quota` · `omega-code` (`omega codemode`)",
         "FREE COMPUTE ($0): opencode/muse-ember-1.1-free · opencode/deepseek-v4.1-flash-free (1214) · opencode/subq-savant-1.4-free · omni_fetch (Chrome-131/Scrapling/YT/PDF/Arctic)",
+        f"LIVE BIN WEAPONS (~/.local/bin): {' '.join(sorted(x.name for x in (Path.home() / '.local' / 'bin').glob('omega-*') if x.is_file() or x.is_symlink()))}",
         "</omega_tools>",
     ]
     return "\n".join(lines)

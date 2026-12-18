@@ -40,7 +40,7 @@ def _find_unguarded_sqlite_funcs(fp: Path, tree: ast.AST) -> list[str]:
 
 def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
     """Sweep 7 bug classes mechanically: ruff F/E9/B, missing timeouts, lstrip prefix bugs, unguarded SQLite, broken symlinks."""
-    root = repo_root or REPO_ROOT
+    root = Path(repo_root) if repo_root else REPO_ROOT
     core_dir = root / "omega_core"
     py_files = sorted(core_dir.glob("*.py"))
 
