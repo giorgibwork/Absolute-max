@@ -55,7 +55,8 @@ def _check_recalls():
 def _check_pins_voice():
     pinned = False
     try:
-        pins = json.load(open(os.path.join(HOME, ".antigem", "memory", "pinned_constraints.json")))
+        with open(os.path.join(HOME, ".antigem", "memory", "pinned_constraints.json"), encoding="utf-8") as _pf:
+            pins = json.load(_pf)
         pinned = isinstance(pins, list) and len(pins) >= 15
     except Exception:
         pass

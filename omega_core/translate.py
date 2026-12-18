@@ -15,6 +15,7 @@ import time
 import urllib.parse
 import urllib.request
 from typing import Any
+from .errors import swallow as _omega_swallow
 
 UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
 _LOCK = threading.Lock()
@@ -37,8 +38,8 @@ def _load_cache() -> dict[str, str]:
             data = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 _MEM_CACHE.update({str(k): str(v) for k, v in data.items()})
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("translate_cache_load", _exc, hot=True)
     _CACHE_LOADED = True
     return _MEM_CACHE
 
@@ -52,8 +53,8 @@ def _save_cache() -> None:
         items = list(_MEM_CACHE.items())[-2000:]
         tmp.write_text(json.dumps(dict(items), ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, p)
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("translate_cache_save", _exc, hot=True)
 
 
 def _cache_key(text: str, target_lang: str, source_lang: str) -> str:
@@ -101,9 +102,15 @@ def translate_text(
     target_lang: str = "zh-CN",
     *,
     source_lang: str = "auto",
+    target: str = "",
+    source: str = "",
     timeout: float = 3.0,
 ) -> dict[str, Any]:
     """Translate text in real time ($0, cached, 2-tier failover)."""
+    if target:
+        target_lang = target
+    if source:
+        source_lang = source
     clean = " ".join((text or "").split()).strip()
     if not clean:
         return {"ok": False, "text": "", "provider": "empty", "cached": False, "ms": 0}

@@ -19,7 +19,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import glob
+import inspect
 import json
 import os
 import re
@@ -67,6 +69,242 @@ def remember(body: str, source: str = "manual") -> dict:
     con.commit()
     con.close()
     return {"ok": True, "ts": ts, "source": source}
+
+
+_TEXT_COL_PREFS = ("content", "text", "body", "lesson", "rule", "summary", "title", "name")
+_META_COL_PREFS = ("key", "source", "file_path", "path", "domain", "url", "id")
+_CANDIDATE_DB_RELS = (
+    ".antigem/memory/omega_vault.db",
+    ".antigem/memory/omega_corpus.db",
+    ".antigem/omega/codegraph.db",
+    ".antigem/omega/evolution.db",
+    ".antigem/state/ace_playbook.db",
+    ".antigem/memory/palantir.db",
+    ".antigem/state/skill_crystals.db",
+    ".antigem/omega/notes_fts5.db",
+)
+
+
+def _candidate_db_paths(home_dir: str | None = None, shared_root: str | None = None) -> list:
+    if home_dir is not None:
+        home = os.path.expanduser(str(home_dir))
+    elif os.environ.get("OMEGA_HOME"):
+        home = os.path.expanduser(os.environ["OMEGA_HOME"])
+    else:
+        home = os.path.expanduser("~")
+    if shared_root is not None:
+        shared = os.path.expanduser(str(shared_root))
+    elif os.environ.get("OMEGA_SHARED_ROOT"):
+        shared = os.path.expanduser(os.environ["OMEGA_SHARED_ROOT"])
+    else:
+        shared = "/sdcard/Documents/OmegaVault/omega_shared"
+    ordered_rels = []
+    for rel in _CANDIDATE_DB_RELS[:4]:
+        ordered_rels.append(rel)
+    ordered_rels.append("__SHARED_OM__")
+    for rel in _CANDIDATE_DB_RELS[4:]:
+        ordered_rels.append(rel)
+    paths: list[str] = []
+    seen: set[str] = set()
+
+    def _add(p: str) -> None:
+        key = os.path.abspath(p)
+        if key not in seen:
+            seen.add(key)
+            paths.append(p)
+
+    for rel in ordered_rels:
+        if rel == "__SHARED_OM__":
+            _add(os.path.join(shared, "om", "om_raw_fts.db"))
+            _add(os.path.join(shared, "om_raw_fts.db"))
+            continue
+        _add(os.path.join(home, rel))
+        if rel.startswith(".antigem/"):
+            _add(os.path.join(home, rel[len(".antigem/"):]))
+    return paths
+
+
+def _pick_column(cols: list, prefs: tuple, fallback):
+    lower_map = {str(c).lower(): c for c in cols}
+    for pref in prefs:
+        if pref in lower_map:
+            return lower_map[pref]
+    return fallback
+
+
+def discover_fts_stores(home_dir: str | None = None, shared_root: str | None = None) -> dict:
+    """Probe candidate SQLite DBs for FTS5 tables and build a stores dict.
+
+    Existing ``dirs`` from :func:`load_stores` are preserved verbatim;
+    ``dbs`` are freshly discovered (read-only) with real text/meta columns
+    picked from ``PRAGMA table_info``.
+    """
+    try:
+        existing = load_stores()
+    except Exception:
+        existing = {"dbs": [], "dirs": []}
+    dirs = existing.get("dirs", []) if isinstance(existing, dict) else []
+    if not isinstance(dirs, list):
+        dirs = []
+    dbs: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for path in _candidate_db_paths(home_dir=home_dir, shared_root=shared_root):
+        if not os.path.isfile(path):
+            continue
+        real = os.path.realpath(path)
+        try:
+            with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as con:
+                rows = con.execute(
+                    "SELECT name, sql FROM sqlite_master WHERE type='table' AND sql LIKE '%fts5%'"
+                ).fetchall()
+                for table, _sql in rows:
+                    table = str(table or "")
+                    if not table:
+                        continue
+                    quoted = table.replace('"', '""')
+                    info = con.execute(f'PRAGMA table_info("{quoted}")').fetchall()
+                    cols = [str(r[1]) for r in info if len(r) > 1]
+                    if not cols:
+                        continue
+                    text_col = _pick_column(cols, _TEXT_COL_PREFS, cols[0])
+                    meta_col = _pick_column(cols, _META_COL_PREFS, cols[-1])
+                    key = (real, table)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    dbs.append({
+                        "path": os.path.abspath(path),
+                        "table": table,
+                        "text_col": text_col,
+                        "meta_col": meta_col,
+                    })
+        except sqlite3.Error:
+            continue
+    return {"dbs": dbs, "dirs": list(dirs)}
+
+
+def sync_default_stores() -> dict:
+    """Discover FTS stores and persist them, only outside isolated runs.
+
+    When ``OMEGA_STORES`` is set in the environment this is a no-write
+    pass-through returning the currently loaded stores, so isolated
+    tests/daemons never overwrite the operator's real stores.json.
+    """
+    if "OMEGA_STORES" in os.environ:
+        return load_stores()
+    discovered = discover_fts_stores()
+    targets: list[str] = []
+    current_default = os.path.expanduser("~/.antigem/omega/stores.json")
+    targets.append(current_default)
+    stores_val = str(STORES or "")
+    if stores_val and stores_val != current_default:
+        # A patched/env-derived STORES location (not merely a stale
+        # import-time default under a previous HOME) also receives a copy.
+        if not stores_val.endswith("/.antigem/omega/stores.json"):
+            targets.append(stores_val)
+    mirrors: list[str] = []
+    sdcard_shared = "/sdcard/Documents/OmegaVault/omega_shared"
+    if os.path.isdir(sdcard_shared):
+        mirrors.append(os.path.join(sdcard_shared, "stores.json"))
+    env_shared = os.environ.get("OMEGA_SHARED_ROOT")
+    if env_shared and os.path.isdir(os.path.expanduser(env_shared)):
+        mirrors.append(os.path.join(os.path.expanduser(env_shared), "stores.json"))
+    seen_targets: set[str] = set()
+    for target in targets + mirrors:
+        norm = os.path.abspath(target)
+        if norm in seen_targets:
+            continue
+        seen_targets.add(norm)
+        with contextlib.suppress(Exception):
+            _io_safety.atomic_json_save(target, discovered)
+    return discovered
+
+
+def compound_ingest(kind: str, summary: str, source: str = "omega_os", metadata: dict | None = None) -> dict:
+    """Store one distilled fact everywhere it belongs, best-effort.
+
+    Always lands in the notes FTS store via :func:`remember`. When the
+    run is not isolated (neither ``OMEGA_STORES`` nor ``OMEGA_HOME`` is
+    set) it also forwards to observational_memory; and whenever
+    ``omega_core.episodes.record_episode`` is importable with a matching
+    signature it forwards there too. Every forward is fully guarded so a
+    missing/broken sibling never loses the primary notes write.
+    """
+    text = f"[{kind}] {summary}"
+    updated: list[str] = []
+    remember(text, source=source)
+    updated.append("notes")
+    isolated = ("OMEGA_STORES" in os.environ) or ("OMEGA_HOME" in os.environ)
+    if not isolated:
+        try:
+            om = _io_safety.load_sibling_safe(__file__, "observational_memory")
+            observe = getattr(om, "observe", None) if om is not None else None
+            if callable(observe):
+                observe([text])
+                updated.append("observational_memory")
+        except Exception:
+            pass
+    try:
+        from omega_core.episodes import record_episode as _record_episode
+    except Exception:
+        _record_episode = None
+    if callable(_record_episode):
+        try:
+            kwargs: dict = {}
+            has_var_kw = False
+            has_var_pos = False
+            named_params = 0
+            try:
+                sig = inspect.signature(_record_episode)
+                params = list(sig.parameters.values())
+            except (TypeError, ValueError):
+                params = []
+            for param in params:
+                if param.kind == inspect.Parameter.VAR_KEYWORD:
+                    has_var_kw = True
+                    continue
+                if param.kind == inspect.Parameter.VAR_POSITIONAL:
+                    has_var_pos = True
+                    continue
+                named_params += 1
+                name = param.name
+                lname = name.lower()
+                if lname in ("kind", "domain", "category", "type", "event_type"):
+                    kwargs[name] = kind
+                elif lname in ("summary", "goal", "title", "lesson"):
+                    kwargs[name] = summary
+                elif lname in ("text", "content", "body", "message", "episode", "episode_text", "strategy", "observation", "record"):
+                    kwargs[name] = text
+                elif lname == "source":
+                    kwargs[name] = source
+                elif lname in ("metadata", "meta", "context", "extra", "details"):
+                    kwargs[name] = metadata or {}
+                elif lname == "outcome":
+                    kwargs[name] = "win"
+                elif lname == "tools_used":
+                    kwargs[name] = source
+                elif lname == "leverage_metric":
+                    kwargs[name] = ""
+                elif lname == "paths":
+                    continue
+                elif param.default is inspect.Parameter.empty:
+                    kwargs[name] = text
+            if has_var_kw:
+                kwargs.setdefault("source", source)
+                kwargs.setdefault("metadata", metadata or {})
+            if has_var_pos and named_params == 0:
+                _record_episode(text, **kwargs)
+                updated.append("episodes")
+                kwargs = None  # sentinel: already called
+            if kwargs is not None:
+                if kwargs:
+                    _record_episode(**kwargs)
+                else:
+                    _record_episode(text)
+                updated.append("episodes")
+        except Exception:
+            pass
+    return {"ok": True, "kind": kind, "stores_updated": updated}
 
 
 def search(query: str, limit: int = 10, *, unified: bool = True) -> list:
@@ -396,6 +634,14 @@ def main() -> int:
     p_u = sub.add_parser("unified-search")
     p_u.add_argument("query")
     p_u.add_argument("--limit", type=int, default=10)
+    sub.add_parser("sync-stores")
+    p_c = sub.add_parser("compound")
+    p_c.add_argument("kind", nargs="?", default="")
+    p_c.add_argument("summary", nargs="*", default=[])
+    p_c.add_argument("--kind", dest="kind_opt", default="")
+    p_c.add_argument("--summary", dest="summary_opt", default="")
+    p_c.add_argument("--source", default="omega_os")
+    p_c.add_argument("--metadata", default="")
     args = ap.parse_args()
     if args.cmd == "search":
         for h in search(args.query, args.limit):
@@ -416,6 +662,24 @@ def main() -> int:
         return 0
     if args.cmd == "doctor":
         print(json.dumps(doctor(), indent=2))
+        return 0
+    if args.cmd == "sync-stores":
+        print(json.dumps(sync_default_stores(), indent=2))
+        return 0
+    if args.cmd == "compound":
+        _meta = None
+        if getattr(args, "metadata", ""):
+            try:
+                _parsed = json.loads(args.metadata)
+                _meta = _parsed if isinstance(_parsed, dict) else {"value": _parsed}
+            except (ValueError, TypeError):
+                _meta = {"raw": args.metadata}
+        print(json.dumps(compound_ingest(
+            args.kind_opt or args.kind,
+            args.summary_opt or " ".join(args.summary or []),
+            source=args.source,
+            metadata=_meta,
+        ), indent=2))
         return 0
     return 2
 

@@ -437,7 +437,7 @@ def cmd_doc2md(args) -> None:
     from omega_core.power_kit import doc_to_markdown
     res = doc_to_markdown(args.target)
     if args.output and res.get("markdown"):
-        Path(os.path.expanduser(args.output)).write_text(res["markdown"], encoding="utf-8")
+        pathlib.Path(os.path.expanduser(args.output)).write_text(res["markdown"], encoding="utf-8")
         res["saved_to"] = args.output
     if args.json or args.output:
         _jprint({k: v for k, v in res.items() if k != "markdown"} | {"preview": (res.get("markdown") or "")[:240]})
@@ -657,6 +657,13 @@ def build_parser() -> argparse.ArgumentParser:
     pds.add_argument("--timeout", type=int, default=120)
     pds.set_defaults(func=cmd_deepseek)
 
+    return p
+
+
+def _build_power_kit_parser() -> argparse.ArgumentParser:
+    pk = argparse.ArgumentParser(prog="omega", description="OMEGA Power Kit commands")
+    sub = pk.add_subparsers(dest="cmd", required=True)
+
     ptr = sub.add_parser("translate", help="$0 cached real-time multilingual translator")
     ptr.add_argument("text")
     ptr.add_argument("--to", default="zh-CN", help="Comma-separated target languages (e.g. zh-CN,ru,fr,ja)")
@@ -684,7 +691,27 @@ def build_parser() -> argparse.ArgumentParser:
     pd2m.add_argument("--json", action="store_true")
     pd2m.set_defaults(func=cmd_doc2md)
 
-    return p
+    pcrit = sub.add_parser("critic", help="$0 fresh-context skeptical critic (Tier-0 + Gemini REST)")
+    pcrit.add_argument("--request", default="")
+    pcrit.add_argument("--draft", default="")
+    pcrit.add_argument("--transcript", default="")
+    pcrit.add_argument("--llm", action="store_true")
+    pcrit.set_defaults(func=cmd_critic)
+    return pk
+
+
+def cmd_critic(args) -> None:
+    from omega_core.critic import critique_response
+    draft = args.draft
+    req = args.request
+    if args.transcript and os.path.isfile(os.path.expanduser(args.transcript)):
+        lines = pathlib.Path(os.path.expanduser(args.transcript)).read_text(errors="replace").splitlines()[-30:]
+        if not draft:
+            draft = "\n".join(lines[-5:])[:4000]
+        if not req:
+            req = "\n".join(lines[:5])[:1200]
+    res = critique_response(req or "audit", draft or "(empty)", use_llm=bool(args.llm))
+    _jprint(res)
 
 
 _PASSTHROUGH_DISPATCH = {
@@ -703,8 +730,19 @@ _PASSTHROUGH_DISPATCH = {
 }
 
 
+_POWER_KIT_CMDS = frozenset({"translate", "lang", "yt", "doc2md", "critic"})
+
+
 def main(argv: list[str] | None = None) -> None:
     raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] in _POWER_KIT_CMDS:
+        pk_args = _build_power_kit_parser().parse_args(raw)
+        pk_args.func(pk_args)
+        return
+    if len(raw) >= 2 and raw[0] == "kit" and raw[1] in _POWER_KIT_CMDS:
+        pk_args = _build_power_kit_parser().parse_args(raw[1:])
+        pk_args.func(pk_args)
+        return
     if raw and raw[0] in _PASSTHROUGH_DISPATCH and (len(raw) == 1 or raw[1] not in ("-h", "--help") or raw[0] == "build"):
         ns = argparse.Namespace(cmd=raw[0], rest=raw[1:])
         _PASSTHROUGH_DISPATCH[raw[0]](ns)

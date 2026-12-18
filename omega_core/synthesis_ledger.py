@@ -60,8 +60,10 @@ def extract_findings(text: str, limit: int = 4) -> list[str]:
     out: list[str] = []
     seen: set[str] = set()
     for sent in _SENT_SPLIT.split(text or ""):
+        sent = re.sub(r"^(?:[-*•>\s]+|\d+[.)]\s+)+", "", (sent or "").strip())
+        sent = re.sub(r"\*\*([^*]+)\*\*", r"\1", sent)
         sent = re.sub(r"\s+", " ", sent).strip()
-        if len(sent) < 30 or not _FINDING_WORD.search(sent):
+        if len(sent) < 30 or len(sent) > MAX_FINDING_CHARS or not _FINDING_WORD.search(sent):
             continue
         key = _norm(sent)
         if key in seen:

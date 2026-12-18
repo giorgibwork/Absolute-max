@@ -23,6 +23,10 @@ import contextlib
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
+try:
+    import _io_safety  # type: ignore  # noqa: E402
+except Exception:
+    _io_safety = None  # type: ignore[assignment]
 
 
 def state_path() -> str:
@@ -32,24 +36,35 @@ def state_path() -> str:
     return os.path.join(os.path.expanduser("~"), ".antigem", "state", "opencode_persist.json")
 
 
-def load() -> dict:
-    try:
-        with open(state_path(), encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+_SHARED_DEFAULT = "/sdcard/Documents/OmegaVault/omega_shared/queue/persistent_state.json"
 
 
-def save(state: dict) -> dict:
-    path = state_path()
+def _shared_state_path() -> str:
+    return os.environ.get("OMEGA_PERSIST_SHARED_STATE") or _SHARED_DEFAULT
+
+
+def _should_mirror_shared() -> bool:
+    if os.environ.get("OMEGA_PERSIST_SHARED_STATE"):
+        return True
+    if os.environ.get("OMEGA_OC_PERSIST_STATE") or os.environ.get("OMEGA_HOME"):
+        return False
+    return os.path.isdir("/sdcard/Documents/OmegaVault/omega_shared")
+
+
+def _atomic_json(path: str, obj: dict) -> None:
     parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
+    if _io_safety is not None and hasattr(_io_safety, "atomic_json_save"):
+        try:
+            _io_safety.atomic_json_save(path, obj)
+            return
+        except Exception:
+            pass
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2)
+            json.dump(obj, f, indent=2)
             f.flush()
             with contextlib.suppress(OSError):
                 os.fsync(f.fileno())
@@ -58,6 +73,82 @@ def save(state: dict) -> dict:
         if os.path.exists(tmp):
             with contextlib.suppress(OSError):
                 os.remove(tmp)
+
+
+def _read_json_dict(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _merge_shared(local: dict, shared: dict) -> dict:
+    """Merge an active shared-mode payload into the local state schema."""
+    merged = dict(local) if isinstance(local, dict) else {}
+    try:
+        pass_num = int(shared.get("pass_num", merged.get("pass_num", 0)) or 0)
+    except (TypeError, ValueError):
+        pass_num = 0
+    try:
+        max_passes = int(shared.get("max_passes", merged.get("max_passes", 6)) or 6)
+    except (TypeError, ValueError):
+        max_passes = 6
+    try:
+        updated = float(shared.get("updated_ts") or time.time())
+    except (TypeError, ValueError):
+        updated = time.time()
+    merged.update({
+        "active": True,
+        "mode": str(shared.get("mode") or "RUNNING"),
+        "goal": str(shared.get("goal") or merged.get("goal") or ""),
+        "verify_cmd": str(shared.get("verify_cmd") or merged.get("verify_cmd") or ""),
+        "pass_num": pass_num,
+        "max_passes": max_passes,
+        "updated_ts": updated,
+        "source": str(shared.get("source") or "opencode"),
+    })
+    merged.setdefault("cwd", os.getcwd())
+    merged.setdefault("session_id", "")
+    merged.setdefault("max_same_error", 3)
+    merged.setdefault("same_error_count", 0)
+    merged.setdefault("last_error_norm", "")
+    merged.setdefault("started_ts", updated)
+    merged.setdefault("deadline_ts", updated + 7200)
+    merged.setdefault("done_marker", False)
+    merged.setdefault("history", [])
+    return merged
+
+
+def load() -> dict:
+    local = _read_json_dict(state_path())
+    if (not local or not local.get("active")) and _should_mirror_shared():
+        shared_path = _shared_state_path()
+        if os.path.isfile(shared_path):
+            shared = _read_json_dict(shared_path)
+            if shared.get("active"):
+                return _merge_shared(local, shared)
+    return local
+
+
+def save(state: dict) -> dict:
+    _atomic_json(state_path(), state)
+    if _should_mirror_shared():
+        try:
+            payload = {
+                "active": bool(state.get("active")),
+                "mode": str(state.get("mode") or ""),
+                "goal": str(state.get("goal") or ""),
+                "verify_cmd": str(state.get("verify_cmd") or ""),
+                "pass_num": int(state.get("pass_num") or 0),
+                "max_passes": int(state.get("max_passes") or 0),
+                "updated_ts": time.time(),
+                "source": "opencode",
+            }
+            _atomic_json(_shared_state_path(), payload)
+        except Exception:
+            pass
     return state
 
 

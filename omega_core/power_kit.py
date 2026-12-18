@@ -52,7 +52,7 @@ def lang_studio(
 
     if to:
         from .translate import translate_text
-        tr = translate_text(text, target=to, source=source)
+        tr = translate_text(text, target_lang=to, source_lang=source)
         out["target_lang"] = to
         out["translated"] = tr.get("text") or tr.get("translated") or text
         out["translate_provider"] = tr.get("provider", "cache")

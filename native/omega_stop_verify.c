@@ -20,9 +20,29 @@
 #ifndef OMEGA_HOME_DEFAULT
 #define OMEGA_HOME_DEFAULT "/data/user/0/ai.antidev/files/home"
 #endif
-static const char *stop_script(void) {
+
+static const char *omega_home(void) {
     const char *h = getenv("HOME");
-    if (!h || !h[0]) h = OMEGA_HOME_DEFAULT;
+    if (h && h[0]) return h;
+    static char derived[512];
+    char exe_buf[512];
+    ssize_t n = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+    if (n > 0) {
+        exe_buf[n] = '\0';
+        const char *mark = strstr(exe_buf, "/files/home/");
+        if (mark) {
+            size_t pref = (size_t)(mark - exe_buf);
+            if (pref + (sizeof("/files/home")) <= sizeof(derived)) {
+                memcpy(derived, exe_buf, pref);
+                memcpy(derived + pref, "/files/home", sizeof("/files/home"));
+                return derived;
+            }
+        }
+    }
+    return OMEGA_HOME_DEFAULT;
+}
+static const char *stop_script(void) {
+    const char *h = omega_home();
     static char path[512];
     snprintf(path, sizeof(path), "%s/projects/Absolute-max/adapters/antigem/stop_verify.py", h);
     return path;

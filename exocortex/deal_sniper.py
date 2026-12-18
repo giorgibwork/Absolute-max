@@ -42,7 +42,16 @@ EXCLUDED_PATTERNS = [
     re.compile(r"(?i)\bprofit\s+share\s+only\b"),
     re.compile(r"(?i)\btelegram\s+crypto\s+pump\b"),
     re.compile(r"(?i)\bsend\s+money\s+first\b"),
+    re.compile(r"(?i)\[\s*(?:for\s*hire|offer|offering)\s*\]"),
+    re.compile(r"(?i)^\s*(?:for\s*hire|offering)\s*[:\-]"),
+    re.compile(r"(?i)\b(?:available\s+for\s+(?:hire|work)|offering\s+my\s+services|hire\s+me\b)"),
 ]
+
+_SELLER_PATTERNS = (
+    re.compile(r"(?i)\[\s*(?:for\s*hire|offer|offering)\s*\]"),
+    re.compile(r"(?i)^\s*(?:for\s*hire|offering)\s*[:\-]"),
+    re.compile(r"(?i)\b(?:available\s+for\s+(?:hire|work)|offering\s+my\s+services|hire\s+me\b)"),
+)
 
 _LANE_KEYWORDS = [
     ("SCRAPING", ("scraping", "scraper", "crawl", "data extraction", "extract data", "lead list", "scrape")),
@@ -315,7 +324,7 @@ def _load_mind_mirror():
 
 
 _FALLBACK_BUYER_PATTERNS = tuple(re.compile(p, re.IGNORECASE) for p in (
-    r"\[hiring\]", r"\[task\]", r"\bforhire\b", r"\bfor\s+hire\b",
+    r"\[hiring\]", r"\[task\]",
     r"\blooking\s+to\s+hire\b", r"\blooking\s+for\s+(?:a|an|someone|somebody)\b",
     r"\bneed\s+someone\s+to\b",
     r"\bneeds?\s+(?:a|an)\s+(?:\w+\s+){0,2}?(?:python\s+)?(?:developer|scraper|programmer|freelancer|bot|script|automation|website|app|tool|engineer)\b",
@@ -342,6 +351,8 @@ def _is_still_money_buyer(text: str, source: str = "") -> bool:
     """
     if str(source or "").strip().lower() == "deal_sniper":
         return True
+    if any(p.search(str(text or "")) for p in _SELLER_PATTERNS):
+        return False
     mind = _load_mind_mirror()
     cleaned = _cleaned_mind_text(text, mind)
     if mind is not None and hasattr(mind, "classify_text"):
@@ -1267,6 +1278,32 @@ def build_feral_proof(deal_id: str, *, custom_title: str = "", custom_body: str 
     return result
 
 
+def purge_seller_spam(path: str | None = None) -> dict:
+    """Remove excluded/seller rows from the deals file; survivors get auto_sent=False."""
+    target = _expand_path(path) if path else deals_path()
+    data = _read_json(target, [], expected_type=(list, dict))
+    if isinstance(data, dict):
+        data = data.get("deals") or []
+    rows = [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
+    before_n = len(rows)
+    survivors: list[dict] = []
+    for row in rows:
+        title = str(row.get("title") or "")
+        body = str(row.get("body") or "")
+        if any(p.search(title) or p.search(body) for p in EXCLUDED_PATTERNS):
+            continue
+        clean = dict(row)
+        clean["auto_sent"] = False
+        survivors.append(clean)
+    _io_safety.atomic_json_save(target, survivors)
+    after_n = len(survivors)
+    return {"ok": True, "before": before_n, "after": after_n, "purged": before_n - after_n}
+
+
+def _expand_path(path: str) -> str:
+    return os.path.expanduser(str(path))
+
+
 def status() -> dict:
     deals = _load_deals()
     by_status: dict[str, int] = {}
@@ -1320,6 +1357,9 @@ def main() -> int:
     p_sent.add_argument("deal_id", nargs="?", default="")
     p_sent.add_argument("--deal-id", "--id", dest="deal_id_opt", default="")
     sub.add_parser("status")
+    p_purge = sub.add_parser("purge-sellers")
+    p_purge.add_argument("path", nargs="?", default="")
+    p_purge.add_argument("--path", dest="path_opt", default="")
 
     args = ap.parse_args()
     if args.cmd == "scan":
@@ -1339,6 +1379,8 @@ def main() -> int:
         result = dismiss(args.deal_id_opt or args.deal_id)
     elif args.cmd == "mark-sent":
         result = mark_sent(args.deal_id_opt or args.deal_id)
+    elif args.cmd == "purge-sellers":
+        result = purge_seller_spam(getattr(args, "path_opt", "") or getattr(args, "path", "") or None)
     else:
         result = status()
     print(json.dumps(result, ensure_ascii=False))

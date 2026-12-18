@@ -780,10 +780,11 @@ def infer_suite_key(cmd: str) -> str:
         return "omega_suite"
     if "run_tests_parallel.py" in low or ("unittest" in low and "discover" in low):
         return "discover"
-    files = sorted({os.path.basename(m) for m in _TEST_FILE_TOKEN_RX.findall(first_line)})
+    scan_src = c if "<<" in first_line else first_line
+    files = sorted({os.path.basename(m) for m in _TEST_FILE_TOKEN_RX.findall(scan_src)})
     if files:
         return "file:" + ",".join(files[:4])
-    mods = sorted(set(re.findall(r"\btests\.test_[A-Za-z0-9_.]+\b", first_line)))
+    mods = sorted(set(re.findall(r"\btests\.test_[A-Za-z0-9_.]+\b", scan_src)))
     if mods:
         return "mod:" + ",".join(mods[:4])
     if re.search(r"\bpytest\b", low):

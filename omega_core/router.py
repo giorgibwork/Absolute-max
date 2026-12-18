@@ -439,7 +439,50 @@ def classify_user_intent(user_input: str) -> list[dict[str, str]]:
             ),
         })
 
+    # When a long context dump (>900 chars) precedes the user's real trailing instruction,
+    # sort routes matched in the trailing 500 chars ahead of incidental header/paste matches.
+    if len(txt) > 900 and len(routes) > 2:
+        tail = txt[-500:]
+        tail_intents = {r["intent"] for r in classify_user_intent(tail)}
+        if tail_intents:
+            routes.sort(key=lambda r: (0 if r["intent"] in tail_intents else 1))
+
     return routes
+
+
+_NEGATED_SPAN_RX = re.compile(
+    r"\b(?:not|no|never|without|skip|ignore|excluding|except|instead\s+of|rather\s+than)\b"
+    r"(?:\s+\w+){0,4}?\s+(\w{3,})",
+    re.IGNORECASE,
+)
+
+
+def _negated_terms(user_input: str) -> set[str]:
+    """Extract explicitly negated nouns ('not just random stuff like apify' -> {'apify', ...})."""
+    neg: set[str] = set()
+    low = (user_input or "").lower()
+    low = re.sub(
+        r"\bwithout\s+(?:hitting|breaking|failing|crashing|losing|wasting|risking|dropping|regressing)\b[^.!?;\n]{0,60}",
+        " ",
+        low,
+    )
+    for m in re.finditer(
+        r"\b(?:not|no|never|without|skip|ignore|excluding|instead\s+of|rather\s+than)\b([^.!?;\n]{1,60})",
+        low,
+    ):
+        for w in re.findall(r"[a-z0-9_]{3,}", m.group(1)):
+            neg.add(w)
+    return neg
+
+
+def strip_negated_clauses(user_input: str) -> str:
+    """Remove negated tail clauses ('and not just random stuff like apify') before memory/ACE matching."""
+    return re.sub(
+        r"\b(?:and\s+)?not\s+(?:just\s+)?[^.!?;\n]{1,80}",
+        " ",
+        user_input or "",
+        flags=re.IGNORECASE,
+    )
 
 
 def infer_task_family(user_input: str) -> str | None:
@@ -557,12 +600,18 @@ def jit_hydrate_memories(
         return "", [], []
     ex_keys = exclude_keys or set()
     ex_skills = exclude_skills or set()
+    neg_words = _negated_terms(user_input) - JIT_STOP
+    clean_input = strip_negated_clauses(user_input)
 
-    terms = [w for w in tokenize_multilingual(user_input, min_latin=3, min_cjk=2, max_tokens=10) if w.lower() not in JIT_STOP]
-    inferred_fam = infer_task_family(user_input)
+    terms = [
+        w
+        for w in tokenize_multilingual(clean_input, min_latin=3, min_cjk=2, max_tokens=10)
+        if w.lower() not in JIT_STOP and w.lower() not in neg_words
+    ]
+    inferred_fam = infer_task_family(clean_input)
     syns: list[str] = []
     for rx, syn, _ in JIT_SYNONYMS:
-        if rx.search(user_input) and syn not in terms and syn not in syns:
+        if rx.search(clean_input) and syn.lower() not in neg_words and syn not in terms and syn not in syns:
             syns.append(syn)
     # Keep real user terms in the top-5 query; synonyms only fill remaining slots.
     terms = list(dict.fromkeys(terms + syns))
@@ -579,18 +628,57 @@ def jit_hydrate_memories(
             hops=1,
             limit=max(6, 4 + len(ex_keys)),
         )
-    except Exception:
+    except Exception as _exc:
+        _omega_swallow("router_jit_kf_search", _exc, hot=True)
         hits = []
+
+    # Cross-surface Organ 1 <-> Organ 2 compounding: pull federated memory_door hits
+    if _live_background_ok(paths) or os.environ.get("OMEGA_STORES"):
+        md_mod = _load_exocortex_sibling("memory_door")
+        if md_mod is not None and hasattr(md_mod, "search"):
+            try:
+                seen_texts = {str(h.get("text") or "")[:80] for h in hits}
+                anchor_term = max(terms[:5], key=len)
+                door_hits: list[dict[str, Any]] = []
+                for row in (md_mod.search(anchor_term, limit=3, unified=False) or []):
+                    if not isinstance(row, dict) or row.get("error"):
+                        continue
+                    r_text = str(row.get("snippet") or row.get("text") or "").strip()
+                    if not r_text or r_text[:80] in seen_texts:
+                        continue
+                    r_store = str(row.get("store") or "door")
+                    r_src = str(row.get("source") or "memory_door")
+                    r_key = f"door/{r_store}:{r_src[:28]}"
+                    entry = {"key": r_key, "text": r_text, "match_hop": 0}
+                    if r_store == "notes" or "[self_evolve" in r_text:
+                        door_hits.insert(0, entry)
+                    else:
+                        door_hits.append(entry)
+                    seen_texts.add(r_text[:80])
+                    if len(door_hits) >= 2:
+                        break
+                if door_hits:
+                    hits = door_hits[:1] + hits + door_hits[1:]
+            except Exception as _exc:
+                _omega_swallow("router_jit_memory_door", _exc, hot=True)
+
     try:
         skills = _match_installed_skills(
-            user_input,
+            clean_input,
             limit=max(6, 3 + len(ex_skills)),
             exclude_skills=ex_skills,
         )
-    except Exception:
+    except Exception as _exc:
+        _omega_swallow("router_jit_skills", _exc, hot=True)
         skills = []
 
-    hits = [h for h in hits if h["key"] not in ex_keys][:3]
+    def _hits_negated(txt: str) -> bool:
+        if not neg_words:
+            return False
+        low_t = txt.lower()
+        return any(len(nw) >= 4 and re.search(rf"\b{re.escape(nw)}\b", low_t) for nw in neg_words)
+
+    hits = [h for h in hits if h["key"] not in ex_keys and not _hits_negated(f"{h['key']} {h.get('text', '')}")][:3]
     skills = [s for s in skills if s["skill_id"] not in ex_skills][:2]
     # Automatic Scar-Tissue Trap Radar (MemoHarness episodic_bank -> prevents repeating solved bugs!)
     scars: list[dict] = []
@@ -606,8 +694,13 @@ def jit_hydrate_memories(
                         "WHERE b.lesson != '' AND episodic_fts MATCH ? ORDER BY bm25(episodic_fts) LIMIT 2",
                         (query,),
                     ).fetchall()
-                    scars = [dict(r) for r in srows if f"scar/{r['ep_id']}" not in ex_keys]
-        except Exception:
+                    scars = [
+                        dict(r)
+                        for r in srows
+                        if f"scar/{r['ep_id']}" not in ex_keys and not _hits_negated(str(r["lesson"] or ""))
+                    ]
+        except Exception as _exc:
+            _omega_swallow("router_jit_scars", _exc, hot=True)
             scars = []
 
     if not hits and not skills and not scars:
@@ -1006,8 +1099,9 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                         st["injected_intents"] = cur[-20:]
                     lane_b.append((_rt["directive"], False, "text", _commit_intent))
 
+                _positive_input = strip_negated_clauses(user_input)
                 jit_txt, new_keys, new_skills = jit_hydrate_memories(
-                    user_input,
+                    _positive_input or user_input,
                     p,
                     exclude_keys=set(st.get("injected_keys") or []),
                     exclude_skills=set(st.get("injected_skills") or []),
@@ -1053,10 +1147,13 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                     from .ace_sidecar import proactive_check as _ace_check
 
                     _seen_ace = set(st.get("injected_ace_bullets") or [])
-                    _ace_res = _ace_check([user_input], current_intent=user_input, limit=2, max_chars=280)
+                    _neg_set = _negated_terms(user_input)
+                    _pos_intent = strip_negated_clauses(user_input) or user_input
+                    _ace_res = _ace_check([_pos_intent], current_intent=_pos_intent, limit=2, max_chars=280)
                     _fresh_alerts = [
                         a for a in (_ace_res.get("alerts") or [])
                         if str(a.get("bullet_id") or "") not in _seen_ace
+                        and not (_neg_set and any(nw in str(a.get("rule", "")).lower() for nw in _neg_set if len(nw) >= 4))
                     ]
                     if _fresh_alerts:
                         _ace_lines = [
@@ -1200,7 +1297,8 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                         user_input,
                         conv_id=conv_id,
                         state_dir=_Path(p.state_dir),
-                        timeout_sec=9.0,
+                        live_network=False,
+                        timeout_sec=2.0,
                     )
                     if _ai.get("context_block"):
                         lane_b.append((str(_ai["context_block"]), True, "auto_intent", None))

@@ -858,13 +858,13 @@ class ObsidianSync:
 # Living Bi-Directional Obsidian Cockpit (Today.md + Inbox/ACTION_QUEUE.md)
 # ---------------------------------------------------------------------------
 _TRAINING_SPLIT: dict[int, tuple[str, str]] = {
-    0: ("Day 1 — Heavy Hook & Wrist Flexion (50% Strength / 50% Hypertrophy)", "Heavy cup/supination singles-triples (3-5 reps) + hypertrophy wrist curls, pronation, and riser work (3x10-12)."),
-    1: ("Day 2 — Backpressure, Hammer & Upper Pull", "Heavy neutral-grip backpressure / hammer curls (4x5) + lats/biceps/brachioradialis hypertrophy (3x10-12)."),
-    2: ("Active Recovery — Tendon Blood-Flow & Mobility", "Light band pronation/supination pump, finger extensions, shoulder mobility, daily step target."),
-    3: ("Day 3 — Hook Containment & Side Pressure", "Heavy static hook holds + cable side-pressure (4x4-6) + forearm/wrist hypertrophy volume (3x12)."),
-    4: ("Day 4 — Pronation, Riser & Full Upper Hypertrophy", "Heavy belt pronation + riser lifts (4x5) + full upper-body hypertrophy accessories (3x10-12)."),
-    5: ("Recovery / Optional Grip & Core", "Light forearm blood-flow or full rest; let elbows and medial epicondyles recover."),
-    6: ("Full Recovery & Weekly Review", "Full rest day. Review Inbox/ACTION_QUEUE.md and upcoming GOALS.md deadlines."),
+    0: ("Mon (13 Sets · Gym) — Heavy Cupping, 50mm Wrist & Upper Press Power", "Heavy Straight-Bar Wrist Curl (3x6-8), Landmine 50mm Sleeve Wrist Curl (3x10-12), Reverse-Grip Flat Bench (3x6-8 RP), Low-Pulley Cuff Lateral Raise (2x10-12 RP), Standing Low-Pulley OH Triceps (2x8-10 + partials)."),
+    1: ("Tue (13 Sets · Gym) — Heavy Pronation, Rising & Lower Power", "Heavy Low-Pulley Wrist-Wrap Pronation (3x6-8 +1 R), Heavy Low-Pulley Wrist-Wrap Rising (3x8-10), Belted Heel-Elevated Narrow Smith Squat (3x6-10), Seated Leg Curl (2x8-12 + partials), Standing Calf Raise (2x10-12 partials) + 3x25s vacuums."),
+    2: ("Wed (Rest · Home) — 0-Set Tendon Concrete", "6-10 min light open-finger and cup holds (10s on / 50s off). Zero gym sets."),
+    3: ("Thu (13 Sets · Gym) — Raw Backpressure, Brachialis & Back Power", "Heavy Standing DB Hammer Curl (3x6-8), Single-Arm DB Pronated Preacher Curl (3x8-10), Heavy Lat Pulldown (3x6-8 + partials), Standing High-Pulley Straight-Arm Pulldown (2x10-12), Wide Straight-Bar Upright Row (2x8-10 RP)."),
+    4: ("Fri (13 Sets · Gym) — Heavy Straight-Bar Curl, Fingers, Dips & Chest", "Heavy Straight-Bar Barbell Curl (3x6-8, slight cup), Landmine 50mm Sleeve Wrist Curl + Heavy Fingertip Hold (3x10-12), Straight-Bar Preacher Reverse Wrist Curl (2x12-15), Heavy Weighted Parallel Bar Dips (3x6-8 RP), Standing Low-to-High Cuff Fly (2x10-12 RP)."),
+    5: ("Sat (Rest · Home) — 0-Set Tendon Concrete", "6-10 min light open-finger and cup holds (10s on / 50s off). Full recovery."),
+    6: ("Sun (Rest · Review) — Full Recovery & Weekly Review", "Full rest day. Review Inbox/ACTION_QUEUE.md and GOALS.md."),
 }
 
 
@@ -889,19 +889,38 @@ def ensure_action_queue(vault_dir: str = DEFAULT_VAULT_DIR) -> str:
 
 
 def read_action_queue(vault_dir: str = DEFAULT_VAULT_DIR, *, limit: int = 8) -> list[str]:
-    """Read unchecked `- [ ]` tasks from Inbox/ACTION_QUEUE.md (0 LLM tokens, <2ms)."""
+    """Read unchecked `- [ ]` tasks from Inbox/ACTION_QUEUE.md, preserving `## [TIER-...]` headings."""
     qpath = os.path.join(os.path.abspath(os.path.expanduser(vault_dir)), "Inbox", "ACTION_QUEUE.md")
     if not os.path.isfile(qpath):
         return []
     tasks: list[str] = []
+    cur_heading = ""
+    cur_id = ""
     try:
         with open(qpath, encoding="utf-8", errors="replace") as f:
             for line in f:
+                hm = re.match(r"^##+\s+(.+)$", line)
+                if hm:
+                    cur_heading = hm.group(1).strip()
+                    cur_id = ""
+                    continue
+                idm = re.match(r"^\s*-\s*id:\s*`?([A-Za-z0-9_-]+)`?", line)
+                if idm:
+                    cur_id = idm.group(1).strip()
+                    continue
                 m = re.match(r"^\s*-\s*\[\s\]\s+(.+)$", line)
                 if m:
                     item = m.group(1).strip()
-                    if item:
-                        tasks.append(item[:160])
+                    if not item:
+                        continue
+                    # When the checkbox line is a decision widget ("Approve - [ ] Reject..."), attach the section title.
+                    if re.match(r"^approve\b", item, re.IGNORECASE) and cur_heading:
+                        label = f"{cur_heading} (`{cur_id}`)" if cur_id else cur_heading
+                        cur_heading = ""  # emit once per section
+                    else:
+                        label = item
+                    if label and label not in tasks:
+                        tasks.append(label[:160])
                         if len(tasks) >= limit:
                             break
     except OSError:

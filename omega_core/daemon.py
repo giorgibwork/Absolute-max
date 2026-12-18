@@ -27,6 +27,7 @@ import re
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -662,6 +663,104 @@ def serve(sock_path: str | None = None) -> None:
         cli_pool.shutdown(wait=True, cancel_futures=False)
 
 
+
+def _run_ps(args: list[str]) -> str:
+    """Best-effort ps invocation with a hard timeout; returns stdout text or ''."""
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=3)
+        return r.stdout or ""
+    except Exception as _exc:
+        _omega_swallow("daemon_ps", _exc, hot=True)
+        return ""
+
+
+def is_foreground_gaming(ps_text: str | None = None) -> bool:
+    """Return True when a foreground game package (Roblox) is in the process table."""
+    if ps_text is None:
+        text = _run_ps(["ps", "-A", "-o", "ARGS"])
+        if "com.roblox.client" not in text:
+            text = _run_ps(["ps", "-eo", "args"])
+        return "com.roblox.client" in text
+    return "com.roblox.client" in str(ps_text)
+
+
+def _parse_ps_rows(ps_text: str) -> list[tuple[int, int, str]]:
+    rows: list[tuple[int, int, str]] = []
+    for line in (ps_text or "").splitlines():
+        parts = line.strip().split(None, 2)
+        if len(parts) < 3:
+            continue
+        try:
+            pid = int(parts[0])
+            rss = int(parts[1])
+        except ValueError:
+            continue
+        rows.append((pid, rss, parts[2]))
+    return rows
+
+
+def reap_runtime_bloat(
+    *,
+    dry_run: bool = False,
+    ps_output: str | None = None,
+    max_zygotes: int = 1,
+) -> dict[str, Any]:
+    """SIGTERM excess Chromium zygotes and duplicate dbus-daemon sessions.
+
+    Injected ``ps_output`` or ``dry_run=True`` performs a pure audit: no signals
+    are sent. Own PID and parent PID are always protected.
+    """
+    text = ps_output if ps_output is not None else _run_ps(["ps", "-eo", "pid,rss,args"])
+    rows = _parse_ps_rows(text)
+    protected = {os.getpid(), os.getppid()}
+    try:
+        max_keep = max(0, int(max_zygotes))
+    except (TypeError, ValueError):
+        max_keep = 1
+
+    zygotes = [
+        (pid, rss) for pid, rss, args in rows
+        if "--type=zygote" in args.lower()
+        and ("chrom" in args.lower())
+        and pid not in protected
+    ]
+    zygotes.sort(key=lambda pr: pr[0], reverse=True)
+    target_zygotes = zygotes[max_keep:]
+
+    dbus = [
+        (pid, rss) for pid, rss, args in rows
+        if "dbus-daemon" in args.lower()
+        and ("--session" in args or "--fork" in args)
+        and pid not in protected
+    ]
+    dbus.sort(key=lambda pr: pr[0])
+    target_dbus = dbus[1:]
+
+    targets = target_zygotes + target_dbus
+    reaped: list[int] = []
+    freed_kb = 0
+    live_signal = (not dry_run) and (ps_output is None)
+    for pid, rss in targets:
+        freed_kb += max(0, int(rss))
+        if live_signal:
+            try:
+                os.kill(pid, signal.SIGTERM)
+                reaped.append(pid)
+            except ProcessLookupError:
+                pass
+            except OSError as _exc:
+                _omega_swallow("daemon_reap", _exc, hot=True)
+        else:
+            reaped.append(pid)
+
+    return {
+        "ok": True,
+        "dry_run": bool(dry_run),
+        "reaped_pids": reaped,
+        "freed_rss_mb": round(freed_kb / 1024.0, 2),
+        "gaming_active": is_foreground_gaming(text),
+    }
+
 def daemon_status() -> dict[str, Any]:
     sp = default_socket_path()
     pid_path = default_pid_path()
@@ -741,6 +840,9 @@ def main() -> None:
                 if st["running"]:
                     break
         print(json.dumps(st, indent=2))
+    elif action == "reap":
+        dry = "--dry-run" in sys.argv[2:]
+        print(json.dumps(reap_runtime_bloat(dry_run=dry), indent=2))
     elif action == "restart":
         stop_daemon()
         import subprocess

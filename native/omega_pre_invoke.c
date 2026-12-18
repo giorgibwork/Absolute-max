@@ -26,9 +26,29 @@
 #ifndef OMEGA_HOME_DEFAULT
 #define OMEGA_HOME_DEFAULT "/data/user/0/ai.antidev/files/home"
 #endif
-static const char *router_script(void) {
+
+static const char *omega_home(void) {
     const char *h = getenv("HOME");
-    if (!h || !h[0]) h = OMEGA_HOME_DEFAULT;
+    if (h && h[0]) return h;
+    static char derived[512];
+    char exe_buf[512];
+    ssize_t n = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+    if (n > 0) {
+        exe_buf[n] = '\0';
+        const char *mark = strstr(exe_buf, "/files/home/");
+        if (mark) {
+            size_t pref = (size_t)(mark - exe_buf);
+            if (pref + (sizeof("/files/home")) <= sizeof(derived)) {
+                memcpy(derived, exe_buf, pref);
+                memcpy(derived + pref, "/files/home", sizeof("/files/home"));
+                return derived;
+            }
+        }
+    }
+    return OMEGA_HOME_DEFAULT;
+}
+static const char *router_script(void) {
+    const char *h = omega_home();
     static char path[512];
     snprintf(path, sizeof(path), "%s/projects/Absolute-max/adapters/antigem/pre_invocation_router.py", h);
     return path;
@@ -166,8 +186,7 @@ static bool can_fast_skip(const char *buf) {
     char hash16[17] = "";
     if (slen > 0) sha256_hex16((const uint8_t *)s, slen, hash16);
 
-    const char *home = getenv("HOME");
-    if (!home) return false;
+    const char *home = omega_home();
 
     char st_path[512];
     snprintf(st_path, sizeof(st_path), "%s/.antigem/state/%s_router.json", home, raw_cid);

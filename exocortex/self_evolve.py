@@ -38,6 +38,12 @@ for _cand in (
         sys.path.insert(0, _cand)
         break
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import _io_safety  # noqa: E402
+except Exception:  # pragma: no cover - sibling always present in exocortex/
+    _io_safety = None  # type: ignore[assignment]
+
 _GITHUB_RE = re.compile(r"github\.com/([A-Za-z0-9_.\-]+)/([A-Za-z0-9_.\-]+)")
 
 
@@ -1629,6 +1635,233 @@ def evolve_self_patch(
     return record
 
 
+def _telemetry_remediation(intent: str, error_type: str, count: int) -> tuple[str, str]:
+    low = str(error_type or "").lower()
+    if "timeout" in low or "timed out" in low:
+        action = (
+            "bound every blocking call on this path with an explicit timeout, "
+            "retry once with backoff, and fail closed with a typed error instead of hanging"
+        )
+    elif "filenotfound" in low.replace("_", "") or "no such file" in low:
+        action = (
+            "create parent directories before writing, treat a missing input as an "
+            "explicit empty case, and never let a bare FileNotFoundError escape"
+        )
+    elif "json" in low or "valueerror" in low.replace("_", "") or "validation" in low:
+        action = (
+            "validate the payload schema at the boundary, quarantine malformed rows, "
+            "and continue with the well-formed remainder instead of aborting the batch"
+        )
+    elif "typeerror" in low.replace("_", ""):
+        action = (
+            "guard the call site with inspect.signature / isinstance checks and adapt "
+            "to the callee's real signature instead of assuming an argument shape"
+        )
+    elif "keyerror" in low.replace("_", ""):
+        action = (
+            "replace direct indexing with .get() plus an explicit default and log the "
+            "missing key once, so one absent field cannot sink the whole intent"
+        )
+    elif "permission" in low or "not permitted" in low:
+        action = (
+            "check writability/existence up front, degrade to the mirror/tmp location, "
+            "and surface a typed permission error rather than a traceback"
+        )
+    elif "connection" in low or "network" in low or "temporarily" in low or "tempor" in low:
+        action = (
+            "retry transient network failures with bounded backoff and serve the last "
+            "known-good cached result while the lane is down"
+        )
+    else:
+        action = (
+            "isolate the failing step behind a narrow try/except, record a typed "
+            "error, and keep the remaining pipeline steps running fail-closed"
+        )
+    root_cause = (
+        f"{error_type} recurs in intent '{intent}' ({count} occurrence(s)): the "
+        f"intent path lacks a deterministic guard for this failure class"
+    )
+    remediation = f"Deterministic remediation for {intent}/{error_type} x{count}: {action}."
+    return root_cause, remediation
+
+
+def _write_distilled_rules(path: str, rules: list) -> list:
+    """Merge *rules* into the JSONL file at *path* keyed by (intent, error_type)."""
+    existing = _read_jsonl(path) if os.path.exists(path) else []
+    merged: dict[tuple[str, str], dict] = {}
+    order: list[tuple[str, str]] = []
+    for row in existing:
+        if not isinstance(row, dict):
+            continue
+        key = (str(row.get("intent") or ""), str(row.get("error_type") or ""))
+        if key not in merged:
+            order.append(key)
+        merged[key] = row
+    for rule in rules:
+        key = (str(rule.get("intent") or ""), str(rule.get("error_type") or ""))
+        if key not in merged:
+            order.append(key)
+        merged[key] = rule
+    rows = [merged[key] for key in order]
+    text = "".join(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n" for row in rows)
+    if _io_safety is not None:
+        _io_safety.atomic_text_save(path, text)
+    else:
+        _atomic_write_text(path, text)
+    return rows
+
+
+def evolve_from_os_telemetry(error_log_path: str | None = None, *, distilled_out_path: str | None = None) -> dict:
+    """Cluster OS errors by (intent, error_type) and distill staged rules.
+
+    Writes one deterministic remediation rule per cluster (with a
+    red_queen_adversarial_test specification) to the distilled rules
+    JSONL, stages a STAGED_FOR_APPROVAL candidate per cluster, and
+    best-effort compounds each rule into memory_door. The distilled file
+    defaults to evolution/distilled_rules.jsonl and is additionally
+    mirrored to ~/.antigem/state/self_evolve.jsonl only when reading the
+    default error log outside any isolated (shared-root/home) run.
+    """
+    source_path = (
+        os.path.expanduser(str(error_log_path))
+        if error_log_path is not None
+        else os.path.expanduser("~/.antigem/state/auto_intent_errors.jsonl")
+    )
+    distilled_path = (
+        os.path.expanduser(str(distilled_out_path))
+        if distilled_out_path is not None
+        else os.path.join(evolution_dir(), "distilled_rules.jsonl")
+    )
+    rows_in = _read_jsonl(source_path) if os.path.exists(source_path) else []
+    clusters: dict[tuple[str, str], dict] = {}
+    for row in rows_in:
+        if not isinstance(row, dict):
+            continue
+        intent = str(row.get("intent") or row.get("goal") or row.get("task") or row.get("source") or "unknown")
+        error_type = str(row.get("error_type") or row.get("type") or "")
+        if not error_type:
+            raw_err = str(row.get("error") or row.get("exception") or row.get("message") or "")
+            head = raw_err.split(":")[0].strip()
+            error_type = head if head and " " not in head and len(head) <= 80 else "UnknownError"
+        key = (intent, error_type)
+        cluster = clusters.setdefault(key, {"intent": intent, "error_type": error_type, "count": 0, "samples": []})
+        cluster["count"] += 1
+        sample = str(row.get("error") or row.get("message") or row.get("detail") or "")[:300]
+        if sample and sample not in cluster["samples"] and len(cluster["samples"]) < 3:
+            cluster["samples"].append(sample)
+    now = time.time()
+    rules: list[dict] = []
+    staged_records: list[dict] = []
+    staged_ids: list[str] = []
+    for key in sorted(clusters.keys()):
+        intent, error_type = key
+        cluster = clusters[key]
+        count = int(cluster["count"])
+        root_cause, remediation = _telemetry_remediation(intent, error_type, count)
+        adversarial = {
+            "name": f"red_queen::{intent}::{error_type}",
+            "spec": (
+                f"Adversarial replay for intent '{intent}' with {error_type}: feed "
+                f"malformed, duplicated and missing-field rows; expect fail-closed "
+                f"handling with no escaping exception, this cluster distilled, and "
+                f"exactly one STAGED_FOR_APPROVAL candidate."
+            ),
+            "expect": "no exception escapes evolve_from_os_telemetry; rule present; candidate STAGED_FOR_APPROVAL",
+            "intent": intent,
+            "error_type": error_type,
+            "occurrences": count,
+        }
+        rule = {
+            "intent": intent,
+            "error_type": error_type,
+            "error_count": count,
+            "count": count,
+            "root_cause": root_cause,
+            "remediation": remediation,
+            "red_queen_adversarial_test": adversarial,
+            "sample_errors": list(cluster["samples"]),
+            "ts": now,
+            "created_ts": now,
+        }
+        rules.append(rule)
+        cand_id = _candidate_id(f"telemetry:{intent}:{error_type}")
+        base = normalize_candidate({
+            "id": cand_id,
+            "title": f"Telemetry distilled: {intent} / {error_type}",
+            "repo": "",
+            "local_path": "",
+            "source_signal": "os_telemetry",
+        })
+        record = {
+            **base,
+            "id": cand_id,
+            "verdict": "PASS",
+            "VERDICT": "PASS",
+            "status": "STAGED_FOR_APPROVAL",
+            "ok": True,
+            "staged": True,
+            "auto_merged": False,
+            "kind": "telemetry_distilled",
+            "source_signal": "os_telemetry",
+            "intent": intent,
+            "error_type": error_type,
+            "error_count": count,
+            "count": count,
+            "root_cause": root_cause,
+            "remediation": remediation,
+            "red_queen_adversarial_test": adversarial,
+            "distilled_rule": rule,
+            "created_ts": now,
+        }
+        staged_records.append(record)
+        staged_ids.append(cand_id)
+    _write_distilled_rules(distilled_path, rules)
+    if (
+        error_log_path is None
+        and not os.environ.get("OMEGA_SHARED_ROOT")
+        and not os.environ.get("OMEGA_HOME")
+    ):
+        with contextlib.suppress(Exception):
+            _write_distilled_rules(os.path.expanduser("~/.antigem/state/self_evolve.jsonl"), rules)
+    existing_candidates = _load_candidates()
+    staged_id_set = set(staged_ids)
+    rows_out = [c for c in existing_candidates if str(c.get("id") or "") not in staged_id_set]
+    rows_out.extend(staged_records)
+    _save_candidates(rows_out)
+    # Best-effort compounding into the unified memory door.
+    try:
+        md = sys.modules.get("memory_door") or sys.modules.get("exocortex.memory_door")
+        if md is None and _io_safety is not None:
+            md = _io_safety.load_sibling_safe(__file__, "memory_door")
+        if md is None:
+            md = _load_sibling("memory_door")
+        compound = getattr(md, "compound_ingest", None) if md is not None else None
+        if callable(compound):
+            for rule in rules:
+                summary = (
+                    f"{rule['intent']}/{rule['error_type']} x{rule['count']}: "
+                    f"{rule['remediation']}"
+                )
+                try:
+                    compound(
+                        "self_evolve_distilled", summary,
+                        source="self_evolve",
+                        metadata={
+                            "intent": rule["intent"],
+                            "error_type": rule["error_type"],
+                            "count": rule["count"],
+                        },
+                    )
+                except TypeError:
+                    with contextlib.suppress(Exception):
+                        compound("self_evolve_distilled", summary)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return {"ok": True, "clusters": len(clusters), "rules_distilled": len(rules), "staged_ids": staged_ids}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="self_evolve — Scout/Builder/Prosecutor pipeline")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1651,6 +1884,12 @@ def main() -> int:
     sub.add_parser("status")
     p_hot = sub.add_parser("self-hotspots")
     p_hot.add_argument("--limit", type=int, default=5)
+    p_tel = sub.add_parser("telemetry")
+    p_tel.add_argument("error_log_pos", nargs="?", default="")
+    p_tel.add_argument("--error-log", dest="error_log_opt", default="")
+    p_tel.add_argument("--error-log-path", dest="error_log_opt2", default="")
+    p_tel.add_argument("--distilled-out", dest="distilled_opt", default="")
+    p_tel.add_argument("--distilled-out-path", dest="distilled_opt2", default="")
     args = ap.parse_args()
 
     try:
@@ -1668,6 +1907,19 @@ def main() -> int:
             result = approve_candidate(args.cand_id_opt or args.candidate_id)
         elif args.cmd == "reject":
             result = reject_candidate(args.cand_id_opt or args.candidate_id)
+        elif args.cmd == "telemetry":
+            _err = (
+                getattr(args, "error_log_opt", "")
+                or getattr(args, "error_log_opt2", "")
+                or getattr(args, "error_log_pos", "")
+                or None
+            )
+            _dist = (
+                getattr(args, "distilled_opt", "")
+                or getattr(args, "distilled_opt2", "")
+                or None
+            )
+            result = evolve_from_os_telemetry(_err, distilled_out_path=_dist)
         else:
             result = status()
     except KeyError as exc:

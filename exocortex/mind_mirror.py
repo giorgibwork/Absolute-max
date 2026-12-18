@@ -75,6 +75,11 @@ _STOPWORDS = {
     "unmute", "relevant", "quotes", "translated", "original", "reply",
     "not", "but", "out", "refresh", "reader", "bottom", "sheet",
     "promoted", "sponsored",
+    # Generic unigrams that flatten posteriors: seen everywhere, signal nowhere.
+    "model", "models", "open", "full", "work", "our", "same", "good",
+    "don", "does", "did", "use", "using", "used", "thing", "things",
+    "stuff", "want", "need", "very", "even", "video", "posts", "best",
+    "real", "well", "still", "back", "through", "said", "says",
 }
 
 _API_KEY_PATTERNS = [
@@ -677,12 +682,162 @@ LR_REJECT = 0.35
 _REJECT_ACTIONS = ("reject", "dismiss", "dismissed", "rejected")
 
 
+def _str_list(value) -> list:
+    """Normalize a scalar-or-list event field to a list of strings."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, (list, tuple)):
+        return [str(v) for v in value if v]
+    return [str(value)]
+
+
 def _event_topics(ev: dict) -> list:
-    topics = []
-    for word in re.findall(r"[a-z][a-z0-9_]{2,}", str(ev.get("text") or "").lower()):
-        if word not in _STOPWORDS and word not in topics:
-            topics.append(word)
+    """Rich per-event topics in priority order: normalized tech entities,
+    github repos, arxiv IDs, recognized multi-word AI/systems concepts,
+    then non-stopword domain nouns (len >= 4)."""
+    topics: list = []
+
+    def _add(topic) -> None:
+        topic = str(topic or "").strip()
+        if topic and topic not in topics:
+            topics.append(topic)
+
+    text = str(ev.get("text") or "") if isinstance(ev, dict) else ""
+    urls: list = []
+    if isinstance(ev, dict):
+        for u in _str_list(ev.get("urls")):
+            if u not in urls:
+                urls.append(u)
+        if ev.get("url") and str(ev["url"]) not in urls:
+            urls.append(str(ev["url"]))
+    # 1. normalized tech entities: stored field first, then live extraction.
+    entities: list = []
+    if isinstance(ev, dict):
+        for key in ("tech_entities", "entities"):
+            for ent in _str_list(ev.get(key)):
+                if ent not in entities:
+                    entities.append(ent)
+    for ent in extract_tech_entities(text):
+        if ent not in entities:
+            entities.append(ent)
+    for ent in entities:
+        normalized = str(ent).strip().lower()
+        if normalized:
+            _add(normalized)
+    # 2. github repos (stored field + live extraction from text/urls).
+    repos: list = []
+    if isinstance(ev, dict):
+        for r in _str_list(ev.get("github_repos")):
+            if r not in repos:
+                repos.append(r)
+        single_repo = str(ev.get("repo") or "")
+        if re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+", single_repo) and single_repo not in repos:
+            repos.append(single_repo)
+    for r in _extract_github_repos(text, urls):
+        if r not in repos:
+            repos.append(r)
+    for r in repos:
+        _add(r)
+    # 3. arxiv ids as arxiv:<id>.
+    arxiv_ids: list = []
+    if isinstance(ev, dict):
+        for a in _str_list(ev.get("arxiv_ids")) + _str_list(ev.get("arxiv_id")):
+            aid = str(a)
+            if aid.lower().startswith("arxiv:"):
+                aid = aid.split(":", 1)[1]
+            if aid and aid not in arxiv_ids:
+                arxiv_ids.append(aid)
+    for a in _extract_arxiv(text, urls):
+        if a not in arxiv_ids:
+            arxiv_ids.append(a)
+    for a in arxiv_ids:
+        _add(f"arxiv:{a}")
+    # 4. recognized multi-word AI/systems concepts.
+    low = text.lower()
+    words = set(re.findall(r"[a-z][a-z0-9_]*", low))
+
+    def _phrase(first: str, second: str) -> bool:
+        return bool(re.search(rf"{re.escape(first)}[\s\-_]+{re.escape(second)}\b", low))
+
+    if "jepa" in words and "world" in words:
+        _add("jepa_world_model")
+    if "meta" in words and "harness" in words:
+        _add("meta_harness")
+    if "kv_cache" in low or _phrase("kv", "cache"):
+        _add("kv_cache")
+    if "persistent_mode" in low or _phrase("persistent", "mode"):
+        _add("persistent_mode")
+    if "decision_2" in low or _phrase("decision", "2"):
+        _add("decision_2")
+    if "feral_sandbox" in low or _phrase("feral", "sandbox"):
+        _add("feral_sandbox")
+    if "red_queen" in low or _phrase("red", "queen"):
+        _add("red_queen")
+    if "mutation_testing" in low or _phrase("mutation", "testing"):
+        _add("mutation_testing")
+    # 5. fallback: non-stopword domain nouns.
+    for word in re.findall(r"[a-z][a-z0-9_]{3,}", low):
+        if len(word) >= 4 and word not in _STOPWORDS:
+            _add(word)
     return topics
+
+
+def xray_claims(events: list) -> list[dict]:
+    """Classify recent claim-bearing events as PRIMARY_BACKED or hype risk.
+
+    An event qualifies when it carries a github repo / arxiv ID, a hype
+    signal, or a loose "completely solved" / "100x" claim. PRIMARY_BACKED
+    requires a repo/arxiv link and at most one hype signal; anything else
+    that qualifies is UNVERIFIED_HYPE_RISK. Returns at most 5 items.
+    """
+    items: list[dict] = []
+    for ev in events or []:
+        if not isinstance(ev, dict):
+            continue
+        text = str(ev.get("text") or "")
+        urls: list = []
+        for u in _str_list(ev.get("urls")):
+            if u not in urls:
+                urls.append(u)
+        if ev.get("url") and str(ev["url"]) not in urls:
+            urls.append(str(ev["url"]))
+        repos = _str_list(ev.get("github_repos"))
+        single_repo = str(ev.get("repo") or "")
+        if re.fullmatch(r"[A-Za-z0-9_.\-]+/[A-Za-z0-9_.\-]+", single_repo) and single_repo not in repos:
+            repos.append(single_repo)
+        for r in _extract_github_repos(text, urls):
+            if r not in repos:
+                repos.append(r)
+        arxiv_ids = _str_list(ev.get("arxiv_ids")) + _str_list(ev.get("arxiv_id"))
+        for a in _extract_arxiv(text, urls):
+            if a not in arxiv_ids:
+                arxiv_ids.append(a)
+        orig_signals = hype_signals(text)
+        signals = list(orig_signals)
+        low = text.lower()
+        loose_claim = ("completely solved" in low) or ("100x" in low)
+        if "completely solved" in low and "completely solved" not in signals:
+            signals.append("completely solved")
+        if "100x" in low and "100x" not in signals:
+            signals.append("100x")
+        has_primary = bool(repos or arxiv_ids)
+        if not (has_primary or orig_signals or loose_claim):
+            continue
+        if has_primary and len(orig_signals) <= 1:
+            verdict = "PRIMARY_BACKED"
+        elif orig_signals or loose_claim:
+            verdict = "UNVERIFIED_HYPE_RISK"
+        else:
+            continue
+        summary = " ".join(text.split())[:140]
+        if not summary:
+            summary = repos[0] if repos else (f"arxiv:{arxiv_ids[0]}" if arxiv_ids else "")
+        items.append({"summary": summary, "verdict": verdict, "hype_signals": signals[:10]})
+        if len(items) >= 5:
+            break
+    return items
 
 
 def _event_likelihood_ratio(ev: dict) -> float:
@@ -988,9 +1143,17 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
     entity_seen_order: list[str] = []
     for weight, ev in weighted:
         text = str(ev.get("text") or "")
+        _raw_words = set()
         for word in re.findall(r"[a-z][a-z0-9_]{2,}", text.lower()):
             if word not in _STOPWORDS:
+                _raw_words.add(word)
                 keyword_weights[word] = keyword_weights.get(word, 0.0) + weight
+        # Enriched topics (entities/repos/arxiv/concepts) join the same
+        # weighting so posteriors can actually carry them; plain words
+        # already counted above are not double-counted.
+        for _topic in _event_topics(ev):
+            if _topic not in _raw_words:
+                keyword_weights[_topic] = keyword_weights.get(_topic, 0.0) + weight
         urls = ev.get("urls") or ([ev["url"]] if ev.get("url") else [])
         for u in urls:
             try:
@@ -1028,6 +1191,7 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
     topic_posteriors, rejected_topics = _topic_posteriors(events, keyword_weights)
     obsessions = [t for t in topic_posteriors if t != "H_other"][:3]
     predicted_moves = _predicted_next_moves(repos, money_signals, obsessions, top_keywords, entities=entities_spotted)
+    claim_xray = xray_claims(events)
 
     taste = {
         "generated_ts": now,
@@ -1053,6 +1217,7 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
         "repos_tools_spotted": list(repos) + [e for e in entities_spotted if e not in repos],
         "money_signals": money_signals[:8],
         "recent_high_signal": recent,
+        "claim_xray": claim_xray,
     }
     if use_llm:
         summary = (
@@ -1064,7 +1229,7 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
         if refined:
             taste["llm_refinement"] = refined
 
-    def _assemble(n_repos: int, n_recent: int, n_money: int, n_entities: int = 3) -> str:
+    def _assemble(n_repos: int, n_recent: int, n_money: int, n_entities: int = 3, n_xray: int = 5) -> str:
         focus_line = ", ".join(top_keywords[:10]) if top_keywords else "no strong signals yet — keep scrolling with intent"
         interests_line = (
             ", ".join(f"{t} {float(p):.2f}" for t, p in topic_posteriors.items() if t != "H_other" and float(p) > 0)[:240]
@@ -1080,6 +1245,14 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
             for r in recent[:n_recent]
         ) or "- none yet"
         money_lines = "\n".join(f"- {m}" for m in money_signals[:n_money]) or "- none yet"
+        xray_block = ""
+        if claim_xray and n_xray > 0:
+            xray_lines = []
+            for item in claim_xray[:n_xray]:
+                sig = item.get("hype_signals") or []
+                sig_txt = f" (hype: {', '.join(str(s) for s in sig[:3])})" if sig else ""
+                xray_lines.append(f"- [{item.get('verdict')}] {str(item.get('summary') or '')[:110]}{sig_txt}")
+            xray_block = "## Claim & World-State X-Ray\n" + "\n".join(xray_lines) + "\n"
         return (
             "# Mind Model\n"
             "Part of [[OMEGA-APEX]] — generated by mind_mirror.py from X/Chrome/clipboard signals.\n"
@@ -1099,15 +1272,16 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
             f"Money signals: {money_lines}\n"
             "## Auto-Scout Ready\n"
             f"{len(repos)} repo(s) tracked for scout_github_repo; {len(money_signals)} money signal(s) for deal_sniper; {len(entities_spotted)} tool entit(ies) spotted.\n"
+            f"{xray_block}"
         )
 
-    model = _assemble(5, 4, 3, 3)
+    model = _assemble(5, 4, 3, 3, 5)
     if len(model) > max_chars:
-        model = _assemble(3, 2, 2, 2)
+        model = _assemble(3, 2, 2, 2, 3)
     if len(model) > max_chars:
-        model = _assemble(2, 1, 1, 1)
+        model = _assemble(2, 1, 1, 1, 2)
     if len(model) > max_chars:
-        model = _assemble(1, 0, 0, 1)
+        model = _assemble(1, 0, 0, 1, 1)
     if len(model) > max_chars:
         model = model[:max_chars].rstrip()
     _atomic_write_json(taste_graph_path(), taste)
@@ -1133,6 +1307,7 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
         "repos": repos,
         "entities_spotted": entities_spotted,
         "entities": entities_spotted,
+        "claim_xray": claim_xray,
     }
 
 def context() -> str:

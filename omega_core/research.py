@@ -381,8 +381,8 @@ def expand_chinese_query(question: str) -> str:
         tr_zh = _tr_q(question, "zh-CN")
         if tr_zh and re.search(r"[\u4e00-\u9fff]", tr_zh):
             return tr_zh[:80]
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("research_tr_zh", _exc, hot=True)
     core_en = extract_anchor_terms(question, max_terms=2)
     return f"{core_en} 实测".strip()
 
@@ -401,8 +401,8 @@ def expand_japanese_query(question: str) -> str:
         tr_ja = _tr_q(question, "ja")
         if tr_ja and re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", tr_ja):
             return tr_ja[:80]
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("research_tr_ja", _exc, hot=True)
     core_en = extract_anchor_terms(question, max_terms=2)
     return f"{core_en} 実践".strip()
 
@@ -437,8 +437,8 @@ def expand_russian_query(question: str) -> str:
         tr_ru = _tr_q(question, "ru")
         if tr_ru and re.search(r"[\u0400-\u04ff]", tr_ru):
             return tr_ru[:90]
-    except Exception:
-        pass
+    except Exception as _exc:
+        _omega_swallow("research_tr_ru", _exc, hot=True)
     core_en = extract_anchor_terms(question, max_terms=2)
     return f"{core_en} разбор".strip()
 

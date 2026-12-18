@@ -156,11 +156,11 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                 ),
             }
 
-        # 1a0. Suite-Scoped Post-Peak Test Regression Ratchet (always on, max 1 retry per user turn)
+        # 1a0. Suite-Scoped Post-Peak Test Regression Ratchet (Seat-Aware: enforces on mutating turns; skips pure read-only planning turns)
         try:
             from omega_core.session_monitor import check_peak_regression as _peak_chk
             _peak_uh = hashlib.sha256((last_user or conv_id).encode("utf-8")).hexdigest()[:16]
-            if state.get("last_peak_user_hash") != _peak_uh:
+            if code_edited and state.get("last_peak_user_hash") != _peak_uh:
                 _peak = _peak_chk(conv_id, transcript_path=tpath, paths=p)
                 if not _peak.get("ok"):
                     state["last_peak_user_hash"] = _peak_uh

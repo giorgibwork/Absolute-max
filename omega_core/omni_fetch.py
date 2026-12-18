@@ -1640,13 +1640,13 @@ def _cdp_chrome_fetch(url: str, timeout: int = 10) -> tuple[int, str, str, str]:
         if sock is not None:
             try:
                 sock.close()
-            except Exception:
-                pass
+            except Exception as _exc:
+                _swallow("omni_fetch_ego_sock_close", _exc, hot=True)
         if tab_id:
             try:
                 _ur.urlopen(f"{base}/json/close/{tab_id}", timeout=1.5).read()
-            except Exception:
-                pass
+            except Exception as _exc:
+                _swallow("omni_fetch_ego_tab_close", _exc, hot=True)
 
 
 class StealthFetcher:

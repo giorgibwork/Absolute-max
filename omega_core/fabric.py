@@ -304,13 +304,31 @@ def parse_agy_json_envelope(stdout: str) -> dict[str, Any]:
 _GEMINI_API_FAILED_ONCE = False
 
 
-def _invoke_gemini_api_fallback(prompt: str, timeout_s: int = 10, model_name: str = "gemini-2.5-flash") -> dict[str, Any]:
+def _load_fabric_gemini_key() -> str:
+    k = os.environ.get("GEMINI_API_KEY", "").strip()
+    if k:
+        return k
+    if os.environ.get("OMEGA_HOME"):
+        return ""
+    env_p = os.path.expanduser("~/.omega_env")
+    if os.path.isfile(env_p):
+        try:
+            with open(env_p, encoding="utf-8", errors="ignore") as f:
+                m = re.search(r"^(?:export\s+)?GEMINI_API_KEY=([^\s#]+)", f.read(), re.M)
+            if m:
+                return m.group(1).strip().strip('"').strip("'")
+        except OSError:
+            pass
+    return ""
+
+
+def _invoke_gemini_api_fallback(prompt: str, timeout_s: int = 12, model_name: str = "gemini-3.5-flash-lite") -> dict[str, Any]:
     """Direct stdlib Gemini REST fallback using GEMINI_API_KEY when `agy` CLI is signed out."""
     global _GEMINI_API_FAILED_ONCE
     import urllib.error
     import urllib.request
 
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    api_key = _load_fabric_gemini_key()
     if not api_key or _GEMINI_API_FAILED_ONCE:
         return {"ok": False, "rc": 401, "latency_ms": 0.0, "text": "", "structured_output": None, "usage": {}, "error": "no_gemini_api_key"}
     t0 = time.monotonic()
@@ -333,8 +351,19 @@ def _invoke_gemini_api_fallback(prompt: str, timeout_s: int = 10, model_name: st
             "usage": data.get("usageMetadata") or {},
             "error": "" if text else "empty_gemini_api_response",
         }
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            _GEMINI_API_FAILED_ONCE = True
+        return {
+            "ok": False,
+            "rc": int(exc.code),
+            "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            "text": "",
+            "structured_output": None,
+            "usage": {},
+            "error": f"gemini_api_fallback_http_{exc.code}",
+        }
     except Exception as exc:
-        _GEMINI_API_FAILED_ONCE = True
         return {
             "ok": False,
             "rc": 502,
@@ -350,7 +379,7 @@ def invoke_agy(model_id: str, prompt: str, timeout_s: int = 25, json_schema: str
     """Invoke a Gemini model via `agy -p --output-format json` with fast-fail auth check (never hangs 60s!)."""
     t0 = time.monotonic()
     if not _agy_cli_auth_cached():
-        if os.environ.get("GEMINI_API_KEY", "").strip():
+        if _load_fabric_gemini_key():
             fb = _invoke_gemini_api_fallback(prompt, timeout_s=timeout_s)
             if fb.get("ok"):
                 return fb

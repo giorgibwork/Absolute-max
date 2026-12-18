@@ -27,11 +27,31 @@
 #define OMEGA_HOME_DEFAULT "/data/user/0/ai.antidev/files/home"
 #endif
 
+static const char *omega_home(void) {
+    const char *h = getenv("HOME");
+    if (h && h[0]) return h;
+    static char derived[512];
+    char exe_buf[512];
+    ssize_t n = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
+    if (n > 0) {
+        exe_buf[n] = '\0';
+        const char *mark = strstr(exe_buf, "/files/home/");
+        if (mark) {
+            size_t pref = (size_t)(mark - exe_buf);
+            if (pref + (sizeof("/files/home")) <= sizeof(derived)) {
+                memcpy(derived, exe_buf, pref);
+                memcpy(derived + pref, "/files/home", sizeof("/files/home"));
+                return derived;
+            }
+        }
+    }
+    return OMEGA_HOME_DEFAULT;
+}
+
 static const char *audit_script(void) {
     const char *env = getenv("OMEGA_AUDIT_SCRIPT");
     if (env && env[0]) return env;
-    const char *h = getenv("HOME");
-    if (!h || !h[0]) h = OMEGA_HOME_DEFAULT;
+    const char *h = omega_home();
     static char path[512];
     snprintf(path, sizeof(path), "%s/projects/Absolute-max/adapters/antigem/post_tool_audit.py", h);
     return path;
@@ -155,7 +175,7 @@ static int run_sync(const char *buf, size_t len) {
         if (dup2(pipefd[0], STDIN_FILENO) < 0) _exit(126);
         close(pipefd[0]);
         setenv(HOOK_DELEGATED_ENV, "1", 1);
-        const char *home = getenv("HOME");
+        const char *home = omega_home();
         if (home && !getenv("OMEGA_HOME")) {
             char fast_bin[512];
             snprintf(fast_bin, sizeof(fast_bin), "%s/.local/bin/omega-fast", home);
@@ -210,7 +230,7 @@ static int run_detached(const char *buf, size_t len) {
                 close(devnull);
             }
             setenv(HOOK_DELEGATED_ENV, "1", 1);
-            const char *home = getenv("HOME");
+            const char *home = omega_home();
             if (home && !getenv("OMEGA_HOME")) {
                 char fast_bin[512];
                 snprintf(fast_bin, sizeof(fast_bin), "%s/.local/bin/omega-fast", home);

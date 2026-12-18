@@ -14,6 +14,7 @@ import importlib
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, UTC
@@ -68,6 +69,54 @@ def _read_jsonl(path: str) -> list:
     except OSError:
         return []
     return rows
+
+
+_SELLER_AD_PATTERNS = (
+    re.compile(r"(?i)\[\s*(?:for\s*hire|offer|offering)\s*\]"),
+    re.compile(r"(?i)^\s*(?:for\s*hire|offering)\s*[:\-]"),
+    re.compile(r"(?i)\b(?:available\s+for\s+(?:hire|work)|offering\s+my\s+services|hire\s+me\b)"),
+)
+
+
+def _compounding_block(root: str, deals: list) -> dict:
+    """Federation/compounding counters: stores, distilled rules, seller leaks."""
+    stores_dbs: list = []
+    stores_candidates = [
+        os.path.join(root, "stores.json"),
+    ]
+    env_stores = os.environ.get("OMEGA_STORES")
+    if env_stores:
+        stores_candidates.append(os.path.expanduser(env_stores))
+    stores_candidates.append(os.path.expanduser("~/.antigem/omega/stores.json"))
+    stores_candidates.append("/sdcard/Documents/OmegaVault/omega_shared/stores.json")
+    seen_stores_paths: set[str] = set()
+    for cand in stores_candidates:
+        if cand in seen_stores_paths:
+            continue
+        seen_stores_paths.add(cand)
+        data = _read_json(cand, {})
+        if isinstance(data, dict) and isinstance(data.get("dbs"), list):
+            stores_dbs = data["dbs"]
+            break
+    distilled_path = os.path.join(root, "evolution", "distilled_rules.jsonl")
+    if os.path.exists(distilled_path):
+        distilled_count = _count_jsonl(distilled_path)
+    else:
+        distilled_count = _count_jsonl(os.path.expanduser("~/.antigem/state/self_evolve.jsonl"))
+    seller_leak_count = 0
+    for deal in deals or []:
+        if not isinstance(deal, dict):
+            continue
+        title = str(deal.get("title") or "")
+        body = str(deal.get("body") or "")
+        if any(p.search(title) or p.search(body) for p in _SELLER_AD_PATTERNS):
+            seller_leak_count += 1
+    return {
+        "ok": True,
+        "federated_dbs": len(stores_dbs),
+        "distilled_rules": int(distilled_count),
+        "seller_ads_remaining": int(seller_leak_count),
+    }
 
 
 def _as_list(data) -> list:
@@ -391,6 +440,7 @@ def get_status(*, sync_om: bool = True) -> dict:
         "ledger": reg["ledger"],
         "modules": reg["modules"],
         "module_health": reg["module_health"],
+        "compounding": _compounding_block(root, deals),
     }
     if _b123.get("om_sync_error"):
         out["om_sync_error"] = _b123["om_sync_error"]

@@ -469,7 +469,12 @@ def extract_claims(text: Any) -> list[dict[str, Any]]:
         )
         if "/" not in path and not is_backticked and path.lower() in _FRAMEWORK_PROPER_NOUNS:
             continue
-        file_tokens.append((m.start(), m.end(), path))
+        tok_end = m.end()
+        if tok_end < len(text_str) and text_str[tok_end : tok_end + 2] == "](":
+            close_paren = text_str.find(")", tok_end + 2)
+            if close_paren != -1 and close_paren - tok_end < 400:
+                tok_end = close_paren + 1
+        file_tokens.append((m.start(), tok_end, path))
         claim = {
             "kind": "file_path",
             "type": "file_path",
@@ -485,11 +490,13 @@ def extract_claims(text: Any) -> list[dict[str, Any]]:
     def _file_in_sentence(pos: int) -> str | None:
         s, e = _sentence_bounds(text_str, pos)
         best: tuple[int, str] | None = None
-        for fs, _fe, fpath in file_tokens:
+        for fs, fe, fpath in file_tokens:
             if s <= fs < e:
-                dist = abs(fs - pos)
-                if best is None or dist < best[0]:
-                    best = (dist, fpath)
+                dist = 0 if fs <= pos <= fe else min(abs(fs - pos), abs(fe - pos))
+                # Slight tie-break preference for the immediately preceding file link (`[file](url) (`sym`)`).
+                eff_dist = dist * 2 + (0 if fe <= pos else 1)
+                if best is None or eff_dist < best[0]:
+                    best = (eff_dist, fpath)
         return best[1] if best else None
 
     # -- bare "line N" refs anchored by a file in the same sentence --
