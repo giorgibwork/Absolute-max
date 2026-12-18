@@ -2907,6 +2907,12 @@ class ResearchEngine:
             "primary_pages_fetched": fetched_ok,
             "evidence_ids": evidence_ids,
             "conflicts": conflicts,
+            "arg_adjudication": (
+                __import__("omega_core.arg_mdl", fromlist=["solve_grounded_extension"]).solve_grounded_extension(
+                    ["mainstream_claim"] + [f"hostile_{i}" for i in range(len(hostile_snippets[:3]))],
+                    [(f"hostile_{i}", "mainstream_claim") for i in range(len(hostile_snippets[:3]))],
+                )
+            ),
             "readiness_status": readiness,
             "stop_reason": stop_reason,
             "jury": jury_out,

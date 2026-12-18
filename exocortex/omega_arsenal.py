@@ -1073,6 +1073,28 @@ def apex(
         "dro_robas": dro_res,
         "conformal_gate": conformal_gate,
         "qd_archive": qd_summary,
+        "gittins_allocation": (
+            __import__("omega_core.gittins_bandit", fromlist=["allocate_arms"]).allocate_arms([
+                {
+                    "name": str(s.get("id") or f"S{i+1}"),
+                    "successes": max(0.0, float(s.get("posterior") or 0.1) * 5.0),
+                    "failures": max(0.0, (1.0 - float(s.get("posterior") or 0.1)) * 5.0),
+                    "cost": 1.0,
+                }
+                for i, s in enumerate((scored or [])[:5])
+            ]) if scored else {"ok": False}
+        ),
+        "pvd_check": (
+            __import__("omega_core.pvd_engine", fromlist=["run_deliberation"]).run_deliberation(
+                str((winning_play or {}).get("move") or ""),
+                [
+                    str((winning_play or {}).get("mechanism") or ""),
+                    str((winning_play or {}).get("first_48h_test") or ""),
+                ],
+                evidence_blobs=[str(winning_play or "")],
+                max_rounds=1,
+            ) if winning_play else {"ok": False}
+        ),
     }
     return _persist("apex", result)
 

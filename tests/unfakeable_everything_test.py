@@ -2316,6 +2316,122 @@ def check_flagship_hardening() -> list[CheckResult]:
     ]
 
 
+
+def check_frontier5_engines() -> list[CheckResult]:
+    """Run 9: Verify all 5 frontier $0 stdlib engines + Neon orchestrate stage + wiring."""
+    sec = "34_behav_frontier5"
+
+    def _f01_pvd_anc_vs_revised():
+        from omega_core import pvd_engine
+
+        clean = pvd_engine.run_deliberation(
+            "SQLite WAL prevents reader-writer blocking on single-writer workloads.",
+            ["SQLite WAL allows concurrent readers during writes via wal index frames."],
+            evidence_blobs=["SQLite WAL allows concurrent readers during writes via wal index frames."],
+        )
+        vague = pvd_engine.run_deliberation(
+            "Probably works maybe.",
+            ["Maybe this usually works somehow."],
+            prover_respond=lambda _w, _r: (
+                "SQLite WAL prevents reader-writer blocking.",
+                ["SQLite WAL allows concurrent readers during writes via wal index frames."],
+            ),
+            evidence_blobs=["SQLite WAL allows concurrent readers during writes via wal index frames."],
+        )
+        ok = clean["accept_no_change"] is True and vague["accept_no_change"] is False and vague["answer_revised"] is True
+        return ok, f"clean_anc={clean['accept_no_change']} vague_anc={vague['accept_no_change']} rev={vague['answer_revised']}"
+
+    def _f02_gittins_commit_vs_kill():
+        from omega_core import gittins_bandit
+
+        res = gittins_bandit.allocate_arms([
+            {"name": "winner", "successes": 18, "failures": 2, "cost": 1.0},
+            {"name": "dead_end", "successes": 0, "failures": 12, "cost": 1.0},
+            {"name": "unexplored", "successes": 0, "failures": 0, "cost": 1.0},
+        ])
+        stop = gittins_bandit.optimal_prefix_stop([0.5, 0.3, 0.05, 0.01], [0.1, 0.1, 0.1, 0.1])
+        ok = res["best_arm"] == "winner" and "dead_end" in res["kill_list"] and stop["stop_depth"] == 2
+        return ok, f"best={res['best_arm']} kill={res['kill_list']} stop={stop['stop_depth']}"
+
+    def _f03_causal_rv_and_collider():
+        from omega_core import causal_rv
+
+        strong = causal_rv.robustness_value(t_stat=6.0, dof=100)
+        fragile = causal_rv.robustness_value(t_stat=0.6, dof=100)
+        dag = causal_rv.audit_causal_dag(
+            [("U", "X"), ("U", "Y"), ("X", "Y"), ("X", "C"), ("Y", "C")],
+            "X", "Y", conditioned_on=["C"],
+        )
+        ok = (
+            strong["robustness_value_rv"] > 0.25
+            and fragile["verdict"] == "FRAGILE_CONFOUNDER_RISK"
+            and dag["identifiable_do_effect"] is False
+            and "U" in dag["unadjusted_confounders"]
+            and "C" in dag["collider_bias_triggered"]
+        )
+        return ok, f"rv_hi={strong['robustness_pct']}% rv_lo={fragile['robustness_pct']}% coll={dag['collider_bias_triggered']}"
+
+    def _f04_stackelberg_and_cfr():
+        from omega_core import stackelberg_cfr
+
+        st = stackelberg_cfr.solve_stackelberg(
+            ["Commit_High", "Yield"],
+            ["Fight", "Accommodate"],
+            [[5, 10], [2, 4]],
+            [[1, 3], [5, 2]],
+        )
+        cfr = stackelberg_cfr.solve_cfr_plus(
+            ["Heads", "Tails"], ["Heads", "Tails"], [[1, -1], [-1, 1]], iterations=300
+        )
+        p_h = cfr["leader_mixed_strategy"]["Heads"]
+        ok = st["stackelberg_move"] == "Commit_High" and st["expected_counter_move"] == "Accommodate" and 0.40 <= p_h <= 0.60
+        return ok, f"stack={st['stackelberg_move']}->{st['expected_counter_move']} cfr_H={p_h}"
+
+    def _f05_arg_dung_reinstatement_and_mdl():
+        from omega_core import arg_mdl
+
+        ext = arg_mdl.solve_grounded_extension(["A", "B", "C"], [("C", "B"), ("B", "A")])
+        ev = "WAL sequential append avoids random flash erase cycles " * 10
+        mdl = arg_mdl.rank_hypotheses_mdl(ev, [
+            ("concise_real", "WAL sequential append avoids random flash erase cycles"),
+            ("bloated_slop", "Synergistic holistic enterprise cloud paradigm shift " * 25),
+        ])
+        ok = "A" in ext["accepted"] and "C" in ext["accepted"] and "B" in ext["defeated"] and mdl["best_hypothesis"] == "concise_real"
+        return ok, f"acc={ext['accepted']} def={ext['defeated']} mdl_best={mdl['best_hypothesis']}"
+
+    def _f06_apex_frontier_wiring():
+        from exocortex import omega_arsenal
+
+        out = omega_arsenal.apex("Build $0 engineering portfolio without risking 2000 GEL floor", offline=True, record_memory=False)
+        ok = bool((out.get("gittins_allocation") or {}).get("ok")) and bool((out.get("pvd_check") or {}).get("ok"))
+        return ok, f"gittins_best={(out.get('gittins_allocation') or {}).get('best_arm')} pvd={(out.get('pvd_check') or {}).get('confidence_tier')}"
+
+    def _f07_research_arg_wiring():
+        from omega_core import research
+
+        out = research.ResearchEngine().run("SQLite WAL vs LMDB", mode="DEEP", offline=True, live_search=False, web_ground=False, challenge=False)
+        ok = bool((out.get("arg_adjudication") or {}).get("ok"))
+        return ok, f"arg_acc={(out.get('arg_adjudication') or {}).get('accepted')}"
+
+    def _f08_neon_orchestrate_stage():
+        from exocortex import routing
+
+        p = routing.pick("orchestrate")
+        ok = bool(p.get("ok")) and ("neon" in str(p.get("engine") or "").lower() or bool(p.get("quota_shield_triggered")))
+        return ok, f"engine={p.get('engine')} sparing={p.get('sparing')}"
+
+    return [
+        run_check(sec, "f01_pvd_anc_vs_revised", _f01_pvd_anc_vs_revised),
+        run_check(sec, "f02_gittins_commit_vs_kill", _f02_gittins_commit_vs_kill),
+        run_check(sec, "f03_causal_rv_and_collider", _f03_causal_rv_and_collider),
+        run_check(sec, "f04_stackelberg_and_cfr", _f04_stackelberg_and_cfr),
+        run_check(sec, "f05_arg_dung_reinstatement_and_mdl", _f05_arg_dung_reinstatement_and_mdl),
+        run_check(sec, "f06_apex_frontier_wiring", _f06_apex_frontier_wiring),
+        run_check(sec, "f07_research_arg_wiring", _f07_research_arg_wiring),
+        run_check(sec, "f08_neon_orchestrate_stage", _f08_neon_orchestrate_stage),
+    ]
+
+
 def main() -> int:
     args = set(sys.argv[1:])
     if "-h" in args or "--help" in args:
@@ -2369,6 +2485,7 @@ def main() -> int:
     all_results.extend(check_run6_10exo())
     all_results.extend(check_run7_12exo())
     all_results.extend(check_flagship_hardening())
+    all_results.extend(check_frontier5_engines())
 
     total = len(all_results)
     passed = sum(1 for r in all_results if r.ok)
