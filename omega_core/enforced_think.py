@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from omega_core import belief_calibrator as bc
+from omega_core import decisions as dec
 from omega_core import minority_sentinel as ms
 from omega_core import redna_diverge as rd
 from omega_core import tool_chain_router as tr
@@ -384,6 +385,13 @@ def run_enforced_think(
                 allowed_context=allowed_ctx,
                 forbidden_terms=forbid,
             ) if (r["ok"] and ans) else {"passed": False, "vetoed": True, "veto_reasons": ["invalid_json_or_error"], "details": {}}
+            d2_judge: dict[str, Any] = {"skipped": True, "passed": True, "passed_count": 0, "total_axes": 12, "failed_axes": []}
+            if r["ok"] and ans and auditor["passed"] and not hack_chk["flagged"]:
+                d2_judge = dec.judge_1000x_anti_niceness(
+                    goal,
+                    f"ANSWER: {ans}\nRATIONALE: {rat}\nFALSIFICATION_TEST: {ftest}",
+                    threshold=0.65,
+                )
             debate_raw.append({
                 "agent": r["model"],
                 "transport": r.get("transport", ""),
@@ -398,6 +406,15 @@ def run_enforced_think(
                 "auditor_passed": auditor["passed"],
                 "auditor_veto_reasons": auditor["veto_reasons"],
                 "auditor_details": auditor["details"],
+                "decision2_judge": {
+                    "skipped": d2_judge.get("skipped", True),
+                    "model": d2_judge.get("model", ""),
+                    "passed": d2_judge.get("passed", True),
+                    "passed_count": d2_judge.get("passed_count", 0),
+                    "total_axes": d2_judge.get("total_axes", 12),
+                    "weakest_axis": d2_judge.get("weakest_axis"),
+                    "failed_axes": d2_judge.get("failed_axes", []),
+                },
                 "flipped": False,
             })
 
@@ -406,6 +423,12 @@ def run_enforced_think(
         if d["ok"] and d["answer"] != "INVALID_JSON" and not d["hack_flagged"] and d["auditor_passed"]
     ]
     sentinel = ms.audit_debate_minority(valid_votes) if valid_votes else {"ok": False, "error": "no_valid_auditor_approved_votes"}
+    d2_tournament: dict[str, Any] = {"ok": False, "skipped": True}
+    if len(valid_votes) >= 2:
+        d2_tournament = dec.best_of_n_tournament(
+            goal,
+            [f"{v['answer']}: {v['rationale']} | test: {v['falsification_test']}" for v in valid_votes],
+        )
 
     # Stage 4: Record tool chain + world-model mismatches for models that failed schema/auditor gates
     tr.record_tool_chain(["redna_diverge", "world_evolver", "specializer_auditor", "minority_sentinel", "belief_calibrator"])
@@ -435,6 +458,7 @@ def run_enforced_think(
             "vetoed": len(debate_raw) - len(valid_votes),
         },
         "stage3_minority_sentinel": sentinel,
+        "stage3_decision2_tournament": d2_tournament,
         "valid_vote_count": len(valid_votes),
         "total_models_tried": len(debate_raw),
     }
