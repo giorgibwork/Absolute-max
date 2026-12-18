@@ -250,7 +250,7 @@ def is_pure_ad(raw_text: str, cleaned_text: str | None = None) -> bool:
     cleaned = strip_social_ui_chrome(raw) if cleaned_text is None else str(cleaned_text or "").strip()
     if not cleaned:
         return bool(raw)
-    if re.match(r"(?i)^(?:order\s+now|order\s+online\s+in\s+minutes|promoted|sponsored)\b", cleaned):
+    if re.match(r"(?i)^(?:order\s+now|shop\s+now|order\s+online\s+in\s+minutes|promoted|sponsored)\b", raw) or re.match(r"(?i)^(?:order\s+now|shop\s+now|order\s+online\s+in\s+minutes|promoted|sponsored)\b", cleaned):
         return True
     if re.fullmatch(r"(?:https?://)?[a-z0-9.-]+\.[a-z]{2,}/?", cleaned, re.IGNORECASE):
         return True

@@ -1867,6 +1867,129 @@ def check_run4_10mods() -> list[CheckResult]:
     return results
 
 
+
+
+def check_run5_10mods() -> list[CheckResult]:
+    sec = "30_behav_run5_10mods"
+    results: list[CheckResult] = []
+    tmp_base = Path(os.environ.get("TMPDIR", str(HOME / ".antigem" / "tmp")))
+    tmp_base.mkdir(parents=True, exist_ok=True)
+    exo_dir = str(REPO / "exocortex")
+    if exo_dir not in sys.path:
+        sys.path.insert(0, exo_dir)
+
+    # 1. xy_eval (5 real XY-problem benchmark traps present)
+    def _m41_xy_eval() -> tuple[bool, str]:
+        from omega_core import xy_eval
+        cases = getattr(xy_eval, "XY_CASES", getattr(xy_eval, "CASES", []))
+        ok = callable(xy_eval.run_xy_eval) and len(cases) >= 5
+        return ok, f"cases={len(cases)}"
+
+    # 2. synthesis_ledger (mines real findings and renders them without losing evidence)
+    def _m42_synthesis_ledger() -> tuple[bool, str]:
+        from omega_core import get_paths, synthesis_ledger as sl
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_sl_") as td:
+            op = get_paths(td)
+            sl.clear("c1", p=op)
+            sl.mine_text("c1", "Measured 12.4ms on local qwen3-local. Root cause: missing lock in frame_watch.", p=op)
+            rend = sl.render_running("c1", p=op)
+            ok = isinstance(rend, str) and ("12.4ms" in rend or "frame_watch" in rend)
+            return ok, f"rend_len={len(rend)}"
+
+    # 3. goal_state (survives save -> reload -> format block cleanly)
+    def _m43_goal_state() -> tuple[bool, str]:
+        from omega_core import get_paths, goal_state as gs
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_gs_") as td:
+            op = get_paths(td)
+            gs.update_goal_state(objective="Reach 100% omega_core coverage", next_steps=["Run 5"], paths=op)
+            got = gs.load_goal_state(paths=op)
+            blk = gs.format_goal_block(got)
+            ok = got.get("objective") == "Reach 100% omega_core coverage" and "100% omega_core" in blk
+            return ok, f"obj={got.get('objective')}"
+
+    # 4. research_eval (live benchmark query suite intact)
+    def _m44_research_eval() -> tuple[bool, str]:
+        from omega_core import research_eval as re_mod
+        import inspect as _insp
+        qs = _insp.signature(re_mod.run_research_eval).parameters["queries"].default
+        ok = callable(re_mod.run_research_eval) and len(qs) >= 2
+        return ok, f"queries={len(qs)}"
+
+    # 5. drift_state (demote -> active -> restore lifecycle works cleanly)
+    def _m45_drift_state() -> tuple[bool, str]:
+        from omega_core import drift_state as ds
+        m = "__omega_truth_probe_model__"
+        ds.demote_model(m, "probe_503", ttl=60)
+        in_act = m in ds.active_demotions()
+        ds.restore_model(m)
+        cleared = m not in ds.active_demotions()
+        return in_act and cleared, f"demoted={in_act} restored={cleared}"
+
+    # 6. daemon_pool (cuts off slow straggler on strict deadline and returns fast winner)
+    def _m46_daemon_pool() -> tuple[bool, str]:
+        from omega_core import daemon_pool as dp
+        t0 = time.monotonic()
+        done, timed_out = dp.fanout_bounded(
+            [("fast", lambda: "fast_ok"), ("slow", lambda: (time.sleep(2.5), "slow")[1])],
+            timeout_sec=0.35,
+        )
+        ms = round((time.monotonic() - t0) * 1000, 1)
+        ok = done == [("fast", "fast_ok")] and timed_out == ["slow"] and ms < 1000
+        return ok, f"done={done} to={timed_out} ms={ms}"
+
+    # 7. db (WAL mode + guaranteed auto-commit on context exit)
+    def _m47_db() -> tuple[bool, str]:
+        from omega_core import db
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_db_") as td:
+            dbp = Path(td) / "t.db"
+            with db.open_sqlite(dbp) as con:
+                mode = con.execute("PRAGMA journal_mode").fetchone()[0]
+                con.execute("CREATE TABLE t (k TEXT)")
+                con.execute("INSERT INTO t VALUES ('committed_ok')")
+            with db.open_sqlite(dbp, read_only=True) as con2:
+                row = con2.execute("SELECT k FROM t").fetchone()
+            ok = mode.lower() == "wal" and row is not None and row[0] == "committed_ok"
+            return ok, f"wal={mode} row={row}"
+
+    # 8. exocortex/persistent_runner
+    def _m48_persistent_runner() -> tuple[bool, str]:
+        import persistent_runner as pr
+        src = (REPO / "exocortex" / "persistent_runner.py").read_text(encoding="utf-8", errors="ignore")
+        ok = bool(pr.state_path()) and bool(pr.queue_path()) and ("openrouter.ai" not in src.lower())
+        return ok, f"state={Path(pr.state_path()).name} no_or={'openrouter.ai' not in src.lower()}"
+
+    # 9. exocortex/self_evolve
+    def _m49_self_evolve() -> tuple[bool, str]:
+        import self_evolve as se
+        c = se.normalize_candidate({"title": "Conformal Risk Control", "url": "https://arxiv.org/abs/2602.23681", "source": "arxiv"})
+        src = (REPO / "exocortex" / "self_evolve.py").read_text(encoding="utf-8", errors="ignore")
+        ok = bool(c.get("id")) and c.get("title") == "Conformal Risk Control" and ("openrouter.ai" not in src.lower())
+        return ok, f"id={c.get('id')} no_or={'openrouter.ai' not in src.lower()}"
+
+    # 10. exocortex/mind_mirror (blocks sponsored ads, passes real tech text, extracts entities)
+    def _m50_mind_mirror() -> tuple[bool, str]:
+        import mind_mirror as mm
+        ad_yes = mm.is_pure_ad("Sponsored · Shop Now · Buy 50% OFF limited time offer!")
+        ad_no = mm.is_pure_ad("Snapdragon 8 Gen 2 llama.cpp Q4_K_M quantization benchmark results")
+        ents = mm.extract_tech_entities("Running llama.cpp and SQLite WAL on Android Python 3.14")
+        ok = ad_yes and (not ad_no) and ("SQLite" in ents and "Python" in ents)
+        return ok, f"ad_yes={ad_yes} ad_no={ad_no} ents={ents}"
+
+    results.extend([
+        run_check(sec, "mod41_xy_eval_5_traps_ready", _m41_xy_eval),
+        run_check(sec, "mod42_synthesis_ledger_mines_findings", _m42_synthesis_ledger),
+        run_check(sec, "mod43_goal_state_persists_objective", _m43_goal_state),
+        run_check(sec, "mod44_research_eval_queries_ready", _m44_research_eval),
+        run_check(sec, "mod45_drift_state_demote_restore", _m45_drift_state),
+        run_check(sec, "mod46_daemon_pool_cuts_straggler", _m46_daemon_pool),
+        run_check(sec, "mod47_db_wal_autocommit_persists", _m47_db),
+        run_check(sec, "mod48_exo_persistent_runner_no_openrouter", _m48_persistent_runner),
+        run_check(sec, "mod49_exo_self_evolve_normalize_no_openrouter", _m49_self_evolve),
+        run_check(sec, "mod50_exo_mind_mirror_blocks_ads_extracts_tech", _m50_mind_mirror),
+    ])
+    return results
+
+
 def main() -> int:
     args = set(sys.argv[1:])
     if "-h" in args or "--help" in args:
@@ -1916,6 +2039,7 @@ def main() -> int:
     all_results.extend(check_run2_10mods())
     all_results.extend(check_run3_10mods())
     all_results.extend(check_run4_10mods())
+    all_results.extend(check_run5_10mods())
 
     total = len(all_results)
     passed = sum(1 for r in all_results if r.ok)

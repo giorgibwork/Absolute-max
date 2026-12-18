@@ -42,4 +42,12 @@ def open_sqlite(
         except sqlite3.OperationalError:
             # Read-only filesystem or URI mode may reject WAL pragma; busy_timeout is best-effort.
             pass
-        yield conn
+        try:
+            yield conn
+            if not read_only:
+                conn.commit()
+        except BaseException:
+            if not read_only:
+                with contextlib.suppress(Exception):
+                    conn.rollback()
+            raise
