@@ -84,7 +84,7 @@ def _load_hard_user_constraints(prompt: str) -> str:
             raw = ap.read_text(encoding="utf-8", errors="replace")
             body = re.sub(r"^---.*?---\s*", "", raw, count=2, flags=re.DOTALL).strip()
             if body:
-                chunks.append("Athletic profile:\n" + body[:550])
+                chunks.append("ATHLETIC PROFILE (MANDATORY — OBEY ON TURN 1, ZERO VIOLATIONS):\n" + body[:900])
 
     # 2. Pinned global constraints
     pc = HOME / ".antigem" / "memory" / "pinned_constraints.json"
@@ -115,7 +115,7 @@ def _load_hard_user_constraints(prompt: str) -> str:
 
     if not chunks:
         return ""
-    return "<omega_hard_constraints>\n" + "\n\n".join(chunks)[:900] + "\n</omega_hard_constraints>"
+    return "<omega_hard_constraints>\n" + "\n\n".join(chunks)[:2200] + "\n</omega_hard_constraints>"
 
 
 
@@ -297,7 +297,9 @@ def run_auto_intent(
                 f'<omega_auto_intent intent="deep_build" source="{disc.get("source", "auto")}" gate_a_passed="{str(disc["gate_a_passed"]).lower()}" primary_count="{disc["primary_count"]}">\n'
                 "Auto primary discovery ran before Turn 1:\n"
                 f"{urls_txt}\n"
-                "Use the primary sources and domain context above directly; keep verification mechanical.\n"
+                "MANDATORY: Obey EVERY constraint in <omega_hard_constraints> on Turn 1 (zero violations, zero unsolicited diet advice). "
+                "Run silent 3-question Frame-Destruction (Frame-Kill, Depth-Floor, Hostile-User Pushback), "
+                "engineer a ground-up custom engine with raw low-level primitives (Gate B + Gate C), and use `omega` (never bash scripts in ~/.local/bin/).\n"
                 "</omega_auto_intent>"
             )
             if constraints_block:
@@ -313,7 +315,9 @@ def run_auto_intent(
 
         block = (
             '<omega_auto_intent intent="deep_build" mode="offline_contract">\n'
-            "Apply domain constraints from <omega_hard_constraints> and verify claims with primary sources.\n"
+            "MANDATORY: Obey EVERY constraint in <omega_hard_constraints> on Turn 1. "
+            "Run `omega v21 oneshot` / primary-source full-page reads (Gate A), silent Frame-Destruction, "
+            "and ground-up low-level engine synthesis (Gate B + Gate C).\n"
             "</omega_auto_intent>"
         )
         if constraints_block:
