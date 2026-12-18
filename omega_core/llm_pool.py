@@ -78,15 +78,6 @@ def _build_providers() -> list[dict[str, Any]]:
         "timeout_s": 16.0,
     })
 
-    if os.environ.get("POLLINATIONS_API_KEY"):
-        providers.append({
-            "name": "pollinations_gen",
-            "url": "https://gen.pollinations.ai/v1/chat/completions",
-            "model": os.environ.get("OMEGA_POLLINATIONS_MODEL", "openai"),
-            "api_key": os.environ["POLLINATIONS_API_KEY"],
-            "timeout_s": 6.0,
-        })
-
     providers.extend([
         {
             "name": "llm7_io",
@@ -100,6 +91,14 @@ def _build_providers() -> list[dict[str, Any]]:
             "url": "https://text.pollinations.ai/openai",
             "model": "openai",
             "api_key": os.environ.get("POLLINATIONS_API_KEY", ""),
+            "timeout_s": 6.0,
+        },
+        {
+            "name": "pollinations_gen",
+            "url": "https://gen.pollinations.ai/v1/chat/completions",
+            "model": os.environ.get("OMEGA_POLLINATIONS_MODEL", "openai"),
+            "api_key": os.environ.get("POLLINATIONS_API_KEY", ""),
+            "requires_key": True,
             "timeout_s": 6.0,
         },
     ])
@@ -184,6 +183,9 @@ def call_free_llm(
     attempts: list[dict[str, Any]] = []
     for prov in _build_providers():
         if not allow_local and prov["name"] == "local_omega_llm":
+            continue
+        if prov.get("requires_key") and not prov.get("api_key"):
+            attempts.append({"provider": prov["name"], "status": "skipped_no_key"})
             continue
         if _in_cooldown(prov["name"]):
             attempts.append({"provider": prov["name"], "status": "skipped_cooldown"})
