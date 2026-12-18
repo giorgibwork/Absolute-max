@@ -429,6 +429,33 @@ def cmd_frontier2(args) -> None:
         sys.exit(1)
 
 
+def cmd_run(args) -> None:
+    from omega_core.harness import list_providers, run_harness
+
+    if getattr(args, "providers", False):
+        _jprint({"ok": True, "providers": list_providers()})
+        return
+    if not args.goal:
+        _jprint({"ok": False, "error": "goal required unless --providers is set"})
+        sys.exit(2)
+    tools = json.loads(args.tools) if getattr(args, "tools", None) else None
+    forbid = [f.strip() for f in (getattr(args, "forbid", "") or "").split(";") if f.strip()] or None
+    res = run_harness(
+        args.goal,
+        model=args.model,
+        thread_id=args.thread,
+        tool_calls=tools,
+        permission_mode=args.perm,
+        interaction_mode=args.mode,
+        forbidden_terms=forbid,
+        enable_decision2_judge=not getattr(args, "no_judge", False),
+        timeout_s=float(args.timeout),
+    )
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
 def cmd_think(args) -> None:
     from omega_core.enforced_think import run_enforced_think
 
@@ -736,6 +763,19 @@ def build_parser() -> argparse.ArgumentParser:
     pnc.add_argument("--offline", action="store_true")
     pnc.add_argument("--feral", action="store_true", help="Alien Space v3 feral swarm + Cold Guillotine (omega_arsenal feral)")
     pnc.set_defaults(func=cmd_nc)
+
+    prun = sub.add_parser("run", help="Unified OMEGA Harness (SQLite threads, mid-thread model switch, direct HTTP, PTC tools, 4-gate Auditor + Decision-2)")
+    prun.add_argument("goal", nargs="?", default="", help="Goal to execute")
+    prun.add_argument("--model", default="gemini-3.5-flash-lite", help="Model spec (gemini-3.5-flash-lite, gemini-helium, local_omega_llm, openrouter/*, kilo/*, nvidia/*)")
+    prun.add_argument("--thread", default=None, help="Existing thread_id to resume or switch models mid-thread")
+    prun.add_argument("--tools", default=None, help='JSON list of PTC tool calls, e.g. [{"tool":"read","args":{"path":"omega_core/harness.py"}}]')
+    prun.add_argument("--perm", choices=["read", "plan", "full"], default="read")
+    prun.add_argument("--mode", choices=["normal", "plan"], default="normal")
+    prun.add_argument("--forbid", default="", help="Semicolon-separated hard-veto forbidden terms")
+    prun.add_argument("--no-judge", action="store_true", help="Skip Gemini Decision 2 12-axis judge")
+    prun.add_argument("--providers", action="store_true", help="List direct-HTTP providers and live readiness")
+    prun.add_argument("--timeout", type=float, default=22.0)
+    prun.set_defaults(func=cmd_run)
 
     pth = sub.add_parser("think", help="Enforced 4-stage ReDNA -> WorldEvolver -> Minority Sentinel -> Goodhart loop on real models")
     pth.add_argument("target", help="Object / substrate (goal is physically withheld in Stage 1)")
