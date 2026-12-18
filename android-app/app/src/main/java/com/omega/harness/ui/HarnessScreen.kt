@@ -1,5 +1,6 @@
 package com.omega.harness.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,8 +8,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,38 +21,40 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,21 +64,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.omega.harness.ChatItem
+import com.omega.harness.DiffPayload
+import com.omega.harness.GitSummary
 import com.omega.harness.OmegaApi
-import com.omega.harness.ProviderStatus
-import com.omega.harness.PtcTool
+import com.omega.harness.TerminalEntry
 import com.omega.harness.ThreadSummary
 import kotlinx.coroutines.launch
 
-private val AVAILABLE_MODELS = listOf(
-    "gemini-3.5-flash-lite",
+private val MODELS = listOf(
     "gemini-helium",
+    "gemini-3.5-flash-lite",
     "local_omega_llm",
     "agy",
     "agy/gemini-4-neon",
@@ -86,77 +90,103 @@ private val AVAILABLE_MODELS = listOf(
     "nvidia/meta/llama-3.3-70b-instruct",
 )
 
-private val PERM_MODES = listOf("read", "plan", "full")
+private val MODES = listOf("Normal", "Plan", "Enforced")
+private val PERMS = listOf("Read", "Plan", "Full access")
+private val PERM_KEYS = listOf("read", "plan", "full")
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HarnessScreen() {
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val listState = rememberLazyListState()
 
-    var providers by remember { mutableStateOf<List<ProviderStatus>>(emptyList()) }
+    var activeTab by remember { mutableIntStateOf(0) } // 0=Thread, 1=Diff, 2=Terminal
+    var git by remember { mutableStateOf(GitSummary()) }
+    var providersReady by remember { mutableStateOf<List<String>>(emptyList()) }
     var threads by remember { mutableStateOf<List<ThreadSummary>>(emptyList()) }
     var activeThreadId by remember { mutableStateOf<String?>(null) }
-    var selectedModel by remember { mutableStateOf(AVAILABLE_MODELS.first()) }
-    var permIndex by remember { mutableStateOf(0) }
+    var selectedModel by remember { mutableStateOf(MODELS.first()) }
+    var modeIdx by remember { mutableIntStateOf(0) }
+    var permIdx by remember { mutableIntStateOf(2) }
     var judgeOn by remember { mutableStateOf(true) }
-    var attachDoctor by remember { mutableStateOf(false) }
-    var attachRead by remember { mutableStateOf(false) }
-    var readPath by remember { mutableStateOf("omega_core/harness.py") }
+    var persistentOn by remember { mutableStateOf(false) }
     var promptText by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
-    var daemonError by remember { mutableStateOf<String?>(null) }
+    var daemonOffline by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
 
+    var diffPayload by remember { mutableStateOf<DiffPayload?>(null) }
+    var commitMsg by remember { mutableStateOf("") }
+    var commitNote by remember { mutableStateOf("") }
+
+    var termInput by remember { mutableStateOf("") }
+    var termRunning by remember { mutableStateOf(false) }
+    val termLogs = remember { mutableStateListOf<TerminalEntry>() }
     val messages = remember { mutableStateListOf<ChatItem>() }
 
-    fun refreshMeta() {
+    fun refreshAll() {
         scope.launch {
             runCatching {
-                providers = OmegaApi.getProviders()
+                val st = OmegaApi.getStatus()
+                git = st.git
+                providersReady = st.providersReady
+                persistentOn = st.persistentEnabled
+                if (activeThreadId == null && st.persistentThreadId.isNotBlank()) {
+                    activeThreadId = st.persistentThreadId
+                }
                 threads = OmegaApi.getThreads()
-                daemonError = null
+                daemonOffline = false
             }.onFailure {
-                daemonError = "Daemon offline — run `omega ui --port 4444` in AntiGem"
+                daemonOffline = true
             }
         }
     }
 
-    LaunchedEffect(Unit) { refreshMeta() }
+    fun loadDiff() {
+        scope.launch {
+            runCatching {
+                diffPayload = OmegaApi.getDiff()
+                diffPayload?.let { git = it.summary }
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { refreshAll() }
+    LaunchedEffect(activeTab) { if (activeTab == 1) loadDiff() }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet(drawerContainerColor = OmegaSurface) {
+            ModalDrawerSheet(drawerContainerColor = T3Surface) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("SQLite Threads", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    Text("Threads", color = T3Text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                     IconButton(onClick = {
                         activeThreadId = null
                         messages.clear()
                         scope.launch { drawerState.close() }
                     }) {
-                        Icon(Icons.Default.Add, contentDescription = "New thread")
+                        Icon(Icons.Default.Add, contentDescription = "New thread", tint = T3Text)
                     }
                 }
-                HorizontalDivider(color = OmegaSurfaceAlt)
+                HorizontalDivider(color = T3Border)
                 LazyColumn(modifier = Modifier.weight(1f)) {
                     items(threads) { t ->
                         NavigationDrawerItem(
                             label = {
-                                Text(
-                                    "${t.threadId} (${t.count})",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(t.threadId, maxLines = 1, overflow = TextOverflow.Ellipsis, color = T3Text, fontSize = 13.sp)
+                                    Text("${t.count}", color = T3Dim, fontSize = 12.sp)
+                                }
                             },
                             selected = activeThreadId == t.threadId,
                             onClick = {
                                 activeThreadId = t.threadId
+                                activeTab = 0
                                 scope.launch {
                                     drawerState.close()
                                     runCatching {
@@ -174,209 +204,212 @@ fun HarnessScreen() {
         },
     ) {
         Scaffold(
-            containerColor = OmegaBg,
+            containerColor = T3Canvas,
             topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = OmegaSurface),
-                    navigationIcon = {
+                Column(modifier = Modifier.fillMaxWidth().background(T3Canvas)) {
+                    Spacer(Modifier.height(28.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                            Icon(Icons.Default.Menu, contentDescription = "Threads")
+                            Icon(Icons.Default.Menu, contentDescription = "Threads", tint = T3Text)
                         }
-                    },
-                    title = {
-                        Column {
-                            Text("OMEGA Harness", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            Text(
-                                text = activeThreadId ?: "New thread · switch models anytime",
-                                fontSize = 11.sp,
-                                color = OmegaMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    },
-                    actions = {
-                        Surface(
-                            color = OmegaSurfaceAlt,
-                            shape = RoundedCornerShape(10.dp),
+                        Text(
+                            git.repo,
+                            color = T3Text,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { showModelSheet = true }
-                                .padding(horizontal = 4.dp),
+                                .border(1.dp, T3Border, RoundedCornerShape(7.dp))
+                                .background(T3Surface, RoundedCornerShape(7.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(14.dp), tint = OmegaAccent)
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    selectedModel.substringAfterLast('/'),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        IconButton(onClick = { refreshMeta() }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Refresh")
-                        }
-                    },
-                )
-            },
-            bottomBar = {
-                Surface(
-                    color = OmegaSurface,
-                    tonalElevation = 4.dp,
-                    modifier = Modifier.fillMaxWidth().imePadding().navigationBarsPadding(),
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            FilterChip(
-                                selected = permIndex == 2,
-                                onClick = { permIndex = (permIndex + 1) % PERM_MODES.size },
-                                label = { Text("perm: ${PERM_MODES[permIndex]}", fontSize = 12.sp) },
-                            )
-                            FilterChip(
-                                selected = judgeOn,
-                                onClick = { judgeOn = !judgeOn },
-                                label = { Text("D2 Judge", fontSize = 12.sp) },
-                            )
-                            FilterChip(
-                                selected = attachDoctor,
-                                onClick = { attachDoctor = !attachDoctor },
-                                label = { Text("+ doctor", fontSize = 12.sp) },
-                            )
-                            FilterChip(
-                                selected = attachRead,
-                                onClick = { attachRead = !attachRead },
-                                label = { Text("+ read", fontSize = 12.sp) },
+                            Text(
+                                "${git.branch} · ${if (git.worktrees > 1) "${git.worktrees} wt" else "worktree"}",
+                                color = T3Muted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
                             )
                         }
-                        if (attachRead) {
-                            Spacer(Modifier.height(6.dp))
-                            OutlinedTextField(
-                                value = readPath,
-                                onValueChange = { readPath = it },
-                                singleLine = true,
-                                label = { Text("Relative file path") },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                value = promptText,
-                                onValueChange = { promptText = it },
-                                placeholder = { Text("Goal or task…") },
-                                maxLines = 4,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(14.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Surface(
-                                color = if (sending || promptText.isBlank()) OmegaSurfaceAlt else OmegaAccent,
-                                shape = CircleShape,
+                        Spacer(Modifier.weight(1f))
+                        if (persistentOn) {
+                            Box(
                                 modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .clickable(enabled = !sending && promptText.isNotBlank()) {
-                                        val goal = promptText.trim()
-                                        promptText = ""
-                                        val tools = buildList {
-                                            if (attachDoctor) add(PtcTool("bash", mapOf("cmd" to "omega-doctor")))
-                                            if (attachRead && readPath.isNotBlank()) {
-                                                add(PtcTool("read", mapOf("path" to readPath.trim(), "max_bytes" to 8000)))
-                                            }
-                                        }
-                                        messages.add(ChatItem(role = "user", model = selectedModel, answer = goal))
-                                        sending = true
-                                        scope.launch {
-                                            runCatching {
-                                                val (tid, reply) = OmegaApi.runHarness(
-                                                    goal = goal,
-                                                    model = selectedModel,
-                                                    threadId = activeThreadId,
-                                                    permissionMode = PERM_MODES[permIndex],
-                                                    enableDecision2Judge = judgeOn,
-                                                    tools = tools,
-                                                )
-                                                activeThreadId = tid
-                                                messages.add(reply)
-                                                threads = OmegaApi.getThreads()
-                                                if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
-                                            }.onFailure { err ->
-                                                messages.add(
-                                                    ChatItem(
-                                                        role = "assistant",
-                                                        model = selectedModel,
-                                                        answer = "",
-                                                        error = err.message ?: "Request failed",
-                                                    )
-                                                )
-                                            }
-                                            sending = false
-                                        }
-                                    },
+                                    .border(1.dp, T3Green.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (sending) {
-                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
-                                    } else {
-                                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Color.White)
-                                    }
-                                }
+                                Text("PERSIST", color = T3Green, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                             }
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        IconButton(onClick = { refreshAll(); if (activeTab == 1) loadDiff() }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = T3Muted, modifier = Modifier.size(19.dp))
                         }
                     }
+                    HorizontalDivider(color = T3Border, thickness = 1.dp)
+
+                    // T3 Segmented Tab Strip: Thread | Diff +X -Y | Terminal
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        T3TabButton(
+                            label = "Thread",
+                            active = activeTab == 0,
+                            modifier = Modifier.weight(1f),
+                            onClick = { activeTab = 0 },
+                        )
+                        T3DiffTabButton(
+                            added = git.added,
+                            deleted = git.deleted,
+                            active = activeTab == 1,
+                            modifier = Modifier.weight(1f),
+                            onClick = { activeTab = 1 },
+                        )
+                        T3TabButton(
+                            label = "Terminal",
+                            active = activeTab == 2,
+                            modifier = Modifier.weight(1f),
+                            onClick = { activeTab = 2 },
+                        )
+                    }
+                    HorizontalDivider(color = T3Border, thickness = 1.dp)
+                }
+            },
+            bottomBar = {
+                if (activeTab == 0) {
+                    T3FloatingComposer(
+                        promptText = promptText,
+                        onPromptChange = { promptText = it },
+                        selectedModel = selectedModel,
+                        onModelClick = { showModelSheet = true },
+                        modeLabel = MODES[modeIdx],
+                        onModeClick = { modeIdx = (modeIdx + 1) % MODES.size },
+                        persistentOn = persistentOn,
+                        onPersistentToggle = {
+                            val next = !persistentOn
+                            persistentOn = next
+                            scope.launch {
+                                runCatching { OmegaApi.setPersistent(next, promptText.ifBlank { "active" }, activeThreadId ?: "") }
+                            }
+                        },
+                        judgeOn = judgeOn,
+                        onJudgeToggle = { judgeOn = !judgeOn },
+                        sending = sending,
+                        branch = git.branch,
+                        providersShort = if (providersReady.isEmpty()) "offline" else providersReady.take(3).joinToString(" / "),
+                        permLabel = PERMS[permIdx],
+                        onPermCycle = { permIdx = (permIdx + 1) % PERMS.size },
+                        onSend = {
+                            val goal = promptText.trim()
+                            if (goal.isEmpty() || sending) return@T3FloatingComposer
+                            promptText = ""
+                            messages.add(ChatItem(role = "user", model = selectedModel, answer = goal))
+                            sending = true
+                            scope.launch {
+                                runCatching {
+                                    val (tid, reply) = OmegaApi.runHarness(
+                                        goal = goal,
+                                        model = selectedModel,
+                                        threadId = activeThreadId,
+                                        permissionMode = PERM_KEYS[permIdx],
+                                        interactionMode = if (modeIdx == 1) "plan" else "normal",
+                                        enableDecision2Judge = judgeOn,
+                                        enforcedMode = modeIdx == 2,
+                                    )
+                                    activeThreadId = tid
+                                    if (persistentOn) {
+                                        runCatching { OmegaApi.setPersistent(true, goal, tid) }
+                                    }
+                                    messages.add(reply)
+                                    refreshAll()
+                                    if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+                                }.onFailure { err ->
+                                    messages.add(ChatItem(role = "assistant", model = selectedModel, answer = "", error = err.message ?: "Request failed"))
+                                }
+                                sending = false
+                            }
+                        },
+                    )
                 }
             },
         ) { padding ->
             Column(modifier = Modifier.fillMaxSize().padding(padding)) {
-                // Live Provider Strip
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(OmegaSurface)
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    for (p in providers) {
-                        val color = if (p.ready) OmegaPass else OmegaVeto
-                        Box(
-                            modifier = Modifier
-                                .border(1.dp, color.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                                .background(color.copy(alpha = 0.12f), RoundedCornerShape(999.dp))
-                                .padding(horizontal = 9.dp, vertical = 3.dp),
+                if (daemonOffline) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().background(T3Red.copy(alpha = 0.14f)).padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text("Control plane offline — run `omega ui --port 4444` in AntiGem", color = T3Red, fontSize = 12.sp)
+                    }
+                }
+
+                when (activeTab) {
+                    0 -> {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
-                            Text("${if (p.ready) "●" else "○"} ${p.name}", fontSize = 11.sp, color = color)
+                            itemsIndexed(messages) { idx, item ->
+                                if (item.role == "user") {
+                                    T3UserPill(item)
+                                } else {
+                                    T3EditorialAssistantBlock(
+                                        item = item,
+                                        onViewDiff = { activeTab = 1 },
+                                        onApprove = {
+                                            messages[idx] = item.copy(approvalPending = false, approvalDecision = "Approved")
+                                        },
+                                        onDecline = {
+                                            messages[idx] = item.copy(approvalPending = false, approvalDecision = "Declined")
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
-                }
 
-                daemonError?.let { msg ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(OmegaVeto.copy(alpha = 0.18f))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                    ) {
-                        Text(msg, color = OmegaVeto, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    1 -> {
+                        T3DiffScreen(
+                            diff = diffPayload,
+                            commitMsg = commitMsg,
+                            onCommitMsgChange = { commitMsg = it },
+                            commitNote = commitNote,
+                            onCommit = {
+                                val msg = commitMsg.trim()
+                                if (msg.isEmpty()) return@T3DiffScreen
+                                scope.launch {
+                                    runCatching {
+                                        val (_, out) = OmegaApi.commitAll(msg)
+                                        commitNote = out
+                                        commitMsg = ""
+                                        loadDiff()
+                                    }.onFailure { commitNote = it.message ?: "Commit error" }
+                                }
+                            },
+                        )
                     }
-                }
 
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(messages) { item ->
-                        MessageCard(item)
+                    2 -> {
+                        T3TerminalScreen(
+                            logs = termLogs,
+                            input = termInput,
+                            running = termRunning,
+                            onInputChange = { termInput = it },
+                            onRunCmd = { cmd ->
+                                val c = cmd.trim()
+                                if (c.isEmpty() || termRunning) return@T3TerminalScreen
+                                termInput = ""
+                                termRunning = true
+                                scope.launch {
+                                    runCatching { termLogs.add(OmegaApi.runTerminal(c)) }
+                                        .onFailure { termLogs.add(TerminalEntry(c, 1, "", it.message ?: "error", 0.0)) }
+                                    termRunning = false
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -384,32 +417,29 @@ fun HarnessScreen() {
     }
 
     if (showModelSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showModelSheet = false },
-            containerColor = OmegaSurface,
-        ) {
+        ModalBottomSheet(onDismissRequest = { showModelSheet = false }, containerColor = T3Surface) {
             Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
                 Text(
                     "Switch Model (Mid-Thread)",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
+                    color = T3Text,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.sp,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
                 )
-                for (m in AVAILABLE_MODELS) {
+                HorizontalDivider(color = T3Border)
+                for (m in MODELS) {
                     val active = m == selectedModel
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                selectedModel = m
-                                showModelSheet = false
-                            }
-                            .background(if (active) OmegaAccent.copy(alpha = 0.16f) else Color.Transparent)
+                            .clickable { selectedModel = m; showModelSheet = false }
+                            .background(if (active) T3Pill else Color.Transparent)
                             .padding(horizontal = 20.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(m, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
-                        if (active) Text("ACTIVE", color = OmegaAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(m, color = if (active) T3Text else T3Muted, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                        if (active) Icon(Icons.Default.Check, contentDescription = null, tint = T3Text, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -417,61 +447,181 @@ fun HarnessScreen() {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MessageCard(item: ChatItem) {
-    val isUser = item.role == "user"
-    val bg = if (isUser) Color(0xFF101C33) else OmegaSurface
-    val border = if (isUser) OmegaAccent.copy(alpha = 0.45f) else OmegaSurfaceAlt
-
+private fun T3TabButton(label: String, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, border, RoundedCornerShape(14.dp))
-            .background(bg, RoundedCornerShape(14.dp))
-            .padding(12.dp),
+        modifier = modifier.clickable(onClick = onClick).padding(top = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        Text(label, color = if (active) T3Text else T3Muted, fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+        Spacer(Modifier.height(9.dp))
+        Box(modifier = Modifier.fillMaxWidth().height(2.dp).background(if (active) T3Text else Color.Transparent))
+    }
+}
+
+@Composable
+private fun T3DiffTabButton(added: Int, deleted: Int, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Column(
+        modifier = modifier.clickable(onClick = onClick).padding(top = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Diff", color = if (active) T3Text else T3Muted, fontSize = 13.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+            if (added > 0 || deleted > 0) {
+                Text("+$added", color = T3Green, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                Text("-$deleted", color = T3Red, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+            }
+        }
+        Spacer(Modifier.height(9.dp))
+        Box(modifier = Modifier.fillMaxWidth().height(2.dp).background(if (active) T3Text else Color.Transparent))
+    }
+}
+
+@Composable
+private fun T3UserPill(item: ChatItem) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.86f)
+                .border(1.dp, T3Border, RoundedCornerShape(12.dp))
+                .background(T3Pill, RoundedCornerShape(12.dp))
+                .padding(12.dp),
         ) {
-            BadgeChip(
-                text = if (item.wallMs > 0) "${item.model} · ${item.wallMs.toInt()}ms" else item.model,
-                color = OmegaAccent,
+            Text("● You · ${item.model}", color = T3Dim, fontSize = 11.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(item.answer, color = T3Text, fontSize = 14.sp, lineHeight = 20.sp)
+        }
+    }
+}
+
+@Composable
+private fun T3EditorialAssistantBlock(
+    item: ChatItem,
+    onViewDiff: () -> Unit,
+    onApprove: () -> Unit,
+    onDecline: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        // Collapsible T3 "Worked for X.Xs · N tools" trace
+        Row(
+            modifier = Modifier.clickable { expanded = !expanded }.padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (item.wallMs > 0) "Worked for ${"%.1f".format(item.wallMs / 1000.0)}s · ${item.toolCount} tools · ${item.model}" else item.model,
+                color = T3Dim,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
             )
-            item.auditorPassed?.let { passed ->
-                BadgeChip(
-                    text = if (passed) "4-Gate PASS" else "VETO: ${item.vetoReasons.joinToString(",")}",
-                    color = if (passed) OmegaPass else OmegaVeto,
+            Icon(
+                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = null,
+                tint = T3Dim,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        if (item.error.isNotBlank()) {
+            Text("ERROR: ${item.error}", color = T3Red, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+        } else {
+            Text(item.answer, color = T3Text, fontSize = 14.sp, lineHeight = 21.sp)
+            if (item.rationale.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(item.rationale, color = T3Muted, fontSize = 13.sp, lineHeight = 19.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            item.auditorPassed?.let { ok ->
+                Text(
+                    text = if (ok) "• 4-Gate Auditor: PASS" else "• 4-Gate Auditor: VETO (${item.vetoReasons.joinToString(", ")})",
+                    color = if (ok) T3Green else T3Red,
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
                 )
             }
             if (item.d2Summary.isNotBlank()) {
-                BadgeChip(text = item.d2Summary, color = OmegaMuted)
+                Text("• ${item.d2Summary}", color = T3Muted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
             }
-        }
-        Spacer(Modifier.height(8.dp))
-        if (item.error.isNotBlank()) {
-            Text("ERROR: ${item.error}", color = OmegaVeto, fontSize = 14.sp)
-        } else {
-            Text(item.answer, fontSize = 14.sp, lineHeight = 20.sp)
-            if (item.rationale.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Text(item.rationale, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.84f), lineHeight = 19.sp)
-            }
-            if (item.falsificationTest.isNotBlank()) {
+            if (expanded && item.falsificationTest.isNotBlank()) {
                 Spacer(Modifier.height(8.dp))
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(OmegaBg, RoundedCornerShape(8.dp))
-                        .padding(8.dp),
+                        .border(1.dp, T3Border, RoundedCornerShape(8.dp))
+                        .background(T3Surface, RoundedCornerShape(8.dp))
+                        .padding(10.dp),
                 ) {
+                    Text("Falsifier: ${item.falsificationTest}", color = T3Muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                }
+            }
+        }
+
+        // Inline T3 Diff Summary Bar
+        if (item.changedFiles > 0) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, T3Border, RoundedCornerShape(10.dp))
+                    .background(T3Surface, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Default.Description, contentDescription = null, tint = T3Muted, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("${item.changedFiles} changed files", color = T3Text, fontSize = 12.sp)
+                Spacer(Modifier.width(8.dp))
+                Text("+${item.added}", color = T3Green, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                Spacer(Modifier.width(4.dp))
+                Text("-${item.deleted}", color = T3Red, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    color = T3Pill,
+                    shape = RoundedCornerShape(7.dp),
+                    border = BorderStroke(1.dp, T3Border),
+                    modifier = Modifier.clickable(onClick = onViewDiff),
+                ) {
+                    Text("View diff", color = T3Text, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                }
+            }
+        }
+
+        // Inline Approval / Sentinel Veto Card
+        if (item.approvalPending || item.approvalDecision.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, T3Border, RoundedCornerShape(10.dp))
+                    .background(T3Surface, RoundedCornerShape(10.dp)),
+            ) {
+                Box(modifier = Modifier.width(3.dp).height(86.dp).background(T3Amber))
+                Column(modifier = Modifier.padding(12.dp).fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Shield, contentDescription = null, tint = T3Amber, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Minority Sentinel · ${item.model}", color = T3Text, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        "Falsifier: ${item.falsificationTest}",
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = OmegaMuted,
+                        if (item.approvalDecision.isNotBlank()) "Decision: ${item.approvalDecision}" else "Flagged by 4-Gate Auditor — review before proceeding",
+                        color = T3Muted,
+                        fontSize = 12.sp,
                     )
+                    if (item.approvalPending) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(color = T3Pill, shape = RoundedCornerShape(7.dp), border = BorderStroke(1.dp, T3Border), modifier = Modifier.clickable(onClick = onApprove)) {
+                                Text("Approve", color = T3Text, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+                            }
+                            Surface(color = Color.Transparent, shape = RoundedCornerShape(7.dp), border = BorderStroke(1.dp, T3Border), modifier = Modifier.clickable(onClick = onDecline)) {
+                                Text("Decline", color = T3Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -479,12 +629,254 @@ private fun MessageCard(item: ChatItem) {
 }
 
 @Composable
-private fun BadgeChip(text: String, color: Color) {
+private fun T3FloatingComposer(
+    promptText: String,
+    onPromptChange: (String) -> Unit,
+    selectedModel: String,
+    onModelClick: () -> Unit,
+    modeLabel: String,
+    onModeClick: () -> Unit,
+    persistentOn: Boolean,
+    onPersistentToggle: () -> Unit,
+    judgeOn: Boolean,
+    onJudgeToggle: () -> Unit,
+    sending: Boolean,
+    branch: String,
+    providersShort: String,
+    permLabel: String,
+    onPermCycle: () -> Unit,
+    onSend: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(T3Canvas)
+            .imePadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, T3Border, RoundedCornerShape(16.dp))
+                .background(T3Surface, RoundedCornerShape(16.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        ) {
+            Box(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                if (promptText.isEmpty()) {
+                    Text("Ask for changes, follow-ups, or @file…", color = T3Dim, fontSize = 14.sp)
+                }
+                BasicTextField(
+                    value = promptText,
+                    onValueChange = onPromptChange,
+                    textStyle = TextStyle(color = T3Text, fontSize = 14.sp, lineHeight = 20.sp),
+                    cursorBrush = SolidColor(T3Text),
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    T3MiniPill(selectedModel.substringAfterLast('/') + " ▾", active = false, onClick = onModelClick)
+                    T3MiniPill(modeLabel, active = modeLabel == "Enforced", onClick = onModeClick)
+                    T3MiniPill("Persist", active = persistentOn, onClick = onPersistentToggle)
+                    T3MiniPill("D2", active = judgeOn, onClick = onJudgeToggle)
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(if (sending || promptText.isBlank()) T3Pill else T3Text)
+                        .clickable(enabled = !sending && promptText.isNotBlank(), onClick = onSend),
+                ) {
+                    if (sending) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = T3Text)
+                    } else {
+                        Icon(
+                            Icons.Default.ArrowUpward,
+                            contentDescription = "Send",
+                            tint = if (promptText.isBlank()) T3Dim else T3Canvas,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "⎇ $branch · ● $providersShort",
+                color = T3Dim,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                permLabel,
+                color = if (permLabel == "Full access") T3Text else T3Muted,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.clickable(onClick = onPermCycle),
+            )
+        }
+    }
+}
+
+@Composable
+private fun T3MiniPill(label: String, active: Boolean, onClick: () -> Unit) {
     Box(
         modifier = Modifier
-            .background(color.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
-            .padding(horizontal = 7.dp, vertical = 2.dp),
+            .border(1.dp, if (active) T3Text.copy(alpha = 0.65f) else T3Border, RoundedCornerShape(999.dp))
+            .background(if (active) T3Text.copy(alpha = 0.14f) else T3Pill, RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
     ) {
-        Text(text, color = color, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text(label, color = if (active) T3Text else T3Muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+    }
+}
+
+@Composable
+private fun T3DiffScreen(
+    diff: DiffPayload?,
+    commitMsg: String,
+    onCommitMsgChange: (String) -> Unit,
+    commitNote: String,
+    onCommit: () -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize().imePadding().navigationBarsPadding()) {
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (diff == null || (diff.diffText.isBlank() && diff.statusShort.isBlank())) {
+                item { Text("Working tree clean.", color = T3Dim, fontFamily = FontFamily.Monospace, fontSize = 13.sp) }
+            } else {
+                items(diff.files) { f ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().background(T3Surface, RoundedCornerShape(8.dp)).border(1.dp, T3Border, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(f.path, color = T3Text, fontSize = 12.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text("+${f.added} -${f.deleted}", color = T3Muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    }
+                }
+                item { Spacer(Modifier.height(8.dp)) }
+                val lines = diff.diffText.lines().take(400)
+                items(lines) { ln ->
+                    val bg = when {
+                        ln.startsWith("+") && !ln.startsWith("+++") -> T3Green.copy(alpha = 0.13f)
+                        ln.startsWith("-") && !ln.startsWith("---") -> T3Red.copy(alpha = 0.14f)
+                        else -> Color.Transparent
+                    }
+                    val fg = when {
+                        ln.startsWith("+") && !ln.startsWith("+++") -> T3Green
+                        ln.startsWith("-") && !ln.startsWith("---") -> T3Red
+                        ln.startsWith("@@") -> T3Amber
+                        else -> T3Muted
+                    }
+                    Text(ln, color = fg, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.fillMaxWidth().background(bg).padding(horizontal = 6.dp, vertical = 1.dp))
+                }
+            }
+        }
+        if (commitNote.isNotBlank()) {
+            Text(commitNote, color = T3Muted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().background(T3Surface).border(1.dp, T3Border).padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                if (commitMsg.isEmpty()) Text("Commit message…", color = T3Dim, fontSize = 13.sp)
+                BasicTextField(
+                    value = commitMsg,
+                    onValueChange = onCommitMsgChange,
+                    textStyle = TextStyle(color = T3Text, fontSize = 13.sp),
+                    cursorBrush = SolidColor(T3Text),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Surface(color = T3Text, shape = RoundedCornerShape(8.dp), modifier = Modifier.clickable(onClick = onCommit)) {
+                Text("Commit", color = T3Canvas, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun T3TerminalScreen(
+    logs: List<TerminalEntry>,
+    input: String,
+    running: Boolean,
+    onInputChange: (String) -> Unit,
+    onRunCmd: (String) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize().imePadding().navigationBarsPadding()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (preset in listOf("omega-doctor", "git status --short", "omega run --providers", "python3 -m unittest tests.test_harness")) {
+                T3MiniPill(preset, active = false, onClick = { onRunCmd(preset) })
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(logs) { e ->
+                Column(modifier = Modifier.fillMaxWidth().border(1.dp, T3Border, RoundedCornerShape(8.dp)).background(T3Surface, RoundedCornerShape(8.dp)).padding(10.dp)) {
+                    Text("$ ${e.cmd}  [rc=${e.rc} · ${e.ms.toInt()}ms]", color = if (e.rc == 0) T3Green else T3Red, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    if (e.stdout.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(e.stdout, color = T3Text, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    }
+                    if (e.stderr.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(e.stderr, color = T3Red, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().background(T3Surface).border(1.dp, T3Border).padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("$ ", color = T3Dim, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+            Box(modifier = Modifier.weight(1f)) {
+                if (input.isEmpty()) Text("Run guarded shell command…", color = T3Dim, fontSize = 13.sp)
+                BasicTextField(
+                    value = input,
+                    onValueChange = onInputChange,
+                    textStyle = TextStyle(color = T3Text, fontSize = 13.sp, fontFamily = FontFamily.Monospace),
+                    cursorBrush = SolidColor(T3Text),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Surface(color = if (running) T3Pill else T3Text, shape = RoundedCornerShape(8.dp), modifier = Modifier.clickable(enabled = !running) { onRunCmd(input) }) {
+                Text(if (running) "…" else "Run", color = if (running) T3Muted else T3Canvas, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+            }
+        }
     }
 }

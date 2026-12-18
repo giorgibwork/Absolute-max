@@ -5,30 +5,35 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-val OmegaBg = Color(0xFF07090E)
-val OmegaSurface = Color(0xFF111622)
-val OmegaSurfaceAlt = Color(0xFF171E2E)
-val OmegaAccent = Color(0xFF4F8CFF)
-val OmegaPass = Color(0xFF22C55E)
-val OmegaVeto = Color(0xFFEF4444)
-val OmegaMuted = Color(0xFF8C98B3)
+// T3 Code pitch zinc-black monochrome palette
+val T3Canvas = Color(0xFF09090B)
+val T3Surface = Color(0xFF141417)
+val T3Pill = Color(0xFF18181B)
+val T3Border = Color(0xFF27272A)
+val T3Text = Color(0xFFFAFAFA)
+val T3Muted = Color(0xFFA1A1AA)
+val T3Dim = Color(0xFF71717A)
+val T3Green = Color(0xFF22C55E)
+val T3Red = Color(0xFFEF4444)
+val T3Amber = Color(0xFFF59E0B)
 
-private val OmegaDarkScheme = darkColorScheme(
-    primary = OmegaAccent,
-    onPrimary = Color.White,
-    background = OmegaBg,
-    onBackground = Color(0xFFE8EDF7),
-    surface = OmegaSurface,
-    onSurface = Color(0xFFE8EDF7),
-    surfaceVariant = OmegaSurfaceAlt,
-    onSurfaceVariant = OmegaMuted,
-    error = OmegaVeto,
+private val T3DarkScheme = darkColorScheme(
+    primary = T3Text,
+    onPrimary = T3Canvas,
+    background = T3Canvas,
+    onBackground = T3Text,
+    surface = T3Surface,
+    onSurface = T3Text,
+    surfaceVariant = T3Pill,
+    onSurfaceVariant = T3Muted,
+    outline = T3Border,
+    error = T3Red,
 )
 
 @Composable
 fun OmegaTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = OmegaDarkScheme,
+        colorScheme = T3DarkScheme,
         content = content,
     )
 }
