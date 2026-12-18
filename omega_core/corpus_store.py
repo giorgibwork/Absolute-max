@@ -99,7 +99,9 @@ TIER2_DOMAINS = (
     "openalex.org", "huggingface.co", "qiita.com", "habr.com", "ietf.org", "rfc-editor.org",
     "news.hada.io", "gitee.com",
 )
-LOW_SIGNAL_DOMAINS = ("medium.com", "dev.to", "geeksforgeeks.org", "w3schools.com", "quora.com")
+LOW_SIGNAL_DOMAINS = ("medium.com", "dev.to", "geeksforgeeks.org", "w3schools.com",
+    "blogspot.com",
+    "wordpress.com", "quora.com")
 
 
 def _host_matches(host: str, domain: str) -> bool:

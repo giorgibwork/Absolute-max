@@ -1612,6 +1612,116 @@ def check_run2_10mods() -> list[CheckResult]:
     return results
 
 
+
+
+def check_run3_10mods() -> list[CheckResult]:
+    sec = "28_behav_run3_10mods"
+    results: list[CheckResult] = []
+    tmp_base = Path(os.environ.get("TMPDIR", str(HOME / ".antigem" / "tmp")))
+    tmp_base.mkdir(parents=True, exist_ok=True)
+
+    # 1. compact_anchor
+    def _m21_compact_anchor() -> tuple[bool, str]:
+        from omega_core import compact_anchor, get_paths
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_ca_") as td:
+            op = get_paths(td)
+            compact_anchor.save_anchor("conv_test", {"goal": "keep_zero_openrouter", "step": 3}, paths=op)
+            got = compact_anchor.load_anchor("conv_test", paths=op)
+            ok = got.get("goal") == "keep_zero_openrouter" and got.get("step") == 3
+            return ok, f"got={got.get('goal')} step={got.get('step')}"
+
+    # 2. wiring_audit
+    def _m22_wiring_audit() -> tuple[bool, str]:
+        from omega_core import wiring_audit
+        wa = wiring_audit.audit_wiring(str(REPO))
+        ok = bool(wa.get("ok")) and int(wa.get("files_scanned") or 0) >= 80 and len(wa.get("broken_contracts") or []) == 0
+        return ok, f"ok={wa.get('ok')} files={wa.get('files_scanned')} broken={len(wa.get('broken_contracts') or [])}"
+
+    # 3. verification_engines
+    def _m23_verification_engines() -> tuple[bool, str]:
+        from omega_core import verification_engines as ve
+        fp = ve.compute_repo_fingerprint(REPO)
+        pbt = ve.run_builtin_pbt_self_check()
+        ok = len(str(fp.get("fingerprint", ""))) == 64 and bool(pbt.get("ok"))
+        return ok, f"files={fp.get('file_count')} pbt_ok={pbt.get('ok')}"
+
+    # 4. dsh_engines
+    def _m24_dsh_engines() -> tuple[bool, str]:
+        from omega_core import dsh_engines as de
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_de_") as td:
+            lp = Path(td) / "grepmem.jsonl"
+            de.grepmem_append("assistant", "fixed frame_watch threading lock bug", session_id="s1", log_path=lp)
+            res = de.grep_history("frame_watch", log_path=lp)
+            hits = res.get("hits") if isinstance(res, dict) else res
+            ok = bool(hits) and len(hits) >= 1
+            return ok, f"hits={len(hits) if hits else 0}"
+
+    # 5. auto_intent
+    def _m25_auto_intent() -> tuple[bool, str]:
+        from omega_core import auto_intent as ai
+        r_bug = ai.classify_intent("fix the broken bug in omni.py and run tests")
+        r_none = ai.classify_intent("hi")
+        ok = r_bug == "bug_audit" and r_none == "none"
+        return ok, f"bug={r_bug} short={r_none}"
+
+    # 6. dsh_contracts
+    def _m26_dsh_contracts() -> tuple[bool, str]:
+        from omega_core import dsh_contracts as dc
+        r_del = dc.classify_reversibility("rm -rf ~/projects/Absolute-max")
+        r_read = dc.classify_reversibility("git status")
+        ok = isinstance(r_del, dict) and isinstance(r_read, dict) and r_del != r_read
+        return ok, f"del={r_del.get('tier') or r_del.get('class')} read={r_read.get('tier') or r_read.get('class')}"
+
+    # 7. attention_heads
+    def _m27_attention_heads() -> tuple[bool, str]:
+        from omega_core import attention_heads as ah
+        m37 = ah.route_attention_heads("Give me a non-consensus Move 37 redesign for mobile LLM routing")
+        ok = bool(m37.get("active")) and m37.get("route") == "move-37"
+        return ok, f"active={m37.get('active')} route={m37.get('route')}"
+
+    # 8. ticket
+    def _m28_ticket() -> tuple[bool, str]:
+        from omega_core import get_paths, ticket
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_tk_") as td:
+            op = get_paths(td)
+            reg = ticket.TicketRegistry(op)
+            tk = ticket.Ticket(goal="Patch bug", success="exit=0", fail="nonzero", max_turns=5, tool_class="READ")
+            txt = ticket.ticket_to_text(tk)
+            ok = reg is not None and "Patch bug" in txt and bool(ticket.check_tool_class_allowed("READ", "READ"))
+            return ok, f"txt_len={len(txt)}"
+
+    # 9. corpus_store
+    def _m29_corpus_store() -> tuple[bool, str]:
+        from omega_core import corpus_store as cs
+        s_arxiv = cs.score_source_authority("https://arxiv.org/abs/2602.23681")
+        s_spam = cs.score_source_authority("https://random-spam.blogspot.com/post")
+        ok = s_arxiv > s_spam and s_arxiv >= 0.9 and s_spam <= 0.4
+        return ok, f"arxiv={s_arxiv} blogspot={s_spam}"
+
+    # 10. power_kit
+    def _m30_power_kit() -> tuple[bool, str]:
+        from omega_core import power_kit as pk
+        y1 = pk.extract_yt_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        y2 = pk.extract_yt_id("https://youtu.be/dQw4w9WgXcQ?t=42")
+        y_bad = pk.extract_yt_id("https://example.com/not-youtube")
+        ok = y1 == "dQw4w9WgXcQ" and y2 == "dQw4w9WgXcQ" and y_bad == ""
+        return ok, f"y1={y1} y2={y2} y_bad={y_bad!r}"
+
+    results.extend([
+        run_check(sec, "mod21_compact_anchor_roundtrip", _m21_compact_anchor),
+        run_check(sec, "mod22_wiring_audit_zero_broken", _m22_wiring_audit),
+        run_check(sec, "mod23_verification_engines_fp_and_pbt", _m23_verification_engines),
+        run_check(sec, "mod24_dsh_engines_grepmem_roundtrip", _m24_dsh_engines),
+        run_check(sec, "mod25_auto_intent_bug_vs_short", _m25_auto_intent),
+        run_check(sec, "mod26_dsh_contracts_reversibility", _m26_dsh_contracts),
+        run_check(sec, "mod27_attention_heads_move37_route", _m27_attention_heads),
+        run_check(sec, "mod28_ticket_registry_and_text", _m28_ticket),
+        run_check(sec, "mod29_corpus_store_authority_vs_blogspot", _m29_corpus_store),
+        run_check(sec, "mod30_power_kit_yt_id_rejects_non_yt", _m30_power_kit),
+    ])
+    return results
+
+
 def main() -> int:
     args = set(sys.argv[1:])
     if "-h" in args or "--help" in args:
@@ -1659,6 +1769,7 @@ def main() -> int:
     all_results.extend(check_nextgen_modules_behavior(fast=fast))
     all_results.extend(check_run1_10mods_and_wiring())
     all_results.extend(check_run2_10mods())
+    all_results.extend(check_run3_10mods())
 
     total = len(all_results)
     passed = sum(1 for r in all_results if r.ok)

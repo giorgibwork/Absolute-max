@@ -101,7 +101,7 @@ def extract_yt_id(url_or_id: str) -> str:
     if re.fullmatch(r"[A-Za-z0-9_-]{11}", s):
         return s
     m = _YT_ID_RE.search(s)
-    return m.group(1) if m else s
+    return m.group(1) if m else ""
 
 
 def yt_transcript(
