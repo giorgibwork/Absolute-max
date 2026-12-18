@@ -8,6 +8,7 @@ auto-hydrate on-demand per turn via PreInvocation JIT hydration.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
@@ -59,10 +60,8 @@ def record_prefix_audit(prefix: str) -> dict:
 
 
 def main() -> None:
-    try:
+    with contextlib.suppress(Exception):
         _ = sys.stdin.read()
-    except Exception:
-        pass
 
     # Keep permanent Gemini App MCP bridge awake (guarded by flock inside start_mcp_bridge.sh)
     try:
@@ -96,10 +95,8 @@ def main() -> None:
     if not os.path.exists(os.path.expanduser("~/.antigem/state/omegactld.sock")):
         omega_bin = os.path.expanduser("~/.local/bin/omega")
         if os.path.isfile(omega_bin):
-            try:
+            with contextlib.suppress(Exception):
                 subprocess.Popen([omega_bin, "prewarm"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            except Exception:
-                pass
 
     # Clean uncaged mode (default): keep Step 0 prompt load at 0 bytes so new chats start sharp
     # without meta-prompt bureaucracy. Set OMEGA_VERBOSE_SESSION=1 to restore legacy L1 prefix dump.
@@ -147,13 +144,15 @@ def main() -> None:
         import json as _json
         _hpath = os.path.expanduser("~/projects/hardlines.json")
         if os.path.isfile(_hpath):
-            _h = _json.load(open(_hpath))
+            with open(_hpath, encoding="utf-8") as _hf:
+                _h = _json.load(_hf)
             _hl = "\n".join("- " + x["rule"] for x in _h.get("hardlines", [])[:10])
             if _hl:
                 blocks.append("<os_hardlines>\n" + _hl + "\n</os_hardlines>")
         _gpath = os.path.expanduser("~/projects/GOALS.md")
         if os.path.isfile(_gpath):
-            _g = open(_gpath).read()
+            with open(_gpath, encoding="utf-8") as _gf:
+                _g = _gf.read()
             # keep ~1200 chars max so the prefix stays lean and KV-cache friendly
             _g = _g.split("## Active mission")[0][:800].strip()
             if _g:

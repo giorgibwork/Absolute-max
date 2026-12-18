@@ -40,7 +40,7 @@ def _fast_skip_possible(payload: dict) -> bool:
         return False
 
     try:
-        with open(st_path, "r", encoding="utf-8") as f:
+        with open(st_path, encoding="utf-8") as f:
             st = json.load(f)
     except Exception:
         return False
@@ -61,7 +61,7 @@ def _fast_skip_possible(payload: dict) -> bool:
             cur_mtime = os.path.getmtime(tfile)
             if not os.path.isfile(anc_path):
                 return False
-            with open(anc_path, "r", encoding="utf-8") as af:
+            with open(anc_path, encoding="utf-8") as af:
                 anc = json.load(af)
             if cur_mtime != anc.get("transcript_mtime"):
                 return False

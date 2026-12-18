@@ -197,11 +197,10 @@ def sync_default_stores() -> dict:
     current_default = os.path.expanduser("~/.antigem/omega/stores.json")
     targets.append(current_default)
     stores_val = str(STORES or "")
-    if stores_val and stores_val != current_default:
+    if stores_val and stores_val != current_default and not stores_val.endswith("/.antigem/omega/stores.json"):
         # A patched/env-derived STORES location (not merely a stale
         # import-time default under a previous HOME) also receives a copy.
-        if not stores_val.endswith("/.antigem/omega/stores.json"):
-            targets.append(stores_val)
+        targets.append(stores_val)
     mirrors: list[str] = []
     sdcard_shared = "/sdcard/Documents/OmegaVault/omega_shared"
     if os.path.isdir(sdcard_shared):

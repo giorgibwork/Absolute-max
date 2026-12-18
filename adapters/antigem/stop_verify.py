@@ -91,7 +91,7 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
         state: dict[str, Any] = {}
         if os.path.exists(st_path):
             try:
-                with open(st_path, "r", encoding="utf-8") as f:
+                with open(st_path, encoding="utf-8") as f:
                     loaded = json.load(f)
                 if isinstance(loaded, dict):
                     state = loaded
@@ -532,7 +532,8 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                         _known: set[str] = set()
                         if os.path.isfile(_vcache):
                             try:
-                                _known = set((json.loads(open(_vcache, encoding="utf-8").read()).get("by_name") or {}).keys())
+                                with open(_vcache, encoding="utf-8") as _vf:
+                                    _known = set((json.loads(_vf.read()).get("by_name") or {}).keys())
                             except Exception:
                                 _known = set()
                         if any(m not in _known for m in _mp4s[-4:]):

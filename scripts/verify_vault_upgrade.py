@@ -13,6 +13,7 @@ the experiment worktree. Exit 0 only when all gates pass.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -34,13 +35,15 @@ from omega_core.vault_upgrade import (  # noqa: E402
     vault_stats,
 )
 
-STOP = set(
-    "about which there their would could should other using where while these those "
-    "after before between through because without within during under over more most "
-    "some such than then them they this that with from have been will were what when "
-    "your you our and for the are not but can all any into only also just like make "
-    "made been being does doing done each every both few many much own same very".split()
-)
+STOP = {
+    "about", "which", "there", "their", "would", "could", "should", "other", "using", "where", "while",
+    "these", "those", "after", "before", "between", "through", "because", "without", "within", "during",
+    "under", "over", "more", "most", "some", "such", "than", "then", "them", "they", "this", "that",
+    "with", "from", "have", "been", "will", "were", "what", "when", "your", "you", "our", "and", "for",
+    "the", "are", "not", "but", "can", "all", "any", "into", "only", "also", "just", "like", "make",
+    "made", "being", "does", "doing", "done", "each", "every", "both", "few", "many", "much",
+    "own", "same", "very",
+}
 
 
 def resolve_db(raw: str | None) -> Path:
@@ -98,10 +101,8 @@ def phase_baseline(conn: sqlite3.Connection, queries: list[str]) -> dict:
         xs = []
         for q in queries:
             t0 = time.perf_counter()
-            try:
+            with contextlib.suppress(Exception):
                 fn(q)
-            except Exception:
-                pass
             xs.append((time.perf_counter() - t0) * 1000.0)
         return round(statistics.median(xs), 3)
 

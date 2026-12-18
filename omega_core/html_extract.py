@@ -189,6 +189,10 @@ def extract_office_bytes(raw: bytes, filename_or_url: str = "") -> tuple[str, st
     low = (filename_or_url or "").lower()
     if not raw or not raw.startswith(b"PK"):
         return "", "", "not_office_zip"
+    # Reject PK-prefixed bytes that aren't a real zip BEFORE constructing ZipFile,
+    # so BadZipFile is never raised for corrupt/truncated office-looking bytes.
+    if not zipfile.is_zipfile(io.BytesIO(raw)):
+        return "", "", "invalid_office_zip"
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as zf:
             infos = zf.infolist()

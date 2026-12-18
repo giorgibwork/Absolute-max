@@ -58,7 +58,7 @@ def _save_cache() -> None:
 
 
 def _cache_key(text: str, target_lang: str, source_lang: str) -> str:
-    h = hashlib.sha1(f"{source_lang}:{target_lang}:{text}".encode("utf-8")).hexdigest()[:16]
+    h = hashlib.sha1(f"{source_lang}:{target_lang}:{text}".encode()).hexdigest()[:16]
     return f"{target_lang}:{h}"
 
 

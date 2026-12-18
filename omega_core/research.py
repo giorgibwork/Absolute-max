@@ -1205,7 +1205,7 @@ def _discover_ddg(query: str, limit: int = 4) -> list[dict[str, str]]:
     try:
         _status, _html = _http_get_text(
             f"https://lite.duckduckgo.com/lite/?q={urllib.parse.quote(query)}",
-            timeout=7,
+            timeout=5,
         )
         hits = _parse_ddg_lite_html(_html, int(limit or 4))
     except Exception as _exc:
@@ -1374,7 +1374,7 @@ def _discover_searxng(query: str, limit: int = 5) -> list[dict[str, str]]:
     site_m = re.search(r"\bsite:([a-zA-Z0-9.-]+)", query)
     site_filter = site_m.group(1).lower() if site_m else ""
     url = f"{base}/search?" + urllib.parse.urlencode({"q": query, "format": "json"})
-    data = _http_get_json(url, timeout=8)
+    data = _http_get_json(url, timeout=4)
     if not isinstance(data, dict):
         return []
     out: list[dict[str, str]] = []
@@ -1434,6 +1434,50 @@ def _discover_tavily_free(query: str, limit: int = 5) -> list[dict[str, str]]:
         return []
 
 
+def _discover_gov_uk(query: str, limit: int = 8) -> list[dict[str, str]]:
+    """Official GOV.UK Search API (free, no key, primary UK statutory/caseworker guidance)."""
+    import urllib.parse as _up
+    import urllib.request as _ur
+    hits: list[dict[str, str]] = []
+    seen: set[str] = set()
+    q_clean = re.sub(r"\s+", " ", str(query or "")).strip()
+    if not q_clean:
+        return hits
+    queries_to_try = [q_clean]
+    if len(q_clean.split()) > 6:
+        short_q = extract_anchor_terms(q_clean, max_terms=5)
+        if short_q and short_q.lower() != q_clean.lower():
+            queries_to_try.append(short_q)
+    for q_try in queries_to_try:
+        try:
+            url = f"https://www.gov.uk/api/search.json?q={_up.quote(q_try)}&count={max(1, min(int(limit), 15))}"
+            req = _ur.Request(url, headers={"User-Agent": "OmegaResearch/1.0"})
+            with _ur.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+            for it in (data.get("results") or []) if isinstance(data, dict) else []:
+                link = str(it.get("link") or "").strip()
+                if not link:
+                    continue
+                full_url = link if link.startswith("http") else f"https://www.gov.uk{link}"
+                if full_url in seen:
+                    continue
+                seen.add(full_url)
+                hits.append({
+                    "title": str(it.get("title") or full_url)[:180],
+                    "url": full_url,
+                    "source": "gov_uk",
+                    "lane": "primary",
+                    "snippet": str(it.get("description") or "")[:320],
+                })
+                if len(hits) >= limit:
+                    break
+        except Exception as _exc:
+            _omega_swallow("research_gov_uk", _exc)
+        if len(hits) >= 3:
+            break
+    return hits
+
+
 def _discover_web_index(query: str, limit: int = 4) -> list[dict[str, str]]:
     """Unified $0 web search: Local SearXNG -> Tavily free key -> rate-paced DDG Lite."""
     global _DDG_LAST_TS
@@ -1444,7 +1488,7 @@ def _discover_web_index(query: str, limit: int = 4) -> list[dict[str, str]]:
     if hits:
         return hits
     with _DDG_PACER_LOCK:
-        wait = 1.25 - (time.monotonic() - _DDG_LAST_TS)
+        wait = 0.45 - (time.monotonic() - _DDG_LAST_TS)
         if wait > 0:
             time.sleep(wait)
         _DDG_LAST_TS = time.monotonic()
@@ -2017,10 +2061,11 @@ SPORTS_RX = re.compile(r"\b(?:armwrestl\w*|pronation|supination|tendon\w*|forear
 TECH_RX = re.compile(r"\b(?:python|rust|c\+\+|sqlite|fts5|kernel|linux|android|hyperos|llm|agent|harness|kv\s*cache|rag|mcp|github|code|coding|compiler|scraper|scrapling|http|api|cli|database|benchmark|neural|transformer|docker|gpu)\b", re.IGNORECASE)
 MED_COLLISION_RX = re.compile(r"\b(?:ischemia|cultivation|ginkgo|biloba|soil|patient|clinical\s+trial|chemotherapy|carcinoma|tumor|arterial\s+occlusive|arthroplasty|prosthesis|skin\s+graft|cross-finger\s+flap|zone\s+ii\s+flexor|tendon\s+repair|osteotomy|nonunion)\b", re.IGNORECASE)
 ARM_CPU_COLLISION_RX = re.compile(r"(?:ARM体系结构|ARM64|ARMv[789]|Cortex-[AMR]|微处理器|嵌入式|单片机|assembly\s+arm|arm\s+processor|arm\s+architecture)", re.IGNORECASE)
+LEGAL_TECH_COLLISION_RX = re.compile(r"(?:pip[\s\-\u2010-\u2015]?boy|pipecolic|performance\s+improvement\s+plan|photovoltaic|solar\s+power|modulenotfounderror|virtualenv|\bvenv\b|pyproject|pypi|fallout|steel\s+pipelines|readme\s+maintenance|renovate|habr\.com)", re.IGNORECASE)
 
 
 FINANCE_LEGAL_RX = re.compile(
-    r"\b(?:visa|immigration|uk\s+spouse|marriage|tax|grant|finance|financial|bank|invest\w*|trading|quant|polymarket|crypto|arbitrage|contract|legal|law|mortgage|startup|revenue|monetize|salary|budget)\b",
+    r"\b(?:visa|immigration|uk\s+spouse|marriage|tax|grant|finance|financial|bank|invest\w*|trading|quant|polymarket|crypto|arbitrage|contract|legal|law|mortgage|startup|revenue|monetize|salary|budget|appendix\s+fm|adequate\s+maintenance|home\s+office|ukvi|dwp|universal\s+credit|income\s+support|fee\s+waiver|gov\.uk)\b",
     re.IGNORECASE,
 )
 GAMING_PERF_RX = re.compile(
@@ -2073,6 +2118,8 @@ def _filter_relevant_hits(query: str, items: list[dict[str, str]], domain: str) 
             continue
         url = str(it.get("url") or "").lower()
         title = str(it.get("title") or "")
+        if domain == "finance_legal" and LEGAL_TECH_COLLISION_RX.search(f"{title} {it.get('snippet', '')} {url}"):
+            continue
         snip = str(it.get("snippet") or "")
         blob = f"{title} {snip}"
         blob_low = blob.lower()
@@ -2145,6 +2192,8 @@ def _get_index_precision(src_name: str) -> float:
 # 2 = academic/primary papers, 3 = general news/aggregators, 4 = slop/SEO (filtered earlier).
 _VISION_TIER: dict[str, int] = {
     "user_explicit_primary": 0,
+    "gov_uk": 0, "gov_uk_anchors": 0,
+    "searxng": 1, "tavily_free": 1, "web_index": 1, "ddg_lite": 2,
     "github_repos_en": 0, "github_repo": 0, "github_issues": 0, "github_issue": 0,
     "hn_hostile_comments": 0, "hn_hostile_comment": 0,
     "github_repos_cn": 1, "gitee_cn": 1, "v2ex_cn": 1, "juejin_cn": 1,
@@ -2179,9 +2228,12 @@ _BLOG_SLOP_DOMAINS = (
 def _vision_tier(item: dict[str, Any]) -> int:
     src = str(item.get("source") or "").split("(")[0]
     lane = str(item.get("lane") or "")
+    url = str(item.get("url") or "").lower()
     if str(item.get("source") or "") == "user_explicit_primary":
         return 0
     if lane == "hostile":
+        return 0
+    if ".gov.uk/" in url or ".gov/" in url or "citizensadvice.org.uk" in url or "legislation.gov.uk" in url:
         return 0
     return _VISION_TIER.get(src, 3)
 
@@ -2238,6 +2290,8 @@ def live_discover_multi_index(
 
     # Domain-aware index selection (never run npm/crates/juejin-IT on sports, never run europe_pmc medical on pure coding!)
     tasks: list[tuple[str, Any, tuple]] = [
+        ("web_index_full", _discover_web_index, (query, 8)),
+        ("web_index_anchors", _discover_web_index, (anchor_q, 6)),
         ("google_news_zh", lambda q: _discover_google_news(q, zh=True, limit=5), (query,)),
         ("bing_news_zh", _discover_bing_news_zh, (query, 4)),
         ("google_news_ru", _discover_google_news_ru, (query, 5)),
@@ -2252,7 +2306,12 @@ def live_discover_multi_index(
         ("crossref", _discover_crossref, (anchor_q, 4)),
         ("wikipedia", _discover_wikipedia, (anchor_q, 2)),
     ]
-    if domain != "sports_health":
+    if re.search(r"\b(?:uk|britain|british|england|gov\.uk|ukvi|home\s+office|appendix\s+fm|dwp|nhs|hmrc|universal\s+credit|income\s+support|pip)\b", query, re.IGNORECASE):
+        tasks += [
+            ("gov_uk", _discover_gov_uk, (query, 8)),
+            ("gov_uk_anchors", _discover_gov_uk, (anchor_q, 6)),
+        ]
+    if domain not in ("sports_health", "finance_legal"):
         tasks += [
             ("github_repos_cn", lambda q: _discover_github_repos(q, chinese=True, limit=4), (query,)),
             ("gitee_cn", _discover_gitee_cn, (query, 4)),
@@ -2273,7 +2332,7 @@ def live_discover_multi_index(
         ]
     if domain in ("sports_health", "general"):
         tasks += [("europe_pmc", _discover_europe_pmc, (query, 8))]
-    if deep_indexes and domain != "sports_health":
+    if deep_indexes and domain not in ("sports_health", "finance_legal"):
         tasks += [
             ("geeknews_kr", _discover_geeknews_kr, (query, 4)),
             ("stackoverflow", _discover_stackexchange, (anchor_q, 4)),

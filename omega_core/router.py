@@ -52,6 +52,8 @@ JIT_SYNONYMS: list[tuple[re.Pattern[str], str, str]] = [
     (re.compile(r"\b(?:mcp|bridge|tunnl|termux)\b", re.IGNORECASE), "tunnl", "os"),
     (re.compile(r"\b(?:backup|vault|drive|restore|cloud|google\s+pro|round\s+sync)\b", re.IGNORECASE), "backup", "os"),
     (re.compile(r"\b(?:omega|os|harness|kernel|jury|non[- ]?consensus|codegraph|neon|kv[- ]?cache|critic)\b", re.IGNORECASE), "repos", "os"),
+    (re.compile(r"\b(?:fix\b|patch|refactor|implement|build|code|coding|pytest|unit\s+test|debug\b)\b", re.IGNORECASE), "coding", "coding"),
+    (re.compile(r"\b(?:research\b|study|primary\s+source|paper|academic|literature)\b", re.IGNORECASE), "research", "research"),
 ]
 
 JIT_STOP = {"the", "and", "for", "with", "what", "how", "can", "you", "our", "this", "that", "from", "have", "about", "just", "make", "need", "want"}
@@ -77,7 +79,7 @@ DEEP_RESEARCH_RX = re.compile(
     re.IGNORECASE,
 )
 FAST_RESEARCH_RX = re.compile(
-    r"\b(?:research\s+(?:this|how|what)|look\s+up\s+online|check\s+online|search\s+online|what'?s\s+new\s+in|release\s+date\s+of|current\s+price\s+of)\b",
+    r"\b(?:research\b|look\s+up\s+online|check\s+online|search\s+online|what'?s\s+new\s+in|release\s+date\s+of|current\s+price\s+of)\b",
     re.IGNORECASE,
 )
 MISSION_RX = re.compile(
@@ -476,9 +478,13 @@ def _negated_terms(user_input: str) -> set[str]:
 
 
 def strip_negated_clauses(user_input: str) -> str:
-    """Remove negated tail clauses ('and not just random stuff like apify') before memory/ACE matching."""
+    """Remove negated tail clauses ('and not just random stuff like apify') before memory/ACE matching.
+
+    Only the negated verb phrase is stripped (e.g. "not use python"), never the rest of the
+    sentence, so a following positive clause such as "build this in rust" is preserved.
+    """
     return re.sub(
-        r"\b(?:and\s+)?not\s+(?:just\s+)?[^.!?;\n]{1,80}",
+        r"\b(?:and\s+)?not\s+(?:just\s+)?[a-z0-9_]+(?:\s+[a-z0-9_]+){0,4}",
         " ",
         user_input or "",
         flags=re.IGNORECASE,

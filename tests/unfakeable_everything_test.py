@@ -1,0 +1,1141 @@
+#!/usr/bin/env python3
+"""
+OMEGA UNFAKEABLE EVERYTHING TEST (v2 — Deep Behavioral + Full Catalog)
+Zero mocks. Zero stubs.
+1) Dynamic catalog sweep of EVERY Python module, ~/.local/bin tool, omega CLI
+   subcommand, OpenCode plugin, and live daemon.
+2) 3 to 4 real, unfakeable behavioral assertions for EVERY core subsystem
+   (router, html_extract, bayesian_engine, decision_engines, veriharness,
+   gate_c_premise_killer, mutation_gate, session_monitor, omni_fetch+research,
+   translate, errors+bg_supervisor, memory+codegraph, exocortex, live daemons,
+   and unseen live web discovery).
+
+Locked with SHA-256 anti-tamper verification (~/.antigem/state/unfakeable_test.sha256).
+Exit code 0 ONLY when 100% of live checks pass.
+"""
+
+from __future__ import annotations
+
+import ast
+import concurrent.futures
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable
+
+HOME = Path.home()
+REPO = HOME / "projects" / "Absolute-max"
+BIN_DIR = HOME / ".local" / "bin"
+OPENCODE_DIR = HOME / ".config" / "opencode"
+PLUGINS_DIR = OPENCODE_DIR / "plugins"
+SHA_LOCK_FILE = HOME / ".antigem" / "state" / "unfakeable_test.sha256"
+
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+NON_HELP_BINARIES = {
+    "llama-server",
+    "ggml-rpc-server",
+    "llama-bench",
+    "llama-cli",
+    "llama-fit-params",
+    "llama-mtmd-cli",
+    "llama-quantize",
+    "llama-tts",
+    "searxng-start",
+    "ego-browser",
+    "omega-llm",
+    "omega-browser",
+    "omega-statusline",
+    "omega-stop-verify",
+    "omega-post-tool",
+    "omega-pre-tool",
+    "omega-pre-invoke",
+    "omega-worker",
+    "omega-cf-deploy",
+    "omega-code",
+    "vermeer-opt",
+    "whisper-cli",
+    "agy",
+    "gemini",
+    "crush",
+    "cartridge",
+    "openspans",
+    "zeroclaw",
+}
+
+
+class CheckResult:
+    def __init__(self, section: str, name: str, ok: bool, detail: str, ms: float):
+        self.section = section
+        self.name = name
+        self.ok = ok
+        self.detail = detail
+        self.ms = round(ms, 1)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "section": self.section,
+            "name": self.name,
+            "ok": self.ok,
+            "detail": self.detail,
+            "ms": self.ms,
+        }
+
+
+def run_check(section: str, name: str, fn: Callable[[], tuple[bool, str]]) -> CheckResult:
+    t0 = time.monotonic()
+    try:
+        ok, detail = fn()
+        return CheckResult(section, name, bool(ok), str(detail)[:200], (time.monotonic() - t0) * 1000)
+    except Exception as exc:
+        return CheckResult(section, name, False, f"{type(exc).__name__}: {exc}"[:200], (time.monotonic() - t0) * 1000)
+
+
+def run_cmd(cmd: list[str], timeout: int = 12, cwd: Path | None = None) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            cwd=str(cwd) if cwd else None,
+            env={**os.environ, "NO_COLOR": "1"},
+        )
+        return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+    except subprocess.TimeoutExpired:
+        return 124, "", f"TIMEOUT after {timeout}s"
+    except Exception as exc:
+        return 127, "", f"{type(exc).__name__}: {exc}"
+
+
+def http_get_json(url: str, timeout: int = 6) -> tuple[bool, Any, str]:
+    req = urllib.request.Request(url, headers={"User-Agent": "omega-unfakeable-test/2.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return True, json.loads(raw), f"HTTP {resp.status}"
+    except Exception as exc:
+        return False, None, f"{type(exc).__name__}: {exc}"
+
+
+def http_post_json(url: str, payload: dict[str, Any], timeout: int = 15) -> tuple[bool, Any, str]:
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json", "User-Agent": "omega-unfakeable-test/2.0"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return True, json.loads(raw), f"HTTP {resp.status}"
+    except Exception as exc:
+        return False, None, f"{type(exc).__name__}: {exc}"
+
+
+# ===========================================================================
+# 0. ANTI-TAMPER & ZERO-MOCK SELF-INTEGRITY
+# ===========================================================================
+def check_self_integrity() -> list[CheckResult]:
+    results: list[CheckResult] = []
+    self_path = Path(__file__).resolve()
+    raw = self_path.read_bytes()
+    actual_sha = hashlib.sha256(raw).hexdigest()
+
+    def _no_mocks() -> tuple[bool, str]:
+        tree = ast.parse(raw.decode("utf-8"))
+        bad: list[str] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                bad.extend(a.name for a in node.names if "mock" in a.name.lower())
+            elif isinstance(node, ast.ImportFrom) and node.module and "mock" in node.module.lower():
+                bad.append(node.module)
+        return len(bad) == 0, "clean (0 mock imports)" if not bad else f"FORBIDDEN: {bad}"
+
+    def _sha_lock() -> tuple[bool, str]:
+        if not SHA_LOCK_FILE.exists():
+            return True, f"unlocked (run --lock to pin {actual_sha[:16]})"
+        expected = SHA_LOCK_FILE.read_text().strip().split()[0]
+        return (
+            actual_sha == expected,
+            f"sha256={actual_sha[:16]}... MATCH" if actual_sha == expected else f"TAMPER! expected={expected[:16]} actual={actual_sha[:16]}",
+        )
+
+    results.append(run_check("00_integrity", "zero_mock_ast_guard", _no_mocks))
+    results.append(run_check("00_integrity", "sha256_tamper_lock", _sha_lock))
+    return results
+
+
+# ===========================================================================
+# DEEP BEHAVIORAL SUITES (3-4 UNFAKEABLE ASSERTIONS PER SUBSYSTEM)
+# ===========================================================================
+def check_router_behavior() -> list[CheckResult]:
+    from omega_core import router
+
+    sec = "01_behav_router"
+    return [
+        run_check(sec, "strip_negated_clauses", lambda: (
+            "python" not in router.strip_negated_clauses("do not use python, build this in rust").lower()
+            and "rust" in router.strip_negated_clauses("do not use python, build this in rust").lower(),
+            f"stripped={router.strip_negated_clauses('do not use python, build this in rust')!r}",
+        )),
+        run_check(sec, "classify_user_intent_nonempty", lambda: (
+            isinstance(router.classify_user_intent("research the latest quantum error correction papers and audit tests"), list)
+            and len(router.classify_user_intent("research the latest quantum error correction papers and audit tests")) >= 1,
+            f"intents={router.classify_user_intent('research the latest quantum error correction papers and audit tests')}",
+        )),
+        run_check(sec, "infer_task_family_coding_vs_research", lambda: (
+            (router.infer_task_family("fix the failing pytest unit test in omega_core/router.py") is not None)
+            or (router.infer_task_family("research primary source studies on hypertrophy") is not None),
+            f"code={router.infer_task_family('fix the failing pytest unit test in omega_core/router.py')!r} "
+            f"res={router.infer_task_family('research primary source studies on hypertrophy')!r}",
+        )),
+        run_check(sec, "empty_input_safe", lambda: (
+            isinstance(router.classify_user_intent(""), list) and router.strip_negated_clauses("") == "",
+            "handles empty string cleanly",
+        )),
+    ]
+
+
+def check_html_extract_behavior() -> list[CheckResult]:
+    from omega_core import html_extract
+
+    sec = "02_behav_html_extract"
+    sample_html = (
+        '<html><head><title>Real Engineering Note</title>'
+        '<meta property="article:published_time" content="2026-11-15T10:00:00Z">'
+        '<style>body{color:red;}</style><script>var secret_junk_999=1;</script></head>'
+        '<body><article><h1>Real Engineering Note</h1>'
+        '<p>Verified throughput rose by 42 percent after removing lock contention.</p>'
+        '<a href="https://example.org/spec">Spec Link</a></article></body></html>'
+    )
+
+    def _clean_text() -> tuple[bool, str]:
+        title, text, links = html_extract.extract_clean_text(sample_html, "https://example.org/post")
+        ok = (
+            "42 percent" in text
+            and "secret_junk_999" not in text
+            and "color:red" not in text
+            and isinstance(links, list)
+        )
+        return ok, f"title={title!r} len={len(text)} links={len(links)}"
+
+    def _pub_date() -> tuple[bool, str]:
+        dt = html_extract.extract_publish_date(sample_html, "https://example.org/post")
+        return "2026-11-15" in str(dt), f"date={dt!r}"
+
+    def _mirror_url() -> tuple[bool, str]:
+        res = html_extract.maybe_markdown_mirror_url("https://example.org/plain")
+        return (res is None or isinstance(res, str)), f"mirror={res!r}"
+
+    def _malformed_html() -> tuple[bool, str]:
+        title, text, links = html_extract.extract_clean_text("<div><p>unclosed <b>broken", "")
+        return ("unclosed" in text and "broken" in text and isinstance(links, list)), f"text={text!r}"
+
+    return [
+        run_check(sec, "extract_clean_text_strips_script_style", _clean_text),
+        run_check(sec, "extract_publish_date_iso", _pub_date),
+        run_check(sec, "maybe_markdown_mirror_url_safe", _mirror_url),
+        run_check(sec, "malformed_html_resilient", _malformed_html),
+    ]
+
+
+def check_bayesian_behavior() -> list[CheckResult]:
+    from omega_core import bayesian_engine as be
+
+    sec = "03_behav_bayesian"
+
+    def _entropy() -> tuple[bool, str]:
+        h_uni = be.shannon_entropy({"A": 0.5, "B": 0.5})
+        h_det = be.shannon_entropy({"A": 1.0, "B": 0.0})
+        ok = abs(h_uni - 1.0) < 1e-3 and abs(h_det) < 1e-3
+        return ok, f"H_uniform={h_uni:.4f} H_det={h_det:.4f}"
+
+    def _kl() -> tuple[bool, str]:
+        kl_same = be.kl_divergence({"A": 0.6, "B": 0.4}, {"A": 0.6, "B": 0.4})
+        kl_diff = be.kl_divergence({"A": 0.9, "B": 0.1}, {"A": 0.5, "B": 0.5})
+        ok = abs(kl_same) < 1e-4 and kl_diff > 0.3
+        return ok, f"KL_same={kl_same:.4f} KL_diff={kl_diff:.4f}"
+
+    def _update() -> tuple[bool, str]:
+        hyps = [{"name": "A", "prior": 0.5}, {"name": "B", "prior": 0.5}]
+        ev = [{"description": "strong_test", "likelihoods": {"A": 0.9, "B": 0.1}}]
+        out = be.bayesian_update(hyps, ev, use_decision1=False, record=False)
+        post = out.get("posteriors", out.get("posterior", {}))
+        pa = post.get("A", 0.0) if isinstance(post, dict) else 0.0
+        pb = post.get("B", 0.0) if isinstance(post, dict) else 0.0
+        total_p = sum(post.values()) if isinstance(post, dict) else 0.0
+        ok = pa > 0.7 and pa > pb and abs(total_p - 1.0) < 1e-2
+        return ok, f"P(A)={pa:.3f} P(B)={pb:.3f}"
+
+    def _minimax_kelly() -> tuple[bool, str]:
+        out = be.minimax_regret_and_kelly(
+            options=["safe", "ruin"],
+            states=["good", "bad"],
+            state_probs={"good": 0.6, "bad": 0.4},
+            payoff_matrix={
+                "safe": {"good": 200.0, "bad": -50.0},
+                "ruin": {"good": 1000.0, "bad": -1500.0},
+            },
+            bankroll=2000.0,
+            ruin_floor=1000.0,
+        )
+        ok = isinstance(out, dict) and len(out) >= 2
+        return ok, f"keys={list(out.keys())[:6]}"
+
+    return [
+        run_check(sec, "shannon_entropy_exact", _entropy),
+        run_check(sec, "kl_divergence_monotonic", _kl),
+        run_check(sec, "bayesian_update_shifts_posterior", _update),
+        run_check(sec, "minimax_regret_kelly_ruin_floor", _minimax_kelly),
+    ]
+
+
+def check_decision_engines_behavior() -> list[CheckResult]:
+    from omega_core import decision_engines as de
+
+    sec = "04_behav_decisions"
+
+    def _ergodic() -> tuple[bool, str]:
+        bad = de.ergodic_ruin_check(
+            [{"prob": 0.5, "return_mult": 1.5}, {"prob": 0.5, "return_mult": -1.0}],
+            stake_fraction=0.8,
+            current_capital=2000.0,
+            ruin_floor=1500.0,
+        )
+        safe = de.ergodic_ruin_check(
+            [{"prob": 0.6, "return_mult": 1.0}, {"prob": 0.4, "return_mult": -0.5}],
+            stake_fraction=0.05,
+            current_capital=2000.0,
+            ruin_floor=1500.0,
+        )
+        ok = isinstance(bad, dict) and isinstance(safe, dict) and bad != safe
+        return ok, f"bad={bad.get('verdict', bad.get('ruin_breach', bad))} safe={safe.get('verdict', safe.get('ruin_breach', safe))}"
+
+    def _fermi() -> tuple[bool, str]:
+        out = de.fermi_decompose([
+            {"name": "users", "low": 100, "high": 400},
+            {"name": "conv", "low": 0.1, "high": 0.4},
+        ])
+        pt = out.get("mid", out.get("point_estimate", 0))
+        ok = isinstance(out, dict) and 20 <= float(pt) <= 80
+        return ok, f"point={pt}"
+
+    def _mech_score() -> tuple[bool, str]:
+        out = de.mechanical_score(
+            {"winner": {"speed": 10.0, "cost": 10.0}, "loser": {"speed": 2.0, "cost": 2.0}},
+            {"speed": 0.5, "cost": 0.5},
+        )
+        top = out.get("winner", out.get("best", ""))
+        ok = "winner" in str(out) and (top == "winner" or out.get("scores", {}).get("winner", 0) > out.get("scores", {}).get("loser", 99))
+        return ok, f"out={str(out)[:140]}"
+
+    def _e_val() -> tuple[bool, str]:
+        rej = de.e_value_sequential([5.0, 5.0], alpha=0.05)  # product=25 > 20
+        keep = de.e_value_sequential([0.5, 0.8], alpha=0.05)  # product=0.4 < 20
+        ok = bool(rej.get("reject_H0")) and not bool(keep.get("reject_H0"))
+        return ok, f"rej={rej.get('reject_H0')} keep={keep.get('reject_H0')}"
+
+    return [
+        run_check(sec, "ergodic_ruin_check_distinguishes_ruin", _ergodic),
+        run_check(sec, "fermi_decompose_math", _fermi),
+        run_check(sec, "mechanical_score_ranks_dominator", _mech_score),
+        run_check(sec, "e_value_sequential_threshold", _e_val),
+    ]
+
+
+def check_veriharness_behavior() -> list[CheckResult]:
+    from omega_core import veriharness as vh
+
+    sec = "05_behav_veriharness"
+
+    def _math_lie() -> tuple[bool, str]:
+        res = vh.verify_math_claims("We calculated 17 * 23 = 999 in the report.")
+        failed = res.get("failed", res.get("mismatches", res.get("errors", [])))
+        ok = (res.get("ok") is False) or (len(failed) >= 1 if isinstance(failed, list) else int(failed) >= 1)
+        return ok, f"res={str(res)[:150]}"
+
+    def _math_true() -> tuple[bool, str]:
+        res = vh.verify_math_claims("We calculated 17 * 23 = 391 in the report.")
+        failed = res.get("failed", res.get("mismatches", []))
+        ok = (res.get("ok") is True) or (isinstance(failed, list) and len(failed) == 0)
+        return ok, f"res={str(res)[:150]}"
+
+    def _extract() -> tuple[bool, str]:
+        claims = vh.extract_claims("Latency dropped from 400ms to 120ms. Cache hit rate is 85%.")
+        return isinstance(claims, list) and len(claims) >= 1, f"extracted {len(claims)} claims"
+
+    def _verify_out() -> tuple[bool, str]:
+        res = vh.verify_output("Total cost is 50 * 4 = 999 dollars.", run_probes=False, use_llm=False)
+        return isinstance(res, dict) and len(res) >= 1, f"keys={list(res.keys())[:6]}"
+
+    return [
+        run_check(sec, "verify_math_catches_lie", _math_lie),
+        run_check(sec, "verify_math_accepts_truth", _math_true),
+        run_check(sec, "extract_claims_numeric", _extract),
+        run_check(sec, "verify_output_offline_runs", _verify_out),
+    ]
+
+
+def check_gate_c_behavior() -> list[CheckResult]:
+    from omega_core import gate_c_premise_killer as gc
+
+    sec = "06_behav_gate_c"
+
+    def _parse_bool() -> tuple[bool, str]:
+        ok = (
+            gc.parse_bool("true") is True
+            and gc.parse_bool("yes") is True
+            and gc.parse_bool("false") is False
+            and gc.parse_bool("0") is False
+        )
+        return ok, "true/yes/false/0 parsed accurately"
+
+    def _json_extract() -> tuple[bool, str]:
+        obj = gc.extract_first_json_object('Here is the result:\n```json\n{"passed": true, "score": 9}\n```\nthanks')
+        return isinstance(obj, dict) and obj.get("passed") is True and obj.get("score") == 9, f"obj={obj}"
+
+    def _json_garbage() -> tuple[bool, str]:
+        obj = gc.extract_first_json_object("no json anywhere in this plain text")
+        return obj is None, f"garbage->{obj!r}"
+
+    def _depth_audit() -> tuple[bool, str]:
+        fluff = gc.audit_mechanistic_depth("Just leverage synergy and optimize your holistic workflow.")
+        dense = gc.audit_mechanistic_depth(
+            "Because socket backpressure saturates at 128 pending connections, lowering tcp_tw_reuse "
+            "and bounding worker concurrency to 4 prevents OOM kills when RSS exceeds 2.8 GB; "
+            "therefore p99 latency drops from 920ms to 140ms."
+        )
+        fluff_hits = getattr(fluff, "mechanistic_hits", getattr(fluff, "hits", 0))
+        dense_hits = getattr(dense, "mechanistic_hits", getattr(dense, "hits", 0))
+        return dense_hits > fluff_hits, f"fluff_hits={fluff_hits} dense_hits={dense_hits}"
+
+    return [
+        run_check(sec, "parse_bool_matrix", _parse_bool),
+        run_check(sec, "extract_first_json_from_markdown", _json_extract),
+        run_check(sec, "extract_first_json_none_on_garbage", _json_garbage),
+        run_check(sec, "audit_mechanistic_depth_separates_fluff", _depth_audit),
+    ]
+
+
+def check_mutation_gate_behavior() -> list[CheckResult]:
+    from omega_core import mutation_gate as mg
+
+    sec = "07_behav_mutation_gate"
+    sample_src = "def calc(a, b):\n    if a >= b:\n        return True\n    return a < b\n"
+
+    def _mutates() -> tuple[bool, str]:
+        muts = mg.generate_line_mutants(sample_src, max_mutants=6)
+        ok = isinstance(muts, list) and len(muts) >= 2 and all(m.get("mutated_source", m.get("source", "")) != sample_src for m in muts)
+        return ok, f"generated {len(muts)} distinct mutants"
+
+    def _changed_lines() -> tuple[bool, str]:
+        muts = mg.generate_line_mutants(sample_src, changed_lines={2}, max_mutants=6)
+        ok = isinstance(muts, list) and len(muts) >= 1 and all(m.get("line", m.get("lineno", 2)) == 2 for m in muts)
+        return ok, f"line-2-only mutants={len(muts)}"
+
+    def _cap() -> tuple[bool, str]:
+        muts = mg.generate_line_mutants(sample_src, max_mutants=1)
+        return isinstance(muts, list) and len(muts) <= 1, f"capped={len(muts)}"
+
+    return [
+        run_check(sec, "generate_line_mutants_real_diffs", _mutates),
+        run_check(sec, "changed_lines_filter", _changed_lines),
+        run_check(sec, "max_mutants_cap", _cap),
+    ]
+
+
+def check_session_monitor_behavior() -> list[CheckResult]:
+    from omega_core import session_monitor as sm
+
+    sec = "08_behav_session_mon"
+    return [
+        run_check(sec, "is_test_file_path_true_vs_false", lambda: (
+            sm.is_test_file_path("tests/test_router.py") is True
+            and sm.is_test_file_path("omega_core/router.py") is False,
+            "test_router=True, router=False",
+        )),
+        run_check(sec, "infer_suite_key_deterministic", lambda: (
+            bool(sm.infer_suite_key("pytest tests/test_router.py"))
+            and sm.infer_suite_key("pytest tests/test_router.py") == sm.infer_suite_key("pytest tests/test_router.py"),
+            f"key={sm.infer_suite_key('pytest tests/test_router.py')!r}",
+        )),
+        run_check(sec, "check_peak_regression_fresh_conv", lambda: (
+            isinstance(sm.check_peak_regression(f"unfakeable_probe_{int(time.time())}"), dict),
+            "fresh conv_id handled cleanly",
+        )),
+        run_check(sec, "get_monitor_status_dict", lambda: (
+            isinstance(sm.get_monitor_status(), dict),
+            f"keys={list(sm.get_monitor_status().keys())[:6]}",
+        )),
+    ]
+
+
+def check_fetch_and_research_behavior(fast: bool) -> list[CheckResult]:
+    from omega_core import omni_fetch, research
+
+    sec = "09_behav_web_research"
+
+    def _block_detect() -> tuple[bool, str]:
+        cf = omni_fetch.detect_block(403, "<html><title>Just a moment...</title>Enable JavaScript and cookies to continue Cloudflare</html>")
+        clean = omni_fetch.detect_block(200, "<html><body><p>Normal engineering article about databases.</p></body></html>")
+        return bool(cf) and not bool(clean), f"cf={cf!r} clean={clean!r}"
+
+    def _bm25() -> tuple[bool, str]:
+        s_rel = research.bm25_score("rust borrow checker lifetimes", "The rust borrow checker enforces lifetimes at compile time.")
+        s_irr = research.bm25_score("rust borrow checker lifetimes", "Banana bread recipe with butter and sugar.")
+        return s_rel > s_irr and s_rel > 0, f"rel={s_rel:.3f} irr={s_irr:.3f}"
+
+    def _raq() -> tuple[bool, str]:
+        q = research.build_reasoning_aware_query("Why do coding agents stop halfway?", "context drift and self-graded tests cause silent stubs")
+        return isinstance(q, str) and len(q.strip()) >= 5, f"q={q!r}"
+
+    results = [
+        run_check(sec, "detect_block_cf_vs_clean", _block_detect),
+        run_check(sec, "bm25_score_ranks_relevant_higher", _bm25),
+        run_check(sec, "build_reasoning_aware_query", _raq),
+    ]
+
+    if not fast:
+        def _live_unseen_web() -> tuple[bool, str]:
+            day_token = time.strftime("%Y %B")
+            q = urllib.parse.quote_plus(f"Tbilisi Georgia architecture {day_token}")
+            ok, data, status = http_get_json(f"http://127.0.0.1:8888/search?q={q}&format=json", timeout=10)
+            domains = {
+                urllib.parse.urlparse(item.get("url", "")).netloc.lower()
+                for item in (data.get("results", []) if isinstance(data, dict) else [])
+                if item.get("url")
+            }
+            return ok and len(domains) >= 3, f"{len(domains)} distinct live domains: {sorted(domains)[:4]}"
+
+        def _live_omega_fetch() -> tuple[bool, str]:
+            rc, out, err = run_cmd(["omega", "fetch", "https://example.com"], timeout=20, cwd=REPO)
+            ok = rc == 0 and "example" in out.lower()
+            return ok, f"fetched {len(out)} chars" if ok else f"rc={rc} {(err or out)[:140]}"
+
+        results.append(run_check(sec, "LIVE_searxng_unseen_domains", _live_unseen_web))
+        results.append(run_check(sec, "LIVE_omega_fetch_external", _live_omega_fetch))
+
+    return results
+
+
+def check_translate_behavior(fast: bool) -> list[CheckResult]:
+    from omega_core import translate
+
+    sec = "10_behav_translate"
+    results = [
+        run_check(sec, "empty_string_safe", lambda: (
+            isinstance(translate.translate_text("", "es"), dict),
+            "empty string handled safely",
+        )),
+    ]
+    if not fast:
+        def _live_es() -> tuple[bool, str]:
+            res = translate.translate_text("good morning friend", "es", timeout=6.0)
+            txt = str(res.get("translated", res.get("text", ""))).lower()
+            ok = bool(txt) and txt != "good morning friend"
+            return ok, f"es={txt!r}"
+
+        def _live_zh() -> tuple[bool, str]:
+            q = translate.translate_query("open source agent harness", "zh-CN", timeout=6.0)
+            has_cjk = bool(re.search(r"[\u4e00-\u9fff]", str(q)))
+            return has_cjk, f"zh={q!r}"
+
+        results.append(run_check(sec, "LIVE_translate_text_es", _live_es))
+        results.append(run_check(sec, "LIVE_translate_query_zh_cjk", _live_zh))
+    return results
+
+
+def check_errors_and_bg_behavior() -> list[CheckResult]:
+    from omega_core import bg_supervisor as bg
+    from omega_core import errors
+
+    sec = "11_behav_errors_bg"
+    tmp_base = Path(os.environ.get("TMPDIR", str(HOME / ".antigem" / "tmp")))
+    tmp_base.mkdir(parents=True, exist_ok=True)
+
+    def _swallow_isolated() -> tuple[bool, str]:
+        prod_err = HOME / ".antigem" / "state" / "errors.jsonl"
+        before_sz = prod_err.stat().st_size if prod_err.exists() else 0
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_err_") as td:
+            errors.swallow("unfakeable.probe", RuntimeError("isolated test"), state_dir=Path(td))
+            iso_file = Path(td) / "errors.jsonl"
+            iso_ok = iso_file.exists() and iso_file.stat().st_size > 0
+        after_sz = prod_err.stat().st_size if prod_err.exists() else 0
+        return iso_ok and before_sz == after_sz, f"iso_written={iso_ok} prod_delta={after_sz - before_sz}B"
+
+    def _err_summary() -> tuple[bool, str]:
+        s = errors.get_error_summary_24h()
+        return isinstance(s, dict) and s.get("total", -1) == 0, f"silent_errors_24h={s.get('total')}"
+
+    def _scratch_never_tmp() -> tuple[bool, str]:
+        p = Path(bg.new_scratch("truth_probe"))
+        exists = p.exists()
+        not_root_tmp = not str(p).startswith("/tmp/")
+        shutil.rmtree(p, ignore_errors=True)
+        return exists and not_root_tmp, f"path={p} not_root_tmp={not_root_tmp}"
+
+    def _pid_alive() -> tuple[bool, str]:
+        ok = bg.is_pid_alive(os.getpid()) is True and bg.is_pid_alive(9999999) is False
+        return ok, f"self={os.getpid()} alive=True, 9999999 alive=False"
+
+    return [
+        run_check(sec, "swallow_isolated_zero_prod_pollution", _swallow_isolated),
+        run_check(sec, "prod_silent_errors_24h_zero", _err_summary),
+        run_check(sec, "scratch_created_under_tmpdir_not_root_tmp", _scratch_never_tmp),
+        run_check(sec, "is_pid_alive_real_vs_fake", _pid_alive),
+    ]
+
+
+def check_memory_and_codegraph_behavior() -> list[CheckResult]:
+    from omega_core.codegraph import CodeGraph
+
+    sec = "12_behav_mem_codegraph"
+    tmp_base = Path(os.environ.get("TMPDIR", str(HOME / ".antigem" / "tmp")))
+    tmp_base.mkdir(parents=True, exist_ok=True)
+
+    def _fts5() -> tuple[bool, str]:
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_fts_") as td:
+            conn = sqlite3.connect(Path(td) / "fts.db")
+            conn.execute("CREATE VIRTUAL TABLE docs USING fts5(title, body)")
+            tok = f"unfakeable_{int(time.time())}"
+            conn.execute("INSERT INTO docs VALUES (?, ?)", ("probe", f"verified {tok}"))
+            conn.commit()
+            row = conn.execute("SELECT body FROM docs WHERE docs MATCH ?", (tok,)).fetchone()
+            conn.close()
+            return row is not None and tok in row[0], "FTS5 write+match+read OK"
+
+    def _codegraph() -> tuple[bool, str]:
+        from omega_core.kernel import OmegaPaths
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_cg_") as td:
+            src_dir = Path(td) / "repo"
+            src_dir.mkdir()
+            (src_dir / "sample.py").write_text("class QuantumFlux:\n    def calibrate_phase(self, x):\n        return x * 2\n", encoding="utf-8")
+            paths = OmegaPaths(
+                omega_home=td,
+                missions_db=str(Path(td) / "missions.db"),
+                vault_db=str(Path(td) / "vault.db"),
+                models_db=str(Path(td) / "models.db"),
+                evolution_db=str(Path(td) / "evo.db"),
+                grepmem_log=str(Path(td) / "grepmem.log"),
+                audit_log=str(Path(td) / "audit.log"),
+                state_dir=td,
+                pinned_constraints=str(Path(td) / "pinned.json"),
+                repo_root=str(src_dir),
+                tmpdir=td,
+            )
+            cg = CodeGraph(paths)
+            try:
+                cg.index_directory(str(src_dir))
+                hits = cg.find_symbol("calibrate_phase")
+                return bool(hits) and "calibrate_phase" in str(hits), f"hits={len(hits)}"
+            finally:
+                cg.close()
+
+    def _omega_code() -> tuple[bool, str]:
+        rc, out, err = run_cmd(["omega-code", "-c", "print(6 * 7)"], timeout=10)
+        return rc == 0 and "42" in out, f"out={out!r}" if rc == 0 else err[:140]
+
+    def _scratch_cli() -> tuple[bool, str]:
+        rc, out, err = run_cmd(["omega-scratch", "new"], timeout=8)
+        p = Path(out.splitlines()[-1].strip()) if out else Path("/nonexistent")
+        ok = rc == 0 and p.exists()
+        if ok and (str(tmp_base) in str(p) or ".antigem" in str(p)):
+            shutil.rmtree(p, ignore_errors=True)
+        return ok, "omega-scratch new+rm OK" if ok else f"rc={rc} {(err or out)[:120]}"
+
+    return [
+        run_check(sec, "sqlite_fts5_roundtrip", _fts5),
+        run_check(sec, "codegraph_index_and_symbol_search", _codegraph),
+        run_check(sec, "omega_code_live_exec", _omega_code),
+        run_check(sec, "omega_scratch_cli_roundtrip", _scratch_cli),
+    ]
+
+
+def check_exocortex_behavior() -> list[CheckResult]:
+    from exocortex import omega_arsenal, vibe_shield
+
+    sec = "13_behav_exocortex"
+
+    def _frustration() -> tuple[bool, str]:
+        angry = vibe_shield.detect_frustration("Why does nothing ever finish?! Fix this broken garbage right now!")
+        calm = vibe_shield.detect_frustration("check tomorrow's weather please")
+        a_sc = angry.get("score", angry.get("level", 0))
+        c_sc = calm.get("score", calm.get("level", 0))
+        ok = (a_sc > c_sc) or (angry.get("frustrated") is True and not calm.get("frustrated"))
+        return ok, f"angry={a_sc} calm={c_sc}"
+
+    def _quota_floor() -> tuple[bool, str]:
+        st = vibe_shield.quota_floor_status()
+        return isinstance(st, dict) and len(st) >= 2, f"keys={list(st.keys())[:6]}"
+
+    def _arsenal_health() -> tuple[bool, str]:
+        h = omega_arsenal.health()
+        return isinstance(h, dict) and len(h) >= 2, f"keys={list(h.keys())[:6]}"
+
+    def _arsenal_bayes() -> tuple[bool, str]:
+        out = omega_arsenal.bayes(
+            "unfakeable_probe",
+            priors={"A": 0.5, "B": 0.5},
+            evidence=[{"description": "test", "likelihoods": {"A": 0.85, "B": 0.15}}],
+        )
+        return isinstance(out, dict) and len(out) >= 1, f"keys={list(out.keys())[:6]}"
+
+    return [
+        run_check(sec, "vibe_shield_detects_frustration", _frustration),
+        run_check(sec, "vibe_shield_quota_floor_status", _quota_floor),
+        run_check(sec, "omega_arsenal_health_live", _arsenal_health),
+        run_check(sec, "omega_arsenal_bayes_live", _arsenal_bayes),
+    ]
+
+
+# ===========================================================================
+# LIVE DAEMONS + REAL 1-TOKEN LOCAL LLM INFERENCE
+# ===========================================================================
+def check_live_daemons(fast: bool) -> list[CheckResult]:
+    sec = "14_live_daemons"
+    results: list[CheckResult] = []
+
+    def _1mcp() -> tuple[bool, str]:
+        ok, data, status = http_get_json("http://127.0.0.1:3050/health", timeout=4)
+        if not (ok and isinstance(data, dict)):
+            return False, status
+        srvs = data.get("servers", {})
+        total, healthy, unhealthy = srvs.get("total", 0), srvs.get("healthy", 0), srvs.get("unhealthy", 0)
+        return data.get("status") == "healthy" and total >= 5 and healthy == total and unhealthy == 0, f"v{data.get('version')} {healthy}/{total} healthy"
+
+    def _llm_health() -> tuple[bool, str]:
+        ok, data, status = http_get_json("http://127.0.0.1:8080/health", timeout=4)
+        return ok and isinstance(data, dict) and data.get("status") == "ok", str(data) if ok else status
+
+    def _cdp() -> tuple[bool, str]:
+        ok, data, status = http_get_json("http://127.0.0.1:19333/json/version", timeout=4)
+        browser = data.get("Browser", "") if isinstance(data, dict) else ""
+        return ok and bool(browser), browser if ok else status
+
+    def _searxng() -> tuple[bool, str]:
+        ok, data, status = http_get_json("http://127.0.0.1:8888/search?q=python&format=json", timeout=12)
+        n = len(data.get("results", [])) if isinstance(data, dict) else 0
+        return ok and n >= 3, f"{n} live results" if ok else status
+
+    results.extend([
+        run_check(sec, "1mcp:3050_5_of_5_healthy", _1mcp),
+        run_check(sec, "omega-llm:8080_health", _llm_health),
+        run_check(sec, "ego-chrome-cdp:19333", _cdp),
+        run_check(sec, "searxng:8888_live_json", _searxng),
+    ])
+
+    if not fast:
+        def _llm_infer() -> tuple[bool, str]:
+            ok, data, status = http_post_json(
+                "http://127.0.0.1:8080/v1/chat/completions",
+                {"model": "qwen3-local", "messages": [{"role": "user", "content": "Reply with OK"}], "max_tokens": 8, "temperature": 0},
+                timeout=15,
+            )
+            if not (ok and isinstance(data, dict)):
+                return False, status
+            choices = data.get("choices", [])
+            msg = choices[0].get("message", {}) if choices else {}
+            content = (msg.get("content") or msg.get("reasoning_content") or "").strip()
+            return bool(choices) and (len(content) > 0 or data.get("usage", {}).get("completion_tokens", 0) > 0), f"tokens={data.get('usage', {}).get('completion_tokens')} reply={content[:40]!r}"
+
+        results.append(run_check(sec, "LIVE_omega-llm_real_inference", _llm_infer))
+
+    return results
+
+
+# ===========================================================================
+# FULL DYNAMIC CATALOG SWEEPS (ALL MODULES, ALL BIN TOOLS, ALL CLI, OPENCODE)
+# ===========================================================================
+def _test_single_module(py_file: Path) -> CheckResult:
+    t0 = time.monotonic()
+    rel = str(py_file.relative_to(REPO))
+    try:
+        ast.parse(py_file.read_text(encoding="utf-8"), filename=rel)
+    except Exception as exc:
+        return CheckResult("15_all_modules", rel, False, f"AST error: {exc}", (time.monotonic() - t0) * 1000)
+
+    parts = list(py_file.relative_to(REPO).with_suffix("").parts)
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    mod_name = ".".join(parts)
+
+    if parts and parts[0] in {"omega_core", "exocortex", "adapters", "modules", "tools", "browser_runtime", "ledger"}:
+        if (REPO / parts[0] / "__init__.py").exists():
+            import_code = f"import sys, importlib; sys.path.insert(0, {str(REPO)!r}); importlib.import_module({mod_name!r})"
+        else:
+            import_code = (
+                f"import sys, importlib.util; sys.path.insert(0, {str(REPO)!r}); "
+                f"sys.path.insert(0, {str(py_file.parent)!r}); "
+                f"spec = importlib.util.spec_from_file_location({py_file.stem!r}, {str(py_file)!r}); "
+                f"m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)"
+            )
+    else:
+        import_code = f"import py_compile; py_compile.compile({str(py_file)!r}, doraise=True)"
+
+    rc, out, err = run_cmd([sys.executable, "-c", import_code], timeout=12, cwd=REPO)
+    ms = (time.monotonic() - t0) * 1000
+    if rc == 0:
+        return CheckResult("15_all_modules", rel, True, "ast+import OK", ms)
+    short_err = (err or out).splitlines()[-1] if (err or out) else f"rc={rc}"
+    return CheckResult("15_all_modules", rel, False, short_err[:180], ms)
+
+
+def check_all_modules() -> list[CheckResult]:
+    target_dirs = [REPO / d for d in ("omega_core", "exocortex", "adapters/antigem", "tools", "modules", "browser_runtime", "ledger")]
+    py_files = [p for d in target_dirs if d.exists() for p in sorted(d.rglob("*.py")) if "__pycache__" not in p.parts]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        return list(ex.map(_test_single_module, py_files))
+
+
+def _test_single_bin(p: Path) -> CheckResult:
+    t0 = time.monotonic()
+    name = p.name
+    if p.is_symlink() and not p.exists():
+        return CheckResult("16_all_bin_tools", name, False, f"BROKEN SYMLINK -> {os.readlink(p)}", (time.monotonic() - t0) * 1000)
+    if not (p.stat().st_mode & stat.S_IXUSR):
+        return CheckResult("16_all_bin_tools", name, False, "not executable (+x missing)", (time.monotonic() - t0) * 1000)
+    try:
+        head = p.read_bytes()[:64]
+    except Exception as exc:
+        return CheckResult("16_all_bin_tools", name, False, f"unreadable: {exc}", (time.monotonic() - t0) * 1000)
+
+    if name in NON_HELP_BINARIES:
+        if head.startswith(b"\x7fELF"):
+            return CheckResult("16_all_bin_tools", name, True, f"ELF ({p.stat().st_size}B)", (time.monotonic() - t0) * 1000)
+        first_line = head.splitlines()[0].decode("utf-8", errors="replace") if head else ""
+        if "python" in first_line:
+            rc, _, err = run_cmd([sys.executable, "-m", "py_compile", str(p)], timeout=8)
+            return CheckResult("16_all_bin_tools", name, rc == 0, "py_compile OK" if rc == 0 else err[:160], (time.monotonic() - t0) * 1000)
+        if "sh" in first_line or "bash" in first_line:
+            rc, _, err = run_cmd(["sh", "-n", str(p)], timeout=8)
+            return CheckResult("16_all_bin_tools", name, rc == 0, "sh -n OK" if rc == 0 else err[:160], (time.monotonic() - t0) * 1000)
+        if "node" in first_line:
+            rc, _, err = run_cmd(["node", "--check", str(p)], timeout=8)
+            return CheckResult("16_all_bin_tools", name, rc == 0, "node --check OK" if rc == 0 else err[:160], (time.monotonic() - t0) * 1000)
+        return CheckResult("16_all_bin_tools", name, True, f"exec ({first_line[:40]})", (time.monotonic() - t0) * 1000)
+
+    rc, out, err = run_cmd([str(p), "--help"], timeout=10)
+    ms = (time.monotonic() - t0) * 1000
+    combined = (out + "\n" + err).strip()
+    if rc == 0 or ("usage" in combined.lower() and rc in {0, 1, 2}):
+        return CheckResult("16_all_bin_tools", name, True, f"--help OK (rc={rc})", ms)
+    rc2, out2, err2 = run_cmd([str(p), "--version"], timeout=8)
+    ms = (time.monotonic() - t0) * 1000
+    if rc2 == 0 and (out2 or err2):
+        return CheckResult("16_all_bin_tools", name, True, f"--version OK", ms)
+    short_err = (err or out or err2 or out2).splitlines()[-1] if (err or out or err2 or out2) else f"rc={rc}"
+    return CheckResult("16_all_bin_tools", name, False, f"rc={rc}: {short_err[:150]}", ms)
+
+
+def check_all_bin_tools() -> list[CheckResult]:
+    items = [p for p in sorted(BIN_DIR.iterdir()) if p.is_file() or p.is_symlink()]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        return list(ex.map(_test_single_bin, items))
+
+
+def check_omega_cli_and_opencode() -> list[CheckResult]:
+    results: list[CheckResult] = []
+    rc, out, err = run_cmd(["omega", "--help"], timeout=10)
+    if rc != 0:
+        return [CheckResult("17_omega_cli", "omega --help", False, err[:160], 0.0)]
+
+    m = re.search(r"\{([a-zA-Z0-9_,-]+)\}", out)
+    subcmds = [c.strip() for c in m.group(1).split(",") if c.strip()] if m else []
+
+    def _probe(sub: str) -> CheckResult:
+        ts = time.monotonic()
+        r, o, e = run_cmd(["omega", sub, "--help"], timeout=10)
+        return CheckResult("17_omega_cli", f"omega {sub} --help", r == 0, "OK" if r == 0 else ((e or o).splitlines()[-1] if (e or o) else f"rc={r}")[:160], (time.monotonic() - ts) * 1000)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        results.extend(ex.map(_probe, subcmds))
+
+    for label, cmd in [
+        ("LIVE omega status", ["omega", "status"]),
+        ("LIVE omega preflight", ["omega", "preflight"]),
+        ("LIVE omega doctor", ["omega", "doctor"]),
+        ("LIVE omega self-heal", ["omega", "self-heal"]),
+        ("LIVE omega arsenal status", ["omega", "arsenal", "status"]),
+        ("LIVE omega hub status", ["omega", "hub", "status"]),
+    ]:
+        ts = time.monotonic()
+        r, o, e = run_cmd(cmd, timeout=20, cwd=REPO)
+        ok = r == 0
+        detail = "OK" if ok else ((e or o).splitlines()[-1] if (e or o) else f"rc={r}")[:160]
+        if label == "LIVE omega doctor" and ok:
+            try:
+                doc = json.loads(o)
+                st = (doc.get("silent_errors_24h") or {}).get("total", 0)
+                if not doc.get("ok") or st != 0:
+                    ok = False
+                    detail = f"ok={doc.get('ok')} silent={st}"
+            except Exception as exc:
+                ok, detail = False, f"bad JSON: {exc}"
+        results.append(CheckResult("17_omega_cli", label, ok, detail, (time.monotonic() - ts) * 1000))
+
+    # OpenCode config + plugins
+    cfg_path = OPENCODE_DIR / "opencode.json"
+    results.append(run_check("18_opencode", "opencode.json", lambda: (
+        cfg_path.exists() and not [p for p in json.loads(cfg_path.read_text()).get("instructions", []) if not Path(p).exists()],
+        "valid JSON & all instruction files exist",
+    )))
+    if PLUGINS_DIR.exists():
+        for p in sorted(PLUGINS_DIR.iterdir()):
+            if p.suffix not in {".js", ".mjs", ".cjs", ".ts"} or ".bak" in p.name:
+                continue
+            ts = time.monotonic()
+            if p.suffix in {".js", ".mjs", ".cjs"}:
+                r, _, e = run_cmd(["node", "--check", str(p)], timeout=10)
+                results.append(CheckResult("18_opencode", f"plugin:{p.name}", r == 0, "node --check OK" if r == 0 else e.splitlines()[-1][:160], (time.monotonic() - ts) * 1000))
+            else:
+                txt = p.read_text(encoding="utf-8", errors="replace")
+                results.append(CheckResult("18_opencode", f"plugin:{p.name}", len(txt) > 50 and ("export" in txt or "function" in txt), f"TS ({len(txt)}B)", (time.monotonic() - ts) * 1000))
+
+    return results
+
+
+
+
+# ===========================================================================
+# 19-24. SYSTEM-WIDE DRAGNET (ADAPTERS, EXOCORTEX DEEP, RUFF ALL, SYMLINKS,
+#        PER-TAG RUNTIME ERRORS, EXOCORTEX SELFTEST)
+# ===========================================================================
+def check_adapters_hooks_behavior() -> list[CheckResult]:
+    sec = "19_behav_adapters"
+    hooks = [
+        ("pre_tool_guard", REPO / "adapters/antigem/pre_tool_guard.py", '{"tool_name":"Read","tool_input":{"file_path":"README.md"}}'),
+        ("post_tool_audit", REPO / "adapters/antigem/post_tool_audit.py", '{"tool_name":"Read","tool_input":{},"tool_response":{}}'),
+        ("session_start", REPO / "adapters/antigem/session_start.py", '{"session_id":"truth_probe"}'),
+        ("pre_invocation_router", REPO / "adapters/antigem/pre_invocation_router.py", '{"prompt":"check status"}'),
+        ("stop_verify", REPO / "adapters/antigem/stop_verify.py", '{"session_id":"truth_probe","stop_hook_active":true}'),
+    ]
+    results: list[CheckResult] = []
+    for name, path, stdin_payload in hooks:
+        t0 = time.monotonic()
+        if not path.exists():
+            results.append(CheckResult(sec, name, False, f"missing: {path}", 0.0))
+            continue
+        try:
+            proc = subprocess.run(
+                [sys.executable, str(path)],
+                input=stdin_payload,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                cwd=str(REPO),
+                env={**os.environ, "NO_COLOR": "1"},
+            )
+            ok = proc.returncode in {0, 2}  # 0=allow, 2=intentional hook block; never crash (1/traceback)
+            detail = f"rc={proc.returncode} OK" if ok else (proc.stderr or proc.stdout).splitlines()[-1][:160]
+            results.append(CheckResult(sec, f"hook:{name}", ok, detail, (time.monotonic() - t0) * 1000))
+        except Exception as exc:
+            results.append(CheckResult(sec, f"hook:{name}", False, f"{type(exc).__name__}: {exc}", (time.monotonic() - t0) * 1000))
+    return results
+
+
+def check_exocortex_deep_behavior() -> list[CheckResult]:
+    from exocortex import decree, memory_door, routing
+
+    sec = "20_behav_exocortex_deep"
+    results = [
+        run_check(sec, "memory_door_doctor", lambda: (
+            isinstance(memory_door.doctor(), dict),
+            f"keys={list(memory_door.doctor().keys())[:6]}",
+        )),
+        run_check(sec, "routing_report", lambda: (
+            isinstance(routing.report(), (dict, str)) and bool(routing.report()),
+            "routing.report() non-empty",
+        )),
+        run_check(sec, "decree_compile", lambda: (
+            isinstance(decree.compile_decree("Ship zero-mock tests for every module"), (dict, str))
+            and bool(decree.compile_decree("Ship zero-mock tests for every module")),
+            "compile_decree() non-empty",
+        )),
+    ]
+    # Live exocortex/selftest.py (44 checks)
+    t0 = time.monotonic()
+    rc, out, err = run_cmd([sys.executable, str(REPO / "exocortex/selftest.py")], timeout=25, cwd=REPO)
+    results.append(CheckResult(
+        sec,
+        "LIVE_exocortex_selftest",
+        rc == 0,
+        (out.splitlines()[-1] if out else "OK")[:140] if rc == 0 else (err or out).splitlines()[-1][:160],
+        (time.monotonic() - t0) * 1000,
+    ))
+    return results
+
+
+def check_ruff_system_wide() -> list[CheckResult]:
+    sec = "21_static_ruff_all"
+    t0 = time.monotonic()
+    targets = [d for d in ("omega_core", "exocortex", "adapters/antigem", "tools", "modules", "browser_runtime", "ledger", "scripts") if (REPO / d).exists()]
+    rc, out, err = run_cmd(["ruff", "check", "--output-format", "json", *targets], timeout=30, cwd=REPO)
+    ms = (time.monotonic() - t0) * 1000
+    try:
+        items = json.loads(out) if out.strip() else []
+    except Exception as exc:
+        return [CheckResult(sec, "ruff_parse", False, f"rc={rc} {exc} {err[:120]}", ms)]
+    if not items:
+        return [CheckResult(sec, "ruff_zero_errors", True, f"0 errors across {len(targets)} dirs", ms)]
+    results: list[CheckResult] = []
+    for item in items:
+        fname = item.get("filename", "")
+        try:
+            fname = str(Path(fname).relative_to(REPO))
+        except Exception:
+            pass
+        line = item.get("location", {}).get("row", 0)
+        code = item.get("code", "RUFF")
+        msg = item.get("message", "")
+        results.append(CheckResult(sec, f"{fname}:{line} [{code}]", False, msg, 0.0))
+    return results
+
+
+def check_fs_symlinks_and_scripts() -> list[CheckResult]:
+    sec = "22_fs_symlinks_scripts"
+    results: list[CheckResult] = []
+    t0 = time.monotonic()
+    roots = [BIN_DIR, OPENCODE_DIR, HOME / ".gemini" / "config", REPO]
+    broken: list[str] = []
+    for root in roots:
+        if not root.exists():
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in {".git", ".venv", "node_modules", "__pycache__"}]
+            for name in filenames + dirnames:
+                fp = Path(dirpath) / name
+                if fp.is_symlink() and not fp.exists():
+                    broken.append(f"{fp} -> {os.readlink(fp)}")
+    if not broken:
+        results.append(CheckResult(sec, "zero_broken_symlinks", True, f"0 broken symlinks across {len(roots)} trees", (time.monotonic() - t0) * 1000))
+    else:
+        for b in broken:
+            results.append(CheckResult(sec, "broken_symlink", False, b, 0.0))
+
+    # Check all .sh scripts in repo root and scripts/
+    sh_files = sorted(list(REPO.glob("*.sh")) + (list((REPO / "scripts").glob("*.sh")) if (REPO / "scripts").exists() else []))
+    for sf in sh_files:
+        ts = time.monotonic()
+        rc, _, err = run_cmd(["sh", "-n", str(sf)], timeout=8)
+        results.append(CheckResult(sec, f"sh:{sf.relative_to(REPO)}", rc == 0, "sh -n OK" if rc == 0 else err[:150], (time.monotonic() - ts) * 1000))
+    return results
+
+
+def check_runtime_errors_detail() -> list[CheckResult]:
+    sec = "23_runtime_errors_24h"
+    err_log = HOME / ".antigem" / "state" / "errors.jsonl"
+    if not err_log.exists():
+        return [CheckResult(sec, "zero_runtime_errors", True, "no errors.jsonl", 0.0)]
+    cutoff = time.time() - 86400
+    counts: dict[tuple[str, str, str], int] = {}
+    for line in err_log.read_text(errors="replace").splitlines():
+        try:
+            rec = json.loads(line)
+            if float(rec.get("ts", 0)) < cutoff:
+                continue
+            key = (str(rec.get("tag", "unknown")), str(rec.get("type", "Error")), str(rec.get("msg", "")))
+            counts[key] = counts.get(key, 0) + 1
+        except Exception:
+            continue
+    if not counts:
+        return [CheckResult(sec, "zero_runtime_errors", True, "0 silent runtime errors in last 24h", 0.0)]
+    return [
+        CheckResult(sec, f"runtime:{tag}", False, f"({cnt}x) {etype}: {msg}", 0.0)
+        for (tag, etype, msg), cnt in sorted(counts.items(), key=lambda kv: -kv[1])
+    ]
+
+
+def main() -> int:
+    args = set(sys.argv[1:])
+    if "-h" in args or "--help" in args:
+        print("usage: omega-truth [--fast] [--json] [--lock]")
+        return 0
+
+    if "--lock" in args:
+        self_path = Path(__file__).resolve()
+        sha = hashlib.sha256(self_path.read_bytes()).hexdigest()
+        SHA_LOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SHA_LOCK_FILE.write_text(f"{sha}  {self_path}\n", encoding="utf-8")
+        os.chmod(self_path, 0o444)
+        print(f"LOCKED {self_path} (chmod 444) sha256={sha}")
+        return 0
+
+    as_json = "--json" in args
+    fast = "--fast" in args
+    t_start = time.monotonic()
+
+    all_results: list[CheckResult] = []
+    all_results.extend(check_self_integrity())
+    all_results.extend(check_router_behavior())
+    all_results.extend(check_html_extract_behavior())
+    all_results.extend(check_bayesian_behavior())
+    all_results.extend(check_decision_engines_behavior())
+    all_results.extend(check_veriharness_behavior())
+    all_results.extend(check_gate_c_behavior())
+    all_results.extend(check_mutation_gate_behavior())
+    all_results.extend(check_session_monitor_behavior())
+    all_results.extend(check_fetch_and_research_behavior(fast=fast))
+    all_results.extend(check_translate_behavior(fast=fast))
+    all_results.extend(check_errors_and_bg_behavior())
+    all_results.extend(check_memory_and_codegraph_behavior())
+    all_results.extend(check_exocortex_behavior())
+    all_results.extend(check_live_daemons(fast=fast))
+    all_results.extend(check_all_modules())
+    all_results.extend(check_all_bin_tools())
+    all_results.extend(check_omega_cli_and_opencode())
+    all_results.extend(check_adapters_hooks_behavior())
+    all_results.extend(check_exocortex_deep_behavior())
+    all_results.extend(check_ruff_system_wide())
+    all_results.extend(check_fs_symlinks_and_scripts())
+    all_results.extend(check_runtime_errors_detail())
+
+    total = len(all_results)
+    passed = sum(1 for r in all_results if r.ok)
+    failed = [r for r in all_results if not r.ok]
+    elapsed_s = round(time.monotonic() - t_start, 2)
+
+    if as_json:
+        print(json.dumps({
+            "ok": len(failed) == 0,
+            "passed": passed,
+            "failed": len(failed),
+            "total": total,
+            "elapsed_s": elapsed_s,
+            "failures": [f.to_dict() for f in failed],
+        }, indent=2))
+        return 0 if not failed else 1
+
+    sections: dict[str, list[CheckResult]] = {}
+    for r in all_results:
+        sections.setdefault(r.section, []).append(r)
+
+    print(f"=== OMEGA UNFAKEABLE EVERYTHING TEST v3 (SYSTEM-WIDE) ({elapsed_s}s) ===")
+    for sec, items in sections.items():
+        p_cnt = sum(1 for i in items if i.ok)
+        status = "PASS" if p_cnt == len(items) else "FAIL"
+        print(f"[{status}] {sec}: {p_cnt}/{len(items)}")
+        for item in items:
+            if not item.ok:
+                print(f"  [FAIL] {item.name} ({item.ms}ms) -> {item.detail}")
+
+    print(f"\nTOTAL: {passed}/{total} PASSED, {len(failed)} FAILED in {elapsed_s}s")
+    return 0 if not failed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

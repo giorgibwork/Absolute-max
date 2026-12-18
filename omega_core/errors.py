@@ -22,7 +22,11 @@ def swallow(tag: str, exc: BaseException, *, hot: bool = False, state_dir: str |
     """Count and (unless hot=True) ring-buffer a caught non-fatal exception. Never raises."""
     try:
         with _LOCK:
-            _COUNTS[tag] += 1
+            # Only prod writes (no explicit state_dir) feed the in-process error
+            # counter used by get_error_summary_24h. Isolated swallows to a
+            # caller-supplied state_dir must not pollute the prod silent-error total.
+            if state_dir is None:
+                _COUNTS[tag] += 1
         if hot:
             return
         lp = os.path.join(state_dir, "errors.jsonl") if state_dir else _errors_log_path()
