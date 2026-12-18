@@ -13,6 +13,8 @@ Implements:
 """
 from __future__ import annotations
 
+import threading
+
 import ast
 import json
 import os
@@ -22,6 +24,8 @@ import sqlite3
 import subprocess
 import sys
 import time
+
+_FW_LOAD_LOCK = threading.Lock()
 from typing import Any
 
 from omega_core.errors import swallow as _omega_swallow
@@ -735,16 +739,17 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
         import importlib.util as _fw_ilu
         _fw_path = os.path.join(REPO_ROOT, "legacy", "omega_core", "frame_watch.py")
         if os.path.isfile(_fw_path):
-            _fw = sys.modules.get("omega_core_legacy.frame_watch")
-            if _fw is None or not hasattr(_fw, "status"):
-                _fw_spec = _fw_ilu.spec_from_file_location("omega_core_legacy.frame_watch", _fw_path)
-                _fw = _fw_ilu.module_from_spec(_fw_spec)
-                try:
-                    _fw_spec.loader.exec_module(_fw)
-                except Exception:
-                    sys.modules.pop("omega_core_legacy.frame_watch", None)
-                    raise
-                sys.modules["omega_core_legacy.frame_watch"] = _fw
+            with _FW_LOAD_LOCK:
+                _fw = sys.modules.get("omega_core_legacy.frame_watch")
+                if _fw is None or not hasattr(_fw, "status"):
+                    _fw_spec = _fw_ilu.spec_from_file_location("omega_core_legacy.frame_watch", _fw_path)
+                    _fw = _fw_ilu.module_from_spec(_fw_spec)
+                    sys.modules["omega_core_legacy.frame_watch"] = _fw
+                    try:
+                        _fw_spec.loader.exec_module(_fw)
+                    except Exception:
+                        sys.modules.pop("omega_core_legacy.frame_watch", None)
+                        raise
             fw_st = _fw.status()
             fw_gstop = os.path.exists(os.path.join(_fw._CTL_DIR, _fw._GLOBAL_STOP_NAME))
             if auto_heal and (not fw_st.get("running")) and fw_st.get("pid") and not fw_gstop:
