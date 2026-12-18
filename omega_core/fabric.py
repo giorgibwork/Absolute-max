@@ -167,7 +167,8 @@ def _agy_cli_auth_cached(paths: OmegaPaths | None = None, ttl_s: int = 300) -> b
 
     try:
         os.makedirs(p.tmpdir, exist_ok=True)
-        tmp = f"{cache_fp}.{os.getpid()}.tmp"
+        import threading as _th
+        tmp = f"{cache_fp}.{os.getpid()}.{_th.get_ident()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"ts": now, "authed": authed}, f)
         os.replace(tmp, cache_fp)

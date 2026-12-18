@@ -380,7 +380,7 @@ class ExocortexRootSafetyTests(unittest.TestCase):
         os.makedirs(os.path.join(fake_repo, "ledger"), exist_ok=True)
         self.write_text(os.path.join(fake_repo, "ledger", "status.json"), "{corrupt status")
         fake_vault = os.path.join(self.iso, "fake_vault")
-        paths = dataclasses.replace(omega_core.get_paths(), repo_root=fake_repo)
+        paths = dataclasses.replace(omega_core.get_paths(), repo_root=fake_repo, state_dir=os.path.join(self.iso, "state"))
         obs = ObsidianSync(vault_dir=fake_vault, paths=paths)
         res = obs.sync_all(include_corpus_highlights=False)
         self.assertTrue(res.get("ok", True))

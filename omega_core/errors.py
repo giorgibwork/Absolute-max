@@ -18,14 +18,14 @@ def _errors_log_path() -> str:
     return os.path.join(base, "state", "errors.jsonl")
 
 
-def swallow(tag: str, exc: BaseException, *, hot: bool = False) -> None:
+def swallow(tag: str, exc: BaseException, *, hot: bool = False, state_dir: str | None = None) -> None:
     """Count and (unless hot=True) ring-buffer a caught non-fatal exception. Never raises."""
     try:
         with _LOCK:
             _COUNTS[tag] += 1
         if hot:
             return
-        lp = _errors_log_path()
+        lp = os.path.join(state_dir, "errors.jsonl") if state_dir else _errors_log_path()
         os.makedirs(os.path.dirname(lp), exist_ok=True)
         rec = json.dumps(
             {"ts": int(time.time()), "tag": tag, "type": type(exc).__name__, "msg": str(exc)[:200]},

@@ -306,7 +306,7 @@ class ObsidianSync:
                     ledger = loaded_ledger
             except (OSError, ValueError) as _exc:
                 from .errors import swallow
-                swallow("obsidian.status_ledger_load", _exc)
+                swallow("obsidian.status_ledger_load", _exc, state_dir=self.paths.state_dir)
         if ledger:
             plane_hubs: dict[str, list[str]] = {}
             for s in ledger.get("subsystems", []):
