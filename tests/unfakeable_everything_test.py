@@ -2094,6 +2094,137 @@ def check_run6_10exo() -> list[CheckResult]:
     return results
 
 
+
+
+def check_run7_12exo() -> list[CheckResult]:
+    sec = "32_behav_run7_12exo"
+    results: list[CheckResult] = []
+    tmp_base = Path(os.environ.get("TMPDIR", str(HOME / ".antigem" / "tmp")))
+    tmp_base.mkdir(parents=True, exist_ok=True)
+    exo_dir = str(REPO / "exocortex")
+    if exo_dir not in sys.path:
+        sys.path.insert(0, exo_dir)
+
+    # 1. oc_persist
+    def _e11_oc_persist() -> tuple[bool, str]:
+        import oc_persist
+        ok = bool(oc_persist.state_path()) and all(callable(getattr(oc_persist, f, None)) for f in ("load", "save", "start", "stop", "done"))
+        return ok, f"state={Path(oc_persist.state_path()).name}"
+
+    # 2. persistent_tree (append -> load -> active_lineage)
+    def _e12_persistent_tree() -> tuple[bool, str]:
+        import persistent_tree as pt
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_pt_") as td:
+            tf = str(Path(td) / "tree.jsonl")
+            n1 = pt.append_node(tf, {"id": "n1", "parent_id": None, "kind": "root", "summary": "start"})
+            n2 = pt.append_node(tf, {"id": "n2", "parent_id": n1["id"], "kind": "step", "summary": "done"})
+            nodes = pt.load_tree(tf)
+            lin = pt.active_lineage(nodes, n2["id"])
+            ok = len(nodes) == 2 and len(lin) == 2
+            return ok, f"nodes={len(nodes)} lin={len(lin)}"
+
+    # 3. _io_safety (atomic save + traversal block)
+    def _e13_io_safety() -> tuple[bool, str]:
+        import _io_safety as ios
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_ios_") as td:
+            jp = str(Path(td) / "a.json")
+            ios.atomic_json_save(jp, {"ok": True, "v": 7})
+            got = ios.safe_json_load(jp, default={})
+            blocked = False
+            try:
+                ios.safe_child_path(td, "../../etc/passwd")
+            except Exception:
+                blocked = True
+            ok = got == {"ok": True, "v": 7} and blocked
+            return ok, f"loaded={got.get('v')} traversal_blocked={blocked}"
+
+    # 4. mission_exec
+    def _e14_mission_exec() -> tuple[bool, str]:
+        import mission_exec as me
+        ok = callable(me.build_mission) and callable(me.verify_mission)
+        return ok, f"callable={ok}"
+
+    # 5. mission_queue
+    def _e15_mission_queue() -> tuple[bool, str]:
+        import mission_queue as mq
+        ok = all(callable(getattr(mq, f, None)) for f in ("add", "set_status", "approve", "attach_evidence"))
+        return ok, f"callable={ok}"
+
+    # 6. orchestrator
+    def _e16_orchestrator() -> tuple[bool, str]:
+        import orchestrator as orch
+        cfg = orch.load_config()
+        stages = (cfg or {}).get("stages") or {}
+        no_or = "openrouter" not in str(stages).lower()
+        ok = bool(stages) and no_or
+        return ok, f"stages={len(stages)} no_or={no_or}"
+
+    # 7. routing
+    def _e17_routing() -> tuple[bool, str]:
+        import routing
+        res = routing.pick("gather")
+        ok = bool(res.get("ok")) and bool(res.get("engine")) and ("openrouter" not in str(res).lower())
+        return ok, f"engine={res.get('engine')}"
+
+    # 8. mutation_runner
+    def _e18_mutation_runner() -> tuple[bool, str]:
+        import mutation_runner as mr
+        target = mr.resolve_target(str(REPO), "omega_core/dro_robas.py")
+        ok = bool(target) and callable(mr.run_once)
+        return ok, f"resolved={bool(target)}"
+
+    # 9. claim_ledger (run_and_record -> verify real command)
+    def _e19_claim_ledger() -> tuple[bool, str]:
+        import claim_ledger as cl
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_cl_") as td:
+            lf = str(Path(td) / "claims.jsonl")
+            rec = cl.run_and_record("echo works", "echo claim_ok", ledger=lf, timeout=10)
+            cid = rec.get("id") or rec.get("claim_id") or ""
+            ver = cl.verify(cid, ledger=lf) if cid else {"ok": False}
+            ok = bool(cid) and bool(ver.get("ok"))
+            return ok, f"cid={cid[:16]} ver_ok={ver.get('ok')}"
+
+    # 10. deadline_sync
+    def _e20_deadline_sync() -> tuple[bool, str]:
+        import deadline_sync as ds
+        d1 = ds.extract_deadline_iso("Submit UK visa application by 2027-03-15 before noon")
+        d0 = ds.extract_deadline_iso("No date mentioned here")
+        ok = d1 == "2027-03-15" and d0 is None
+        return ok, f"d1={d1} d0={d0}"
+
+    # 11. tools
+    def _e21_tools() -> tuple[bool, str]:
+        import tools as exo_tools
+        caps = exo_tools.collect()
+        cmds = exo_tools.omega_subcommands()
+        ok = len(caps) >= 50 and len(cmds) >= 20
+        return ok, f"caps={len(caps)} cmds={len(cmds)}"
+
+    # 12. packs
+    def _e22_packs() -> tuple[bool, str]:
+        import packs
+        all_p = packs.load()
+        m = packs.match("refactor python module and run pytest")
+        ok = len(all_p) >= 5 and isinstance(m, dict) and m.get("name") == "code-systems"
+        return ok, f"packs={len(all_p)} matched={m.get('name') if isinstance(m, dict) else m}"
+
+    results.extend([
+        run_check(sec, "exo11_oc_persist_surface", _e11_oc_persist),
+        run_check(sec, "exo12_persistent_tree_lineage", _e12_persistent_tree),
+        run_check(sec, "exo13_io_safety_atomic_and_traversal_block", _e13_io_safety),
+        run_check(sec, "exo14_mission_exec_surface", _e14_mission_exec),
+        run_check(sec, "exo15_mission_queue_surface", _e15_mission_queue),
+        run_check(sec, "exo16_orchestrator_free_stages", _e16_orchestrator),
+        run_check(sec, "exo17_routing_gather_zero_openrouter", _e17_routing),
+        run_check(sec, "exo18_mutation_runner_target_resolve", _e18_mutation_runner),
+        run_check(sec, "exo19_claim_ledger_run_and_verify", _e19_claim_ledger),
+        run_check(sec, "exo20_deadline_sync_extract_iso", _e20_deadline_sync),
+        run_check(sec, "exo21_tools_capability_map_live", _e21_tools),
+        run_check(sec, "exo22_packs_domain_match", _e22_packs),
+    ])
+    return results
+
+
 def main() -> int:
     args = set(sys.argv[1:])
     if "-h" in args or "--help" in args:
@@ -2145,6 +2276,7 @@ def main() -> int:
     all_results.extend(check_run4_10mods())
     all_results.extend(check_run5_10mods())
     all_results.extend(check_run6_10exo())
+    all_results.extend(check_run7_12exo())
 
     total = len(all_results)
     passed = sum(1 for r in all_results if r.ok)
