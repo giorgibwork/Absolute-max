@@ -62,7 +62,7 @@ class AsymmetricJury:
         *,
         positive_evidence: str,
         hostile_evidence: str,
-        builder_model: str = "gemini-4-neon-xhigh",
+        builder_model: str = "gemini-4-neon-high",
         prosecutor_model: str = "gemini-4-carbon-high",
         judge_model: str = "gemini-4-hydrogen-xhigh",
         timeout_s: int = 45,

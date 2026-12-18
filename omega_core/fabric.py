@@ -29,14 +29,14 @@ from . import (
     tune_sqlite,
 )
 
-PRIMARY_MODEL = "gemini-4-neon-xhigh"
+PRIMARY_MODEL = "gemini-4-neon-high"
 CRITIC_MODEL = "gemini-4-carbon-high"
 
 DEFAULT_CATALOG: list[dict[str, Any]] = [
     {"model_id": "gemini-4-carbon-high", "provider_id": "antigravity", "family": "gemini-carbon", "roles": ["security_audit", "adversarial_review", "deep_arch", "max_reasoning"], "billing_status": "free"},
     {"model_id": "gemini-4-carbon-medium", "provider_id": "antigravity", "family": "gemini-carbon", "roles": ["deep_arch", "security_audit", "coding"], "billing_status": "free"},
     {"model_id": "gemini-4-carbon-low", "provider_id": "antigravity", "family": "gemini-carbon", "roles": ["general", "coding"], "billing_status": "free"},
-    {"model_id": "gemini-4-neon-xhigh", "provider_id": "antigravity", "family": "gemini-neon", "roles": ["deep_arch", "max_reasoning", "security_audit", "coding"], "billing_status": "free"},
+    {"model_id": "gemini-4-neon-high", "provider_id": "antigravity", "family": "gemini-neon", "roles": ["deep_arch", "max_reasoning", "security_audit", "coding"], "billing_status": "free"},
     {"model_id": "gemini-4-neon-high", "provider_id": "antigravity", "family": "gemini-neon", "roles": ["deep_arch", "coding"], "billing_status": "free"},
     {"model_id": "gemini-4-neon-medium", "provider_id": "antigravity", "family": "gemini-neon", "roles": ["coding", "general"], "billing_status": "free"},
     {"model_id": "gemini-4-neon-low", "provider_id": "antigravity", "family": "gemini-neon", "roles": ["fast_default", "general"], "billing_status": "free"},
@@ -56,22 +56,22 @@ ROUTE_RULES: list[tuple[str, re.Pattern[str], list[str]]] = [
 (
         "deep_arch",
         re.compile(r"\b(?:architect|refactor|debug|patch|complex|multi[- ]?file|migration)\b", re.IGNORECASE),
-        ["gemini-4-neon-xhigh", "gemini-4-carbon-high", "gemini-4-neon-high", "gemini-4-hydrogen-xhigh"],
+        ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-hydrogen-xhigh"],
     ),
 (
         "orchestrator",
         re.compile(r"\b(?:swarm|orchestrate|coordinate|maximize|optimize|research|benchmark|expert)\b", re.IGNORECASE),
-        ["gemini-4-neon-xhigh", "gemini-pro-orchestrator-neon", "gemini-4-carbon-high", "gemini-pro-orchestrator-carbon"],
+        ["gemini-4-neon-high", "gemini-pro-orchestrator-neon", "gemini-4-carbon-high", "gemini-pro-orchestrator-carbon"],
     ),
 (
         "security_audit",
         re.compile(r"\b(?:audit|security|verify|adversarial|red[- ]?team|hostile|injection|critic|skeptic(?:al)?)\b", re.IGNORECASE),
-        ["gemini-4-carbon-high", "gemini-4-neon-xhigh", "gemini-4-hydrogen-xhigh", "gemini-4-carbon-medium"],
+        ["gemini-4-carbon-high", "gemini-4-neon-high", "gemini-4-hydrogen-xhigh", "gemini-4-carbon-medium"],
     ),
     (
         "fast_default",
         re.compile(r".*"),
-        ["gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-low"],
+        ["gemini-4-neon-high", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-low"],
     ),
 ]
 
@@ -645,7 +645,7 @@ class IntelligenceFabric:
         """Select ordered primary + fallback model chain preferring QUALIFIED models."""
         ex = exclude or set()
         route_name = "fast_default"
-        preferred = ["gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-carbon-high"]
+        preferred = ["gemini-4-neon-high", "gemini-4-carbon-high"]
         # Score ALL matching rules by specificity instead of first-match-wins, so a
         # narrow rule (e.g. deep_arch) beats an earlier broad rule (e.g. security_audit).
         for name, rx, chain in ROUTE_RULES:
@@ -659,7 +659,7 @@ class IntelligenceFabric:
         def rank(mid: str) -> tuple[int, int]:
             q = quals.get(mid, {})
             st = q.get("qualification_state", "UNKNOWN")
-            # Keep primary preferred order (gemini-4-neon-xhigh!) across QUALIFIED/UNKNOWN; only demote DEGRADED/UNQUALIFIED
+            # Keep primary preferred order (gemini-4-neon-high!) across QUALIFIED/UNKNOWN; only demote DEGRADED/UNQUALIFIED
             prio = {"QUALIFIED": 0, "UNKNOWN": 0, "DEGRADED": 1, "UNQUALIFIED": 2}.get(st, 1)
             return (prio, preferred.index(mid) if mid in preferred else 99)
 

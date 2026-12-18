@@ -29,7 +29,7 @@ from . import OmegaPaths, get_paths, tokenize_multilingual
 from .fabric import invoke_agy
 
 DEFAULT_CRITIC_MODEL = "gemini-4-carbon-high"
-FALLBACK_CRITIC_MODELS = ("gemini-4-hydrogen-xhigh", "gemini-4-neon-xhigh")
+FALLBACK_CRITIC_MODELS = ("gemini-4-hydrogen-xhigh", "gemini-4-neon-high")
 
 CRITIC_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
