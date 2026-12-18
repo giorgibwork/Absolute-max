@@ -1,0 +1,5 @@
+# omega_core/llm_pool.py (`$0.00` Multi-Provider Compute Router)
+
+`llm_pool` implements your **`$0.00` free-first, native-Android resilience** rule born directly out of your free inference infrastructure audits. Single free endpoints go down, return 503s, or change rate limits without warning, and paid or rejected services (like OpenRouter) are permanently off the table. `llm_pool` pools multiple verified `$0.00` endpoints behind one interface, times every hop, trips a cooldown circuit breaker immediately when a provider fails so it never causes retry storms, and falls back cleanly to your local Snapdragon `omega-llm` when the network or cloud stalls. Its goal is zero downtime and zero spend across the entire OS without manual endpoint swapping.
+
+**Ambitious Stretch Ceiling:** Never tolerate dead latency or brittle single-provider bottlenecks. Keep pushing until `llm_pool` tracks live per-provider latency and success rates, auto-promotes the fastest healthy `$0.00` endpoint to #1 dynamically, routes simple EFE queries directly to local Snapdragon inference, and delivers paid-tier reliability at `$0.00`.

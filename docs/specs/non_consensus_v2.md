@@ -1,0 +1,5 @@
+# omega_core/non_consensus_v2.py (`omega nc`)
+
+`non_consensus_v2` exists because page-one advice is usually incomplete, lazy, or built for someone else's gear, budget, or timeline. Its job is to break the default frame on purpose: strip out hidden assumptions, attack the problem across independent first-principles axes (upstream elimination, control inversion, substrate shift, cross-domain transfer), and enforce your hard rejected list so dead ends you already ruled out never waste your time again. It does not reward novelty for novelty's sake—every tail move (`p < 0.10`) has to beat the conventional baseline head-to-head on real mechanism and effect size, or the module states plainly that the conventional move wins.
+
+**Ambitious Stretch Ceiling:** Never stop at surface-level contrarian reframing. Keep pushing until every run uncovers mechanism-level levers that practitioners actually use but mainstream summaries miss, persists diverse winners in a MAP-Elites archive so ideas compound across runs, and eliminates consensus filler before it ever reaches the user.

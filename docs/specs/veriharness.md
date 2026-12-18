@@ -1,0 +1,5 @@
+# omega_core/veriharness.py (Adversarial Pre-Ship & Truth Gate)
+
+`veriharness` is the automated enforcement of your **5-Lens Hostile Audit** and **11-Line Debug Protocol**. Whenever something is built or patched, the first move is to attack it from every angle to find weaknesses before calling it done. `veriharness` operationalizes that habit on every output: it reads real workspace files read-only, checks every file path, symbol, exit code, and math calculation against live reality, flags sycophantic filler or unverified victory claims when tests did not actually run, and refuses to pass anything on unit-test illusion alone. Nothing gets marked verified unless the live consumer path passed and every remaining gap is explicitly listed as `UNVERIFIED`.
+
+**Ambitious Stretch Ceiling:** Never allow a single silent regression or unverified claim to slip through. Keep pushing until `veriharness` executes live read-only falsification probes on every code, config, and numerical claim and pinpoints the exact `file:line` fix for anything it refutes.
