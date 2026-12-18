@@ -204,15 +204,20 @@ def _extract_json_obj(text: str) -> dict[str, Any] | None:
         return None
     m = _JSON_FENCE_RX.search(text)
     cand = m.group(1) if m else text.strip()
-    start = cand.find("{")
-    end = cand.rfind("}")
-    if start >= 0 and end > start:
+    dec = json.JSONDecoder()
+    pos = cand.find("{")
+    while pos >= 0:
         try:
-            obj = json.loads(cand[start : end + 1])
+            obj, _ = dec.raw_decode(cand, pos)
             if isinstance(obj, dict):
                 return obj
         except Exception as _exc:
-            _omega_swallow("nc_json_parse", _exc)
+            next_pos = cand.find("{", pos + 1)
+            if next_pos < 0:
+                _omega_swallow("nc_json_parse", _exc)
+            pos = next_pos
+            continue
+        pos = cand.find("{", pos + 1)
     return None
 
 
