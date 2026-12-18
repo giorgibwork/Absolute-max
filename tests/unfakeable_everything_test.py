@@ -1113,6 +1113,125 @@ def check_research_and_valuation_tools(fast: bool) -> list[CheckResult]:
     return results
 
 
+
+
+def check_nextgen_modules_behavior(fast: bool) -> list[CheckResult]:
+    from omega_core import dro_robas, llm_pool
+    from omega_core.qd_evolve import MAPElitesArchive
+
+    sec = "25_behav_nextgen"
+    results: list[CheckResult] = []
+    tmp_base = Path(os.environ.get("TMPDIR", str(HOME / ".antigem" / "tmp")))
+    tmp_base.mkdir(parents=True, exist_ok=True)
+
+    # DRO-RoBAS (4 checks)
+    def _dro_kl_shrinks() -> tuple[bool, str]:
+        p = {"good": 0.7, "bad": 0.3}
+        u = {"good": 100.0, "bad": -100.0}
+        naive = 0.7 * 100.0 + 0.3 * (-100.0)
+        kl = dro_robas.kl_worst_case_ev(p, u, radius_delta=0.2)
+        return (-100.0 < kl < naive), f"naive={naive:.1f} dro_kl={kl:.2f}"
+
+    def _dro_tv_shift() -> tuple[bool, str]:
+        p = {"good": 0.8, "bad": 0.2}
+        u = {"good": 100.0, "bad": 0.0}
+        tv = dro_robas.tv_worst_case_ev(p, u, tv_radius=0.2)
+        # Moving 0.2 mass from 100 to 0 gives 0.6*100 = 60.0
+        return abs(tv - 60.0) < 1e-6, f"tv_ev={tv:.2f} (expected 60.00)"
+
+    def _dro_flips_fragile_winner() -> tuple[bool, str]:
+        res = dro_robas.evaluate_dro_robas(
+            options=["fragile", "robust"],
+            states=["good", "bad"],
+            posterior_probs={"good": 0.65, "bad": 0.35},
+            payoff_matrix={
+                "fragile": {"good": 200.0, "bad": -220.0},  # naive=53.0, high variance
+                "robust": {"good": 60.0, "bad": 25.0},      # naive=47.75, rock solid
+            },
+            radius_delta=0.25,
+        )
+        ok = (
+            res["naive_bayes_winner"] == "fragile"
+            and res["dro_robas_winner"] == "robust"
+            and res["winner_flipped_by_robustness"] is True
+        )
+        return ok, f"naive={res['naive_bayes_winner']} dro={res['dro_robas_winner']}"
+
+    def _dro_ruin_veto() -> tuple[bool, str]:
+        res = dro_robas.evaluate_dro_robas(
+            options=["catastrophic", "safe"],
+            states=["win", "lose"],
+            posterior_probs={"win": 0.9, "lose": 0.1},
+            payoff_matrix={
+                "catastrophic": {"win": 500.0, "lose": -1200.0},
+                "safe": {"win": 50.0, "lose": -100.0},
+            },
+            radius_delta=0.1,
+            bankroll=2000.0,
+            ruin_floor=1500.0,
+        )
+        return res["dro_robas_winner"] == "safe", f"winner={res['dro_robas_winner']}"
+
+    # QD-Evolve MAP-Elites (3 checks)
+    def _qd_elitism_and_reload() -> tuple[bool, str]:
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_qd_") as td:
+            ap = Path(td) / "archive.json"
+            arch = MAPElitesArchive(ap, bins_x=4, bins_y=4)
+            r1 = arch.submit("c1", {"algo": "v1"}, fitness=0.6, behavior_x=0.1, behavior_y=0.1)
+            r2 = arch.submit("c2_worse", {"algo": "v2"}, fitness=0.4, behavior_x=0.1, behavior_y=0.1)
+            r3 = arch.submit("c3_better", {"algo": "v3"}, fitness=0.9, behavior_x=0.1, behavior_y=0.1)
+            arch2 = MAPElitesArchive(ap)
+            ok = r1["accepted"] and (not r2["accepted"]) and r3["accepted"] and arch2.best_overall()["id"] == "c3_better"
+            return ok, f"r1={r1['accepted']} r2={r2['accepted']} r3={r3['accepted']} reloaded={arch2.best_overall()['id']}"
+
+    def _qd_diverse_parents_and_score() -> tuple[bool, str]:
+        with tempfile.TemporaryDirectory(dir=tmp_base, prefix="omega_qd2_") as td:
+            arch = MAPElitesArchive(Path(td) / "a.json", bins_x=4, bins_y=4)
+            arch.submit("n1", "p1", fitness=0.5, behavior_x=0.1, behavior_y=0.1)
+            arch.submit("n2", "p2", fitness=0.8, behavior_x=0.9, behavior_y=0.9)
+            arch.submit("n3", "p3", fitness=0.7, behavior_x=0.1, behavior_y=0.9)
+            parents = arch.sample_diverse_parents(k=2, seed=42)
+            distinct_cells = len({p["cell"] for p in parents}) == 2
+            ok = distinct_cells and abs(arch.qd_score() - 2.0) < 1e-4 and abs(arch.coverage() - (3 / 16)) < 1e-3
+            return ok, f"qd={arch.qd_score()} cov={arch.coverage()} distinct_parents={distinct_cells}"
+
+    # LLM Pool (3 checks)
+    def _pool_no_openrouter_and_multi() -> tuple[bool, str]:
+        provs = llm_pool.list_providers()
+        no_or = all("openrouter" not in p["url"].lower() for p in provs)
+        ok = no_or and len(provs) >= 4
+        return ok, f"providers={[p['name'] for p in provs]} no_openrouter={no_or}"
+
+    def _pool_circuit_breaker() -> tuple[bool, str]:
+        llm_pool.reset_cooldowns()
+        llm_pool._mark_failed("pollinations_gen", 60.0)
+        in_cd = llm_pool._in_cooldown("pollinations_gen")
+        llm_pool.reset_cooldowns()
+        cleared = not llm_pool._in_cooldown("pollinations_gen")
+        return in_cd and cleared, f"marked={in_cd} cleared={cleared}"
+
+    results.extend([
+        run_check(sec, "dro_kl_dual_shrinks_under_risk", _dro_kl_shrinks),
+        run_check(sec, "dro_tv_waterfilling_exact", _dro_tv_shift),
+        run_check(sec, "dro_flips_fragile_naive_bayes_winner", _dro_flips_fragile_winner),
+        run_check(sec, "dro_hard_ruin_floor_veto", _dro_ruin_veto),
+        run_check(sec, "qd_map_elites_monotonic_and_persist", _qd_elitism_and_reload),
+        run_check(sec, "qd_diverse_parents_and_qd_score", _qd_diverse_parents_and_score),
+        run_check(sec, "llm_pool_multi_provider_zero_openrouter", _pool_no_openrouter_and_multi),
+        run_check(sec, "llm_pool_circuit_breaker_cooldown", _pool_circuit_breaker),
+    ])
+
+    if not fast:
+        def _pool_live_call() -> tuple[bool, str]:
+            llm_pool.reset_cooldowns()
+            res = llm_pool.call_free_llm("Reply with exactly OK", max_tokens=12, timeout_s=12.0)
+            return bool(res.get("ok")) and bool(res.get("text")), f"provider={res.get('provider')} ms={res.get('ms')} text={str(res.get('text',''))[:30]!r}"
+
+        results.append(run_check(sec, "LIVE_llm_pool_free_fallback_call", _pool_live_call))
+
+    return results
+
+
 def main() -> int:
     args = set(sys.argv[1:])
     if "-h" in args or "--help" in args:
@@ -1157,6 +1276,7 @@ def main() -> int:
     all_results.extend(check_fs_symlinks_and_scripts())
     all_results.extend(check_runtime_errors_detail())
     all_results.extend(check_research_and_valuation_tools(fast=fast))
+    all_results.extend(check_nextgen_modules_behavior(fast=fast))
 
     total = len(all_results)
     passed = sum(1 for r in all_results if r.ok)

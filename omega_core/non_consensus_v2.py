@@ -238,6 +238,22 @@ def _call_free_gemini(
     (DeepSeek-V4.1-Flash -> MiMo-V2.6-Flash -> Muse-Ember -> SubQ-Savant).
     The API key travels in the ``x-goog-api-key`` header, never the URL.
     """
+    # Primary: multi-provider $0 fallback pool (Pollinations -> LLM7 -> Groq/NIM -> local omega-llm)
+    # Demotes fragile Gemini REST to last-resort fallback only.
+    try:
+        from omega_core.llm_pool import call_free_llm
+
+        pool_res = call_free_llm(
+            prompt,
+            max_tokens=max_tokens,
+            timeout_s=min(float(timeout_s), 12.0),
+            json_mode=json_mode,
+        )
+        if pool_res.get("ok") and pool_res.get("text"):
+            return str(pool_res["text"])
+    except Exception:
+        pass
+
     deadline = time.monotonic() + max(1.0, float(timeout_s))
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
