@@ -32,3 +32,5 @@ _(Auto-loaded at session start across every agent surface. Obey from word 1.)_
 - Lead line 1 with `NEXT:` or the direct verdict; proof second. Whole answers in one shot. Explain technical terms in plain English first.
 - `$0` free-first ceiling; protect the 2,000 GEL principal ring-fence; confirm before external sends, spending, deleting data, or risky OS changes; no exploit/CAPTCHA/rooting bypasses; flag medical/legal/financial claims for qualified pros.
 - Android shell guards: never use `/tmp` (use `$TMPDIR` or `~`), never run `su`/`adb`/`rish`/`axsh`/`pkg`/`apt`, and keep `inner_budget <= outer_timeout - 3s` on wrapped network calls.
+
+@RTK.md

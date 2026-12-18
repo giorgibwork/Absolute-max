@@ -330,6 +330,25 @@ class TestSessionMonitor(unittest.TestCase):
         self.assertEqual(peaks["discover"]["last_passed"], 80)
 
         from adapters.antigem.stop_verify import evaluate_stop
+        from omega_core import atomic_json_write
+
+        # Read-only planning turn (code_edited=False) must skip post-peak ratchet
+        res_ro = evaluate_stop(
+            {
+                "conversationId": "conv_tr",
+                "fullyIdle": True,
+                "continuationActive": False,
+                "terminationReason": "NO_TOOL_CALL",
+                "transcriptPath": tpath,
+                "lastUserInput": "plan refactor",
+            },
+            paths=self.paths,
+        )
+        self.assertEqual(res_ro["decision"], "stop")
+
+        # Mutating turn (code_edited=True, tests_passed=True) must trigger ratchet once
+        st_path = os.path.join(self.paths.state_dir, "conv_tr.json")
+        atomic_json_write(st_path, {"code_edited": True, "tests_passed": True, "stop_continues": 0})
 
         res1 = evaluate_stop(
             {

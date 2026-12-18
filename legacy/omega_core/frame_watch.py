@@ -749,7 +749,8 @@ def _read_pid(session_id: str) -> int:
     if not os.path.isfile(p):
         return 0
     try:
-        return int(open(p, encoding="utf-8").read().strip() or 0)
+        with open(p, encoding="utf-8") as _f:
+            return int(_f.read().strip() or 0)
     except Exception:
         return 0
 
