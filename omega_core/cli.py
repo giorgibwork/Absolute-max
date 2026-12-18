@@ -299,6 +299,41 @@ def _load_arsenal():
     return omega_arsenal
 
 
+def cmd_causal(args) -> None:
+    from omega_core.causal_rv import audit_causal_dag, robustness_value
+
+    if getattr(args, "edges", None) and getattr(args, "treatment", None) and getattr(args, "outcome", None):
+        edges = json.loads(args.edges)
+        adj = [x.strip() for x in (args.adjust or "").split(",") if x.strip()]
+        res = audit_causal_dag(edges, args.treatment, args.outcome, adj)
+    elif getattr(args, "t_stat", None) is not None and getattr(args, "dof", None) is not None:
+        res = robustness_value(args.t_stat, args.dof, q=float(args.q))
+    else:
+        res = {"ok": False, "error": "Provide (--t-stat and --dof) or (--edges, --treatment, --outcome)"}
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
+def cmd_game(args) -> None:
+    from omega_core.stackelberg_cfr import solve_cfr_plus, solve_stackelberg
+
+    mode = (getattr(args, "mode", "stackelberg") or "stackelberg").lower()
+    if mode == "cfr":
+        payoffs = json.loads(args.p1_payoffs)
+        res = solve_cfr_plus(payoffs, iterations=int(args.iters))
+    else:
+        res = solve_stackelberg(
+            json.loads(args.leader),
+            json.loads(args.follower),
+            json.loads(args.p1_payoffs),
+            json.loads(args.p2_payoffs),
+        )
+    _jprint(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
 def cmd_nc(args) -> None:
     arsenal = _load_arsenal()
     if getattr(args, "feral", False):
@@ -588,6 +623,25 @@ def build_parser() -> argparse.ArgumentParser:
     pnc.add_argument("--offline", action="store_true")
     pnc.add_argument("--feral", action="store_true", help="Alien Space v3 feral swarm + Cold Guillotine (omega_arsenal feral)")
     pnc.set_defaults(func=cmd_nc)
+
+    pcaus = sub.add_parser("causal", help="Cinelli-Hazlett RV_q & Pearl DAG collider audit (causal_rv)")
+    pcaus.add_argument("--t-stat", type=float, default=None)
+    pcaus.add_argument("--dof", type=int, default=None)
+    pcaus.add_argument("--q", type=float, default=1.0)
+    pcaus.add_argument("--edges", default=None, help="JSON list of [src, dst] DAG edges")
+    pcaus.add_argument("--treatment", default=None)
+    pcaus.add_argument("--outcome", default=None)
+    pcaus.add_argument("--adjust", default="", help="Comma-separated adjustment set")
+    pcaus.set_defaults(func=cmd_causal)
+
+    pgame = sub.add_parser("game", help="Stackelberg commitment or CFR+ minimax solver (stackelberg_cfr)")
+    pgame.add_argument("--mode", choices=["stackelberg", "cfr"], default="stackelberg")
+    pgame.add_argument("--leader", default='["L1","L2"]')
+    pgame.add_argument("--follower", default='["F1","F2"]')
+    pgame.add_argument("--p1-payoffs", required=True, help="JSON 2D payoff matrix for leader / player 1")
+    pgame.add_argument("--p2-payoffs", default="[[0,0],[0,0]]", help="JSON 2D payoff matrix for follower")
+    pgame.add_argument("--iters", type=int, default=200)
+    pgame.set_defaults(func=cmd_game)
 
     pb = sub.add_parser("bayes", help="Bayesian belief update (+ minimax/Kelly) via omega_arsenal")
     pb.add_argument("--topic", required=True)
