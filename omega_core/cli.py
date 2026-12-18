@@ -429,6 +429,12 @@ def cmd_frontier2(args) -> None:
         sys.exit(1)
 
 
+def cmd_ui(args) -> None:
+    from omega_core.harness_ui import serve_ui
+
+    serve_ui(host="127.0.0.1", port=int(args.port))
+
+
 def cmd_run(args) -> None:
     from omega_core.harness import list_providers, run_harness
 
@@ -763,6 +769,10 @@ def build_parser() -> argparse.ArgumentParser:
     pnc.add_argument("--offline", action="store_true")
     pnc.add_argument("--feral", action="store_true", help="Alien Space v3 feral swarm + Cold Guillotine (omega_arsenal feral)")
     pnc.set_defaults(func=cmd_nc)
+
+    pui = sub.add_parser("ui", help="Start mobile-first OMEGA Harness Web UI on http://127.0.0.1:4444")
+    pui.add_argument("--port", type=int, default=4444)
+    pui.set_defaults(func=cmd_ui)
 
     prun = sub.add_parser("run", help="Unified OMEGA Harness (SQLite threads, mid-thread model switch, direct HTTP, PTC tools, 4-gate Auditor + Decision-2)")
     prun.add_argument("goal", nargs="?", default="", help="Goal to execute")
