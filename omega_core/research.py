@@ -1239,13 +1239,19 @@ def _discover_arxiv(query: str, limit: int = 4) -> list[dict[str, str]]:
     # and constrain technical queries to CS categories so generic tokens don't
     # pull off-topic physics papers.
     _dom = _classify_query_domain(query)
-    if _dom != "tech_code" and not re.search(r"\b(?:arxiv|theorem|proof|quantum|physics|cryptography|algorithm)\b", query, re.IGNORECASE):
+    if _dom != "tech_code" and not re.search(
+        r"\b(?:arxiv|theorem|proof|quantum|physics|cryptography|algorithm|storage|flash|database|sqlite|lmdb|wal|fsync|kernel|compiler|network|latency|benchmark|memory|cache|distributed)\b",
+        query,
+        re.IGNORECASE,
+    ):
         return []
-    _cats = "(cat:cs.AI OR cat:cs.CL OR cat:cs.SE OR cat:cs.LG OR cat:cs.CR OR cat:cs.RO OR cat:cs.DC OR cat:cs.MA)"
-    _sq = f"{_cats} AND all:{query}"
+    _cats = "(cat:cs.AI OR cat:cs.CL OR cat:cs.SE OR cat:cs.LG OR cat:cs.CR OR cat:cs.RO OR cat:cs.DC OR cat:cs.MA OR cat:cs.DB OR cat:cs.OS OR cat:cs.PF OR cat:cs.AR OR cat:cs.NI OR cat:cs.PL)"
+    _q_toks = [t for t in re.findall(r"[A-Za-z0-9_-]{2,}", query) if t.lower() not in {"the", "and", "for", "with", "from", "into", "that", "this", "what", "how", "why", "does", "are"}][:4]
+    _term_expr = " AND ".join(f"all:{t}" for t in _q_toks) if _q_toks else f"all:{query}"
+    _sq = f"{_cats} AND ({_term_expr})"
     url = (
         "https://export.arxiv.org/api/query?"
-        f"search_query={urllib.parse.quote(_sq)}&max_results={limit}&sortBy=submittedDate&sortOrder=descending"
+        f"search_query={urllib.parse.quote(_sq)}&max_results={limit}&sortBy=relevance&sortOrder=descending"
     )
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     try:
@@ -2499,7 +2505,7 @@ class ResearchEngine:
         export_obsidian: bool = False,
         vault_dir: str = DEFAULT_VAULT_DIR,
     ) -> dict[str, Any]:
-        m = {"FAST": "DEEP", "QUICK": "DEEP", "STANDARD": "DEEP", "MAX": "APEX", "APEX": "APEX"}.get(mode.upper().strip(), mode.upper().strip())
+        m = {"FAST": "DEEP", "QUICK": "DEEP", "STANDARD": "DEEP", "MAX": "APEX", "APEX": "APEX", "EXHAUSTIVE": "APEX"}.get(mode.upper().strip(), mode.upper().strip())
         if m not in MODE_CAPS:
             raise ValueError(f"Unsupported research mode: {mode}. Choose DEEP or APEX (FAST/QUICK/STANDARD auto-promote to DEEP).")
         cfg = MODE_CAPS[m]

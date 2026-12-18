@@ -25,12 +25,16 @@ from typing import Any
 _HARD_SIGNALS = re.compile(
     r"\b(?:prove|proof|derivation|theorem|architecture|distributed|concurrency|race\s+condition|"
     r"adversarial|exploit|formal|benchmark|optimize|migration|refactor|multi[- ]?step|"
-    r"counterfactual|bayesian|minimax|conformal|non[- ]?consensus|end[- ]?to[- ]?end)\b",
+    r"counterfactual|bayesian|minimax|conformal|non[- ]?consensus|end[- ]?to[- ]?end|"
+    r"ergodic|drawdown|amplification|durability|side[- ]?channel|post[- ]?quantum|work[- ]?stealing|"
+    r"io_uring|ebpf|conntrack|compliance|obligations|kinetics|biomechanics|combustion|"
+    r"trade[- ]?offs?|mechanisms?|vulnerabilities|wear\s+leveling|tail\s+latency|fsync|kelly)\b",
     re.IGNORECASE,
 )
 _MED_SIGNALS = re.compile(
-    r"\b(?:compare|research|analyze|debug|patch|fix|test|verify|audit|design|plan|build|"
-    r"script|api|database|sql|regex|latency|cache|fallback)\b",
+    r"\b(?:compare|research|analyze|evaluate|investigate|debug|patch|fix|test|verify|audit|design|plan|build|"
+    r"script|api|database|sql|regex|latency|cache|fallback|mitigation|allocation|throughput|bandwidth|"
+    r"scheduler|flash\s+storage|kernel|eccentric|isometric|tendon|taxation|tax\s+regime|transparency|vs\.?|versus)\b",
     re.IGNORECASE,
 )
 
@@ -48,9 +52,9 @@ def estimate_difficulty(prompt: str) -> dict[str, Any]:
     clauses = len(re.findall(r"[,;:\n]|\band\b|\bbut\b|\bwhile\b|\bunless\b", text, re.IGNORECASE))
 
     score = 0.0
-    score += min(0.25, wc / 160.0)
-    score += min(0.70, hard_hits * 0.22)
-    score += min(0.20, med_hits * 0.08)
+    score += min(0.25, wc / 120.0)
+    score += min(0.70, hard_hits * 0.26)
+    score += min(0.28, med_hits * 0.11)
     score += min(0.15, clauses * 0.03)
     d = round(max(0.0, min(1.0, score)), 4)
 
