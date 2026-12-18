@@ -1004,7 +1004,10 @@ def _probe_live_grant_and_hackathon_apis(goal: str) -> list[dict[str, Any]]:
             if not isinstance(row, dict):
                 continue
             title = str(row.get("title") or "")
-            body = str(row.get("selftext") or row.get("body") or title)
+            raw_selftext = str(row.get("selftext") or row.get("body") or "").strip()
+            if title.strip().lower().startswith("[for hire]") or raw_selftext.lower() in {"[removed]", "[deleted]"}:
+                continue
+            body = raw_selftext or title
             permalink = str(row.get("permalink") or row.get("url") or "")
             if permalink and not permalink.startswith("http"):
                 permalink = "https://www.reddit.com/" + permalink.lstrip("/")

@@ -2225,6 +2225,97 @@ def check_run7_12exo() -> list[CheckResult]:
     return results
 
 
+
+def check_flagship_hardening() -> list[CheckResult]:
+    """Run 8: Lock regression checks for llm_pool, research, active_efe, omega_arsenal, and non_consensus_v2."""
+    sec = "33_behav_flagship_hardening"
+
+    def _fh01_llm_pool_no_cot():
+        from omega_core import llm_pool
+
+        stripped = llm_pool._strip_thinking("<think>internal chain of thought</think>Final answer.")
+        src = (REPO / "omega_core" / "llm_pool.py").read_text(encoding="utf-8")
+        no_rc_fallback = 'msg.get("reasoning_content")' not in src
+        no_think_cfg = '"enable_thinking": False' in src
+        ok = stripped == "Final answer." and no_rc_fallback and no_think_cfg
+        return ok, f"stripped={stripped!r} no_rc={no_rc_fallback} no_think={no_think_cfg}"
+
+    def _fh02_research_zero_hyperos_leak():
+        from omega_core import research
+
+        q_db = "SQLite WAL mode vs LMDB write amplification on Android flash storage"
+        zh = research.expand_chinese_query(q_db)
+        nzh = research.native_chinese_query(q_db)
+        ja = research.expand_japanese_query(q_db)
+        no_leak = all(tok not in (zh + " " + nzh + " " + ja) for tok in ("澎湃OS", "触控采样率", "タッチ遅延"))
+        q_poco = "POCO F6 Pro HyperOS touch sampling rate"
+        poco_hit = any(tok in (research.expand_chinese_query(q_poco) + research.native_chinese_query(q_poco)) for tok in ("澎湃OS", "红米K70", "触控"))
+        ok = no_leak and poco_hit
+        return ok, f"no_leak={no_leak} poco_hit={poco_hit} nzh={nzh!r}"
+
+    def _fh03_research_exhaustive_mode():
+        from omega_core import research
+
+        eng = research.ResearchEngine()
+        out = eng.run("SQLite WAL vs LMDB", mode="EXHAUSTIVE", offline=True, live_search=False, web_ground=False, challenge=False)
+        ok = out.get("mode") == "APEX" and "conflicts" in out
+        return ok, f"mode={out.get('mode')} status={out.get('readiness_status')}"
+
+    def _fh04_research_arxiv_cs_systems():
+        src = (REPO / "omega_core" / "research.py").read_text(encoding="utf-8")
+        has_db_os = "cat:cs.DB" in src and "cat:cs.OS" in src and "cat:cs.PF" in src
+        has_multi_all = 'f"all:{t}"' in src
+        ok = has_db_os and has_multi_all
+        return ok, f"cs_db_os_pf={has_db_os} multi_all={has_multi_all}"
+
+    def _fh05_active_efe_calibration():
+        from omega_core import active_efe
+
+        h = active_efe.estimate_difficulty("SQLite WAL mode vs LMDB write amplification and fsync durability on Android flash storage")
+        s = active_efe.estimate_difficulty("What is the capital of Georgia?")
+        ok = h.get("tier") in ("medium", "hard") and s.get("tier") == "simple"
+        return ok, f"hard={h.get('tier')}({h.get('difficulty')}) simple={s.get('tier')}({s.get('difficulty')})"
+
+    def _fh06_omega_arsenal_spam_filter():
+        from exocortex import omega_arsenal
+
+        goal = "Grow engineering portfolio at $0 without risking 2000 GEL floor"
+        fake = [
+            {"move": "[For Hire] Full-Stack Dev $80", "mechanism": "[removed]", "url": "https://www.reddit.com/r/forhire/comments/x/", "prior_p": 0.06},
+            {"move": "Automated domain audit reports", "mechanism": "Headless security audits for founders", "url": "https://github.com/example/audit", "prior_p": 0.06},
+        ]
+        sc = omega_arsenal._score_survivors_with_bayes(fake, goal, record_belief=False)
+        moves = [x["move"] for x in sc.get("scored_survivors") or []]
+        ok = moves == ["Automated domain audit reports"]
+        return ok, f"moves={moves}"
+
+    def _fh07_nc_v2_numeric_and_raw_decode():
+        from omega_core import non_consensus_v2
+
+        neg = non_consensus_v2.match_negative_constraints("Grow engineering portfolio without risking 2000 GEL floor", limit=5)
+        leaked_gt = any("game turbo" in str(x.get("banned") or "").lower() for x in neg)
+        src = (REPO / "omega_core" / "non_consensus_v2.py").read_text(encoding="utf-8")
+        has_raw = "raw_decode" in src
+        ok = (not leaked_gt) and has_raw
+        return ok, f"leaked_gt={leaked_gt} raw_decode={has_raw}"
+
+    def _fh08_nc_v2_forhire_source_filter():
+        src = (REPO / "omega_core" / "non_consensus_v2.py").read_text(encoding="utf-8")
+        ok = 'startswith("[for hire]")' in src and '"[removed]"' in src
+        return ok, f"source_filter={ok}"
+
+    return [
+        run_check(sec, "fh01_llm_pool_no_cot_leak_and_strip", _fh01_llm_pool_no_cot),
+        run_check(sec, "fh02_research_zero_hyperos_leak", _fh02_research_zero_hyperos_leak),
+        run_check(sec, "fh03_research_exhaustive_mode", _fh03_research_exhaustive_mode),
+        run_check(sec, "fh04_research_arxiv_cs_systems", _fh04_research_arxiv_cs_systems),
+        run_check(sec, "fh05_active_efe_calibration", _fh05_active_efe_calibration),
+        run_check(sec, "fh06_omega_arsenal_spam_filter", _fh06_omega_arsenal_spam_filter),
+        run_check(sec, "fh07_nc_v2_numeric_and_raw_decode", _fh07_nc_v2_numeric_and_raw_decode),
+        run_check(sec, "fh08_nc_v2_forhire_source_filter", _fh08_nc_v2_forhire_source_filter),
+    ]
+
+
 def main() -> int:
     args = set(sys.argv[1:])
     if "-h" in args or "--help" in args:
@@ -2277,6 +2368,7 @@ def main() -> int:
     all_results.extend(check_run5_10mods())
     all_results.extend(check_run6_10exo())
     all_results.extend(check_run7_12exo())
+    all_results.extend(check_flagship_hardening())
 
     total = len(all_results)
     passed = sum(1 for r in all_results if r.ok)
