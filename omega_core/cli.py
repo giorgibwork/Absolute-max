@@ -439,6 +439,7 @@ def cmd_think(args) -> None:
         args.goal,
         failed_attempts=fails,
         models=models,
+        forbidden_terms=[f.strip() for f in (getattr(args, "forbid", "") or "").split(";") if f.strip()] or None,
         timeout_s=float(args.timeout),
     )
     _jprint(res)
@@ -741,6 +742,7 @@ def build_parser() -> argparse.ArgumentParser:
     pth.add_argument("--goal", required=True, help="Actual goal (only revealed in Stage 2 narrowing)")
     pth.add_argument("--models", default="gemini-3.5-flash-lite,gemini-helium,opencode/deepseek-v4.1-flash-free,kilo/openrouter/free", help="Comma-separated model specs")
     pth.add_argument("--failures", default="retry 1 failed;retry 2 failed", help="Semicolon-separated prior failed attempts")
+    pth.add_argument("--forbid", default="", help="Semicolon-separated hard-veto forbidden terms")
     pth.add_argument("--timeout", type=float, default=22.0)
     pth.set_defaults(func=cmd_think)
 
