@@ -1060,6 +1060,59 @@ def check_runtime_errors_detail() -> list[CheckResult]:
     ]
 
 
+
+
+def check_research_and_valuation_tools(fast: bool) -> list[CheckResult]:
+    sec = "24_behav_research_val"
+    results: list[CheckResult] = []
+
+    def _live_nc() -> tuple[bool, str]:
+        cmd = ["omega", "nc"] + (["--offline"] if fast else []) + ["zero-cost local AI stack on Android"]
+        rc, out, err = run_cmd(cmd, timeout=25, cwd=REPO)
+        if rc != 0:
+            return False, f"rc={rc} {(err or out)[:150]}"
+        d = json.loads(out)
+        axes = d.get("axes", [])
+        ok = bool(d.get("ok")) and len(axes) >= 4 and len(d.get("banned_consensus", [])) >= 1
+        return ok, f"mode={d.get('mode')} axes={len(axes)} banned={len(d.get('banned_consensus', []))}"
+
+    def _live_bayes() -> tuple[bool, str]:
+        rc, out, err = run_cmd([
+            "omega", "bayes",
+            "--topic", "truth_valuation_probe",
+            "--priors", '{"opt_a":0.4,"opt_b":0.6}',
+            "--evidence", '[{"description":"real_test","likelihoods":{"opt_a":0.2,"opt_b":0.9}}]',
+        ], timeout=15, cwd=REPO)
+        if rc != 0:
+            return False, f"rc={rc} {(err or out)[:150]}"
+        d = json.loads(out)
+        post = d.get("posteriors", {})
+        ok = bool(d.get("ok")) and d.get("top_hypothesis") == "opt_b" and post.get("opt_b", 0) > 0.65 and abs(sum(post.values()) - 1.0) < 1e-2
+        return ok, f"top={d.get('top_hypothesis')} P(opt_b)={post.get('opt_b', 0):.3f}"
+
+    def _live_apex() -> tuple[bool, str]:
+        rc, out, err = run_cmd(["omega", "apex", "--offline", "best zero-cost local AI workflow on Android"], timeout=25, cwd=REPO)
+        if rc not in {0, 1} or not out.strip().startswith("{"):
+            return False, f"rc={rc} {(err or out)[:150]}"
+        d = json.loads(out)
+        axes = (d.get("alien_space") or {}).get("axes", [])
+        valid_outcome = bool(d.get("ok")) or d.get("error") in {"all_survivors_ruin_vetoed", "veriharness_refuted"}
+        return len(axes) >= 4 and valid_outcome, f"ok={d.get('ok')} err={d.get('error')} axes={len(axes)}"
+
+    def _live_arsenal_status() -> tuple[bool, str]:
+        rc, out, err = run_cmd(["omega", "arsenal", "health"], timeout=15, cwd=REPO)
+        if rc != 0:
+            return False, f"rc={rc} {(err or out)[:150]}"
+        d = json.loads(out)
+        return isinstance(d, dict) and len(d) >= 2, f"keys={list(d.keys())[:6]}"
+
+    results.append(run_check(sec, "LIVE_omega_nc_alien_space", _live_nc))
+    results.append(run_check(sec, "LIVE_omega_bayes_valuation", _live_bayes))
+    results.append(run_check(sec, "LIVE_omega_apex_oracle", _live_apex))
+    results.append(run_check(sec, "LIVE_omega_arsenal_health", _live_arsenal_status))
+    return results
+
+
 def main() -> int:
     args = set(sys.argv[1:])
     if "-h" in args or "--help" in args:
@@ -1103,6 +1156,7 @@ def main() -> int:
     all_results.extend(check_ruff_system_wide())
     all_results.extend(check_fs_symlinks_and_scripts())
     all_results.extend(check_runtime_errors_detail())
+    all_results.extend(check_research_and_valuation_tools(fast=fast))
 
     total = len(all_results)
     passed = sum(1 for r in all_results if r.ok)
