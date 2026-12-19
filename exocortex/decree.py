@@ -107,8 +107,8 @@ def compile_decree(raw: str, tier: int = None, domain: str = None,
     context = []
     try:
         import memory_door
-        probe = " ".join(re.findall(r"\w+", raw))[:120]
-        context = [h.get("snippet", "")[:300] for h in memory_door.search(probe, limit=3)]
+        probe = " ".join(re.findall(r"\w+", raw))[:240]
+        context = [h.get("snippet", "")[:600] for h in memory_door.search(probe, limit=10)]
     except Exception as _exc:
         _OMEGA_LOG.debug("suppressed %s at decree.py:109: %s", type(_exc).__name__, _exc)
     pack = None

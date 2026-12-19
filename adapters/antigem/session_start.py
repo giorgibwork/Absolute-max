@@ -129,7 +129,7 @@ def main() -> None:
             f"errors_jsonl_bytes={_err_bytes}, pinned_rules={_pin_count})\n"
             "Map: omega_core/ (core engine & CLI), exocortex/ (memory & mind_mirror.py, Python), "
             "adapters/antigem/ (live hooks), native/omega-daemon/ (Rust :4444 service), tests/ (E2E & checks).\n"
-            "Verify first: omega e2e (14 live end-to-end checks), omega fp audit (hard constraints), "
+            "Research: omega research <q> (single APEX 500p/300s mode: all lanes + HyperResearch + 2-hop citations + jury).\nVerify first: omega e2e (14 live end-to-end checks), omega fp audit (hard constraints), "
             "omega sync (goal state), omega risk (math/risk gates).\n"
             "Rules: explain changes in plain simple English; keep reliability & self-fixing over speed "
             "(keep exocortex/ & mind_mirror.py in Python); read AGENTS.md for full operator contract.\n"

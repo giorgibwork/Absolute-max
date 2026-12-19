@@ -627,7 +627,7 @@ def connect(offline: bool = False, *, reflect_threshold_chars: int = 40000) -> d
         module = _load_sibling("mind_mirror")
         if module is None:
             raise RuntimeError("mind_mirror module unavailable")
-        return module.scout_pending(limit=3, offline=bool(offline))
+        return module.scout_pending(limit=10, offline=bool(offline))
 
     def _scan():
         module = _load_sibling("deal_sniper")

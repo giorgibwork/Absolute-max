@@ -76,7 +76,7 @@ BENIGN_REPLAY_COMMANDS: list[str] = [
     # Core OMEGA CLI arsenal
     'omega research "armwrestling pronation Russian biomechanics"',
     'omega deep-harvest "SQLite WAL tuning" --pages 50',
-    'omega expert "HyperOS battery" --fast --markdown',
+    'omega expert "HyperOS battery" --markdown',
     "omega feed",
     "omega research-eval",
     "omega codemode stubs",
