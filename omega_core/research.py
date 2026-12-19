@@ -488,13 +488,20 @@ def native_russian_query(question: str, *, max_terms: int = 3) -> str:
 
 
 def _scrapling_get(url: str, timeout: int = 7, max_bytes: int = 262144) -> tuple[int, str]:
-    """Stealth GET via Scrapling 0.5.2 Fetcher (escalated on HTTP 403/429 blocks)."""
+    """Stealth GET via Scrapling 0.5.2 Fetcher (escalated on HTTP 403/429 blocks).
+
+    On Android bionic, `_cffi_backend` needs `LD_LIBRARY_PATH=<prefix>/lib` set at
+    process startup to resolve `libandroid-support.so`. If in-process import hits
+    that ImportError, fall back to a one-shot child Python with `LD_LIBRARY_PATH`
+    and `SSL_CERT_FILE` injected so Scrapling works from every caller.
+    """
+    cap = max(1024, int(max_bytes))
+    t_sec = max(2, int(timeout))
     try:
+        import contextlib
         import logging
 
         logging.getLogger("scrapling").setLevel(logging.WARNING)
-        import contextlib
-
         with contextlib.suppress(Exception):
             from scrapling.core.utils import log as _slog  # type: ignore
 
@@ -504,14 +511,58 @@ def _scrapling_get(url: str, timeout: int = 7, max_bytes: int = 262144) -> tuple
         sr = _SF.get(
             url,
             impersonate="chrome",
-            timeout=max(2, int(timeout)),
+            timeout=t_sec,
             follow_redirects=True,
             stealthy_headers=True,
         )
         status = int(getattr(sr, "status", 0) or 0)
         raw_body = getattr(sr, "body", b"") or b""
         text = raw_body.decode("utf-8", errors="replace") if isinstance(raw_body, (bytes, bytearray)) else str(raw_body)
-        return status, text[: max(1024, int(max_bytes))]
+        return status, text[:cap]
+    except ImportError as _imp_exc:
+        _prefix = os.environ.get("PREFIX") or "/data/user/0/ai.antigem/files/usr"
+        _lib_dir = os.path.join(_prefix, "lib")
+        _needs_ld = os.path.isfile(os.path.join(_lib_dir, "libandroid-support.so")) and _lib_dir not in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+        if "libandroid-support" not in str(_imp_exc) and not _needs_ld:
+            _omega_swallow("research_http_scrapling", _imp_exc, hot=True)
+            return 0, ""
+        try:
+            prefix = os.environ.get("PREFIX") or "/data/user/0/ai.antigem/files/usr"
+            child_env = os.environ.copy()
+            lib_dir = os.path.join(prefix, "lib")
+            cur_ld = child_env.get("LD_LIBRARY_PATH", "")
+            if lib_dir not in cur_ld.split(os.pathsep):
+                child_env["LD_LIBRARY_PATH"] = f"{lib_dir}{os.pathsep}{cur_ld}" if cur_ld else lib_dir
+            cert = os.path.join(prefix, "etc", "tls", "cert.pem")
+            if os.path.isfile(cert) and not child_env.get("SSL_CERT_FILE"):
+                child_env["SSL_CERT_FILE"] = cert
+            helper = (
+                "import json, logging, sys; "
+                "logging.getLogger('scrapling').setLevel(logging.WARNING); "
+                "from scrapling.fetchers import Fetcher as F; "
+                "u, t, c = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]); "
+                "r = F.get(u, impersonate='chrome', timeout=t, follow_redirects=True, stealthy_headers=True); "
+                "b = getattr(r, 'body', b'') or b''; "
+                "s = b.decode('utf-8', 'replace') if isinstance(b, (bytes, bytearray)) else str(b); "
+                "print(json.dumps({'status': int(getattr(r, 'status', 0) or 0), 'text': s[:c]}))"
+            )
+            import sys
+
+            sys_py = os.path.join(prefix, "bin", "python3")
+            py_bin = sys_py if os.path.isfile(sys_py) else sys.executable
+            proc = subprocess.run(
+                [py_bin, "-c", helper, url, str(t_sec), str(cap)],
+                capture_output=True,
+                text=True,
+                env=child_env,
+                timeout=t_sec + 8,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                payload = json.loads(proc.stdout.strip().splitlines()[-1])
+                return int(payload.get("status", 0) or 0), str(payload.get("text", ""))[:cap]
+        except Exception as _sub_exc:
+            _omega_swallow("research_http_scrapling_sub", _sub_exc, hot=True)
+        return 0, ""
     except Exception as _exc:
         _omega_swallow("research_http_scrapling", _exc, hot=True)
         return 0, ""

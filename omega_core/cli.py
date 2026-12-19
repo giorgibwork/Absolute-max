@@ -898,7 +898,7 @@ def build_parser() -> argparse.ArgumentParser:
     pds.add_argument("--timeout", type=int, default=120)
     pds.set_defaults(func=cmd_deepseek)
 
-    pe2e = sub.add_parser("e2e", help="Run ruthless 5-test live E2E functional gate (daemon, wiring, tx_gate, research, veriharness)")
+    pe2e = sub.add_parser("e2e", help="Run ruthless 8-test live E2E functional gate (core self-verification: daemon, wiring, tx_gate, guard, research, scrapling, veriharness, moss/errors)")
     pe2e.set_defaults(func=cmd_e2e)
 
     return p
