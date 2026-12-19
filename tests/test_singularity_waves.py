@@ -651,7 +651,7 @@ class BayesianMindMirrorMaxTests(IsolatedSingularityTest):
         self.assertTrue(result["ok"])
         self.assertLessEqual(result["mind_model_chars"], 1400)
         for section in ("Top Interests (Bayesian Posterior)", "Active Obsessions & Rejections",
-                        "Repos / Tools Spotted", "Predicted Next 3 Moves"):
+                        "Repos/Tools Spotted", "Predicted Next 3 Moves"):
             self.assertIn(section, result["mind_model"])
         moves = result["predicted_next_3_moves"]
         self.assertEqual(len(moves), 3)
