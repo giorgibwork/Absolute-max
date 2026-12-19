@@ -502,25 +502,26 @@ _SCRAPLING_JUNK_DOMAINS: tuple[str, ...] = (
 )
 _SCRAPLING_LOCK = threading.Lock()
 _SCRAPLING_PROC: subprocess.Popen[str] | None = None
-_SCRAPLING_WORKER_CODE = (
-    "import json, logging, sys; "
-    "logging.getLogger('scrapling').setLevel(logging.WARNING); "
-    "from scrapling.fetchers import Fetcher as F; "
-    "sys.stdout.write(json.dumps({'ready': True}) + '\n'); sys.stdout.flush(); "
-    "\nfor line in sys.stdin:\n"
-    "    line = line.strip()\n"
-    "    if not line: continue\n"
-    "    try:\n"
-    "        req = json.loads(line)\n"
-    "        r = F.get(req['url'], impersonate='chrome', timeout=int(req['t']), follow_redirects=True, stealthy_headers=True)\n"
-    "        b = getattr(r, 'body', b'') or b''\n"
-    "        s = b.decode('utf-8', 'replace') if isinstance(b, (bytes, bytearray)) else str(b)\n"
-    "        out = {'status': int(getattr(r, 'status', 0) or 0), 'text': s[:int(req['c'])]}\n"
-    "    except Exception as e:\n"
-    "        out = {'status': 0, 'text': '', 'err': type(e).__name__}\n"
-    "    sys.stdout.write(json.dumps(out) + '\n'); sys.stdout.flush()\n"
-)
-
+_SCRAPLING_WORKER_CODE = "\n".join([
+    "import json, logging, sys",
+    "logging.getLogger('scrapling').setLevel(logging.WARNING)",
+    "from scrapling.fetchers import Fetcher as F",
+    "sys.stdout.write(json.dumps({'ready': True}) + '\\n')",
+    "sys.stdout.flush()",
+    "for line in sys.stdin:",
+    "    line = line.strip()",
+    "    if not line: continue",
+    "    try:",
+    "        req = json.loads(line)",
+    "        r = F.get(req['url'], impersonate='chrome', timeout=int(req['t']), follow_redirects=True, stealthy_headers=True)",
+    "        b = getattr(r, 'body', b'') or b''",
+    "        s = b.decode('utf-8', 'replace') if isinstance(b, (bytes, bytearray)) else str(b)",
+    "        out = {'status': int(getattr(r, 'status', 0) or 0), 'text': s[:int(req['c'])]}",
+    "    except Exception as e:",
+    "        out = {'status': 0, 'text': '', 'err': type(e).__name__}",
+    "    sys.stdout.write(json.dumps(out) + '\\n')",
+    "    sys.stdout.flush()",
+])
 
 def _scrapling_worker_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str]:
     """Send a GET request to the warm persistent Scrapling child worker (auto-restarts on failure)."""
