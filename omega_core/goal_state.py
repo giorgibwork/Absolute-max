@@ -109,5 +109,115 @@ def format_goal_block(goal=None, max_chars: int = 600) -> str:
         lines.append(f"BENCH: {bm}")
     if g.get("head"):
         lines.append(f"HEAD: {g['head']}")
+    sm = g.get("synced_modules") or {}
+    if sm:
+        parts = [f"floor={sm.get('principal_floor')}"]
+        if sm.get("max_hours_to_close") is not None:
+            parts.append(f"max_h={sm.get('max_hours_to_close')}")
+        if sm.get("max_stake") is not None:
+            parts.append(f"max_stake={sm.get('max_stake')}")
+        parts.append(f"daemon={sm.get('services_up')}")
+        lines.append("SYNC: " + " | ".join(parts))
     text = "\n".join(lines)
     return text[:max_chars]
+
+
+def sync_goal(
+    goal: str,
+    *,
+    max_hours_to_close: float | None = None,
+    max_stake: float | None = None,
+    assumptions: list[str] | None = None,
+    check_daemon: bool = True,
+    paths: OmegaPaths | None = None,
+) -> dict[str, Any]:
+    """Synchronize all core OMEGA modules around a single active goal.
+
+    Compiles pinned rules, audits the goal from first principles (slop/assumptions/
+    temporary limits), locks optional time/stake bounds into action_constraints.json
+    for pre_tool_guard, checks live Rust omega-daemon health, and writes one shared
+    checkpoint into goal_state.json so every module and turn reads the same state.
+    """
+    import urllib.request
+
+    from omega_core.first_principles import audit_first_principles, compile_pinned_constraints
+
+    p = paths or get_paths()
+    g_text = str(goal or "").strip()
+    if not g_text:
+        return {"ok": False, "error": "goal must be non-empty"}
+
+    # 1. Compile 26 pinned rules -> action_constraints.json
+    c_path = os.path.join(p.state_dir, "action_constraints.json")
+    comp = compile_pinned_constraints(out_path=c_path)
+    constraints = dict(comp["compiled"])
+    if max_hours_to_close is not None:
+        constraints["max_hours_to_close"] = float(max_hours_to_close)
+    if max_stake is not None:
+        constraints["max_stake"] = float(max_stake)
+    tmp_c = c_path + ".tmp"
+    with open(tmp_c, "w", encoding="utf-8") as cf:
+        json.dump(constraints, cf, indent=2, ensure_ascii=False)
+        cf.write("\n")
+    os.replace(tmp_c, c_path)
+
+    # 2. First-principles audit (irreducible / inherited / temporary / banned slop)
+    fp = audit_first_principles(g_text, assumptions=assumptions or [])
+
+    # 3. Live Rust daemon health snapshot
+    daemon_ok = False
+    services_up = 0
+    services_total = 0
+    if check_daemon:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:4444/api/health", timeout=4) as resp:
+                h = json.loads(resp.read().decode("utf-8", errors="replace"))
+            svcs = h.get("services") or []
+            services_total = len(svcs)
+            services_up = sum(1 for s in svcs if s.get("up") and not s.get("circuit_open"))
+            daemon_ok = bool(h.get("ok")) and services_up == services_total and services_total >= 4
+        except Exception as _exc:
+            _omega_swallow("goal_sync_daemon", _exc, hot=True)
+
+    # 4. Save unified state snapshot into goal_state.json
+    ap = goal_state_path(p)
+
+    def _op() -> dict[str, Any]:
+        state = load_goal_state(p)
+        state["objective"] = g_text
+        state["updated_at"] = int(time.time())
+        state["synced_modules"] = {
+            "first_principles_ok": bool(fp.get("ok")),
+            "axiom_violations": fp.get("axiom_violations") or [],
+            "temporary_constraints": [t.get("id") for t in (fp.get("temporary_constraints") or [])],
+            "principal_floor": constraints.get("principal_floor", 2000.0),
+            "max_hours_to_close": constraints.get("max_hours_to_close"),
+            "max_stake": constraints.get("max_stake"),
+            "daemon_ok": daemon_ok,
+            "services_up": f"{services_up}/{services_total}",
+            "constraints_path": c_path,
+            "research_stealth": "scrapling_bridge",
+            "e2e_gate": "omega e2e",
+        }
+        tmp = ap + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, ap)
+        return state
+
+    state = locked_file_op(ap + ".lock", _op)
+    return {
+        "ok": bool(fp.get("ok")),
+        "goal": g_text,
+        "slop_blocked": not bool(fp.get("ok")),
+        "axiom_violations": fp.get("axiom_violations") or [],
+        "temporary_constraints": fp.get("temporary_constraints") or [],
+        "principal_floor": constraints.get("principal_floor", 2000.0),
+        "max_hours_to_close": constraints.get("max_hours_to_close"),
+        "max_stake": constraints.get("max_stake"),
+        "daemon_ok": daemon_ok,
+        "services_up": f"{services_up}/{services_total}",
+        "constraints_path": c_path,
+        "goal_state_path": ap,
+        "synced_modules": state["synced_modules"],
+    }

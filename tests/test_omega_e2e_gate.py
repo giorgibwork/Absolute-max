@@ -340,5 +340,42 @@ class OmegaRuthlessE2EGate(unittest.TestCase):
         )
         self.assertEqual(dro.get("dro_robas_winner"), "safe", dro)
 
+    def test_e2e_11_goal_sync_unifies_all_modules(self) -> None:
+        from omega_core import get_paths
+        from omega_core.goal_state import format_goal_block, load_goal_state, sync_goal
+
+        # Sync inside isolated temp OMEGA_HOME so real user goal_state.json isn't overwritten
+        with tempfile.TemporaryDirectory() as td:
+            old_home = os.environ.get("OMEGA_HOME")
+            os.environ["OMEGA_HOME"] = td
+            try:
+                p = get_paths()
+                res = sync_goal(
+                    "Build fast verified edge with <=2h windows",
+                    max_hours_to_close=2.0,
+                    max_stake=50.0,
+                    check_daemon=True,
+                    paths=p,
+                )
+                self.assertTrue(res["ok"], res)
+                self.assertTrue(res["daemon_ok"], res)
+                self.assertEqual(res["principal_floor"], 2000.0)
+                self.assertEqual(res["max_hours_to_close"], 2.0)
+                self.assertEqual(res["max_stake"], 50.0)
+                self.assertTrue(Path(res["constraints_path"]).is_file())
+                st = load_goal_state(p)
+                block = format_goal_block(st)
+                self.assertIn("SYNC:", block)
+                self.assertIn("max_h=2.0", block)
+
+                bad = sync_goal("Run a cold-email agency with agent swarm", check_daemon=False, paths=p)
+                self.assertFalse(bad["ok"])
+                self.assertTrue(bad["slop_blocked"])
+            finally:
+                if old_home is None:
+                    os.environ.pop("OMEGA_HOME", None)
+                else:
+                    os.environ["OMEGA_HOME"] = old_home
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

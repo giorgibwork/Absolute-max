@@ -493,6 +493,14 @@ _CONTRACTS: list[dict[str, Any]] = [
         ],
     },
     {
+        "artifact": "goal_state.sync_goal",
+        "producer": "omega_core/goal_state.py",
+        "producer_tokens": ["sync_goal"],
+        "callers": [
+            ("omega_core/cli.py", ["sync_goal"]),
+        ],
+    },
+    {
         "artifact": "first_principles.compile_pinned_constraints",
         "producer": "omega_core/first_principles.py",
         "producer_tokens": ["compile_pinned_constraints", "audit_first_principles", "check_candidate"],

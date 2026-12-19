@@ -654,6 +654,28 @@ def cmd_risk(args) -> None:
     print(json.dumps(res, indent=2, ensure_ascii=False))
 
 
+
+
+def cmd_sync(args) -> None:
+    import json
+
+    from omega_core.goal_state import sync_goal
+
+    goal = " ".join(args.goal).strip()
+    if not goal:
+        raise SystemExit("omega sync requires a goal")
+    res = sync_goal(
+        goal,
+        max_hours_to_close=args.max_hours,
+        max_stake=args.max_stake,
+        assumptions=args.assume or [],
+        check_daemon=not args.no_daemon,
+    )
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+    if not res["ok"]:
+        raise SystemExit(1)
+
+
 def cmd_e2e(args) -> None:
     import subprocess
     import sys
@@ -983,6 +1005,15 @@ def build_parser() -> argparse.ArgumentParser:
     prisk.add_argument("risk_action", choices=["conformal", "eprocess", "dro"])
     prisk.add_argument("payload", nargs="*")
     prisk.set_defaults(func=cmd_risk)
+
+
+    psync = sub.add_parser("sync", help="Synchronize all OMEGA modules (rules, first-principles, daemon, goal_state) around one goal")
+    psync.add_argument("goal", nargs="+")
+    psync.add_argument("--max-hours", type=float, default=None)
+    psync.add_argument("--max-stake", type=float, default=None)
+    psync.add_argument("--assume", action="append", default=[])
+    psync.add_argument("--no-daemon", action="store_true")
+    psync.set_defaults(func=cmd_sync)
 
     pe2e = sub.add_parser("e2e", help="Run ruthless 8-test live E2E functional gate (core self-verification: daemon, wiring, tx_gate, guard, research, scrapling, veriharness, moss/errors)")
     pe2e.set_defaults(func=cmd_e2e)
