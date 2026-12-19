@@ -7,7 +7,7 @@ Operation Idempotency Ledger, and SHA-256 Hash-Chained Event Journal.
 from __future__ import annotations
 
 import hashlib
-import json
+from omega_core import fast_json
 import math
 import os
 import sqlite3
@@ -172,7 +172,7 @@ def _append_event(conn: sqlite3.Connection, mission_id: str, event_type: str, pa
     row = conn.execute("SELECT event_hash FROM mission_events ORDER BY seq DESC LIMIT 1").fetchone()
     prev_hash = row["event_hash"] if row else ("0" * 64)
     ts = int(time.time())
-    payload_str = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    payload_str = fast_json.dumps(payload, sort_keys=True, ensure_ascii=False)
     digest_input = f"{prev_hash}|{mission_id}|{event_type}|{ts}|{payload_str}"
     event_hash = hashlib.sha256(digest_input.encode("utf-8")).hexdigest()
     cur = conn.execute(
@@ -263,18 +263,18 @@ class MissionKernel:
                     now,
                     req,
                     obj,
-                    json.dumps(scope or []),
-                    json.dumps(exclusions or []),
-                    json.dumps(merged_constraints),
+                    fast_json.dumps(scope or []),
+                    fast_json.dumps(exclusions or []),
+                    fast_json.dumps(merged_constraints),
                     autonomy_mode,
                     risk_class,
-                    json.dumps(deliverables or []),
-                    json.dumps(acceptance_criteria or []),
-                    json.dumps(inferred_unknowns),
+                    fast_json.dumps(deliverables or []),
+                    fast_json.dumps(acceptance_criteria or []),
+                    fast_json.dumps(inferred_unknowns),
                     int(priority),
                     task_family.strip() or "general",
                     int(capability_ring),
-                    json.dumps(resource_budget or {"max_cost_usd": 0.0, "max_retries": 2}),
+                    fast_json.dumps(resource_budget or {"max_cost_usd": 0.0, "max_retries": 2}),
                 ),
             )
             _append_event(
@@ -312,15 +312,15 @@ class MissionKernel:
             "resource_budget_json",
             "completion_record_json",
         ):
-            m[k.replace("_json", "")] = json.loads(m.pop(k))
+            m[k.replace("_json", "")] = fast_json.loads(m.pop(k))
         for t in tasks:
-            t["dependencies"] = json.loads(t.pop("dependencies_json"))
-            t["acceptance_criteria"] = json.loads(t.pop("acceptance_criteria_json"))
-            t["result"] = json.loads(t.pop("result_json"))
-            t["failure_record"] = json.loads(t.pop("failure_record_json"))
+            t["dependencies"] = fast_json.loads(t.pop("dependencies_json"))
+            t["acceptance_criteria"] = fast_json.loads(t.pop("acceptance_criteria_json"))
+            t["result"] = fast_json.loads(t.pop("result_json"))
+            t["failure_record"] = fast_json.loads(t.pop("failure_record_json"))
         for pr in problems:
-            pr["hypotheses"] = json.loads(pr.pop("hypotheses_json"))
-            pr["evidence_refs"] = json.loads(pr.pop("evidence_refs_json"))
+            pr["hypotheses"] = fast_json.loads(pr.pop("hypotheses_json"))
+            pr["evidence_refs"] = fast_json.loads(pr.pop("evidence_refs_json"))
         m["tasks"] = tasks
         m["problems"] = problems
         m["approvals"] = approvals
@@ -369,8 +369,8 @@ class MissionKernel:
                 (
                     new_state,
                     now,
-                    json.dumps(completion_record) if completion_record else "",
-                    json.dumps(completion_record or {}),
+                    fast_json.dumps(completion_record) if completion_record else "",
+                    fast_json.dumps(completion_record or {}),
                     mission_id,
                 ),
             )
@@ -420,8 +420,8 @@ class MissionKernel:
                     mission_id,
                     blocker.strip(),
                     max(1, min(10, int(severity))),
-                    json.dumps(hyps, ensure_ascii=False),
-                    json.dumps(evidence_refs or []),
+                    fast_json.dumps(hyps, ensure_ascii=False),
+                    fast_json.dumps(evidence_refs or []),
                     now,
                 ),
             )
@@ -450,8 +450,8 @@ class MissionKernel:
             row = conn.execute("SELECT * FROM problem_state WHERE problem_id = ?", (problem_id,)).fetchone()
             if not row:
                 raise KeyError(f"Problem not found: {problem_id}")
-            hyps = json.loads(row["hypotheses_json"])
-            refs = json.loads(row["evidence_refs_json"])
+            hyps = fast_json.loads(row["hypotheses_json"])
+            refs = fast_json.loads(row["evidence_refs_json"])
             if hypothesis_id:
                 for h in hyps:
                     if h["id"] == hypothesis_id:
@@ -471,7 +471,7 @@ class MissionKernel:
                 SET status = ?, hypotheses_json = ?, evidence_refs_json = ?, updated_at = ?
                 WHERE problem_id = ?
                 """,
-                (new_status, json.dumps(hyps, ensure_ascii=False), json.dumps(refs), now, problem_id),
+                (new_status, fast_json.dumps(hyps, ensure_ascii=False), fast_json.dumps(refs), now, problem_id),
             )
             _append_event(
                 conn,
@@ -522,8 +522,8 @@ class MissionKernel:
                     problem_id,
                     objective.strip(),
                     owner,
-                    json.dumps(dependencies or []),
-                    json.dumps(acceptance_criteria or []),
+                    fast_json.dumps(dependencies or []),
+                    fast_json.dumps(acceptance_criteria or []),
                     int(capability_ring),
                     max(0, int(retry_max)),
                     idempotency_key or f"{mission_id}:{tid}",
@@ -556,14 +556,14 @@ class MissionKernel:
                     "replayed": True,
                     "executed": False,
                     "idempotency_key": idempotency_key,
-                    "result": json.loads(existing["result_json"]),
+                    "result": fast_json.loads(existing["result_json"]),
                     "result_hash": existing["result_hash"],
                 }
         finally:
             conn.close()
 
         result = fn()
-        result_str = json.dumps(result, sort_keys=True, ensure_ascii=False)
+        result_str = fast_json.dumps(result, sort_keys=True, ensure_ascii=False)
         rhash = hashlib.sha256(result_str.encode("utf-8")).hexdigest()[:16]
         now = int(time.time())
 
@@ -681,8 +681,8 @@ class MissionKernel:
             ).fetchone()
             ev_seq = int(ev_row["s"])
             parent = mission.get("checkpoint_head", "")
-            snapshot_str = json.dumps(mission, sort_keys=True, ensure_ascii=False)
-            art_str = json.dumps(artifact_hashes, sort_keys=True, ensure_ascii=False)
+            snapshot_str = fast_json.dumps(mission, sort_keys=True, ensure_ascii=False)
+            art_str = fast_json.dumps(artifact_hashes, sort_keys=True, ensure_ascii=False)
             integrity_hash = hashlib.sha256(
                 f"{cid}|{mission_id}|{mission['revision']}|{ev_seq}|{snapshot_str}|{art_str}".encode()
             ).hexdigest()
@@ -730,7 +730,7 @@ class MissionKernel:
                 conn.commit()
                 raise ValueError(f"Checkpoint integrity verification FAILED (tampered/corrupt): {checkpoint_id}")
 
-            snap = json.loads(row["state_snapshot_json"])
+            snap = fast_json.loads(row["state_snapshot_json"])
             now = int(time.time())
             mid = row["mission_id"]
 
@@ -744,12 +744,12 @@ class MissionKernel:
                 """,
                 (
                     snap["objective"],
-                    json.dumps(snap.get("scope", [])),
-                    json.dumps(snap.get("exclusions", [])),
-                    json.dumps(snap.get("constraints", [])),
-                    json.dumps(snap.get("deliverables", [])),
-                    json.dumps(snap.get("acceptance_criteria", [])),
-                    json.dumps(snap.get("unknowns", [])),
+                    fast_json.dumps(snap.get("scope", [])),
+                    fast_json.dumps(snap.get("exclusions", [])),
+                    fast_json.dumps(snap.get("constraints", [])),
+                    fast_json.dumps(snap.get("deliverables", [])),
+                    fast_json.dumps(snap.get("acceptance_criteria", [])),
+                    fast_json.dumps(snap.get("unknowns", [])),
                     snap["state"],
                     int(snap["revision"]),
                     checkpoint_id,
@@ -774,15 +774,15 @@ class MissionKernel:
                         t.get("problem_id", ""),
                         t["objective"],
                         t.get("owner", "worker"),
-                        json.dumps(t.get("dependencies", [])),
-                        json.dumps(t.get("acceptance_criteria", [])),
+                        fast_json.dumps(t.get("dependencies", [])),
+                        fast_json.dumps(t.get("acceptance_criteria", [])),
                         int(t.get("capability_ring", R2_WORKSPACE)),
                         int(t.get("retry_max", 2)),
                         int(t.get("retry_count", 0)),
                         t.get("idempotency_key", ""),
                         t["state"],
-                        json.dumps(t.get("result", {})),
-                        json.dumps(t.get("failure_record", {})),
+                        fast_json.dumps(t.get("result", {})),
+                        fast_json.dumps(t.get("failure_record", {})),
                         int(t.get("updated_at", now)),
                     ),
                 )
@@ -800,8 +800,8 @@ class MissionKernel:
                         pr["blocker"],
                         int(pr.get("severity", 5)),
                         pr.get("status", "OPEN"),
-                        json.dumps(pr.get("hypotheses", []), ensure_ascii=False),
-                        json.dumps(pr.get("evidence_refs", [])),
+                        fast_json.dumps(pr.get("hypotheses", []), ensure_ascii=False),
+                        fast_json.dumps(pr.get("evidence_refs", [])),
                         int(pr.get("updated_at", now)),
                     ),
                 )

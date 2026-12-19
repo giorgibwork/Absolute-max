@@ -12,7 +12,7 @@ Implements Doctrine Part V + Giorgi's Non-Consensus & Multilingual standards:
 """
 from __future__ import annotations
 
-import json
+from omega_core import fast_json
 import os
 import re
 import subprocess
@@ -518,20 +518,20 @@ _SCRAPLING_WORKER_CODE = "\n".join([
     "import json, logging, sys",
     "logging.getLogger('scrapling').setLevel(logging.WARNING)",
     "from scrapling.fetchers import Fetcher as F",
-    "sys.stdout.write(json.dumps({'ready': True}) + '\\n')",
+    "sys.stdout.write(fast_json.dumps({'ready': True}) + '\\n')",
     "sys.stdout.flush()",
     "for line in sys.stdin:",
     "    line = line.strip()",
     "    if not line: continue",
     "    try:",
-    "        req = json.loads(line)",
+    "        req = fast_json.loads(line)",
     "        r = F.get(req['url'], impersonate='chrome', timeout=int(req['t']), follow_redirects=True, stealthy_headers=True)",
     "        b = getattr(r, 'body', b'') or b''",
     "        s = b.decode('utf-8', 'replace') if isinstance(b, (bytes, bytearray)) else str(b)",
     "        out = {'status': int(getattr(r, 'status', 0) or 0), 'text': s[:int(req['c'])]}",
     "    except Exception as e:",
     "        out = {'status': 0, 'text': '', 'err': type(e).__name__}",
-    "    sys.stdout.write(json.dumps(out) + '\\n')",
+    "    sys.stdout.write(fast_json.dumps(out) + '\\n')",
     "    sys.stdout.flush()",
 ])
 
@@ -604,7 +604,7 @@ def _scrapling_worker_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str]:
                 continue
             try:
                 assert proc.stdin is not None and proc.stdout is not None
-                proc.stdin.write(json.dumps({"url": url, "t": t_sec, "c": cap}) + "\n")
+                proc.stdin.write(fast_json.dumps({"url": url, "t": t_sec, "c": cap}) + "\n")
                 proc.stdin.flush()
                 rlist, _, _ = select.select([proc.stdout], [], [], t_sec + 6)
                 if not rlist:
@@ -614,7 +614,7 @@ def _scrapling_worker_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str]:
                 if not resp_line:
                     proc.kill()
                     continue
-                payload = json.loads(resp_line)
+                payload = fast_json.loads(resp_line)
                 with _SCRAPLING_POOL_LOCK:
                     _SCRAPLING_IDLE.append(proc)
                 return int(payload.get("status", 0) or 0), str(payload.get("text", ""))[:cap]
@@ -667,7 +667,7 @@ def _maybe_spawn_scrapling_daemon(port: int) -> None:
 def _scrapling_daemon_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str] | None:
     """Fast path: hit always-on resident Scrapling daemon on 127.0.0.1:4445 if alive."""
     port = int(os.environ.get("OMEGA_SCRAPLING_PORT", "4445"))
-    body = json.dumps({"url": url, "timeout": t_sec, "max_bytes": cap}).encode("utf-8")
+    body = fast_json.dumps({"url": url, "timeout": t_sec, "max_bytes": cap}).encode("utf-8")
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/fetch",
         data=body,
@@ -676,7 +676,7 @@ def _scrapling_daemon_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str] |
     )
     try:
         with urllib.request.urlopen(req, timeout=t_sec + 4) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            data = fast_json.loads(resp.read().decode("utf-8", errors="replace"))
         return int(data.get("status", 0) or 0), str(data.get("text", ""))[:cap]
     except OSError:
         _maybe_spawn_scrapling_daemon(port)
@@ -740,7 +740,7 @@ def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_byt
     s_code, s_text = _scrapling_get(url, timeout=timeout, max_bytes=cap)
     if s_code == 200 and s_text:
         try:
-            return json.loads(s_text[:cap])
+            return fast_json.loads(s_text[:cap])
         except Exception as _exc:
             _omega_swallow("research_http_scrapling_json", _exc, hot=True)
     try:
@@ -757,13 +757,13 @@ def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_byt
         )
         curl_status = int(getattr(_r, "status_code", 0) or 0)
         if curl_status == 200 and _r.text:
-            return json.loads(_r.text[:cap])
+            return fast_json.loads(_r.text[:cap])
     except Exception as _exc:
         _omega_swallow("research_http_curl", _exc, hot=True)
     req = urllib.request.Request(url, headers={"User-Agent": ua or UA, "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read(cap).decode("utf-8", errors="replace"))
+            return fast_json.loads(r.read(cap).decode("utf-8", errors="replace"))
     except Exception as _exc:
         if hasattr(_exc, "close"):
             _exc.close()
@@ -828,13 +828,13 @@ def _http_post_json(url: str, payload: Any, timeout: int = 7) -> Any:
         url,
         timeout=timeout,
         headers={"Content-Type": "application/json"},
-        data=json.dumps(payload).encode("utf-8"),
+        data=fast_json.dumps(payload).encode("utf-8"),
         method="POST",
     )
     if status != 200 or not text:
         return None
     try:
-        return json.loads(text)
+        return fast_json.loads(text)
     except Exception as _exc:
         _omega_swallow("research_http_post_json", _exc, hot=True)
         return None
@@ -1137,7 +1137,7 @@ def _discover_github_issues(query: str, limit: int = 5) -> list[dict[str, str]]:
             timeout=10,
         )
         if r.returncode == 0 and r.stdout.strip():
-            data = json.loads(r.stdout)
+            data = fast_json.loads(r.stdout)
     except Exception as _exc:
         _omega_swallow("research_lane", _exc, hot=True)
     if not isinstance(data, dict) or not data.get("items"):
@@ -1174,7 +1174,7 @@ def _discover_github_repos(query: str, *, chinese: bool = False, limit: int = 5)
             timeout=10,
         )
         if r.returncode == 0 and r.stdout.strip():
-            data = json.loads(r.stdout)
+            data = fast_json.loads(r.stdout)
     except Exception as _exc:
         _omega_swallow("research_lane", _exc, hot=True)
     if not isinstance(data, dict) or not data.get("items"):
@@ -1683,7 +1683,7 @@ def _discover_tavily_free(query: str, limit: int = 5) -> list[dict[str, str]]:
     if not key:
         return []
     try:
-        body = json.dumps({"api_key": key, "query": query, "max_results": limit, "search_depth": "basic"}).encode("utf-8")
+        body = fast_json.dumps({"api_key": key, "query": query, "max_results": limit, "search_depth": "basic"}).encode("utf-8")
         req = urllib.request.Request(
             "https://api.tavily.com/search",
             data=body,
@@ -1691,7 +1691,7 @@ def _discover_tavily_free(query: str, limit: int = 5) -> list[dict[str, str]]:
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            data = fast_json.loads(resp.read().decode("utf-8", errors="ignore"))
         out: list[dict[str, str]] = []
         for it in (data.get("results") or [])[:limit]:
             u = str(it.get("url") or "")
@@ -1730,7 +1730,7 @@ def _discover_gov_uk(query: str, limit: int = 8) -> list[dict[str, str]]:
             url = f"https://www.gov.uk/api/search.json?q={_up.quote(q_try)}&count={max(1, min(int(limit), 15))}"
             req = _ur.Request(url, headers={"User-Agent": "OmegaResearch/1.0"})
             with _ur.urlopen(req, timeout=8) as resp:
-                data = json.loads(resp.read().decode("utf-8", "replace"))
+                data = fast_json.loads(resp.read().decode("utf-8", "replace"))
             for it in (data.get("results") or []) if isinstance(data, dict) else []:
                 link = str(it.get("link") or "").strip()
                 if not link:
@@ -2129,7 +2129,7 @@ def _discover_reddit_json(query: str, limit: int = 4) -> list[dict[str, str]]:
     )
     try:
         with urllib.request.urlopen(req, timeout=7) as r:
-            data = json.loads(r.read(131072).decode("utf-8", "replace"))
+            data = fast_json.loads(r.read(131072).decode("utf-8", "replace"))
     except Exception as _exc:
         _omega_swallow("research_reddit_json", _exc, hot=True)
         return _discover_reddit_arctic(query, limit=limit)

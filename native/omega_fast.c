@@ -346,10 +346,13 @@ static bool is_daemon_fast_cli(int argc, char **argv) {
     if (argc < 1) return false;
     if (wants_help(argc, argv)) return false;  /* --help/-h must reach argparse via cli.py */
     const char *c = argv[0];
-    if (strcmp(c, "policy") == 0) return true;
-    if (strcmp(c, "bg") == 0 && argc >= 2 && (strcmp(argv[1], "list") == 0 || strcmp(argv[1], "watchdog") == 0 || strcmp(argv[1], "logs") == 0)) return true;
-    if (strcmp(c, "status") == 0 || strcmp(c, "dashboard") == 0 || strcmp(c, "gate") == 0 ||
-        strcmp(c, "cache-audit") == 0 || strcmp(c, "ledger") == 0 || strcmp(c, "bavar") == 0) {
+    if (strcmp(c, "status") == 0 || strcmp(c, "policy") == 0 || strcmp(c, "cache-audit") == 0 ||
+        strcmp(c, "preflight") == 0 || strcmp(c, "sync") == 0 || strcmp(c, "doctor") == 0 ||
+        strcmp(c, "code-run") == 0) {
+        return true;
+    }
+    if (strcmp(c, "bg") == 0 && argc >= 2 &&
+        (strcmp(argv[1], "list") == 0 || strcmp(argv[1], "watchdog") == 0 || strcmp(argv[1], "logs") == 0)) {
         return true;
     }
     if (strcmp(c, "code") == 0 && argc >= 2 &&
@@ -357,33 +360,11 @@ static bool is_daemon_fast_cli(int argc, char **argv) {
         return true;
     }
     if (strcmp(c, "crawl") == 0 && has_flag(argc, argv, "--query-only")) return true;
-    if (strcmp(c, "expert") == 0 && has_flag(argc, argv, "--fast")) return true;
     if (strcmp(c, "critic") == 0 && !has_flag(argc, argv, "--llm")) return true;
     if (strcmp(c, "mem") == 0 && argc >= 2 &&
         (strcmp(argv[1], "search") == 0 || strcmp(argv[1], "graph") == 0 || strcmp(argv[1], "context") == 0 || strcmp(argv[1], "grep") == 0)) {
         return true;
     }
-    if (strcmp(c, "models") == 0 && argc >= 2 &&
-        (strcmp(argv[1], "list") == 0 || strcmp(argv[1], "route") == 0)) {
-        return true;
-    }
-    if (strcmp(c, "forge") == 0 && argc >= 2 && strcmp(argv[1], "match") == 0) return true;
-    if (strcmp(c, "codemode") == 0 && argc >= 2 && strcmp(argv[1], "stubs") == 0) return true;
-    /* Fast path ONLY for p99 < 300ms commands (RPC recv timeout is 2000ms; a timeout re-runs via Python). */
-    if (strcmp(c, "recall") == 0 || strcmp(c, "chat-recall") == 0 || strcmp(c, "repomap") == 0 ||
-        strcmp(c, "doctor") == 0 || strcmp(c, "code-metrics") == 0 || strcmp(c, "ast-search") == 0 ||
-        strcmp(c, "thinking-allocate") == 0 || strcmp(c, "tools") == 0) {
-        return true;
-    }
-    if ((strcmp(c, "episode") == 0 || strcmp(c, "vault") == 0) && argc >= 2 && strcmp(argv[1], "recall") == 0) {
-        return true;
-    }
-    if (strcmp(c, "voice") == 0 && argc >= 2 && (strcmp(argv[1], "status") == 0 || strcmp(argv[1], "search") == 0)) return true;
-    if (strcmp(c, "palantir") == 0 && argc >= 2 && (strcmp(argv[1], "check") == 0 || (strcmp(argv[1], "brief") == 0 && !has_flag(argc, argv, "--llm")))) return true;
-    if (strcmp(c, "hive") == 0 && argc >= 2 && strcmp(argv[1], "status") == 0) return true;
-    if (strcmp(c, "darwin") == 0 && argc >= 2 && strcmp(argv[1], "queue") == 0) return true;
-    if (strcmp(c, "cognitive") == 0 && argc >= 2 && strcmp(argv[1], "status") == 0) return true;
-    if (strcmp(c, "ship") == 0 && argc >= 2 && (strcmp(argv[1], "workspace") == 0 || strcmp(argv[1], "deploy-check") == 0)) return true;
     return false;
 }
 

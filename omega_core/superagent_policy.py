@@ -12,6 +12,7 @@ Implements:
 from __future__ import annotations
 
 import json
+from omega_core import fast_json
 import os
 import re
 import time
@@ -114,7 +115,7 @@ def _append_observe(entry: dict[str, Any], paths: OmegaPaths | None = None) -> N
     path = observe_log_path(paths)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        f.write(fast_json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def evaluate_trigger(
@@ -248,7 +249,7 @@ def read_observe_log(*, tail: int = 20, paths: OmegaPaths | None = None) -> list
         if not line:
             continue
         try:
-            out.append(json.loads(line))
+            out.append(fast_json.loads(line))
         except json.JSONDecodeError:
             continue
     return out

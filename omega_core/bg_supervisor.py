@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from omega_core import fast_json
 import os
 import re
 import shutil
@@ -88,7 +89,7 @@ def _load_meta(name: str) -> dict | None:
     if not p.exists():
         return None
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        return fast_json.loads(p.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
 
@@ -133,7 +134,7 @@ def start_job(
         "log": str(log_file),
         "started_at": round(time.time(), 3),
     }
-    _meta_path(safe).write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    _meta_path(safe).write_text(fast_json.dumps(meta, indent=2), encoding="utf-8")
     return meta
 
 
@@ -180,7 +181,7 @@ def list_jobs() -> list[dict]:
     jobs: list[dict] = []
     for p in sorted(state_dir().glob("*.json")):
         try:
-            meta = json.loads(p.read_text(encoding="utf-8"))
+            meta = fast_json.loads(p.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
         pid = int(meta.get("pid", 0))
@@ -299,7 +300,7 @@ def run_auto_bg(
         "started_at": time.time(),
         "detach_after_sec": detach_after_sec,
     }
-    _meta_path(safe).write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    _meta_path(safe).write_text(fast_json.dumps(meta, indent=2), encoding="utf-8")
     try:
         rc = proc.wait(timeout=max(0.05, float(detach_after_sec)))
         elapsed = round(time.monotonic() - t0, 3)
@@ -362,7 +363,7 @@ def watchdog_check(*, stall_sec: float = 120.0, auto_recover: bool = False) -> d
                 "cmd": j.get("cmd", []),
             }
             with open(notes_path, "a", encoding="utf-8") as nf:
-                nf.write(json.dumps(note) + "\n")
+                nf.write(fast_json.dumps(note) + "\n")
             if auto_recover and j.get("cmd"):
                 stop_job(name, grace_sec=2.0)
                 new_meta = start_job(name, list(j["cmd"]), cwd=j.get("cwd"), replace=True)
@@ -425,36 +426,36 @@ def main_bg(argv: list[str] | None = None) -> int:
         if cmd and cmd[0] == "--":
             cmd = cmd[1:]
         meta = start_job(args.name, cmd, cwd=args.cwd, replace=args.replace)
-        print(json.dumps(meta))
+        print(fast_json.dumps(meta))
         return 0
     if args.action == "wait-port":
         ok = wait_port(args.port, host=args.host, timeout=args.timeout)
-        print(json.dumps({"host": args.host, "port": args.port, "ready": ok}))
+        print(fast_json.dumps({"host": args.host, "port": args.port, "ready": ok}))
         return 0 if ok else 1
     if args.action == "wait-log":
         ok, detail = wait_log(args.name, args.pattern, timeout=args.timeout)
-        print(json.dumps({"name": args.name, "matched": ok, "detail": detail}))
+        print(fast_json.dumps({"name": args.name, "matched": ok, "detail": detail}))
         return 0 if ok else 1
     if args.action == "list":
-        print(json.dumps(list_jobs(), indent=2))
+        print(fast_json.dumps(list_jobs(), indent=2))
         return 0
     if args.action == "logs":
         print(read_logs(args.name, tail=args.tail))
         return 0
     if args.action == "stop":
         res = stop_job(args.name)
-        print(json.dumps(res))
+        print(fast_json.dumps(res))
         return 0 if res.get("stopped") else 1
     if args.action == "run":
         cmd = list(args.cmd)
         if cmd and cmd[0] == "--":
             cmd = cmd[1:]
         res = run_auto_bg(args.name, cmd, detach_after_sec=args.detach, cwd=args.cwd)
-        print(json.dumps(res))
+        print(fast_json.dumps(res))
         return 0 if res.get("status") == "backgrounded" else int(res.get("returncode", 0))
     if args.action == "watchdog":
         res = watchdog_check(stall_sec=args.stall, auto_recover=args.recover)
-        print(json.dumps(res, indent=2))
+        print(fast_json.dumps(res, indent=2))
         return 0
     return 2
 
@@ -477,7 +478,7 @@ def main_scratch(argv: list[str] | None = None) -> int:
         return 0
     if args.action == "clean":
         removed = clean_scratch(max_age_hours=args.hours)
-        print(json.dumps({"removed": removed, "count": len(removed)}))
+        print(fast_json.dumps({"removed": removed, "count": len(removed)}))
         return 0
     if args.action == "root":
         print(str(scratch_root()))

@@ -89,5 +89,29 @@ class TestAutoBgAndWatchdog(unittest.TestCase):
             stop_job(name, grace_sec=1.0)
 
 
+
+class TestKeylessReplayHarness(unittest.TestCase):
+    def test_record_and_replay_deterministic_zero_api(self) -> None:
+        from omega_core.replay_harness import record_fixture, replay_fixture
+
+        with TemporaryDirectory() as td:
+            p = get_paths(td)
+            fixture = os.path.join(td, "policy_replay.jsonl")
+            turns = [
+                {"rule": "repo_autofix", "source": "inferred", "summary": "lint"},
+                {"rule": "repo_autofix", "source": "explicit", "summary": "user_go"},
+                {"rule": "unknown_x", "source": "inferred", "summary": "noise"},
+            ]
+
+            def _handler(t: dict) -> dict:
+                return evaluate_trigger(t["rule"], source=t["source"], summary=t["summary"], paths=p)
+
+            rows = record_fixture(fixture, turns, _handler)
+            self.assertEqual(len(rows), 3)
+            rep = replay_fixture(fixture, _handler)
+            self.assertTrue(rep["ok"], f"Replay mismatches: {rep['mismatches']}")
+            self.assertEqual(rep["total"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

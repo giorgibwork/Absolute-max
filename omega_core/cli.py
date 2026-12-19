@@ -17,7 +17,8 @@ from omega_core import VERSION, get_paths
 
 
 def _jprint(obj: Any) -> None:
-    print(json.dumps(obj, indent=2, ensure_ascii=False, default=str))
+    from omega_core import fast_json
+    print(fast_json.dumps(obj, indent=2, default=str))
 
 
 def cmd_status(args) -> None:
@@ -1077,6 +1078,24 @@ def cmd_critic(args) -> None:
 
 
 
+
+def cmd_code_run(args) -> None:
+    """Fast warm-daemon Code Mode one-shot runner (`omega code-run -c <code>`)."""
+    from omega_core.bg_supervisor import new_scratch
+
+    rest = list(getattr(args, "rest", []) or [])
+    os.environ.setdefault("OMEGA_SCRATCH", str(new_scratch("code")))
+    if len(rest) >= 2 and rest[0] == "-c":
+        code = rest[1]
+        old_argv = sys.argv
+        sys.argv = ["omega-code", *rest[2:]]
+        try:
+            exec(compile(code, "<omega-code>", "exec"), {"__name__": "__main__"})
+        finally:
+            sys.argv = old_argv
+    else:
+        raise SystemExit(2)
+
 def cmd_bg(args) -> None:
     from omega_core.bg_supervisor import main_bg
 
@@ -1122,6 +1141,7 @@ _PASSTHROUGH_DISPATCH = {
     "vibe": cmd_vibe,
     "policy": cmd_policy,
     "bg": cmd_bg,
+    "code-run": cmd_code_run,
 }
 
 

@@ -20,19 +20,6 @@ import concurrent.futures
 import fcntl
 import hashlib
 import importlib.util
-import json as _stdlib_json
-try:
-    import orjson as _orjson  # type: ignore
-
-    def _fast_loads(s: str | bytes) -> Any:
-        return _orjson.loads(s)
-
-    def _fast_dumps(obj: Any) -> str:
-        return _orjson.dumps(obj).decode("utf-8")
-except Exception:
-    _orjson = None  # type: ignore
-    _fast_loads = _stdlib_json.loads  # type: ignore
-    _fast_dumps = _stdlib_json.dumps  # type: ignore
 import json
 import os
 from pathlib import Path
@@ -49,6 +36,7 @@ from typing import Any
 _REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
+from omega_core import fast_json
 from omega_core import (
     R0_READONLY,
     R2_WORKSPACE,
@@ -125,7 +113,7 @@ def _last_audit_hash(audit_path: str) -> str:
             f.seek(max(0, size - 4096))
             for ln in reversed(f.read().decode("utf-8", "replace").splitlines()):
                 if ln.strip():
-                    return _fast_loads(ln).get("hash", "0" * 64)
+                    return fast_json.loads(ln).get("hash", "0" * 64)
     except Exception as _exc:
         _omega_swallow("daemon", _exc, hot=True)
     return "0" * 64
@@ -198,9 +186,9 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
 
     def _append_audit() -> None:
         rec["prev"] = _last_audit_hash(paths.audit_log)
-        rec["hash"] = hashlib.sha256(json.dumps(rec, sort_keys=True).encode("utf-8")).hexdigest()
+        rec["hash"] = hashlib.sha256(fast_json.dumps(rec, sort_keys=True).encode("utf-8")).hexdigest()
         with open(paths.audit_log, "a", encoding="utf-8") as f:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            f.write(fast_json.dumps(rec, ensure_ascii=False) + "\n")
         if os.path.getsize(paths.audit_log) > 120_000:
             with open(paths.audit_log, encoding="utf-8", errors="replace") as f:
                 lines = f.readlines()
@@ -335,9 +323,9 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
 def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: str | None) -> tuple[int, str]:
     if event == "pre_tool":
         if not raw_stdin.strip():
-            return 0, json.dumps({"decision": "deny", "reason": "Fail-closed PreToolUse gate: empty hook payload."}) + "\n"
+            return 0, fast_json.dumps({"decision": "deny", "reason": "Fail-closed PreToolUse gate: empty hook payload."}) + "\n"
         try:
-            payload = _fast_loads(raw_stdin)
+            payload = fast_json.loads(raw_stdin)
             parse_err = False
         except Exception:
             payload = None
@@ -384,10 +372,10 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
                 )
             except Exception as _exc:
                 _omega_swallow("daemon", _exc, hot=True)
-        return 0, json.dumps(dec.to_hook_json(), ensure_ascii=False) + "\n"
+        return 0, fast_json.dumps(dec.to_hook_json(), ensure_ascii=False) + "\n"
 
     try:
-        payload = _fast_loads(raw_stdin) if raw_stdin.strip() else {}
+        payload = fast_json.loads(raw_stdin) if raw_stdin.strip() else {}
     except Exception:
         payload = {}
 
@@ -398,21 +386,21 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
         ctx = compiled["context"].strip()
         if not ctx:
             return 0, "{}\n"
-        return 0, json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": ctx}}]}, ensure_ascii=False) + "\n"
+        return 0, fast_json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": ctx}}]}, ensure_ascii=False) + "\n"
 
     if event == "pre_invocation":
         out = route_invocation(payload, paths=paths)
-        return 0, json.dumps(out, ensure_ascii=False) + "\n"
+        return 0, fast_json.dumps(out, ensure_ascii=False) + "\n"
 
     if event == "post_tool":
         out = _handle_post_tool(payload, paths)
-        return 0, json.dumps(out, ensure_ascii=False) + "\n"
+        return 0, fast_json.dumps(out, ensure_ascii=False) + "\n"
 
     if event == "stop":
         out = _stop_mod.evaluate_stop(payload, paths=paths)
-        return 0, json.dumps(out, ensure_ascii=False) + "\n"
+        return 0, fast_json.dumps(out, ensure_ascii=False) + "\n"
 
-    return 1, json.dumps({"error": f"unknown_hook:{event}"}) + "\n"
+    return 1, fast_json.dumps({"error": f"unknown_hook:{event}"}) + "\n"
 
 
 def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tuple[int, str]:
@@ -491,7 +479,25 @@ def serve(sock_path: str | None = None) -> None:
 
     boot_fp = _source_fingerprint()
     stop_event = threading.Event()
-    slots = threading.Semaphore(6)  # bounds queued fds so EMFILE cannot kill the daemon
+    slots = threading.Semaphore(6)
+
+    def _watchdog_loop() -> None:
+        """DeepSeek Super-Agent periodic watchdog (obeys off/observe/auto policy)."""
+        from omega_core.bg_supervisor import watchdog_check
+        from omega_core.superagent_policy import evaluate_trigger
+
+        while not stop_event.wait(60.0):
+            try:
+                dec = evaluate_trigger("watchdog_recover", source="inferred", summary="periodic_bg_check")
+                if dec.get("decision") == "deny":
+                    continue
+                auto_rec = dec.get("decision") == "execute"
+                watchdog_check(stall_sec=180.0, auto_recover=auto_rec)
+            except Exception as _exc:
+                _omega_swallow("daemon_watchdog", _exc, hot=True)
+
+    threading.Thread(target=_watchdog_loop, daemon=True, name="omega-watchdog").start()
+  # bounds queued fds so EMFILE cannot kill the daemon
 
     def _sig_handler(*_a):
         stop_event.set()
@@ -518,12 +524,12 @@ def serve(sock_path: str | None = None) -> None:
                 return
             (length,) = struct.unpack("!I", hdr)
             if length == 0 or length > MAX_FRAME:
-                _reply(conn, 1, json.dumps({"error": "bad_frame_length"}) + "\n")
+                _reply(conn, 1, fast_json.dumps({"error": "bad_frame_length"}) + "\n")
                 return
             raw = _recv_exact(conn, length)
             if not raw:
                 return
-            req = _fast_loads(raw.decode("utf-8", errors="replace"))
+            req = fast_json.loads(raw.decode("utf-8", errors="replace"))
             op = str(req.get("op") or "")
             paths = get_paths(omega_home=req.get("omega_home") or None)
             if op == "hook":
@@ -532,14 +538,14 @@ def serve(sock_path: str | None = None) -> None:
                 cwd = str(req.get("cwd") or "") or None
                 rc, out = handle_cli(list(req.get("argv") or []), paths, cwd=cwd)
             elif op == "ping":
-                rc, out = 0, json.dumps({"ok": True, "pid": os.getpid(), "version": VERSION}) + "\n"
+                rc, out = 0, fast_json.dumps({"ok": True, "pid": os.getpid(), "version": VERSION}) + "\n"
             else:
-                rc, out = 1, json.dumps({"error": f"unknown_op:{op}"}) + "\n"
+                rc, out = 1, fast_json.dumps({"error": f"unknown_op:{op}"}) + "\n"
             _reply(conn, rc, out)
         except Exception as e:
             # Always send a framed error: silent zero-byte replies force the C client
             # into a 4s stall + cold fallback + spurious daemon spawn.
-            _reply(conn, 1, json.dumps({"error": f"{type(e).__name__}: {e}"}) + "\n")
+            _reply(conn, 1, fast_json.dumps({"error": f"{type(e).__name__}: {e}"}) + "\n")
         finally:
             try:
                 conn.close()
@@ -563,7 +569,7 @@ def serve(sock_path: str | None = None) -> None:
                 return
             (length,) = struct.unpack(">I", hdr)
             if length == 0 or length > 4 * 1024 * 1024:
-                _reply(c, 1, json.dumps({"error": "invalid_request_size"}) + "\n")
+                _reply(c, 1, fast_json.dumps({"error": "invalid_request_size"}) + "\n")
                 slots.release()
                 c.close()
                 return
@@ -572,12 +578,12 @@ def serve(sock_path: str | None = None) -> None:
                 slots.release()
                 c.close()
                 return
-            req = _fast_loads(raw.decode("utf-8", errors="replace"))
+            req = fast_json.loads(raw.decode("utf-8", errors="replace"))
             op = str(req.get("op", ""))
         except Exception as _exc:
             _omega_swallow("daemon", _exc, hot=True)
             try:
-                _reply(c, 1, json.dumps({"error": f"{type(_exc).__name__}: {_exc}"}) + "\n")
+                _reply(c, 1, fast_json.dumps({"error": f"{type(_exc).__name__}: {_exc}"}) + "\n")
                 c.close()
             except Exception as _exc2:
                 _omega_swallow("daemon", _exc2, hot=True)
@@ -595,20 +601,20 @@ def serve(sock_path: str | None = None) -> None:
                     if argv == ["status"]:
                         rc, out = handle_cli(argv, paths, cwd=req.get("cwd") or None)
                         try:
-                            d = _fast_loads(out)
+                            d = fast_json.loads(out)
                             with _lat_lock:
                                 d["daemon_op_p50_ms"] = {
                                     k: round(sorted(v)[len(v) // 2], 2) for k, v in _op_latencies.items() if v
                                 }
-                            out = json.dumps(d, indent=2, ensure_ascii=False) + "\n"
+                            out = fast_json.dumps(d, indent=2, ensure_ascii=False) + "\n"
                         except Exception as _exc:
                             _omega_swallow("daemon", _exc, hot=True)
                     else:
                         rc, out = handle_cli(argv, paths, cwd=req.get("cwd") or None)
                 elif op == "ping":
-                    rc, out = 0, json.dumps({"ok": True, "pid": os.getpid(), "version": VERSION}) + "\n"
+                    rc, out = 0, fast_json.dumps({"ok": True, "pid": os.getpid(), "version": VERSION}) + "\n"
                 else:
-                    rc, out = 1, json.dumps({"error": f"unknown_op:{op}"}) + "\n"
+                    rc, out = 1, fast_json.dumps({"error": f"unknown_op:{op}"}) + "\n"
                 _reply(c, rc, out)
                 dt = (time.perf_counter() - t0) * 1000.0
                 key = f"{op}:{req.get('event') or (req.get('argv') or [''])[0]}"
@@ -620,7 +626,7 @@ def serve(sock_path: str | None = None) -> None:
             except Exception as _exc:
                 _omega_swallow("daemon", _exc, hot=True)
                 try:
-                    _reply(c, 1, json.dumps({"error": f"{type(_exc).__name__}: {_exc}"}) + "\n")
+                    _reply(c, 1, fast_json.dumps({"error": f"{type(_exc).__name__}: {_exc}"}) + "\n")
                 except Exception as _exc2:
                     _omega_swallow("daemon", _exc2, hot=True)
             finally:
@@ -832,9 +838,9 @@ def main() -> None:
     if action == "serve":
         serve()
     elif action == "stop":
-        print(json.dumps(stop_daemon(), indent=2))
+        print(fast_json.dumps(stop_daemon(), indent=2))
     elif action == "status":
-        print(json.dumps(daemon_status(), indent=2))
+        print(fast_json.dumps(daemon_status(), indent=2))
     elif action == "start":
         import subprocess
         st = daemon_status()
@@ -852,10 +858,10 @@ def main() -> None:
                 st = daemon_status()
                 if st["running"]:
                     break
-        print(json.dumps(st, indent=2))
+        print(fast_json.dumps(st, indent=2))
     elif action == "reap":
         dry = "--dry-run" in sys.argv[2:]
-        print(json.dumps(reap_runtime_bloat(dry_run=dry), indent=2))
+        print(fast_json.dumps(reap_runtime_bloat(dry_run=dry), indent=2))
     elif action == "restart":
         stop_daemon()
         import subprocess
@@ -873,7 +879,7 @@ def main() -> None:
             st = daemon_status()
             if st["running"]:
                 break
-        print(json.dumps(st, indent=2))
+        print(fast_json.dumps(st, indent=2))
 
 
 if __name__ == "__main__":
