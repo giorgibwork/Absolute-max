@@ -42,8 +42,9 @@ def _v20_spill_large_output(tool_name: str, payload: dict) -> None:
         vfs.mkdir(parents=True, exist_ok=True)
         h = hashlib.sha256(out.encode("utf-8", errors="ignore")).hexdigest()[:12]
         (vfs / f"spill_{tool_name}_{h}.txt").write_text(out, encoding="utf-8", errors="ignore")
-    except Exception:
-        pass
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("post_tool_vfs_spill", _exc, hot=True)
 
 WEB_RX = re.compile(
     r"\b(?:web_gather\.py|deep_crawl\.py|search_web|read_url_content|omega\s+(?:crawl|research|feed|expert\b[^\n]*--acquire)|curl|browser_)",
@@ -70,8 +71,9 @@ def _last_hash(audit_path: str) -> str:
             for ln in reversed(f.read().decode("utf-8", "replace").splitlines()):
                 if ln.strip():
                     return json.loads(ln).get("hash", "0" * 64)
-    except Exception:
-        pass
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("post_tool_chain_hash", _exc, hot=True)
     return "0" * 64
 
 
@@ -195,8 +197,9 @@ def main() -> None:
                     loaded = json.load(sf)
                 if isinstance(loaded, dict):
                     state.update(loaded)
-            except Exception:
-                pass
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+                _sw("post_tool_state_load", _exc, hot=True)
 
         # Do NOT taint on local zero-network `--query-only` / `--offline` / `--fast` commands
         if (WEB_RX.search(tool) or WEB_RX.search(cmd)) and not LOCAL_ONLY_RX.search(cmd):

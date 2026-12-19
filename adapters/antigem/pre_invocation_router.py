@@ -122,8 +122,9 @@ def main() -> None:
                 if _sr.get("slop_blocked"):
                     _parts.append("SLOP_BLOCKED=" + ",".join(v.get("code", "") for v in (_sr.get("axiom_violations") or [])))
                 _extra.append("<omega_goal_sync " + " ".join(_parts) + " />")
-            except Exception:
-                pass
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+                _sw("pre_invoke_goal_sync", _exc, hot=True)
 
         try:
             from omega_core.constitution import block as _pin_block
@@ -131,8 +132,9 @@ def main() -> None:
             _pb = _pin_block(_p)
             if _pb:
                 _extra.append(_pb)
-        except Exception:
-            pass
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("pre_invoke_pin_block", _exc, hot=True)
 
         try:
             from omega_core.extreme_mode import anchor_block as _ext_anchor, detect as _ext_detect, latch as _ext_latch
@@ -142,8 +144,9 @@ def main() -> None:
             _ea = _ext_anchor(_p, conv_id=_cid)
             if _ea:
                 _extra.append(_ea)
-        except Exception:
-            pass
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("pre_invoke_extreme_anchor", _exc, hot=True)
 
         try:
             from omega_core.goal_drive import block as _drive_block
@@ -151,8 +154,9 @@ def main() -> None:
             _d = _drive_block(_p, conv_id=_cid)
             if _d:
                 _extra.append(_d)
-        except Exception:
-            pass
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("pre_invoke_drive_block", _exc, hot=True)
 
         if _extra:
             _extra_txt = "\n".join(_extra)
@@ -162,8 +166,9 @@ def main() -> None:
                 _steps[0]["systemMessage"]["systemMessage"] = (_cur + "\n" + _extra_txt) if _cur else _extra_txt
             else:
                 out["injectSteps"] = [{"systemMessage": {"systemMessage": _extra_txt}}]
-    except Exception:
-        pass
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("pre_invoke_extra_block", _exc, hot=True)
     print(json.dumps(out, ensure_ascii=False))
 
 

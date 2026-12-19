@@ -431,5 +431,16 @@ class OmegaRuthlessE2EGate(unittest.TestCase):
                         broken.append(f"{p.name}:{node.lineno} {node.module}: {type(exc).__name__}: {exc}")
         self.assertEqual(broken, [], f"broken imports in live adapter hooks: {broken}")
 
+    def test_e2e_14_zero_silent_pass_in_adapters(self) -> None:
+        import ast
+
+        silent: list[str] = []
+        for p in sorted((REPO / "adapters" / "antigem").glob("*.py")):
+            tree = ast.parse(p.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ExceptHandler) and len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+                    silent.append(f"{p.name}:{node.lineno}")
+        self.assertEqual(silent, [], f"silent except:pass left in live hooks: {silent}")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -54,8 +54,9 @@ def record_prefix_audit(prefix: str) -> dict:
         with open(tmp, "w", encoding="utf-8") as f:
             _json.dump(data, f)
         os.replace(tmp, _PREFIX_AUDIT_PATH)
-    except Exception:
-        pass
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("session_start_prefix_audit", _exc, hot=True)
     return entry
 
 
@@ -88,8 +89,9 @@ def main() -> None:
             _ob = os.path.expanduser("~/.local/bin/omega")
             if os.path.isfile(_ob):
                 subprocess.Popen([_ob, "prewarm"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    except Exception:
-        pass
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("session_start_prewarm", _exc, hot=True)
 
     # Auto-warm resident omegactld Unix-domain socket daemon (eliminates 200ms cold-daemon p99 spike)
     if not os.path.exists(os.path.expanduser("~/.antigem/state/omegactld.sock")):
@@ -131,14 +133,16 @@ def main() -> None:
             blocks.append(_pin)
         # extreme_mode / goal_drive are chat-scoped now; a fresh chat starts clean.
         _ = _ext_anchor
-    except Exception:
-        pass
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("session_start_pin_block", _exc, hot=True)
     try:
         tm = get_live_tool_manifest()
         if tm:
             blocks.append(tm)
-    except Exception:
-        pass
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("session_start_tool_manifest", _exc, hot=True)
     # Goal-tracking spine: static hardlines + fresh mission state injected at every chat start.
     try:
         import json as _json
@@ -157,8 +161,9 @@ def main() -> None:
             _g = _g.split("## Active mission")[0][:800].strip()
             if _g:
                 blocks.append("<os_mission>\n" + _g + "\n</os_mission>")
-    except Exception:
-        pass
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("session_start_mission_spine", _exc, hot=True)
     if not blocks:
         print("{}")
         return
