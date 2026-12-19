@@ -141,5 +141,66 @@ class TxGateTests(unittest.TestCase):
                     os.environ["OMEGA_HOME"] = old_env
 
 
+
+
+class TestPreToolGuardTxGate(unittest.TestCase):
+    def test_pre_tool_guard_enforces_action_constraints(self) -> None:
+        import json
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parent.parent
+        guard = repo / "adapters" / "antigem" / "pre_tool_guard.py"
+        with tempfile.TemporaryDirectory() as td:
+            cfile = Path(td) / "constraints.json"
+            cfile.write_text(
+                json.dumps({"max_hours_to_close": 2.0, "max_stake": 50.0, "forbidden_terms": ["rm -rf"]}),
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["OMEGA_ACTION_CONSTRAINTS_FILE"] = str(cfile)
+            bad_payload = json.dumps({
+                "conversationId": "txgate_test",
+                "toolCall": {
+                    "name": "read_file",
+                    "args": {"Path": str(repo / "README.md"), "hours_to_close": 17520.0, "stake": 10.0},
+                },
+            })
+            r_bad = subprocess.run(
+                [sys.executable, str(guard)],
+                input=bad_payload,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=15,
+            )
+            self.assertEqual(r_bad.returncode, 0, r_bad.stderr)
+            out_bad = json.loads(r_bad.stdout)
+            self.assertEqual(out_bad.get("decision"), "deny", out_bad)
+            self.assertIn("EXPIRY_EXCEEDS_MAX_HOURS", out_bad.get("reason", ""))
+
+            ok_payload = json.dumps({
+                "conversationId": "txgate_test",
+                "toolCall": {
+                    "name": "read_file",
+                    "args": {"Path": str(repo / "README.md"), "hours_to_close": 1.5, "stake": 25.0},
+                },
+            })
+            r_ok = subprocess.run(
+                [sys.executable, str(guard)],
+                input=ok_payload,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=15,
+            )
+            self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+            out_ok = json.loads(r_ok.stdout)
+            self.assertIn(out_ok.get("decision"), ("allow", "auto_approve"), out_ok)
+
+
 if __name__ == "__main__":
     unittest.main()

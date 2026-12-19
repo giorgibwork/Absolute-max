@@ -487,13 +487,43 @@ def native_russian_query(question: str, *, max_terms: int = 3) -> str:
     return extract_anchor_terms(question, max_terms=2)
 
 
-def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_bytes: int = 196608) -> Any:
-    """JSON GET: curl_cffi chrome131 impersonation first, stdlib urllib fallback.
+def _scrapling_get(url: str, timeout: int = 7, max_bytes: int = 262144) -> tuple[int, str]:
+    """Stealth GET via Scrapling 0.5.2 Fetcher (escalated on HTTP 403/429 blocks)."""
+    try:
+        import logging
 
-    A curl_cffi transport failure OR a non-200 status falls through to urllib
-    (some sanctioned APIs reject one TLS fingerprint but accept the other).
+        logging.getLogger("scrapling").setLevel(logging.WARNING)
+        import contextlib
+
+        with contextlib.suppress(Exception):
+            from scrapling.core.utils import log as _slog  # type: ignore
+
+            _slog.setLevel(logging.WARNING)
+        from scrapling.fetchers import Fetcher as _SF  # type: ignore
+
+        sr = _SF.get(
+            url,
+            impersonate="chrome",
+            timeout=max(2, int(timeout)),
+            follow_redirects=True,
+            stealthy_headers=True,
+        )
+        status = int(getattr(sr, "status", 0) or 0)
+        raw_body = getattr(sr, "body", b"") or b""
+        text = raw_body.decode("utf-8", errors="replace") if isinstance(raw_body, (bytes, bytearray)) else str(raw_body)
+        return status, text[: max(1024, int(max_bytes))]
+    except Exception as _exc:
+        _omega_swallow("research_http_scrapling", _exc, hot=True)
+        return 0, ""
+
+
+def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_bytes: int = 196608) -> Any:
+    """JSON GET: curl_cffi chrome131 first, Scrapling stealth on 403/429, stdlib urllib fallback.
+
     Returns parsed JSON, or None on any failure. Never raises.
     """
+    cap = max(1024, int(max_bytes))
+    curl_status = 0
     try:
         from curl_cffi import requests as _cr
 
@@ -504,16 +534,33 @@ def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_byt
             headers={"User-Agent": ua or UA, "Accept": "application/json"},
             allow_redirects=True,
         )
-        if int(getattr(_r, "status_code", 0)) == 200 and _r.text:
-            return json.loads(_r.text[: max(1024, int(max_bytes))])
+        curl_status = int(getattr(_r, "status_code", 0) or 0)
+        if curl_status == 200 and _r.text:
+            return json.loads(_r.text[:cap])
     except Exception as _exc:
         _omega_swallow("research_http_curl", _exc, hot=True)
+    if curl_status in (403, 429):
+        s_code, s_text = _scrapling_get(url, timeout=timeout, max_bytes=cap)
+        if s_code == 200 and s_text:
+            try:
+                return json.loads(s_text[:cap])
+            except Exception as _exc:
+                _omega_swallow("research_http_scrapling_json", _exc, hot=True)
     req = urllib.request.Request(url, headers={"User-Agent": ua or UA, "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read(max(1024, int(max_bytes))).decode("utf-8", errors="replace"))
+            return json.loads(r.read(cap).decode("utf-8", errors="replace"))
     except Exception as _exc:
+        if hasattr(_exc, "close"):
+            _exc.close()
         _omega_swallow("research_http", _exc, hot=True)
+        if curl_status not in (403, 429):
+            s_code, s_text = _scrapling_get(url, timeout=timeout, max_bytes=cap)
+            if s_code == 200 and s_text:
+                try:
+                    return json.loads(s_text[:cap])
+                except Exception as _exc2:
+                    _omega_swallow("research_http_scrapling_json", _exc2, hot=True)
         return None
 
 
@@ -525,32 +572,46 @@ def _http_get_text(
     data: bytes | None = None,
     method: str = "GET",
 ) -> tuple[int, str]:
-    """Text GET/POST: curl_cffi chrome131 first, urllib fallback. Never raises.
+    """Text GET/POST: curl_cffi chrome131 first, Scrapling stealth on 403/429 GET, urllib fallback. Never raises.
 
     Returns ``(status, text)``; ``(0, "")`` only on transport failure. A real
     HTTP error status returns its body so callers can reject non-XML/non-HTML
     payloads themselves (e.g. Bing News RSS degrading to an HTML interstitial).
     """
     hdrs = {"User-Agent": UA, "Accept": "*/*", **(headers or {})}
+    verb = (method or "GET").upper()
+    last_status, last_text = 0, ""
     try:
         from curl_cffi import requests as _cr
 
-        if (method or "GET").upper() == "POST":
+        if verb == "POST":
             _r = _cr.post(url, data=data, headers=hdrs, impersonate="chrome131", timeout=timeout, allow_redirects=True)
         else:
             _r = _cr.get(url, headers=hdrs, impersonate="chrome131", timeout=timeout, allow_redirects=True)
-        _text = _r.text or ""
-        return int(getattr(_r, "status_code", 0)), _text[:262144]
+        last_status = int(getattr(_r, "status_code", 0) or 0)
+        last_text = (_r.text or "")[:262144]
+        if verb != "GET" or last_status not in (403, 429):
+            return last_status, last_text
     except Exception as _exc:
         _omega_swallow("research_http_text_curl", _exc, hot=True)
+    if verb == "GET" and last_status in (403, 429):
+        s_code, s_text = _scrapling_get(url, timeout=timeout, max_bytes=262144)
+        if 200 <= s_code < 400 and s_text:
+            return s_code, s_text
     try:
-        req = urllib.request.Request(url, data=data, headers=hdrs, method=(method or "GET").upper())
+        req = urllib.request.Request(url, data=data, headers=hdrs, method=verb)
         with urllib.request.urlopen(req, timeout=timeout) as r:
             _raw = r.read(262144)
             return int(getattr(r, "status", 200) or 200), _raw.decode("utf-8", errors="replace")
     except Exception as _exc:
+        if hasattr(_exc, "close"):
+            _exc.close()
         _omega_swallow("research_http_text", _exc, hot=True)
-        return 0, ""
+        if verb == "GET" and last_status == 0:
+            s_code, s_text = _scrapling_get(url, timeout=timeout, max_bytes=262144)
+            if 200 <= s_code < 400 and s_text:
+                return s_code, s_text
+        return last_status, last_text
 
 
 def _http_post_json(url: str, payload: Any, timeout: int = 7) -> Any:

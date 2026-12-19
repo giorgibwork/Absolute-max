@@ -860,7 +860,7 @@ def _probe_arxiv_recent(query: str, limit: int = 4) -> list[dict[str, Any]]:
     try:
         u = "https://export.arxiv.org/api/query?search_query=all:" + urllib.parse.quote(query) + f"&sortBy=submittedDate&sortOrder=descending&max_results={limit}"
         req = urllib.request.Request(u, headers={"User-Agent": "OMEGA-NonConsensus/15.0"})
-        with urllib.request.urlopen(req, timeout=9) as resp:
+        with urllib.request.urlopen(req, timeout=5) as resp:
             xml = resp.read().decode("utf-8", errors="replace")
         for entry in re.findall(r"<entry>([\s\S]*?)</entry>", xml)[:limit]:
             tm = re.search(r"<title>([\s\S]*?)</title>", entry)
@@ -874,6 +874,8 @@ def _probe_arxiv_recent(query: str, limit: int = 4) -> list[dict[str, Any]]:
                 continue
             if title and lm:
                 out.append({"source": "arxiv_recent", "title": title[:130], "url": lm.group(1).strip(), "date": date, "snippet": snip})
+    except (TimeoutError, OSError) as _exc:
+        _omega_swallow("nc_arxiv", _exc, hot=True)
     except Exception as _exc:
         _omega_swallow("nc_arxiv", _exc)
     return out

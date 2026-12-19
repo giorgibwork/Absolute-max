@@ -63,6 +63,50 @@ def main() -> None:
         except Exception as _exc:
             from omega_core.errors import swallow as _sw
             _sw("pre_tool_cog", _exc, hot=True)
+    if dec.decision in ("allow", "auto_approve") and isinstance(payload, dict):
+        try:
+            _tc = payload.get("toolCall") or {}
+            _args = _tc.get("args") if isinstance(_tc.get("args"), dict) else {}
+            _constraints = payload.get("constraints") or _args.get("constraints")
+            if not isinstance(_constraints, dict):
+                _cpath = os.environ.get("OMEGA_ACTION_CONSTRAINTS_FILE") or os.path.expanduser(
+                    "~/.antigem/state/action_constraints.json"
+                )
+                if _cpath and os.path.isfile(_cpath):
+                    with open(_cpath, encoding="utf-8") as _cf:
+                        _loaded = json.load(_cf)
+                    if isinstance(_loaded, dict) and _loaded:
+                        _constraints = _loaded
+            if isinstance(_constraints, dict) and _constraints:
+                from omega_core.tx_gate import enforce_action_constraints
+
+                _cand = dict(_args)
+                _cand.setdefault("tool", str(_tc.get("name") or ""))
+                if "path" not in _cand:
+                    for _pk in ("TargetFile", "Path", "AbsolutePath", "file_path", "rel_path"):
+                        if _args.get(_pk):
+                            _cand["path"] = str(_args[_pk])
+                            break
+                if "text" not in _cand:
+                    _cand["text"] = str(
+                        _args.get("CommandLine")
+                        or _args.get("command")
+                        or _args.get("CodeContent")
+                        or _args.get("content")
+                        or ""
+                    )
+                _tx_res = enforce_action_constraints(_cand, _constraints)
+                if not _tx_res.get("ok", False):
+                    from omega_core.kernel import GateDecision
+
+                    _vmsg = "; ".join(
+                        f"{v.get('code')}: {v.get('detail')}" for v in (_tx_res.get("violations") or [])
+                    )
+                    dec = GateDecision("deny", "TX_CONSTRAINT_BLOCK", _vmsg or "blocked by tx_gate constraints", ring)
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+
+            _sw("pre_tool_tx_gate", _exc, hot=True)
     if dec.decision in ("deny", "ask", "force_ask"):
         try:
             from omega_core.self_heal import record_friction

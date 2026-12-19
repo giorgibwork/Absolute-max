@@ -468,6 +468,14 @@ _CONTRACTS: list[dict[str, Any]] = [
             ("omega_core/research.py", ["audit_research_lanes"]),
         ],
     },
+    {
+        "artifact": "tx_gate.enforce_action_constraints",
+        "producer": "omega_core/tx_gate.py",
+        "producer_tokens": ["enforce_action_constraints"],
+        "callers": [
+            ("adapters/antigem/pre_tool_guard.py", ["enforce_action_constraints"]),
+        ],
+    },
 ]
 
 
