@@ -20,7 +20,6 @@ import ast
 import concurrent.futures
 import hashlib
 import json
-import math
 import os
 import re
 import shutil
@@ -33,7 +32,9 @@ import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
+import contextlib
 
 HOME = Path.home()
 REPO = HOME / "projects" / "Absolute-max"
@@ -837,7 +838,7 @@ def _test_single_bin(p: Path) -> CheckResult:
     rc2, out2, err2 = run_cmd([str(p), "--version"], timeout=8)
     ms = (time.monotonic() - t0) * 1000
     if rc2 == 0 and (out2 or err2):
-        return CheckResult("16_all_bin_tools", name, True, f"--version OK", ms)
+        return CheckResult("16_all_bin_tools", name, True, "--version OK", ms)
     short_err = (err or out or err2 or out2).splitlines()[-1] if (err or out or err2 or out2) else f"rc={rc}"
     return CheckResult("16_all_bin_tools", name, False, f"rc={rc}: {short_err[:150]}", ms)
 
@@ -995,10 +996,8 @@ def check_ruff_system_wide() -> list[CheckResult]:
     results: list[CheckResult] = []
     for item in items:
         fname = item.get("filename", "")
-        try:
+        with contextlib.suppress(Exception):
             fname = str(Path(fname).relative_to(REPO))
-        except Exception:
-            pass
         line = item.get("location", {}).get("row", 0)
         code = item.get("code", "RUFF")
         msg = item.get("message", "")

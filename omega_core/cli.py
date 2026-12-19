@@ -683,7 +683,7 @@ def cmd_e2e(args) -> None:
     from pathlib import Path
 
     gate = Path(__file__).resolve().parent.parent / "tests" / "test_omega_e2e_gate.py"
-    proc = subprocess.run([sys.executable, str(gate)], cwd=str(gate.parent.parent))
+    proc = subprocess.run([sys.executable, str(gate)], cwd=str(gate.parent.parent), timeout=180)
     sys.exit(proc.returncode)
 
 
