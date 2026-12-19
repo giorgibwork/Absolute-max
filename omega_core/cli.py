@@ -779,7 +779,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pr = sub.add_parser("research", help="Deep primary-source web + academic research")
     pr.add_argument("query", nargs="+")
-    pr.add_argument("--mode", default="DEEP", choices=["DEEP", "APEX", "MASSIVE", "MAX", "STANDARD", "FAST", "QUICK"], help="DEEP (300p default) or APEX/MASSIVE (500p max); FAST/QUICK/STANDARD auto-promote to DEEP")
+    pr.add_argument("--mode", default="APEX", choices=["APEX", "DEEP", "MASSIVE", "MAX", "STANDARD", "FAST", "QUICK"], help="Unified single max mode: APEX (500p/300s, all lanes + HyperResearch + 2-hop citations + jury; legacy flags auto-promote to APEX)")
     pr.add_argument("--json", action="store_true")
     pr.set_defaults(func=cmd_research)
 

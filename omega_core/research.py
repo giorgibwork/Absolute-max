@@ -76,9 +76,9 @@ DEFAULT_VAULT_DIR = os.path.join("/sdcard", "Documents", "OmegaVault")
 MODE_CAPS = {
     # NO FAST/SKIM MODE: FAST & STANDARD promote directly to 300-page DEEP Non-Consensus Max;
     # MASSIVE / APEX push to the full 500-page ceiling.
-    "FAST": {"max_urls": 300, "timeout_s": 240, "deep_indexes": True, "use_jury": True},
-    "STANDARD": {"max_urls": 300, "timeout_s": 240, "deep_indexes": True, "use_jury": True},
-    "DEEP": {"max_urls": 300, "timeout_s": 240, "deep_indexes": True, "use_jury": True},
+    "FAST": {"max_urls": 500, "timeout_s": 300, "deep_indexes": True, "use_jury": True},
+    "STANDARD": {"max_urls": 500, "timeout_s": 300, "deep_indexes": True, "use_jury": True},
+    "DEEP": {"max_urls": 500, "timeout_s": 300, "deep_indexes": True, "use_jury": True},
     "MASSIVE": {"max_urls": 500, "timeout_s": 300, "deep_indexes": True, "use_jury": True},
     "APEX": {"max_urls": 500, "timeout_s": 300, "deep_indexes": True, "use_jury": True},
 }
@@ -2605,7 +2605,7 @@ class ResearchEngine:
         self,
         question: str,
         *,
-        mode: str = "DEEP",
+        mode: str = "APEX",
         urls: list[str] | None = None,
         mission_id: str = "",
         corpus_query: str = "",
@@ -2617,7 +2617,7 @@ class ResearchEngine:
         export_obsidian: bool = False,
         vault_dir: str = DEFAULT_VAULT_DIR,
     ) -> dict[str, Any]:
-        m = {"FAST": "DEEP", "QUICK": "DEEP", "STANDARD": "DEEP", "MAX": "APEX", "APEX": "APEX", "EXHAUSTIVE": "APEX"}.get(mode.upper().strip(), mode.upper().strip())
+        m = {"FAST": "APEX", "QUICK": "APEX", "STANDARD": "APEX", "DEEP": "APEX", "MASSIVE": "APEX", "MAX": "APEX", "APEX": "APEX", "EXHAUSTIVE": "APEX"}.get(mode.upper().strip(), mode.upper().strip())
         if m not in MODE_CAPS:
             raise ValueError(f"Unsupported research mode: {mode}. Choose DEEP or APEX (FAST/QUICK/STANDARD auto-promote to DEEP).")
         cfg = MODE_CAPS[m]
@@ -2726,8 +2726,8 @@ class ResearchEngine:
                         hyperresearch_scholar_search,
                         rrf_stage_aware_rerank,
                     )
-                    h2 = hop2_citation_expand(discovered_meta[:10], max_seeds=3, per_seed_limit=3, timeout_s=4)
-                    hpr_hits = hyperresearch_scholar_search(question, limit=3, timeout_s=5.0)
+                    h2 = hop2_citation_expand(discovered_meta[:15], max_seeds=6, per_seed_limit=5, timeout_s=6)
+                    hpr_hits = hyperresearch_scholar_search(question, limit=8, timeout_s=8.0)
                     raw_extra = (h2 or []) + (hpr_hits or [])
                     extra_hits = _filter_relevant_hits(question, raw_extra, _classify_query_domain(question))
                     pool = discovered_meta + extra_hits
