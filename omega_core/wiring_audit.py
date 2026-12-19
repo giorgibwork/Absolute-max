@@ -460,6 +460,14 @@ _CONTRACTS: list[dict[str, Any]] = [
             ("omega_core/goal_drive.py", ["veriharness", "verify_output"]),
         ],
     },
+    {
+        "artifact": "tx_gate.audit_research_lanes",
+        "producer": "omega_core/tx_gate.py",
+        "producer_tokens": ["audit_research_lanes"],
+        "callers": [
+            ("omega_core/research.py", ["audit_research_lanes"]),
+        ],
+    },
 ]
 
 

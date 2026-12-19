@@ -1,12 +1,15 @@
-"""OMEGA Execution-Contract Gate (Code Ownership, Non-Consensus Ingestion, Before/After Receipts).
+"""OMEGA Execution-Contract Gate (Code Ownership, Non-Consensus Ingestion, Hard Constraint Filter, Receipts).
 
-Replaces prose-policing hook bloat with 3 deterministic, $0.00 stdlib primitives:
+Replaces prose-policing hook bloat with 4 deterministic, $0.00 stdlib primitives:
 1. Transactional Code Ownership: py_compile check on dirty .py files + recoverable
    quarantine patch (and opt-in auto-revert via OMEGA_AUTO_REVERT_BROKEN=1) so broken
    unverified edits never silently sit on main.
 2. Structural Non-Consensus Filter: drops generic SEO/blog domains and stale >3yr items
    at data-ingestion time and enforces >=2 orthogonal source lanes.
-3. Benchmark-Delta & Radical Subtraction Receipt: machine-checked before/after metrics.
+3. Hard Deterministic Constraint Filter: fail-closed enforcement of explicit numeric,
+   time-window (e.g. max_hours_to_close <= 2), principal-floor, workspace-path, and
+   forbidden-term bounds BEFORE any action or spend.
+4. Benchmark-Delta & Radical Subtraction Receipt: machine-checked before/after metrics.
 """
 from __future__ import annotations
 
@@ -212,6 +215,186 @@ def audit_research_lanes(
         "dropped_seo": dropped_seo,
         "dropped_stale": dropped_stale,
         "survivors": survivors,
+    }
+
+
+def _parse_iso_utc(raw: Any) -> datetime.datetime | None:
+    if isinstance(raw, datetime.datetime):
+        return raw.astimezone(datetime.UTC) if raw.tzinfo else raw.replace(tzinfo=datetime.UTC)
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    txt = raw.strip()
+    if txt.endswith("Z"):
+        txt = txt[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(txt)
+        return dt.astimezone(datetime.UTC) if dt.tzinfo else dt.replace(tzinfo=datetime.UTC)
+    except ValueError:
+        return None
+
+
+def _as_float(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        num = float(val)
+        return num if num == num else None  # reject NaN
+    except (TypeError, ValueError):
+        return None
+
+
+def enforce_action_constraints(
+    candidate: dict[str, Any],
+    constraints: dict[str, Any],
+    *,
+    now_utc: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    """Fail-closed deterministic pre-execution constraint gate.
+
+    Enforces explicit numeric, time-window, principal-floor, workspace-path, and
+    forbidden-term bounds BEFORE any action, order, or spend executes.
+    """
+    now = _parse_iso_utc(now_utc) or datetime.datetime.now(datetime.UTC)
+    violations: list[dict[str, Any]] = []
+    computed: dict[str, Any] = {}
+
+    # 1. Required fields (fail-closed)
+    for field in constraints.get("required_fields") or []:
+        val = candidate.get(field)
+        if val is None or (isinstance(val, str) and not val.strip()):
+            violations.append({
+                "code": "MISSING_REQUIRED_FIELD",
+                "detail": f"required field {field!r} is missing or empty",
+            })
+
+    # 2. Time-to-close window (kills Polymarket 2-year market when <=2h specified)
+    max_h = _as_float(constraints.get("max_hours_to_close"))
+    min_h = _as_float(constraints.get("min_hours_to_close"))
+    if max_h is not None or min_h is not None:
+        hours_to_close = _as_float(candidate.get("hours_to_close"))
+        if hours_to_close is None:
+            for key in ("close_time", "expires_at", "end_date", "end_date_iso"):
+                dt = _parse_iso_utc(candidate.get(key))
+                if dt is not None:
+                    hours_to_close = (dt - now).total_seconds() / 3600.0
+                    break
+        if hours_to_close is None:
+            violations.append({
+                "code": "MISSING_OR_UNPARSEABLE_EXPIRY",
+                "detail": "time-window constraint active but candidate has no parseable hours_to_close/close_time",
+            })
+        else:
+            computed["hours_to_close"] = round(hours_to_close, 4)
+            if hours_to_close < 0:
+                violations.append({
+                    "code": "ALREADY_EXPIRED",
+                    "detail": f"candidate already closed ({hours_to_close:.2f}h ago)",
+                })
+            if max_h is not None and hours_to_close > max_h:
+                violations.append({
+                    "code": "EXPIRY_EXCEEDS_MAX_HOURS",
+                    "detail": f"hours_to_close={hours_to_close:.2f}h exceeds max_hours_to_close={max_h:.2f}h",
+                })
+            if min_h is not None and hours_to_close < min_h:
+                violations.append({
+                    "code": "EXPIRY_BELOW_MIN_HOURS",
+                    "detail": f"hours_to_close={hours_to_close:.2f}h below min_hours_to_close={min_h:.2f}h",
+                })
+
+    # 3. Stake ceiling & principal floor (fail-closed)
+    max_stake = _as_float(constraints.get("max_stake"))
+    principal_floor = _as_float(constraints.get("principal_floor"))
+    stake = _as_float(candidate.get("stake") if "stake" in candidate else candidate.get("cost_usd"))
+    if max_stake is not None:
+        if stake is None:
+            violations.append({
+                "code": "MISSING_STAKE",
+                "detail": "max_stake constraint active but candidate stake/cost_usd is missing",
+            })
+        elif stake < 0 or stake > max_stake:
+            violations.append({
+                "code": "STAKE_EXCEEDS_MAX",
+                "detail": f"stake={stake} violates 0 <= stake <= {max_stake}",
+            })
+
+    if principal_floor is not None:
+        capital = _as_float(candidate.get("remaining_capital") if "remaining_capital" in candidate else candidate.get("capital"))
+        if capital is None or stake is None:
+            violations.append({
+                "code": "MISSING_CAPITAL_OR_STAKE",
+                "detail": "principal_floor active but capital or stake is missing",
+            })
+        else:
+            post_capital = round(capital - stake, 4)
+            computed["post_capital"] = post_capital
+            if post_capital < principal_floor:
+                violations.append({
+                    "code": "PRINCIPAL_FLOOR_BREACH",
+                    "detail": f"post_capital={post_capital} breaches principal_floor={principal_floor}",
+                })
+
+    # 4. Workspace path scope guard
+    allowed_prefixes = constraints.get("allowed_workspace_prefixes") or []
+    if allowed_prefixes:
+        raw_path = str(candidate.get("workspace_path") or candidate.get("path") or "").strip()
+        if not raw_path:
+            violations.append({
+                "code": "MISSING_WORKSPACE_PATH",
+                "detail": "allowed_workspace_prefixes active but candidate path is missing",
+            })
+        else:
+            resolved = os.path.realpath(os.path.expanduser(raw_path))
+            norm_prefixes = [os.path.realpath(os.path.expanduser(p)) for p in allowed_prefixes]
+            if not any(resolved == pref or resolved.startswith(pref + os.sep) for pref in norm_prefixes):
+                violations.append({
+                    "code": "WORKSPACE_OUT_OF_BOUNDS",
+                    "detail": f"path {resolved!r} is outside allowed prefixes {norm_prefixes!r}",
+                })
+
+    # 5. Forbidden terms (banned equipment / banned action patterns)
+    forbidden = [str(t).strip().lower() for t in (constraints.get("forbidden_terms") or []) if str(t).strip()]
+    if forbidden:
+        blob = " ".join(
+            str(candidate.get(k) or "")
+            for k in ("title", "description", "text", "market", "command", "summary")
+        ).lower()
+        matched = [term for term in forbidden if term in blob]
+        if matched:
+            violations.append({
+                "code": "FORBIDDEN_TERM_MATCH",
+                "detail": f"matched forbidden terms: {matched}",
+            })
+
+    ok = len(violations) == 0
+    return {
+        "ok": ok,
+        "decision": "ALLOW" if ok else "BLOCK",
+        "violations": violations,
+        "computed": computed,
+    }
+
+
+def filter_candidates_deterministic(
+    candidates: list[dict[str, Any]],
+    constraints: dict[str, Any],
+    *,
+    now_utc: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    """Deterministically partition candidate actions into allowed vs. blocked."""
+    allowed: list[dict[str, Any]] = []
+    blocked: list[dict[str, Any]] = []
+    for item in candidates:
+        verdict = enforce_action_constraints(item, constraints, now_utc=now_utc)
+        if verdict["ok"]:
+            allowed.append({**item, "_gate": verdict})
+        else:
+            blocked.append({**item, "_gate": verdict})
+    return {
+        "ok": len(allowed) > 0,
+        "allowed_count": len(allowed),
+        "blocked_count": len(blocked),
+        "allowed": allowed,
+        "blocked": blocked,
     }
 
 

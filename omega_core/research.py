@@ -3431,6 +3431,8 @@ def deep_research_bayesian(
                     _rec = {"ok": False, "url": selected[_i], "requested_url": selected[_i], "title": "", "text": "", "error": "timeout_5s_per_page"}
                 full_bodies.append(_rec)
     bayesian = _bayesian_posterior(q, hyps, supporting, contradicting, paths=p)
+    from omega_core.tx_gate import audit_research_lanes
+    lane_audit = audit_research_lanes(discovered)
     return {
         "ok": True,
         "question": q,
@@ -3442,5 +3444,13 @@ def deep_research_bayesian(
         "full_bodies": full_bodies,
         "bayesian": bayesian,
         "decision1": decision1,
+        "lane_audit": {
+            "ok": lane_audit["ok"],
+            "status": lane_audit["status"],
+            "lanes": lane_audit["lanes"],
+            "survivor_count": lane_audit["survivor_count"],
+            "dropped_seo": lane_audit["dropped_seo"],
+            "dropped_stale": lane_audit["dropped_stale"],
+        },
         "ms": round((time.monotonic() - t0) * 1000.0, 1),
     }
