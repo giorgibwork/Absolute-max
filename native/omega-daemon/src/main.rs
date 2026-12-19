@@ -1,0 +1,656 @@
+use axum::{
+    extract::{Path as AxumPath, State},
+    http::StatusCode,
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        Html, IntoResponse,
+    },
+    routing::{get, post},
+    Json, Router,
+};
+use futures_util::stream::Stream;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    convert::Infallible,
+    env,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use tokio::{
+    net::TcpStream,
+    process::Command,
+    sync::{broadcast, RwLock},
+    time::timeout,
+};
+use tokio_stream::{wrappers::BroadcastStream, StreamExt};
+
+const DEFAULT_HOST: &str = "127.0.0.1";
+const DEFAULT_PORT: u16 = 4444;
+
+const FALLBACK_HTML: &str = r#"<!doctype html><html><body style="background:#09090b;color:#fafafa;font-family:system-ui;padding:20px">
+<h3>OMEGA Daemon (Rust) — Control Plane</h3>
+<p>Endpoints: <code>/api/health</code>, <code>/api/status</code>, <code>/api/providers</code>, <code>/api/threads</code>, <code>/api/diff</code>, <code>/api/git/commit</code>, <code>/api/terminal</code>, <code>/api/run</code>, <code>/api/think</code>, <code>/api/persistent</code>, <code>/api/sse</code>.</p>
+</body></html>"#;
+
+#[derive(Clone, Debug, Serialize)]
+struct ServiceStatus {
+    name: &'static str,
+    port: u16,
+    up: bool,
+    latency_ms: u64,
+}
+
+struct AppState {
+    workspace: PathBuf,
+    db_path: PathBuf,
+    db: Mutex<Connection>,
+    git_lock: tokio::sync::Mutex<()>,
+    services: RwLock<Vec<ServiceStatus>>,
+    started_at: Instant,
+    sse_tx: broadcast::Sender<String>,
+}
+
+fn now_epoch_f64() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+fn home_dir() -> PathBuf {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn open_db(db_path: &Path) -> rusqlite::Result<Connection> {
+    if let Some(parent) = db_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let con = Connection::open(db_path)?;
+    con.busy_timeout(Duration::from_secs(5))?;
+    let _ = con.pragma_update(None, "journal_mode", "WAL");
+    let _ = con.pragma_update(None, "synchronous", "NORMAL");
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL, ts REAL NOT NULL)",
+        [],
+    )?;
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, role TEXT, payload TEXT, ts REAL NOT NULL)",
+        [],
+    )?;
+    Ok(con)
+}
+
+fn get_meta(state: &AppState, key: &str, default: Value) -> Value {
+    let Ok(con) = state.db.lock() else {
+        return default;
+    };
+    let mut stmt = match con.prepare("SELECT v FROM meta WHERE k = ?1") {
+        Ok(s) => s,
+        Err(_) => return default,
+    };
+    match stmt.query_row(params![key], |row| row.get::<_, String>(0)) {
+        Ok(raw) => serde_json::from_str(&raw).unwrap_or(default),
+        Err(_) => default,
+    }
+}
+
+fn set_meta(state: &AppState, key: &str, val: &Value) -> Result<(), String> {
+    let con = state.db.lock().map_err(|e| e.to_string())?;
+    let raw = serde_json::to_string(val).map_err(|e| e.to_string())?;
+    con.execute(
+        "INSERT OR REPLACE INTO meta (k, v, ts) VALUES (?1, ?2, ?3)",
+        params![key, raw, now_epoch_f64()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn is_forbidden_shell(cmd: &str) -> bool {
+    if cmd.contains("/tmp/") || cmd.contains(" /tmp") {
+        return true;
+    }
+    let banned = ["su", "sudo", "adb", "rish", "axsh", "pkg", "apt", "apt-get"];
+    for segment in cmd.split(|c| matches!(c, ';' | '&' | '|' | '\n')) {
+        let mut tokens = segment.split_whitespace();
+        if let Some(first) = tokens.next() {
+            if banned.contains(&first) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+async fn run_git(workspace: &Path, args: &[&str]) -> (i32, String, String) {
+    let out = timeout(
+        Duration::from_secs(8),
+        Command::new("git")
+            .args(args)
+            .current_dir(workspace)
+            .stdin(Stdio::null())
+            .output(),
+    )
+    .await;
+    match out {
+        Ok(Ok(o)) => (
+            o.status.code().unwrap_or(1),
+            String::from_utf8_lossy(&o.stdout).trim().to_string(),
+            String::from_utf8_lossy(&o.stderr).trim().to_string(),
+        ),
+        Ok(Err(e)) => (1, String::new(), e.to_string()),
+        Err(_) => (124, String::new(), "git_timeout_8s".to_string()),
+    }
+}
+
+async fn git_diff_summary(state: &AppState) -> Value {
+    let workspace = state.workspace.clone();
+    let (_, branch, _) = run_git(&workspace, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+    let (_, wt_list, _) = run_git(&workspace, &["worktree", "list", "--porcelain"]).await;
+    let wt_count = wt_list
+        .lines()
+        .filter(|ln| ln.starts_with("worktree "))
+        .count()
+        .max(1);
+    let (_, numstat, _) = run_git(&workspace, &["diff", "--numstat"]).await;
+    let (_, status_raw, _) = run_git(&workspace, &["status", "--short"]).await;
+
+    let mut added: u64 = 0;
+    let mut deleted: u64 = 0;
+    let mut files: Vec<Value> = Vec::new();
+    for ln in numstat.lines() {
+        let parts: Vec<&str> = ln.split('\t').collect();
+        if parts.len() >= 3 {
+            let a = parts[0].parse::<u64>().unwrap_or(0);
+            let d = parts[1].parse::<u64>().unwrap_or(0);
+            added += a;
+            deleted += d;
+            if files.len() < 40 {
+                files.push(json!({"path": parts[2], "added": a, "deleted": d}));
+            }
+        }
+    }
+    let changed_files = status_raw.lines().filter(|l| !l.trim().is_empty()).count();
+    let status_short: String = status_raw.chars().take(4000).collect();
+
+    json!({
+        "repo": workspace.file_name().and_then(|s| s.to_str()).unwrap_or("Absolute-max"),
+        "branch": if branch.is_empty() { "main" } else { &branch },
+        "worktrees": wt_count,
+        "changed_files": changed_files,
+        "added": added,
+        "deleted": deleted,
+        "files": files,
+        "status_short": status_short,
+    })
+}
+
+async fn probe_tcp(name: &'static str, port: u16) -> ServiceStatus {
+    let t0 = Instant::now();
+    let addr = format!("127.0.0.1:{port}");
+    let up = matches!(
+        timeout(Duration::from_millis(350), TcpStream::connect(&addr)).await,
+        Ok(Ok(_))
+    );
+    ServiceStatus {
+        name,
+        port,
+        up,
+        latency_ms: t0.elapsed().as_millis() as u64,
+    }
+}
+
+async fn collect_services() -> Vec<ServiceStatus> {
+    let targets = [
+        ("omega-llm", 8080),
+        ("searxng", 8888),
+        ("1mcp", 3050),
+        ("mcp-bridge", 8765),
+    ];
+    let mut out = Vec::with_capacity(targets.len());
+    for (name, port) in targets {
+        out.push(probe_tcp(name, port).await);
+    }
+    out
+}
+
+fn detect_providers(services: &[ServiceStatus]) -> Value {
+    let has_env = |k: &str| env::var(k).map(|v| !v.is_empty()).unwrap_or(false);
+    let llm_up = services
+        .iter()
+        .find(|s| s.port == 8080)
+        .map(|s| s.up)
+        .unwrap_or(false);
+    let agy_exists = home_dir().join(".local/bin/agy").exists()
+        || env::var("PATH")
+            .unwrap_or_default()
+            .split(':')
+            .any(|dir| Path::new(dir).join("agy").exists());
+    json!({
+        "gemini_rest": { "ready": has_env("GEMINI_API_KEY") },
+        "openrouter": { "ready": has_env("OPENROUTER_API_KEY") },
+        "nvidia": { "ready": has_env("NVIDIA_API_KEY") },
+        "local_omega_llm": { "ready": llm_up, "endpoint": "http://127.0.0.1:8080/v1" },
+        "agy_native": { "ready": agy_exists },
+    })
+}
+
+async fn root_html() -> Html<&'static str> {
+    Html(FALLBACK_HTML)
+}
+
+async fn api_health(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let services = state.services.read().await.clone();
+    Json(json!({
+        "ok": true,
+        "engine": "rust",
+        "version": env!("CARGO_PKG_VERSION"),
+        "uptime_s": state.started_at.elapsed().as_secs(),
+        "services": services,
+    }))
+}
+
+async fn api_status(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let services = state.services.read().await.clone();
+    let provs = detect_providers(&services);
+    let mut ready_names: Vec<String> = Vec::new();
+    let mut total = 0usize;
+    if let Some(obj) = provs.as_object() {
+        total = obj.len();
+        for (k, v) in obj {
+            if v.get("ready").and_then(|b| b.as_bool()).unwrap_or(false) {
+                ready_names.push(k.clone());
+            }
+        }
+    }
+    let persistent = get_meta(
+        &state,
+        "persistent_mode",
+        json!({"enabled": false, "goal": "", "thread_id": ""}),
+    );
+    let git = git_diff_summary(&state).await;
+    Json(json!({
+        "ok": true,
+        "engine": "rust",
+        "git": git,
+        "providers_ready": ready_names,
+        "providers_total": total,
+        "persistent": persistent,
+        "services": services,
+        "db_path": state.db_path.to_string_lossy(),
+    }))
+}
+
+async fn api_providers(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let services = state.services.read().await.clone();
+    Json(json!({
+        "ok": true,
+        "providers": detect_providers(&services),
+    }))
+}
+
+async fn api_threads(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let mut threads: Vec<Value> = Vec::new();
+    if let Ok(con) = state.db.lock() {
+        if let Ok(mut stmt) = con.prepare(
+            "SELECT thread_id, COUNT(*), MAX(ts) FROM events GROUP BY thread_id ORDER BY MAX(ts) DESC LIMIT 30",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |row| {
+                Ok(json!({
+                    "thread_id": row.get::<_, String>(0)?,
+                    "count": row.get::<_, i64>(1)?,
+                    "last_ts": row.get::<_, f64>(2)?,
+                }))
+            }) {
+                for r in rows.flatten() {
+                    threads.push(r);
+                }
+            }
+        }
+    }
+    Json(json!({"ok": true, "threads": threads}))
+}
+
+async fn api_thread_events(
+    State(state): State<Arc<AppState>>,
+    AxumPath(tid): AxumPath<String>,
+) -> Json<Value> {
+    let mut events: Vec<Value> = Vec::new();
+    if let Ok(con) = state.db.lock() {
+        if let Ok(mut stmt) = con.prepare(
+            "SELECT id, role, payload, ts FROM events WHERE thread_id = ?1 ORDER BY id DESC LIMIT 60",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![tid], |row| {
+                let raw: Option<String> = row.get(2)?;
+                let parsed: Value = raw
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str(s).ok())
+                    .unwrap_or(Value::String(raw.unwrap_or_default()));
+                Ok(json!({
+                    "id": row.get::<_, i64>(0)?,
+                    "role": row.get::<_, Option<String>>(1)?,
+                    "payload": parsed,
+                    "ts": row.get::<_, f64>(3)?,
+                }))
+            }) {
+                for r in rows.flatten() {
+                    events.push(r);
+                }
+            }
+        }
+    }
+    events.reverse();
+    Json(json!({"ok": true, "thread_id": tid, "events": events}))
+}
+
+async fn api_diff(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let mut summary = git_diff_summary(&state).await;
+    let (_, diff_txt, _) = run_git(&state.workspace, &["diff", "--no-color", "-U3"]).await;
+    let truncated = diff_txt.len() > 32_000;
+    let clipped: String = diff_txt.chars().take(32_000).collect();
+    if let Some(obj) = summary.as_object_mut() {
+        obj.insert("ok".to_string(), Value::Bool(true));
+        obj.insert("diff".to_string(), Value::String(clipped));
+        obj.insert("truncated".to_string(), Value::Bool(truncated));
+    }
+    Json(summary)
+}
+
+#[derive(Deserialize)]
+struct CommitReq {
+    message: Option<String>,
+}
+
+async fn api_git_commit(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<CommitReq>,
+) -> impl IntoResponse {
+    let msg = body.message.unwrap_or_default().trim().to_string();
+    if msg.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "commit_message_required"})),
+        );
+    }
+    let _guard = state.git_lock.lock().await;
+    let (rc1, _, err1) = run_git(&state.workspace, &["add", "-A"]).await;
+    if rc1 != 0 {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": err1})),
+        );
+    }
+    let (rc2, out2, err2) = run_git(&state.workspace, &["commit", "-m", &msg]).await;
+    drop(_guard);
+    let git = git_diff_summary(&state).await;
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": rc2 == 0,
+            "stdout": out2,
+            "stderr": err2,
+            "git": git,
+        })),
+    )
+}
+
+#[derive(Deserialize)]
+struct TerminalReq {
+    cmd: Option<String>,
+}
+
+async fn api_terminal(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<TerminalReq>,
+) -> impl IntoResponse {
+    let cmd = body.cmd.unwrap_or_default().trim().to_string();
+    if cmd.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "empty_cmd"})),
+        );
+    }
+    if is_forbidden_shell(&cmd) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"ok": false, "error": "blocked_by_android_shell_guard"})),
+        );
+    }
+    let t0 = Instant::now();
+    let shell = if Path::new("/system/bin/sh").exists() {
+        "/system/bin/sh"
+    } else {
+        "sh"
+    };
+    let out = timeout(
+        Duration::from_secs(30),
+        Command::new(shell)
+            .arg("-c")
+            .arg(&cmd)
+            .current_dir(&state.workspace)
+            .stdin(Stdio::null())
+            .output(),
+    )
+    .await;
+    let ms = (t0.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+    let payload = match out {
+        Ok(Ok(o)) => json!({
+            "ok": o.status.success(),
+            "rc": o.status.code().unwrap_or(1),
+            "stdout": String::from_utf8_lossy(&o.stdout).chars().take(12000).collect::<String>(),
+            "stderr": String::from_utf8_lossy(&o.stderr).chars().take(4000).collect::<String>(),
+            "ms": ms,
+        }),
+        Ok(Err(e)) => json!({"ok": false, "rc": 1, "stdout": "", "stderr": e.to_string(), "ms": ms}),
+        Err(_) => json!({"ok": false, "rc": 124, "stdout": "", "stderr": "timeout_30s", "ms": ms}),
+    };
+    (StatusCode::OK, Json(payload))
+}
+
+#[derive(Deserialize)]
+struct PersistentReq {
+    enabled: Option<bool>,
+    goal: Option<String>,
+    thread_id: Option<String>,
+}
+
+async fn api_persistent(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<PersistentReq>,
+) -> impl IntoResponse {
+    let val = json!({
+        "enabled": body.enabled.unwrap_or(false),
+        "goal": body.goal.unwrap_or_default(),
+        "thread_id": body.thread_id.unwrap_or_default(),
+    });
+    match set_meta(&state, "persistent_mode", &val) {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({"ok": true, "persistent": val})),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": e})),
+        ),
+    }
+}
+
+async fn bridge_python(state: &AppState, code: &str, payload: Value) -> Value {
+    let raw_in = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+    let out = timeout(
+        Duration::from_secs(60),
+        Command::new("python3")
+            .arg("-c")
+            .arg(code)
+            .env("OMEGA_DAEMON_PAYLOAD", raw_in)
+            .current_dir(&state.workspace)
+            .stdin(Stdio::null())
+            .output(),
+    )
+    .await;
+    match out {
+        Ok(Ok(o)) if o.status.success() => serde_json::from_slice(&o.stdout).unwrap_or_else(|_| {
+            json!({
+                "ok": true,
+                "raw": String::from_utf8_lossy(&o.stdout).trim().to_string()
+            })
+        }),
+        Ok(Ok(o)) => json!({
+            "ok": false,
+            "rc": o.status.code().unwrap_or(1),
+            "stderr": String::from_utf8_lossy(&o.stderr).trim().to_string(),
+        }),
+        Ok(Err(e)) => json!({"ok": false, "error": e.to_string()}),
+        Err(_) => json!({"ok": false, "error": "python_bridge_timeout_60s"}),
+    }
+}
+
+async fn api_run(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> Json<Value> {
+    let script = r#"
+import json, os
+from omega_core import harness as h
+b = json.loads(os.environ.get("OMEGA_DAEMON_PAYLOAD", "{}"))
+res = h.run_harness(
+    str(b.get("goal") or ""),
+    model=str(b.get("model") or "gemini-3.5-flash-lite"),
+    thread_id=b.get("thread_id") or None,
+    tool_calls=b.get("tool_calls") or None,
+    permission_mode=str(b.get("permission_mode") or "read"),
+    interaction_mode=str(b.get("interaction_mode") or "normal"),
+    forbidden_terms=b.get("forbidden_terms") or None,
+    enable_decision2_judge=bool(b.get("enable_decision2_judge", True)),
+)
+print(json.dumps(res, ensure_ascii=False))
+"#;
+    let mut res = bridge_python(&state, script, body).await;
+    let git = git_diff_summary(&state).await;
+    if let Some(obj) = res.as_object_mut() {
+        obj.insert("git".to_string(), git);
+    }
+    Json(res)
+}
+
+async fn api_think(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> Json<Value> {
+    let script = r#"
+import json, os
+from omega_core import enforced_think as et
+b = json.loads(os.environ.get("OMEGA_DAEMON_PAYLOAD", "{}"))
+goal = str(b.get("goal") or "").strip()
+target = str(b.get("target") or goal).strip()
+models = b.get("models") or ["gemini-3.5-flash-lite", "gemini-helium", "local_omega_llm"]
+res = et.run_enforced_think(
+    target, goal,
+    models=list(models),
+    forbidden_terms=b.get("forbidden_terms") or ["xhigh", "--fast"],
+    timeout_s=float(b.get("timeout_s", 22.0)),
+)
+print(json.dumps(res, ensure_ascii=False))
+"#;
+    Json(bridge_python(&state, script, body).await)
+}
+
+async fn api_sse(
+    State(state): State<Arc<AppState>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.sse_tx.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|res| match res {
+        Ok(msg) => Some(Ok(Event::default().data(msg))),
+        Err(_) => None,
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+#[tokio::main]
+async fn main() {
+    let host = env::var("OMEGA_DAEMON_HOST").unwrap_or_else(|_| DEFAULT_HOST.to_string());
+    let port: u16 = env::var("OMEGA_DAEMON_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_PORT);
+    let workspace = env::var("OMEGA_WORKSPACE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home_dir().join("projects/Absolute-max"));
+    let db_path = env::var("OMEGA_DB_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home_dir().join(".antigem/state/harness_threads.db"));
+
+    let con = open_db(&db_path).expect("failed to open SQLite WAL database");
+    let initial_services = collect_services().await;
+    let (sse_tx, _) = broadcast::channel::<String>(32);
+
+    let state = Arc::new(AppState {
+        workspace,
+        db_path,
+        db: Mutex::new(con),
+        git_lock: tokio::sync::Mutex::new(()),
+        services: RwLock::new(initial_services),
+        started_at: Instant::now(),
+        sse_tx,
+    });
+
+    // Background watchdog task (15s cadence, pushes SSE ticks)
+    let wd_state = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            tick.tick().await;
+            let services = collect_services().await;
+            {
+                let mut w = wd_state.services.write().await;
+                *w = services.clone();
+            }
+            let evt = json!({
+                "type": "heartbeat",
+                "ts": now_epoch_f64(),
+                "services": services,
+            });
+            let _ = wd_state.sse_tx.send(evt.to_string());
+        }
+    });
+
+    let app = Router::new()
+        .route("/", get(root_html))
+        .route("/index.html", get(root_html))
+        .route("/api/health", get(api_health))
+        .route("/api/status", get(api_status))
+        .route("/api/providers", get(api_providers))
+        .route("/api/threads", get(api_threads))
+        .route("/api/threads/:id", get(api_thread_events))
+        .route("/api/diff", get(api_diff))
+        .route("/api/git/commit", post(api_git_commit))
+        .route("/api/terminal", post(api_terminal))
+        .route("/api/persistent", post(api_persistent))
+        .route("/api/run", post(api_run))
+        .route("/api/think", post(api_think))
+        .route("/api/sse", get(api_sse))
+        .with_state(state);
+
+    let addr: SocketAddr = format!("{host}:{port}")
+        .parse()
+        .expect("invalid listen address");
+    println!("omega-daemon (rust) listening on http://{addr}");
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .expect("failed to bind TCP listener");
+    axum::serve(listener, app).await.expect("server error");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_guard_blocks_forbidden_commands() {
+        assert!(is_forbidden_shell("su -c id"));
+        assert!(is_forbidden_shell("ls && pkg install rust"));
+        assert!(is_forbidden_shell("cat /tmp/foo"));
+        assert!(!is_forbidden_shell("git status --short"));
+        assert!(!is_forbidden_shell("echo hello world"));
+    }
+}

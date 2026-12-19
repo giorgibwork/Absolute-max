@@ -1,0 +1,52 @@
+name: Build omega-daemon (Rust ARM64 static)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'native/omega-daemon/**'
+      - '.github/workflows/build-omega-daemon.yml'
+  workflow_dispatch:
+
+jobs:
+  build-arm64-musl:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: native/omega-daemon
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable + aarch64-unknown-linux-musl
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - name: Install cross-compiler (musl-gcc / zig)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu musl-tools
+
+      - name: Run unit tests (host)
+        run: cargo test --locked || cargo test
+
+      - name: Build static ARM64 binary (cargo-zigbuild)
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.0
+
+      - name: Install cargo-zigbuild
+        run: cargo install --locked cargo-zigbuild
+
+      - name: Cross-compile omega-daemon (aarch64-unknown-linux-musl)
+        run: cargo zigbuild --release --target aarch64-unknown-linux-musl
+
+      - name: Verify binary
+        run: |
+          ls -lh target/aarch64-unknown-linux-musl/release/omega-daemon
+          file target/aarch64-unknown-linux-musl/release/omega-daemon
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: omega-daemon-aarch64-musl
+          path: native/omega-daemon/target/aarch64-unknown-linux-musl/release/omega-daemon
+          retention-days: 30
