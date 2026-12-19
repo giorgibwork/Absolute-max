@@ -569,12 +569,17 @@ def _scrapling_get(url: str, timeout: int = 7, max_bytes: int = 262144) -> tuple
 
 
 def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_bytes: int = 196608) -> Any:
-    """JSON GET: curl_cffi chrome131 first, Scrapling stealth on 403/429, stdlib urllib fallback.
+    """JSON GET: Scrapling stealth ALWAYS first, then curl_cffi chrome131 and urllib fallback.
 
     Returns parsed JSON, or None on any failure. Never raises.
     """
     cap = max(1024, int(max_bytes))
-    curl_status = 0
+    s_code, s_text = _scrapling_get(url, timeout=timeout, max_bytes=cap)
+    if s_code == 200 and s_text:
+        try:
+            return json.loads(s_text[:cap])
+        except Exception as _exc:
+            _omega_swallow("research_http_scrapling_json", _exc, hot=True)
     try:
         from curl_cffi import requests as _cr
 
@@ -590,13 +595,6 @@ def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_byt
             return json.loads(_r.text[:cap])
     except Exception as _exc:
         _omega_swallow("research_http_curl", _exc, hot=True)
-    if curl_status in (403, 429):
-        s_code, s_text = _scrapling_get(url, timeout=timeout, max_bytes=cap)
-        if s_code == 200 and s_text:
-            try:
-                return json.loads(s_text[:cap])
-            except Exception as _exc:
-                _omega_swallow("research_http_scrapling_json", _exc, hot=True)
     req = urllib.request.Request(url, headers={"User-Agent": ua or UA, "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -605,13 +603,6 @@ def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_byt
         if hasattr(_exc, "close"):
             _exc.close()
         _omega_swallow("research_http", _exc, hot=True)
-        if curl_status not in (403, 429):
-            s_code, s_text = _scrapling_get(url, timeout=timeout, max_bytes=cap)
-            if s_code == 200 and s_text:
-                try:
-                    return json.loads(s_text[:cap])
-                except Exception as _exc2:
-                    _omega_swallow("research_http_scrapling_json", _exc2, hot=True)
         return None
 
 
@@ -623,7 +614,7 @@ def _http_get_text(
     data: bytes | None = None,
     method: str = "GET",
 ) -> tuple[int, str]:
-    """Text GET/POST: curl_cffi chrome131 first, Scrapling stealth on 403/429 GET, urllib fallback. Never raises.
+    """Text GET/POST: Scrapling stealth ALWAYS first for GET, then curl_cffi chrome131 and urllib fallback. Never raises.
 
     Returns ``(status, text)``; ``(0, "")`` only on transport failure. A real
     HTTP error status returns its body so callers can reject non-XML/non-HTML
@@ -632,6 +623,12 @@ def _http_get_text(
     hdrs = {"User-Agent": UA, "Accept": "*/*", **(headers or {})}
     verb = (method or "GET").upper()
     last_status, last_text = 0, ""
+    if verb == "GET":
+        s_code, s_text = _scrapling_get(url, timeout=timeout, max_bytes=262144)
+        if 200 <= s_code < 400 and s_text:
+            return s_code, s_text
+        if s_code:
+            last_status, last_text = s_code, s_text
     try:
         from curl_cffi import requests as _cr
 
@@ -641,14 +638,10 @@ def _http_get_text(
             _r = _cr.get(url, headers=hdrs, impersonate="chrome131", timeout=timeout, allow_redirects=True)
         last_status = int(getattr(_r, "status_code", 0) or 0)
         last_text = (_r.text or "")[:262144]
-        if verb != "GET" or last_status not in (403, 429):
+        if 200 <= last_status < 400 or verb != "GET":
             return last_status, last_text
     except Exception as _exc:
         _omega_swallow("research_http_text_curl", _exc, hot=True)
-    if verb == "GET" and last_status in (403, 429):
-        s_code, s_text = _scrapling_get(url, timeout=timeout, max_bytes=262144)
-        if 200 <= s_code < 400 and s_text:
-            return s_code, s_text
     try:
         req = urllib.request.Request(url, data=data, headers=hdrs, method=verb)
         with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -658,10 +651,6 @@ def _http_get_text(
         if hasattr(_exc, "close"):
             _exc.close()
         _omega_swallow("research_http_text", _exc, hot=True)
-        if verb == "GET" and last_status == 0:
-            s_code, s_text = _scrapling_get(url, timeout=timeout, max_bytes=262144)
-            if 200 <= s_code < 400 and s_text:
-                return s_code, s_text
         return last_status, last_text
 
 
