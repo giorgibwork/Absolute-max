@@ -177,6 +177,7 @@ ZH_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?:android|kernel|termux|lmdb|wal|fsync|flash|ufs|emmc|io_uring)\b", re.IGNORECASE), "Android Linux 内核 性能优化 实测 源码"),
     (re.compile(r"\b(?:agent|harness|memory|llm|ai|model|gemini|antigravity|rag|mcp|prompt)\b", re.IGNORECASE), "智能体 工程架构 上下文工程 实测 优化"),
     (re.compile(r"\b(?:trading|quant|polymarket|kelly|market|crypto|alpha|arbitrage|defi|ton)\b", re.IGNORECASE), "量化 交易 策略 预测市场 实战"),
+    (re.compile(r"\b(?:wrist\s*flexion|cupping|hook|toproll|side\s*pressure|thick\s*handle|rolling\s*handle|forearm|isometric)\b", re.IGNORECASE), "掰手腕 屈腕 等长收缩 动力性 粗握把 握力 生物力学"),
     (re.compile(r"\b(?:armwrestling|gym|hypertrophy|strength|protein|fat\s*loss|workout|pronation|tendon)\b", re.IGNORECASE), "腕力 力量训练 增肌 减脂 生物力学"),
     (re.compile(r"\b(?:obsidian|knowledge\s*graph|notes|workflow|productivity)\b", re.IGNORECASE), "知识图谱 双链 Obsidian 工作流 配置"),
     (re.compile(r"\b(?:security|audit|injection|sandbox|exploit|vulnerability|auth)\b", re.IGNORECASE), "安全 审计 提示注入 沙箱 防护"),
@@ -487,14 +488,112 @@ def native_russian_query(question: str, *, max_terms: int = 3) -> str:
     return extract_anchor_terms(question, max_terms=2)
 
 
-def _scrapling_get(url: str, timeout: int = 7, max_bytes: int = 262144) -> tuple[int, str]:
-    """Stealth GET via Scrapling 0.5.2 Fetcher (escalated on HTTP 403/429 blocks).
+_SCRAPLING_JUNK_DOMAINS: tuple[str, ...] = (
+    "dreamstime.com",
+    "shutterstock.com",
+    "istockphoto.com",
+    "gettyimages.com",
+    "alamy.com",
+    "123rf.com",
+    "vecteezy.com",
+    "freepik.com",
+    "depositphotos.com",
+    "pinterest.com",
+)
+_SCRAPLING_LOCK = threading.Lock()
+_SCRAPLING_PROC: subprocess.Popen[str] | None = None
+_SCRAPLING_WORKER_CODE = (
+    "import json, logging, sys; "
+    "logging.getLogger('scrapling').setLevel(logging.WARNING); "
+    "from scrapling.fetchers import Fetcher as F; "
+    "sys.stdout.write(json.dumps({'ready': True}) + '\n'); sys.stdout.flush(); "
+    "\nfor line in sys.stdin:\n"
+    "    line = line.strip()\n"
+    "    if not line: continue\n"
+    "    try:\n"
+    "        req = json.loads(line)\n"
+    "        r = F.get(req['url'], impersonate='chrome', timeout=int(req['t']), follow_redirects=True, stealthy_headers=True)\n"
+    "        b = getattr(r, 'body', b'') or b''\n"
+    "        s = b.decode('utf-8', 'replace') if isinstance(b, (bytes, bytearray)) else str(b)\n"
+    "        out = {'status': int(getattr(r, 'status', 0) or 0), 'text': s[:int(req['c'])]}\n"
+    "    except Exception as e:\n"
+    "        out = {'status': 0, 'text': '', 'err': type(e).__name__}\n"
+    "    sys.stdout.write(json.dumps(out) + '\n'); sys.stdout.flush()\n"
+)
 
-    On Android bionic, `_cffi_backend` needs `LD_LIBRARY_PATH=<prefix>/lib` set at
-    process startup to resolve `libandroid-support.so`. If in-process import hits
-    that ImportError, fall back to a one-shot child Python with `LD_LIBRARY_PATH`
-    and `SSL_CERT_FILE` injected so Scrapling works from every caller.
-    """
+
+def _scrapling_worker_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str]:
+    """Send a GET request to the warm persistent Scrapling child worker (auto-restarts on failure)."""
+    global _SCRAPLING_PROC
+    import sys
+
+    prefix = os.environ.get("PREFIX") or "/data/user/0/ai.antigem/files/usr"
+    lib_dir = os.path.join(prefix, "lib")
+    child_env = os.environ.copy()
+    cur_ld = child_env.get("LD_LIBRARY_PATH", "")
+    if lib_dir not in cur_ld.split(os.pathsep):
+        child_env["LD_LIBRARY_PATH"] = f"{lib_dir}{os.pathsep}{cur_ld}" if cur_ld else lib_dir
+    cert = os.path.join(prefix, "etc", "tls", "cert.pem")
+    if os.path.isfile(cert) and not child_env.get("SSL_CERT_FILE"):
+        child_env["SSL_CERT_FILE"] = cert
+    sys_py = os.path.join(prefix, "bin", "python3")
+    py_bin = sys_py if os.path.isfile(sys_py) else sys.executable
+
+    with _SCRAPLING_LOCK:
+        for _attempt in range(2):
+            if _SCRAPLING_PROC is None or _SCRAPLING_PROC.poll() is not None:
+                try:
+                    proc = subprocess.Popen(
+                        [py_bin, "-u", "-c", _SCRAPLING_WORKER_CODE],
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                        env=child_env,
+                        start_new_session=True,
+                    )
+                    ready_line = proc.stdout.readline() if proc.stdout else ""
+                    if not ready_line:
+                        proc.kill()
+                        continue
+                    _SCRAPLING_PROC = proc
+                except Exception as _exc:
+                    _omega_swallow("research_scrapling_worker_start", _exc, hot=True)
+                    _SCRAPLING_PROC = None
+                    continue
+            try:
+                assert _SCRAPLING_PROC.stdin is not None and _SCRAPLING_PROC.stdout is not None
+                _SCRAPLING_PROC.stdin.write(json.dumps({"url": url, "t": t_sec, "c": cap}) + "\n")
+                _SCRAPLING_PROC.stdin.flush()
+                import select
+                rlist, _, _ = select.select([_SCRAPLING_PROC.stdout], [], [], t_sec + 6)
+                if not rlist:
+                    _SCRAPLING_PROC.kill()
+                    _SCRAPLING_PROC = None
+                    continue
+                resp_line = _SCRAPLING_PROC.stdout.readline()
+                if not resp_line:
+                    _SCRAPLING_PROC.kill()
+                    _SCRAPLING_PROC = None
+                    continue
+                payload = json.loads(resp_line)
+                return int(payload.get("status", 0) or 0), str(payload.get("text", ""))[:cap]
+            except Exception as _exc:
+                _omega_swallow("research_scrapling_worker_req", _exc, hot=True)
+                try:
+                    if _SCRAPLING_PROC is not None:
+                        _SCRAPLING_PROC.kill()
+                except Exception as _kexc:
+                    _omega_swallow("research_scrapling_worker_kill", _kexc, hot=True)
+                _SCRAPLING_PROC = None
+    return 0, ""
+
+
+def _scrapling_get(url: str, timeout: int = 7, max_bytes: int = 262144) -> tuple[int, str]:
+    """Stealth GET via Scrapling 0.5.2 Fetcher (skips known stock/junk domains; uses warm worker on Android ImportError)."""
+    low_url = (url or "").lower()
+    if any(dom in low_url for dom in _SCRAPLING_JUNK_DOMAINS):
+        return 0, ""
     cap = max(1024, int(max_bytes))
     t_sec = max(2, int(timeout))
     try:
@@ -526,47 +625,10 @@ def _scrapling_get(url: str, timeout: int = 7, max_bytes: int = 262144) -> tuple
         if "libandroid-support" not in str(_imp_exc) and not _needs_ld:
             _omega_swallow("research_http_scrapling", _imp_exc, hot=True)
             return 0, ""
-        try:
-            prefix = os.environ.get("PREFIX") or "/data/user/0/ai.antigem/files/usr"
-            child_env = os.environ.copy()
-            lib_dir = os.path.join(prefix, "lib")
-            cur_ld = child_env.get("LD_LIBRARY_PATH", "")
-            if lib_dir not in cur_ld.split(os.pathsep):
-                child_env["LD_LIBRARY_PATH"] = f"{lib_dir}{os.pathsep}{cur_ld}" if cur_ld else lib_dir
-            cert = os.path.join(prefix, "etc", "tls", "cert.pem")
-            if os.path.isfile(cert) and not child_env.get("SSL_CERT_FILE"):
-                child_env["SSL_CERT_FILE"] = cert
-            helper = (
-                "import json, logging, sys; "
-                "logging.getLogger('scrapling').setLevel(logging.WARNING); "
-                "from scrapling.fetchers import Fetcher as F; "
-                "u, t, c = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]); "
-                "r = F.get(u, impersonate='chrome', timeout=t, follow_redirects=True, stealthy_headers=True); "
-                "b = getattr(r, 'body', b'') or b''; "
-                "s = b.decode('utf-8', 'replace') if isinstance(b, (bytes, bytearray)) else str(b); "
-                "print(json.dumps({'status': int(getattr(r, 'status', 0) or 0), 'text': s[:c]}))"
-            )
-            import sys
-
-            sys_py = os.path.join(prefix, "bin", "python3")
-            py_bin = sys_py if os.path.isfile(sys_py) else sys.executable
-            proc = subprocess.run(
-                [py_bin, "-c", helper, url, str(t_sec), str(cap)],
-                capture_output=True,
-                text=True,
-                env=child_env,
-                timeout=t_sec + 8,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                payload = json.loads(proc.stdout.strip().splitlines()[-1])
-                return int(payload.get("status", 0) or 0), str(payload.get("text", ""))[:cap]
-        except Exception as _sub_exc:
-            _omega_swallow("research_http_scrapling_sub", _sub_exc, hot=True)
-        return 0, ""
+        return _scrapling_worker_fetch(url, t_sec, cap)
     except Exception as _exc:
         _omega_swallow("research_http_scrapling", _exc, hot=True)
         return 0, ""
-
 
 def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_bytes: int = 196608) -> Any:
     """JSON GET: Scrapling stealth ALWAYS first, then curl_cffi chrome131 and urllib fallback.
