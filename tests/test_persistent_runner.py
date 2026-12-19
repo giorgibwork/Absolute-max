@@ -393,6 +393,15 @@ class PersistentRunnerTest(unittest.TestCase):
         log_path = os.path.join(os.path.dirname(self.env["OMEGA_PERSISTENT_STATE"]),
                                 "persistent_runner.log")
         self.assertTrue(os.path.exists(log_path), "detached log file missing")
+        # Wait for the detached child to finish exiting so tearDown() cannot race its final queue/ cleanup.
+        _pid = int(summary["pid"])
+        _exit_dl = time.time() + 3.0
+        while time.time() < _exit_dl:
+            try:
+                os.kill(_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
 
 
 if __name__ == "__main__":
