@@ -247,7 +247,7 @@ def compound_ingest(kind: str, summary: str, source: str = "omega_os", metadata:
         except Exception as _exc:
             _OMEGA_LOG.debug("suppressed %s at memory_door.py:244: %s", type(_exc).__name__, _exc)
     try:
-        from omega_core.episodes import record_episode as _record_episode
+        from omega_core.episodes import episode_add as _record_episode
     except Exception:
         _record_episode = None
     if callable(_record_episode):

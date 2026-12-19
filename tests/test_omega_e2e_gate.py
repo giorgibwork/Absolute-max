@@ -413,5 +413,23 @@ class OmegaRuthlessE2EGate(unittest.TestCase):
             g = json.loads(gfile.read_text(encoding="utf-8"))
             self.assertIn("under 2 hours", g.get("objective", ""), g)
 
+    def test_e2e_13_zero_broken_adapter_imports(self) -> None:
+        import ast
+        import importlib
+
+        broken: list[str] = []
+        for p in sorted((REPO / "adapters" / "antigem").glob("*.py")):
+            tree = ast.parse(p.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith(("omega_core", "exocortex")):
+                    try:
+                        mod = importlib.import_module(node.module)
+                        for alias in node.names:
+                            if alias.name != "*" and not hasattr(mod, alias.name):
+                                broken.append(f"{p.name}:{node.lineno} missing {node.module}.{alias.name}")
+                    except Exception as exc:
+                        broken.append(f"{p.name}:{node.lineno} {node.module}: {type(exc).__name__}: {exc}")
+        self.assertEqual(broken, [], f"broken imports in live adapter hooks: {broken}")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

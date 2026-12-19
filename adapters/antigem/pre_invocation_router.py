@@ -126,6 +126,15 @@ def main() -> None:
                 pass
 
         try:
+            from omega_core.constitution import block as _pin_block
+
+            _pb = _pin_block(_p)
+            if _pb:
+                _extra.append(_pb)
+        except Exception:
+            pass
+
+        try:
             from omega_core.extreme_mode import anchor_block as _ext_anchor, detect as _ext_detect, latch as _ext_latch
 
             if _ext_detect(_user) and _cid:
