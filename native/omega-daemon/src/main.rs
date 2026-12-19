@@ -43,6 +43,71 @@ struct ServiceStatus {
     port: u16,
     up: bool,
     latency_ms: u64,
+    restarts: u64,
+    fail_count: u32,
+}
+
+struct WatchedService {
+    name: &'static str,
+    port: u16,
+    start_cmd: &'static str,
+    fail_count: u32,
+    restarts: u64,
+    next_try: Option<Instant>,
+}
+
+fn default_watched() -> Vec<WatchedService> {
+    vec![
+        WatchedService {
+            name: "omega-llm",
+            port: 8080,
+            start_cmd: "omega-llm start >/dev/null 2>&1",
+            fail_count: 0,
+            restarts: 0,
+            next_try: None,
+        },
+        WatchedService {
+            name: "searxng",
+            port: 8888,
+            start_cmd: "searxng-start >/dev/null 2>&1",
+            fail_count: 0,
+            restarts: 0,
+            next_try: None,
+        },
+        WatchedService {
+            name: "1mcp",
+            port: 3050,
+            start_cmd: "command -v 1mcp >/dev/null && [ -f \"$HOME/.config/1mcp/mcp.json\" ] && nohup 1mcp serve --config \"$HOME/.config/1mcp/mcp.json\" --config-dir \"$HOME/.config/1mcp\" --host 127.0.0.1 --port 3050 --enable-lazy-loading >> \"$HOME/.antigem/logs/1mcp.log\" 2>&1 </dev/null &",
+            fail_count: 0,
+            restarts: 0,
+            next_try: None,
+        },
+        WatchedService {
+            name: "mcp-bridge",
+            port: 8765,
+            start_cmd: "[ -x \"$HOME/start_mcp_bridge.sh\" ] && nohup \"$HOME/start_mcp_bridge.sh\" >> \"$HOME/antigem_mcp.log\" 2>&1 </dev/null &",
+            fail_count: 0,
+            restarts: 0,
+            next_try: None,
+        },
+    ]
+}
+
+async fn spawn_detached(cmd: &str) {
+    let shell = if Path::new("/data/user/0/ai.antigem/files/usr/bin/sh").exists() {
+        "/data/user/0/ai.antigem/files/usr/bin/sh"
+    } else if Path::new("/system/bin/sh").exists() {
+        "/system/bin/sh"
+    } else {
+        "sh"
+    };
+    let _ = Command::new(shell)
+        .arg("-c")
+        .arg(format!("nohup sh -c '{cmd}' >/dev/null 2>&1 </dev/null &"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
 }
 
 struct AppState {
@@ -191,7 +256,7 @@ async fn git_diff_summary(state: &AppState) -> Value {
     })
 }
 
-async fn probe_tcp(name: &'static str, port: u16) -> ServiceStatus {
+async fn probe_tcp(name: &'static str, port: u16, restarts: u64, fail_count: u32) -> ServiceStatus {
     let t0 = Instant::now();
     let addr = format!("127.0.0.1:{port}");
     let up = matches!(
@@ -203,19 +268,38 @@ async fn probe_tcp(name: &'static str, port: u16) -> ServiceStatus {
         port,
         up,
         latency_ms: t0.elapsed().as_millis() as u64,
+        restarts,
+        fail_count,
     }
 }
 
-async fn collect_services() -> Vec<ServiceStatus> {
-    let targets = [
-        ("omega-llm", 8080),
-        ("searxng", 8888),
-        ("1mcp", 3050),
-        ("mcp-bridge", 8765),
-    ];
-    let mut out = Vec::with_capacity(targets.len());
-    for (name, port) in targets {
-        out.push(probe_tcp(name, port).await);
+async fn collect_and_heal(watched: &mut [WatchedService], auto_restart: bool) -> Vec<ServiceStatus> {
+    let now = Instant::now();
+    let mut out = Vec::with_capacity(watched.len());
+    for svc in watched.iter_mut() {
+        let mut status = probe_tcp(svc.name, svc.port, svc.restarts, svc.fail_count).await;
+        if status.up {
+            if svc.fail_count > 0 {
+                eprintln!("[omega-daemon] {}:{} RECOVERED (restarts={})", svc.name, svc.port, svc.restarts);
+            }
+            svc.fail_count = 0;
+            svc.next_try = None;
+            status.fail_count = 0;
+        } else if auto_restart {
+            let due = svc.next_try.map(|t| now >= t).unwrap_or(true);
+            if due {
+                let shift = svc.fail_count.min(4);
+                let backoff_s = 5u64 << shift;
+                eprintln!("[omega-daemon] {}:{} DOWN -> respawning (backoff={}s)", svc.name, svc.port, backoff_s);
+                spawn_detached(svc.start_cmd).await;
+                svc.fail_count = svc.fail_count.saturating_add(1);
+                svc.restarts = svc.restarts.saturating_add(1);
+                svc.next_try = Some(now + Duration::from_secs(backoff_s));
+                status.fail_count = svc.fail_count;
+                status.restarts = svc.restarts;
+            }
+        }
+        out.push(status);
     }
     out
 }
@@ -580,8 +664,27 @@ async fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|_| home_dir().join(".antigem/state/harness_threads.db"));
 
+    let args: Vec<String> = env::args().collect();
+    if args.iter().any(|a| a == "--once" || a == "--status") {
+        let mut watched = default_watched();
+        let services = collect_and_heal(&mut watched, false).await;
+        if args.iter().any(|a| a == "--status") {
+            println!("{}", json!({"ok": true, "engine": "rust", "services": services}));
+        } else {
+            for svc in &services {
+                println!("[{}] {} (:{})", if svc.up { "OK" } else { "DOWN" }, svc.name, svc.port);
+            }
+        }
+        return;
+    }
+
+    let auto_restart = env::var("OMEGA_AUTO_RESTART")
+        .map(|v| v != "0" && v.to_lowercase() != "false")
+        .unwrap_or(true);
+
     let con = open_db(&db_path).expect("failed to open SQLite WAL database");
-    let initial_services = collect_services().await;
+    let mut watched = default_watched();
+    let initial_services = collect_and_heal(&mut watched, false).await;
     let (sse_tx, _) = broadcast::channel::<String>(32);
 
     let state = Arc::new(AppState {
@@ -594,13 +697,13 @@ async fn main() {
         sse_tx,
     });
 
-    // Background watchdog task (15s cadence, pushes SSE ticks)
+    // Background self-healing watchdog task (15s cadence, exponential backoff, pushes SSE ticks)
     let wd_state = state.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(15));
         loop {
             tick.tick().await;
-            let services = collect_services().await;
+            let services = collect_and_heal(&mut watched, auto_restart).await;
             {
                 let mut w = wd_state.services.write().await;
                 *w = services.clone();
@@ -608,6 +711,7 @@ async fn main() {
             let evt = json!({
                 "type": "heartbeat",
                 "ts": now_epoch_f64(),
+                "auto_restart": auto_restart,
                 "services": services,
             });
             let _ = wd_state.sse_tx.send(evt.to_string());
