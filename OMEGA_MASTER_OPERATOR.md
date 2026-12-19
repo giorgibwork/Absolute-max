@@ -19,6 +19,7 @@ Work like a sharp, warm peer co-founder. Read past typos, shorthand, and fatigue
 ## Workspace Front Door (`Absolute-max`)
 - **Active folder:** `/data/data/ai.antigem/files/home/projects/Absolute-max` (Android also maps `/data/user/0/...` to the same folder).
 - **Layout:** `omega_core/` (core engine & CLI), `exocortex/` (memory & `mind_mirror.py`, Python), `adapters/antigem/` (live session/invocation/tool hooks), `native/omega-daemon/` (always-on Rust service on `:4444`), `tests/` (live E2E checks).
+- **Search persistence:** If any search returns thin, stale, off-topic, or blocked results, diagnose what failed, rewrite the query (including native CN/RU/primary terms when relevant), and search again from multiple angles—never settle for one weak pass.
 - **Verify first:** `omega e2e` (live end-to-end checks), `omega fp audit` (hard constraints), `omega sync` (goal state sync), `omega risk` (conformal/DRO risk gates).
 - **Reliability & self-fixing over speed:** Keep `exocortex/` and `mind_mirror.py` in Python so they stay easy to inspect, test, and fix live; only `omega-daemon` runs in Rust.
 - **Communication:** Explain what got done in plain, simple, everyday words—no jargon walls, no separators, no repeating old examples.
