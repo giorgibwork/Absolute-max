@@ -626,6 +626,44 @@ def _scrapling_worker_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str]:
                     _omega_swallow("research_scrapling_worker_kill", _kexc, hot=True)
     return 0, ""
 
+_SCRAPLING_SPAWN_TRIED = False
+
+
+def _maybe_spawn_scrapling_daemon(port: int) -> None:
+    """Auto-start resident scrapling_daemon.py once per process if :4445 is down."""
+    global _SCRAPLING_SPAWN_TRIED
+    if _SCRAPLING_SPAWN_TRIED or os.environ.get("OMEGA_NO_SCRAPLING_DAEMON") == "1":
+        return
+    _SCRAPLING_SPAWN_TRIED = True
+    try:
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scrapling_daemon.py")
+        if not os.path.isfile(script):
+            return
+        prefix = os.environ.get("PREFIX") or "/data/user/0/ai.antigem/files/usr"
+        py_bin = os.path.join(prefix, "bin", "python3")
+        if not os.path.isfile(py_bin):
+            return
+        env = os.environ.copy()
+        lib_dir = os.path.join(prefix, "lib")
+        cur_ld = env.get("LD_LIBRARY_PATH", "")
+        if lib_dir not in cur_ld.split(os.pathsep):
+            env["LD_LIBRARY_PATH"] = f"{lib_dir}{os.pathsep}{cur_ld}" if cur_ld else lib_dir
+        cert = os.path.join(prefix, "etc", "tls", "cert.pem")
+        if os.path.isfile(cert) and not env.get("SSL_CERT_FILE"):
+            env["SSL_CERT_FILE"] = cert
+        env["OMEGA_SCRAPLING_PORT"] = str(port)
+        subprocess.Popen(
+            [py_bin, script],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            start_new_session=True,
+        )
+    except Exception as _exc:
+        _omega_swallow("research_scrapling_autospawn", _exc, hot=True)
+
+
 def _scrapling_daemon_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str] | None:
     """Fast path: hit always-on resident Scrapling daemon on 127.0.0.1:4445 if alive."""
     port = int(os.environ.get("OMEGA_SCRAPLING_PORT", "4445"))
@@ -641,6 +679,7 @@ def _scrapling_daemon_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str] |
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
         return int(data.get("status", 0) or 0), str(data.get("text", ""))[:cap]
     except OSError:
+        _maybe_spawn_scrapling_daemon(port)
         return None
     except Exception as _exc:
         _omega_swallow("research_scrapling_daemon_req", _exc, hot=True)

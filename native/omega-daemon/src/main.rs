@@ -92,6 +92,14 @@ fn default_watched() -> Vec<WatchedService> {
             restarts: 0,
             next_try: None,
         },
+        WatchedService {
+            name: "scrapling",
+            port: 4445,
+            start_cmd: "PREFIX=${PREFIX:-/data/user/0/ai.antigem/files/usr}; LD_LIBRARY_PATH=\"$PREFIX/lib:${LD_LIBRARY_PATH:-}\" SSL_CERT_FILE=\"$PREFIX/etc/tls/cert.pem\" nohup \"$PREFIX/bin/python3\" \"$HOME/projects/Absolute-max/omega_core/scrapling_daemon.py\" >> \"$HOME/.antigem/logs/scrapling_daemon.log\" 2>&1 </dev/null &",
+            fail_count: 0,
+            restarts: 0,
+            next_try: None,
+        },
     ]
 }
 
@@ -726,7 +734,7 @@ async fn api_service_control(
 ) -> impl IntoResponse {
     let target = body.service.unwrap_or_default().trim().to_string();
     let action = body.action.unwrap_or_else(|| "probe".to_string()).trim().to_lowercase();
-    let valid_targets = ["omega-llm", "searxng", "1mcp", "mcp-bridge", "all"];
+    let valid_targets = ["omega-llm", "searxng", "1mcp", "mcp-bridge", "scrapling", "all"];
     if !valid_targets.contains(&target.as_str()) {
         return (
             StatusCode::BAD_REQUEST,
@@ -734,7 +742,7 @@ async fn api_service_control(
         );
     }
     let names: Vec<&str> = if target == "all" {
-        vec!["omega-llm", "searxng", "1mcp", "mcp-bridge"]
+        vec!["omega-llm", "searxng", "1mcp", "mcp-bridge", "scrapling"]
     } else {
         vec![target.as_str()]
     };
