@@ -242,7 +242,7 @@ def cmd_v21(args) -> None:
         res = run_live_consumer_smoke(include_network=not bool(args.dry_run))
     elif act == "research-eval":
         from omega_core.research_eval import run_research_eval
-        res = run_research_eval(mode="FAST")
+        res = run_research_eval(mode="APEX")
     elif act == "xy-eval":
         from omega_core.xy_eval import run_xy_eval
         max_c = int(arg) if arg.isdigit() else 5

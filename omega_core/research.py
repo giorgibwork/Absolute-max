@@ -2619,7 +2619,7 @@ class ResearchEngine:
     ) -> dict[str, Any]:
         m = {"FAST": "APEX", "QUICK": "APEX", "STANDARD": "APEX", "DEEP": "APEX", "MASSIVE": "APEX", "MAX": "APEX", "APEX": "APEX", "EXHAUSTIVE": "APEX"}.get(mode.upper().strip(), mode.upper().strip())
         if m not in MODE_CAPS:
-            raise ValueError(f"Unsupported research mode: {mode}. Choose DEEP or APEX (FAST/QUICK/STANDARD auto-promote to DEEP).")
+            raise ValueError(f"Unsupported research mode: {mode}. All modes auto-promote to unified APEX (500p/300s).")
         cfg = MODE_CAPS[m]
         from . import active_efe as _active_efe, conformal_evalue as _conformal_evalue
 
@@ -3416,7 +3416,7 @@ def deep_research_bayesian(
     question: str,
     hypotheses: list[dict[str, Any]] | None = None,
     *,
-    mode: str = "STANDARD",
+    mode: str = "APEX",
     fetch_top_bodies: int = 8,
     max_bodies: int = 8,
     paths: OmegaPaths | None = None,
@@ -3437,7 +3437,7 @@ def deep_research_bayesian(
     indexes_hit: list[str] = []
     try:
         discovered, indexes_hit = live_discover_multi_index(
-            q, date_sensitive=is_date_sensitive(q), deep_indexes=str(mode).upper() != "FAST"
+            q, date_sensitive=is_date_sensitive(q), deep_indexes=True
         )
     except Exception as _exc:
         _omega_swallow("deep_research_hop1", _exc)
