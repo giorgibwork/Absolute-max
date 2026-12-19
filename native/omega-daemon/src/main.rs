@@ -997,6 +997,14 @@ async fn main() {
         .unwrap_or_else(|_| home_dir().join(".antigem/state/harness_threads.db"));
 
     let args: Vec<String> = env::args().collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("omega-daemon (rust) — OMEGA OS native supervisor & control plane\nUsage: omega-daemon [--once|--status|--version|--help]");
+        return;
+    }
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("omega-daemon {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     if args.iter().any(|a| a == "--once" || a == "--status") {
         let mut watched = default_watched();
         let flags = vec![true; watched.len()];

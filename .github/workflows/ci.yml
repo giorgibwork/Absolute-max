@@ -49,6 +49,7 @@ jobs:
               "test_unified_memory_and_feral_kernel.py",
               "test_verification_and_decision_engines.py",
               "test_alien_feral_v3.py",
+              "test_omega_e2e_gate.py",
           }
           loader = unittest.TestLoader()
           suite = unittest.TestSuite()
