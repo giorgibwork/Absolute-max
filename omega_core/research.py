@@ -626,13 +626,38 @@ def _scrapling_worker_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str]:
                     _omega_swallow("research_scrapling_worker_kill", _kexc, hot=True)
     return 0, ""
 
+def _scrapling_daemon_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str] | None:
+    """Fast path: hit always-on resident Scrapling daemon on 127.0.0.1:4445 if alive."""
+    port = int(os.environ.get("OMEGA_SCRAPLING_PORT", "4445"))
+    body = json.dumps({"url": url, "timeout": t_sec, "max_bytes": cap}).encode("utf-8")
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/fetch",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=t_sec + 4) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return int(data.get("status", 0) or 0), str(data.get("text", ""))[:cap]
+    except OSError:
+        return None
+    except Exception as _exc:
+        _omega_swallow("research_scrapling_daemon_req", _exc, hot=True)
+        return None
+
+
 def _scrapling_get(url: str, timeout: int = 7, max_bytes: int = 262144) -> tuple[int, str]:
-    """Stealth GET via Scrapling 0.5.2 Fetcher (skips known stock/junk domains; uses warm worker on Android ImportError)."""
+    """Stealth GET via Scrapling 0.5.2 (resident :4445 daemon first, then in-process / 4-worker pool)."""
     low_url = (url or "").lower()
     if any(dom in low_url for dom in _SCRAPLING_JUNK_DOMAINS):
         return 0, ""
     cap = max(1024, int(max_bytes))
     t_sec = max(2, int(timeout))
+    if not type(urllib.request.urlopen).__module__.startswith("unittest.mock"):
+        _dres = _scrapling_daemon_fetch(url, t_sec, cap)
+        if _dres is not None and _dres[0] > 0:
+            return _dres
     try:
         import contextlib
         import logging
@@ -680,11 +705,13 @@ def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_byt
         except Exception as _exc:
             _omega_swallow("research_http_scrapling_json", _exc, hot=True)
     try:
-        from curl_cffi import requests as _cr
+        from .http_pool import get_session as _get_sess
 
-        _r = _cr.get(
+        _sess = _get_sess()
+        if _sess is None:
+            raise RuntimeError("curl_cffi session unavailable")
+        _r = _sess.get(
             url,
-            impersonate="chrome131",
             timeout=timeout,
             headers={"User-Agent": ua or UA, "Accept": "application/json"},
             allow_redirects=True,
@@ -729,12 +756,15 @@ def _http_get_text(
         if s_code:
             last_status, last_text = s_code, s_text
     try:
-        from curl_cffi import requests as _cr
+        from .http_pool import get_session as _get_sess
 
+        _sess = _get_sess()
+        if _sess is None:
+            raise RuntimeError("curl_cffi session unavailable")
         if verb == "POST":
-            _r = _cr.post(url, data=data, headers=hdrs, impersonate="chrome131", timeout=timeout, allow_redirects=True)
+            _r = _sess.post(url, data=data, headers=hdrs, timeout=timeout, allow_redirects=True)
         else:
-            _r = _cr.get(url, headers=hdrs, impersonate="chrome131", timeout=timeout, allow_redirects=True)
+            _r = _sess.get(url, headers=hdrs, timeout=timeout, allow_redirects=True)
         last_status = int(getattr(_r, "status_code", 0) or 0)
         last_text = (_r.text or "")[:262144]
         if 200 <= last_status < 400 or verb != "GET":

@@ -39,6 +39,8 @@ def open_sqlite(
             if not read_only and wal:
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA mmap_size=67108864")
+            conn.execute("PRAGMA cache_size=-16000")
         except sqlite3.OperationalError:
             # Read-only filesystem or URI mode may reject WAL pragma; busy_timeout is best-effort.
             pass

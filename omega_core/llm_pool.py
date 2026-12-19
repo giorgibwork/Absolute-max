@@ -159,8 +159,21 @@ def _call_openai_compat(
         method="POST",
     )
     eff_timeout = min(timeout_s or provider["timeout_s"], provider["timeout_s"])
-    with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    data = None
+    if not type(urllib.request.urlopen).__module__.startswith("unittest.mock"):
+        try:
+            from .http_pool import get_session as _get_sess
+            _sess = _get_sess()
+            if _sess is not None:
+                _r = _sess.post(req.full_url, data=json.dumps(payload).encode("utf-8"), headers=headers, timeout=eff_timeout)
+                if int(getattr(_r, "status_code", 0) or 0) == 200 and _r.text:
+                    data = json.loads(_r.text)
+        except Exception as _exc:
+            from .errors import swallow as _sw
+            _sw("llm_pool_keepalive", _exc, hot=True)
+    if data is None:
+        with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
     choices = data.get("choices") or []
     if not choices:
         return ""

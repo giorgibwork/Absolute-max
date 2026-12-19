@@ -196,9 +196,11 @@ def _http_json(url: str, timeout_s: int = 10) -> Any:
             _omega_swallow("nc_scrapling_json", _exc, hot=True)
     if not urlopen_patched:
         try:
-            from curl_cffi import requests as _creq  # type: ignore
-
-            r = _creq.get(url, impersonate="chrome131", timeout=timeout_s, headers=hdrs)
+            from .http_pool import get_session as _get_sess
+            _sess = _get_sess()
+            if _sess is None:
+                raise RuntimeError("curl_cffi session unavailable")
+            r = _sess.get(url, timeout=timeout_s, headers=hdrs)
             if r.status_code == 200:
                 return r.json()
         except Exception as _exc:

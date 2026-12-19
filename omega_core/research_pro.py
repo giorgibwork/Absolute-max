@@ -314,9 +314,11 @@ def _http_json(url: str, timeout: int = 5) -> Any:
         except Exception as _exc:
             _omega_swallow("research_pro_scrapling", _exc, hot=True)
         try:
-            from curl_cffi import requests as _creq  # type: ignore
-
-            r = _creq.get(url, impersonate="chrome131", timeout=timeout, headers=hdrs)
+            from .http_pool import get_session as _get_sess
+            _sess = _get_sess()
+            if _sess is None:
+                raise RuntimeError("curl_cffi session unavailable")
+            r = _sess.get(url, timeout=timeout, headers=hdrs)
             if r.status_code == 200:
                 return r.json()
         except Exception as _exc:
