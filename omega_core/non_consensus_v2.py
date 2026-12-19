@@ -186,6 +186,14 @@ def _http_json(url: str, timeout_s: int = 10) -> Any:
         if gh_tok:
             hdrs["Authorization"] = f"Bearer {gh_tok}"
     urlopen_patched = type(urllib.request.urlopen).__module__.startswith("unittest.mock")
+    if not urlopen_patched and "Authorization" not in hdrs:
+        try:
+            from .research import _scrapling_get as _sg
+            _sc, _st = _sg(url, timeout=int(timeout_s), max_bytes=262144)
+            if _sc == 200 and _st:
+                return json.loads(_st[:262144])
+        except Exception as _exc:
+            _omega_swallow("nc_scrapling_json", _exc, hot=True)
     if not urlopen_patched:
         try:
             from curl_cffi import requests as _creq  # type: ignore

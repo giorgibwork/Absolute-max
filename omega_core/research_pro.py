@@ -307,6 +307,13 @@ def _http_json(url: str, timeout: int = 5) -> Any:
     urlopen_patched = type(urllib.request.urlopen).__module__.startswith("unittest.mock")
     if not urlopen_patched:
         try:
+            from .research import _scrapling_get as _sg
+            _sc, _st = _sg(url, timeout=timeout, max_bytes=131072)
+            if _sc == 200 and _st:
+                return json.loads(_st[:131072])
+        except Exception as _exc:
+            _omega_swallow("research_pro_scrapling", _exc, hot=True)
+        try:
             from curl_cffi import requests as _creq  # type: ignore
 
             r = _creq.get(url, impersonate="chrome131", timeout=timeout, headers=hdrs)
