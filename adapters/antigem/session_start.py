@@ -100,10 +100,42 @@ def main() -> None:
             with contextlib.suppress(Exception):
                 subprocess.Popen([omega_bin, "prewarm"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
-    # Clean uncaged mode (default): keep Step 0 prompt load at 0 bytes so new chats start sharp
-    # without meta-prompt bureaucracy. Set OMEGA_VERBOSE_SESSION=1 to restore legacy L1 prefix dump.
+    # Compact front-door briefing on every new chat so a fresh AI wakes up knowing
+    # the workspace layout, live health, and exact self-check commands (instead of {}).
+    # Set OMEGA_VERBOSE_SESSION=1 to also append the full legacy L1 prefix dump.
     if os.environ.get("OMEGA_VERBOSE_SESSION", "0") != "1":
-        print("{}")
+        _daemon_up = False
+        try:
+            with socket.create_connection(("127.0.0.1", 4444), timeout=0.06):
+                _daemon_up = True
+        except OSError:
+            _daemon_up = False
+        _err_path = os.path.expanduser("~/.antigem/state/errors.jsonl")
+        _err_bytes = os.path.getsize(_err_path) if os.path.isfile(_err_path) else 0
+        _pin_count = 0
+        try:
+            _pin_path = os.path.expanduser("~/.antigem/memory/pinned_constraints.json")
+            if os.path.isfile(_pin_path):
+                with open(_pin_path, encoding="utf-8") as _pf:
+                    _pdata = json.load(_pf)
+                if isinstance(_pdata, list):
+                    _pin_count = len(_pdata)
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("session_start_pin_count", _exc, hot=True)
+        _brief = (
+            "<omega_workspace>\n"
+            f"Active workspace: ~/projects/Absolute-max (status: daemon_4444={'UP' if _daemon_up else 'DOWN'}, "
+            f"errors_jsonl_bytes={_err_bytes}, pinned_rules={_pin_count})\n"
+            "Map: omega_core/ (core engine & CLI), exocortex/ (memory & mind_mirror.py, Python), "
+            "adapters/antigem/ (live hooks), native/omega-daemon/ (Rust :4444 service), tests/ (E2E & checks).\n"
+            "Verify first: omega e2e (14 live end-to-end checks), omega fp audit (hard constraints), "
+            "omega sync (goal state), omega risk (math/risk gates).\n"
+            "Rules: explain changes in plain simple English; keep reliability & self-fixing over speed "
+            "(keep exocortex/ & mind_mirror.py in Python); read AGENTS.md for full operator contract.\n"
+            "</omega_workspace>"
+        )
+        print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": _brief}}]}, ensure_ascii=False))
         return
 
     # Strictly deterministic static global L1 prefix -> maximizes cross-turn & cross-session KV-cache hits!
