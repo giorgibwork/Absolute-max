@@ -330,8 +330,9 @@ def search(query: str, limit: int = 10, *, unified: bool = True) -> list:
             hits.append({"store": "notes", "source": source, "ts": ts,
                          "snippet": body[:300]})
         con.close()
-    except sqlite3.Error:
-        pass
+    except sqlite3.Error as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("memory_door_sqlite", _exc, hot=True)
 
     # 2. registered FTS5 dbs
     for db in stores.get("dbs", []) if isinstance(stores.get("dbs", []), list) else []:

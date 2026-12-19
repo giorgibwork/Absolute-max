@@ -794,9 +794,19 @@ def xray_claims(events: list) -> list[dict]:
     signal, or a loose "completely solved" / "100x" claim. PRIMARY_BACKED
     requires a repo/arxiv link and at most one hype signal; anything else
     that qualifies is UNVERIFIED_HYPE_RISK. Returns at most 5 items.
+
+    Tech/paper claims only: pure social banter ("Wanna spot a programmer
+    LARPer...", jokes, memes, one-liners without a repo/arxiv/link/claim
+    verb) are skipped — they pollute the X-Ray with noise.
     """
     items: list[dict] = []
+    BANTER_RX = re.compile(r"(?i)(wanna spot|lArPer|holy shit|lmfao|lol |bro no|it's meh|meh\.|nof all)")
     for ev in events or []:
+        text0 = str(ev.get("text") or "")
+        if BANTER_RX.search(text0) and not (
+            "github.com/" in text0 or "arxiv" in text0.lower() or "http" in text0.lower()
+        ):
+            continue
         if not isinstance(ev, dict):
             continue
         text = str(ev.get("text") or "")
@@ -890,7 +900,11 @@ def _topic_posteriors(events: list, keyword_weights: dict) -> tuple[dict, list]:
         lr = _event_likelihood_ratio(ev)
         if lr == 1.0:
             continue
-        present = set(_event_topics(ev)) & topic_set
+        # Topics must include the event's own words so keyword topics (raw words)
+        # and enriched entities both land in the posterior set — otherwise rare
+        # overlap starves the evidence and priors stay flat.
+        ev_words = set(re.findall(r"[a-z][a-z0-9_]{2,}", str(ev.get("text") or "").lower())) - set(_STOPWORDS)
+        present = (set(_event_topics(ev)) | ev_words) & topic_set
         if not present:
             continue
         if lr > 1.0:
@@ -908,12 +922,24 @@ def _topic_posteriors(events: list, keyword_weights: dict) -> tuple[dict, list]:
         from omega_core import bayesian_engine as _be
 
         hypotheses = [{"id": t, "label": t, "prior": 1.0} for t in topics]
+        # Equal priors x equal per-event likelihoods collapse every topic to
+        # the same posterior (the flat 0.03 bug). Frequency-weighted evidence:
+        # likelihood per event scales with how often the topic appears across
+        # evidence events, so rare-but-dwelled topics differentiate.
+        ev_count: dict[str, int] = {t: 0 for t in topics}
+        for _lr, present in capped_events:
+            for t in present:
+                ev_count[t] += 1
+        total_ev = max(1, len(capped_events))
         evidence_items = []
         for lr, present in capped_events:
+            if not present:
+                continue
+            freq_boost = 1.0 + 1.5 * (ev_count[next(iter(present))] / total_ev)
             if lr == LR_HIGH_DWELL:
-                lik = {t: (0.8 if t in present else 0.25) for t in topics}
+                lik = {t: min(0.95, (0.8 if t in present else 0.25) * freq_boost) for t in topics}
             elif lr == LR_NORMAL_DWELL:
-                lik = {t: (0.45 if t in present else 0.25) for t in topics}
+                lik = {t: min(0.95, (0.45 if t in present else 0.25) * freq_boost) for t in topics}
             else:  # LR_REJECT: 0.0875 / 0.25 == 0.35
                 lik = {t: (0.0875 if t in present else 0.25) for t in topics}
             lik["H_other"] = 0.25
@@ -934,13 +960,26 @@ def _topic_posteriors(events: list, keyword_weights: dict) -> tuple[dict, list]:
     except Exception as _exc:
         _OMEGA_LOG.debug("suppressed %s at mind_mirror.py:931: %s", type(_exc).__name__, _exc)  # clean log-sum-exp fallback below
     # Damped log-sum-exp fallback (bayesian_engine unavailable / failed).
+    # Frequency-weighted: log(lr) accrues only to topics actually present in the
+    # event, scaled by how often the topic appears across events (filler words
+    # that co-occur with real topics get negligible mass; standalone filler gets none).
     log_w: dict[str, float] = {t: 0.0 for t in topics}
+    freq: dict[str, int] = {t: 0 for t in topics}
+    total_present = 0
     for lr, present in capped_events:
         for t in present:
-            log_w[t] += _TOPIC_DAMPING * math.log(lr)
+            freq[t] += 1
+        total_present += len(present)
+    for lr, present in capped_events:
+        for t in present:
+            co = freq[t] / max(1, total_present)
+            log_w[t] += _TOPIC_DAMPING * math.log(lr) * (0.5 + 0.5 * co)
+    # prior floor: topics with zero evidence keep a small base
+    for t in topics:
+        log_w[t] += math.log(0.01)
     peak = max(log_w.values()) if log_w else 0.0
     weights = {t: math.exp(v - peak) for t, v in log_w.items()}
-    weights["H_other"] = 0.08
+    weights["H_other"] = max(0.15, 1.0 - sum(w for t, w in weights.items() if t != "H_other") * 0.5)
     total = sum(weights.values()) or 1.0
     ordered = sorted(weights.items(), key=lambda kv: kv[1], reverse=True)
     rounded = {str(k): round(float(v) / total, 6) for k, v in ordered}
@@ -1147,16 +1186,21 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
     for weight, ev in weighted:
         text = str(ev.get("text") or "")
         _raw_words = set()
-        for word in re.findall(r"[a-z][a-z0-9_]{2,}", text.lower()):
-            if word not in _STOPWORDS:
-                _raw_words.add(word)
-                keyword_weights[word] = keyword_weights.get(word, 0.0) + weight
+        # Per-event normalization: this event's signal weight is shared across
+        # its words so a 439-event corpus cannot let filler words out-mass rare
+        # high-signal topics. Each word gets weight/len(words) once per event.
+        words = [w for w in re.findall(r"[a-z][a-z0-9_]{2,}", text.lower()) if w not in _STOPWORDS]
+        share = weight / max(1, len(words))
+        for word in words:
+            _raw_words.add(word)
+            keyword_weights[word] = keyword_weights.get(word, 0.0) + share
         # Enriched topics (entities/repos/arxiv/concepts) join the same
         # weighting so posteriors can actually carry them; plain words
         # already counted above are not double-counted.
+        topic_share = weight / max(1, len(set(_event_topics(ev)) or [1]))
         for _topic in _event_topics(ev):
             if _topic not in _raw_words:
-                keyword_weights[_topic] = keyword_weights.get(_topic, 0.0) + weight
+                keyword_weights[_topic] = keyword_weights.get(_topic, 0.0) + topic_share
         urls = ev.get("urls") or ([ev["url"]] if ev.get("url") else [])
         for u in urls:
             try:
@@ -1235,19 +1279,23 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
     def _assemble(n_repos: int, n_recent: int, n_money: int, n_entities: int = 3, n_xray: int = 5) -> str:
         focus_line = ", ".join(top_keywords[:10]) if top_keywords else "no strong signals yet — keep scrolling with intent"
         interests_line = (
-            ", ".join(f"{t} {float(p):.2f}" for t, p in topic_posteriors.items() if t != "H_other" and float(p) > 0)[:240]
+            ", ".join(f"{t} {round(float(p), 3):g}" for t, p in topic_posteriors.items() if t != "H_other" and float(p) > 0)
             or "no strong signals yet"
-        )
+        )[:240]
         obs_line = ", ".join(obsessions) if obsessions else "none yet"
         rej_line = ", ".join(rejected_topics[:5]) if rejected_topics else "none yet"
         spotted = list(repos[:n_repos]) + [e for e in entities_spotted[:n_entities] if e not in repos[:n_repos]]
         repo_lines = "\n".join(f"- {r}" for r in spotted) or "- none spotted yet"
         move_lines = "\n".join(f"{i}. {m}" for i, m in enumerate(predicted_moves, 1))
         recent_lines = "\n".join(
-            f"- {r.get('priority', '🟡')} {r.get('timestamp', _format_ts_utc(r.get('ts') or now))} UTC [{r['signal']}] {r['text']}"
+            f"- {r.get('priority', '🟡')} {r.get('timestamp', _format_ts_utc(r.get('ts') or now))} UTC [{r['signal']}] {r['text'][:110]}"
             for r in recent[:n_recent]
-        ) or "- none yet"
-        money_lines = "\n".join(f"- {m}" for m in money_signals[:n_money]) or "- none yet"
+        )
+        if not recent_lines.strip():
+            recent_lines = "- none yet"
+        money_lines = "\n".join(f"- {m[:160]}" for m in money_signals[:n_money])
+        if not money_lines.strip():
+            money_lines = "- none yet"
         xray_block = ""
         if claim_xray and n_xray > 0:
             xray_lines = []
@@ -1267,7 +1315,6 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
             f"Rejections: {rej_line}\n"
             "## Repos / Tools Spotted\n"
             f"{repo_lines}\n"
-            "Repos/Tools Spotted\n"
             "## Predicted Next 3 Moves\n"
             f"{move_lines}\n"
             "## Recent High-Dwell Signals\n"
