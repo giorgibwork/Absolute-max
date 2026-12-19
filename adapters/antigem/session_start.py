@@ -103,38 +103,38 @@ def main() -> None:
     # Compact front-door briefing on every new chat so a fresh AI wakes up knowing
     # the workspace layout, live health, and exact self-check commands (instead of {}).
     # Set OMEGA_VERBOSE_SESSION=1 to also append the full legacy L1 prefix dump.
-    if os.environ.get("OMEGA_VERBOSE_SESSION", "0") != "1":
+    _daemon_up = False
+    try:
+        with socket.create_connection(("127.0.0.1", 4444), timeout=0.06):
+            _daemon_up = True
+    except OSError:
         _daemon_up = False
-        try:
-            with socket.create_connection(("127.0.0.1", 4444), timeout=0.06):
-                _daemon_up = True
-        except OSError:
-            _daemon_up = False
-        _err_path = os.path.expanduser("~/.antigem/state/errors.jsonl")
-        _err_bytes = os.path.getsize(_err_path) if os.path.isfile(_err_path) else 0
-        _pin_count = 0
-        try:
-            _pin_path = os.path.expanduser("~/.antigem/memory/pinned_constraints.json")
-            if os.path.isfile(_pin_path):
-                with open(_pin_path, encoding="utf-8") as _pf:
-                    _pdata = json.load(_pf)
-                if isinstance(_pdata, list):
-                    _pin_count = len(_pdata)
-        except Exception as _exc:
-            from omega_core.errors import swallow as _sw
-            _sw("session_start_pin_count", _exc, hot=True)
-        _brief = (
-            "<omega_workspace>\n"
-            f"Active workspace: ~/projects/Absolute-max (status: daemon_4444={'UP' if _daemon_up else 'DOWN'}, "
-            f"errors_jsonl_bytes={_err_bytes}, pinned_rules={_pin_count})\n"
-            "Map: omega_core/ (core engine & CLI), exocortex/ (memory & mind_mirror.py, Python), "
-            "adapters/antigem/ (live hooks), native/omega-daemon/ (Rust :4444 service), tests/ (E2E & checks).\n"
-            "Research: omega research <q> (single APEX 500p/300s mode: all lanes + HyperResearch + 2-hop citations + jury). If results are thin, stale, off-topic, or blocked, diagnose why, rewrite the query with sharper/native terms, and search again from multiple angles—never stop at one weak pass.\nVerify first: omega e2e (14 live end-to-end checks), omega fp audit (hard constraints), "
-            "omega sync (goal state), omega risk (math/risk gates).\n"
-            "Rules: explain changes in plain simple English; keep reliability & self-fixing over speed "
-            "(keep exocortex/ & mind_mirror.py in Python); read AGENTS.md for full operator contract.\n"
-            "</omega_workspace>"
-        )
+    _err_path = os.path.expanduser("~/.antigem/state/errors.jsonl")
+    _err_bytes = os.path.getsize(_err_path) if os.path.isfile(_err_path) else 0
+    _pin_count = 0
+    try:
+        _pin_path = os.path.expanduser("~/.antigem/memory/pinned_constraints.json")
+        if os.path.isfile(_pin_path):
+            with open(_pin_path, encoding="utf-8") as _pf:
+                _pdata = json.load(_pf)
+            if isinstance(_pdata, list):
+                _pin_count = len(_pdata)
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("session_start_pin_count", _exc, hot=True)
+    _brief = (
+        "<omega_workspace>\n"
+        f"Active workspace: ~/projects/Absolute-max (status: daemon_4444={'UP' if _daemon_up else 'DOWN'}, "
+        f"errors_jsonl_bytes={_err_bytes}, pinned_rules={_pin_count})\n"
+        "Map: omega_core/ (core engine & CLI), exocortex/ (memory & mind_mirror.py, Python), "
+        "adapters/antigem/ (live hooks), native/omega-daemon/ (Rust :4444 service), tests/ (E2E & checks).\n"
+        "Research: omega research <q> (single APEX 500p/300s mode: all lanes + HyperResearch + 2-hop citations + jury). If results are thin, stale, off-topic, or blocked, diagnose why, rewrite the query with sharper/native terms, and search again from multiple angles—never stop at one weak pass.\nVerify first: omega e2e (14 live end-to-end checks), omega fp audit (hard constraints), "
+        "omega sync (goal state), omega risk (math/risk gates).\n"
+        "Rules: explain changes in plain simple English; keep reliability & self-fixing over speed "
+        "(keep exocortex/ & mind_mirror.py in Python); read AGENTS.md for full operator contract.\n"
+        "</omega_workspace>"
+    )
+    if os.environ.get("OMEGA_VERBOSE_SESSION", "0") != "1":
         print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": _brief}}]}, ensure_ascii=False))
         return
 
@@ -151,7 +151,7 @@ def main() -> None:
     except Exception:
         print("{}")
         return
-    blocks = []
+    blocks = [_brief]
     ctx = compiled["context"].strip()
     if ctx:
         blocks.append(ctx)
