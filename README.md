@@ -1,8 +1,8 @@
-# OMEGA APEX / Absolute Max OS — Giorgi's Live AI Operating System
+# OMEGA APEX / Absolute Max OS — Personal AI Operating System
 
-**$0.00 · pure Python 3.14 stdlib + SQLite · model-disposable · host-independent · runs live on AntiGem (POCO F6 Pro / vermeer, Android 16, non-root uid 2000).**
+**$0.00 · pure Python 3.14 stdlib + SQLite · model-disposable · host-independent · runs live on AntiGem (ARM64 Android, non-root).**
 
-This is **not** a collection of ideas. It is the actual, running source code of OMEGA — Giorgi's personal AI operating system, executing live today on his phone under AntiGem. Every file here is code that is either in the running process or verified by a test that runs against it. Nothing here is aspirational vapor.
+This is **not** a collection of ideas. It is the actual, running source code of OMEGA — a personal AI operating system, executing live on Android under AntiGem. Every file here is code that is either in the running process or verified by a test that runs against it. Nothing here is aspirational vapor.
 
 > *"Intelligence is a resource. Models are replaceable workers. Tools are conditional capabilities. Memory is governed institutional knowledge. The operating system is the contract. Evidence is the currency of truth. The human remains the authority."*
 
@@ -35,7 +35,7 @@ The single governing law of OMEGA (from `OMEGA_MASTER_OPERATOR.md`, auto-loaded 
 | **Room 1 — Feral Tail Exploration** ($0 disposable sandboxes, zero prosecutor context) | Sample the extreme tail on purpose — unasked 100x leaps, swarm, "you're fired in 60s either way so failure costs $0" | `$0` OpenCode mixer + free Gemini REST + Alien Space Move-37 inside isolated `ArtifactSandbox` (`$TMPDIR`) or hidden `VScreen` |
 | **Room 2 — Cold Mechanical & Mathematical Guillotine** (0.00% lies, 0.00% ruin) | Outside the generator, execute real tests: 5-Layer Ironclad (`wiring_audit`, `prod_shadow`, `blackbox_surfaces`, `mutation_gate`), `VeriHarness` disk/math probes, Gate 6 Free Gemini REST Critic, Decision-2 (`0` output tokens: 12-axis Anti-Niceness judge, 4-tier quota arbiter protecting >5% Neon floor + `gemini-4-carbon` boss escalation, `p>=0.70` semantic noise pruning, Best-of-N tournament) | Fire 90% of feral mutants silently; surface only mechanically proven outliers (`[UNASKED 100x LEAP — PROVEN IN SANDBOX]`) |
 
-**Hard constraints** (`pinned_constraints.json`, pinned on every surface): fail closed on missing evidence; never `/tmp`, `/usr`, `/etc`, `/bin/sh`; never run `su`/`adb`/`rish`/`axsh`/`pkg`/`apt` without explicit request; never risk the ring-fenced 2,000 GEL principal; never lecture; bottom line first, short sentences.
+**Hard constraints** (`pinned_constraints.json`, pinned on every surface): fail closed on missing evidence; never `/tmp`, `/usr`, `/etc`, `/bin/sh`; never run `su`/`adb`/`rish`/`axsh`/`pkg`/`apt` without explicit request; never lecture; bottom line first, short sentences.
 
 ---
 
@@ -139,7 +139,7 @@ Requirements: Python 3.14+ stdlib only. No external dependencies. Runs on AntiGe
 
 ---
 
-## 8. Intention (in Giorgi's own words)
+## 8. Design Intent
 
 From `OMEGA_MASTER_OPERATOR.md` (auto-loaded, confirmed by user on 2026-12-16):
 
@@ -148,14 +148,11 @@ From `OMEGA_MASTER_OPERATOR.md` (auto-loaded, confirmed by user on 2026-12-16):
 Core operating intentions:
 
 - **$0 free-first ceiling.** Every tool, model, API path defaults to free. No paid subscriptions required.
-- **Protect the 2,000 GEL ring-fenced principal.** No live meme trading without 200+ OOS positive-edge paper trades. No bounties. No Kwork bidding.
-- **Two-month target:** the life the operator wants with Lydia; every action must move toward it.
-- **Non-pessimistic default.** Soft walls are falsifiable — exhaust >=3 sanctioned vectors (.venv, open APIs/curl_cffi, reformulation) first. Hard safety/CAPTCHA/auth/2k GEL walls stay inviolable.
+- **Non-pessimistic default.** Soft walls are falsifiable — exhaust >=3 sanctioned vectors (.venv, open APIs/curl_cffi, reformulation) first. Hard safety/CAPTCHA/auth/capital walls stay inviolable.
 - **Non-consensus is the floor.** Primary code, CN/RU/hostile failure lanes, measured effect size — never blog cliches.
 - **Own every line shipped.** Verify live. No victory claim without ms/%/pass-total/file path.
 - **Model-disposable.** Any model, any provider — role-scoped rules, never provider-scoped.
 - **Plain casual bro tone.** Bottom line first. Short sentences. No essays. No doctrine lectures.
-- **Never coach gameplay.** Giorgi owns gameplay (Roblox TSB top EU mobile player); the system owns the device.
 - **Never risk the ring-fenced principal.** Confirmed before external sends, spending, deleting data, or risky OS changes.
 
 ---
@@ -172,11 +169,11 @@ Core operating intentions:
 
 ## 10. Anti-claims
 
-- This is **not** a product for sale. It is Giorgi's personal OS.
+- This is **not** a product for sale. It is a personal OS.
 - No feature here is "should work." Every claimed behavior has a test, a gate, or a live probe receipt.
 - No model is privileged. Rules bind by role (Planner/Coder seat), never by provider name.
 - `legacy/` is archived. Do not import from it; it is not loaded by the running system.
 
 ---
 
-*Built, verified, and shipped live on POCO F6 Pro (vermeer) under AntiGem. `omega doctor` → ok=True. 763 tests OK. 44/44 selftest. CI green.*
+*Built, verified, and shipped live on ARM64 Android under AntiGem. `omega doctor` → ok=True. 763 tests OK. 44/44 selftest. CI green.*
