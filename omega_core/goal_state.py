@@ -221,3 +221,43 @@ def sync_goal(
         "goal_state_path": ap,
         "synced_modules": state["synced_modules"],
     }
+
+
+def extract_bounds_from_text(text: str) -> tuple[float | None, float | None]:
+    """Extract explicit time-window (hours) and stake bounds from plain user text."""
+    import re
+
+    t = str(text or "")
+    max_h: float | None = None
+    max_s: float | None = None
+
+    m_h = re.search(
+        r"(?:<=|under|within|less\s+than|at\s+most|max(?:imum)?)\s*(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b",
+        t,
+        re.IGNORECASE,
+    )
+    if m_h:
+        max_h = float(m_h.group(1))
+    else:
+        m_m = re.search(
+            r"(?:<=|under|within|less\s+than|at\s+most|max(?:imum)?)\s*(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)\b",
+            t,
+            re.IGNORECASE,
+        )
+        if m_m:
+            max_h = round(float(m_m.group(1)) / 60.0, 4)
+
+    m_s = re.search(
+        r"(?:max(?:imum)?|at\s+most|<=|under|cap(?:ped)?\s+at)\s+(?:stake\s+)?(?:\$|usd\s*|gel\s*)(\d+(?:\.\d+)?)",
+        t,
+        re.IGNORECASE,
+    )
+    if not m_s:
+        m_s = re.search(
+            r"(?:max(?:imum)?|at\s+most|<=|under|cap(?:ped)?\s+at)\s+(?:stake\s+)?(\d+(?:\.\d+)?)\s*(?:usd|gel|\$|stake)\b",
+            t,
+            re.IGNORECASE,
+        )
+    if m_s:
+        max_s = float(m_s.group(1))
+    return max_h, max_s

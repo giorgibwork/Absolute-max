@@ -377,5 +377,41 @@ class OmegaRuthlessE2EGate(unittest.TestCase):
                 else:
                     os.environ["OMEGA_HOME"] = old_home
 
+    def test_e2e_12_auto_goal_sync_on_user_prompt(self) -> None:
+        router = REPO / "adapters" / "antigem" / "pre_invocation_router.py"
+        with tempfile.TemporaryDirectory() as td:
+            env = os.environ.copy()
+            env["OMEGA_HOME"] = td
+            payload = json.dumps({
+                "conversationId": "autosync_e2e",
+                "lastUserInput": "Find me a Polymarket bet under 2 hours, max $50 stake",
+            })
+            proc = subprocess.run(
+                [sys.executable, str(router)],
+                input=payload,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=20,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            out = json.loads(proc.stdout)
+            injected = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("omega_goal_sync", injected, injected)
+            self.assertIn("max_h=2.0", injected, injected)
+            self.assertIn("max_stake=50.0", injected, injected)
+
+            cfile = Path(td) / "state" / "action_constraints.json"
+            self.assertTrue(cfile.is_file(), "action_constraints.json was not auto-created")
+            c = json.loads(cfile.read_text(encoding="utf-8"))
+            self.assertEqual(c.get("max_hours_to_close"), 2.0, c)
+            self.assertEqual(c.get("max_stake"), 50.0, c)
+            self.assertEqual(c.get("principal_floor"), 2000.0, c)
+
+            gfile = Path(td) / "state" / "goal_state.json"
+            self.assertTrue(gfile.is_file(), "goal_state.json was not auto-created")
+            g = json.loads(gfile.read_text(encoding="utf-8"))
+            self.assertIn("under 2 hours", g.get("objective", ""), g)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

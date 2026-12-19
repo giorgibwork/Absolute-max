@@ -94,28 +94,65 @@ def main() -> None:
     out = route_invocation(payload)
     try:
         from omega_core import get_paths as _get_paths
-        from omega_core.constitution import block as _pin_block
-        from omega_core.extreme_mode import anchor_block as _ext_anchor, detect as _ext_detect, latch as _ext_latch
+
         _p = _get_paths()
         _raw_user = str(payload.get("lastUserInput") or "")
         _user = _EXP_RX.sub("", _raw_user).strip() if "<antigem-expansion" in _raw_user.lower() else _raw_user.strip()
         _cid = str(payload.get("conversationId") or "")
-        if _ext_detect(_user) and _cid:
-            _ext_latch(_user[:1200], _p, conv_id=_cid)
+        _extra: list[str] = []
+
+        # Automatic goal synchronization on every non-trivial user message
+        if _user and len(_user.strip()) >= 8 and _user.strip().lower() not in ("hi", "hello", "hey", "ok", "yes", "no", "thanks"):
+            try:
+                from omega_core.goal_state import extract_bounds_from_text as _ext_bounds, sync_goal as _sync_goal
+
+                _mh, _ms = _ext_bounds(_user)
+                _sr = _sync_goal(
+                    _user[:500],
+                    max_hours_to_close=_mh,
+                    max_stake=_ms,
+                    check_daemon=False,
+                    paths=_p,
+                )
+                _parts = [f"floor={_sr.get('principal_floor')}"]
+                if _sr.get("max_hours_to_close") is not None:
+                    _parts.append(f"max_h={_sr['max_hours_to_close']}")
+                if _sr.get("max_stake") is not None:
+                    _parts.append(f"max_stake={_sr['max_stake']}")
+                if _sr.get("slop_blocked"):
+                    _parts.append("SLOP_BLOCKED=" + ",".join(v.get("code", "") for v in (_sr.get("axiom_violations") or [])))
+                _extra.append("<omega_goal_sync " + " ".join(_parts) + " />")
+            except Exception:
+                pass
+
+        try:
+            from omega_core.extreme_mode import anchor_block as _ext_anchor, detect as _ext_detect, latch as _ext_latch
+
+            if _ext_detect(_user) and _cid:
+                _ext_latch(_user[:1200], _p, conv_id=_cid)
+            _ea = _ext_anchor(_p, conv_id=_cid)
+            if _ea:
+                _extra.append(_ea)
+        except Exception:
+            pass
+
         try:
             from omega_core.goal_drive import block as _drive_block
+
             _d = _drive_block(_p, conv_id=_cid)
+            if _d:
+                _extra.append(_d)
         except Exception:
-            _d = ""
-        _contract = ""
-        if _cid and (_ext_detect(_user) or "/goal" in _user) and not _d:
-            _contract = ("<build_contract>\nBefore building, declare a pass/fail check for the real deliverable: "
-                         f"omega goal --drive \"<deliverable>\" --until \"<shell check that proves it>\" --conv {_cid} --max-attempts 8\n"
-                         "Stop is blocked until it exits 0. Ambition = scope of the check, not adjectives. "
-                         "No 'maxed/perfect/100x' claims without a number, file or link.\n</build_contract>")
-        _extra = [b for b in (_pin_block(_p), _ext_anchor(_p, conv_id=_cid), _d, _contract) if b]
+            pass
+
         if _extra:
-            out["context"] = (str(out.get("context") or "") + "\n" + "\n".join(_extra))[:8000]
+            _extra_txt = "\n".join(_extra)
+            _steps = out.get("injectSteps")
+            if isinstance(_steps, list) and _steps and isinstance(_steps[0], dict) and isinstance(_steps[0].get("systemMessage"), dict):
+                _cur = str(_steps[0]["systemMessage"].get("systemMessage") or "")
+                _steps[0]["systemMessage"]["systemMessage"] = (_cur + "\n" + _extra_txt) if _cur else _extra_txt
+            else:
+                out["injectSteps"] = [{"systemMessage": {"systemMessage": _extra_txt}}]
     except Exception:
         pass
     print(json.dumps(out, ensure_ascii=False))

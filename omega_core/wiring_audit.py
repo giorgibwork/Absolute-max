@@ -498,6 +498,7 @@ _CONTRACTS: list[dict[str, Any]] = [
         "producer_tokens": ["sync_goal"],
         "callers": [
             ("omega_core/cli.py", ["sync_goal"]),
+            ("adapters/antigem/pre_invocation_router.py", ["sync_goal"]),
         ],
     },
     {
