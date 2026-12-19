@@ -1313,7 +1313,7 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
             "## Active Obsessions & Rejections\n"
             f"Obsessions: {obs_line}\n"
             f"Rejections: {rej_line}\n"
-            "## Repos / Tools Spotted\n"
+            "## Repos/Tools Spotted\n"
             f"{repo_lines}\n"
             "## Predicted Next 3 Moves\n"
             f"{move_lines}\n"

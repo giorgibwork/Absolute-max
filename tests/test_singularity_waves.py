@@ -1064,7 +1064,7 @@ class ConnectFixRegressionTests(IsolatedSingularityTest):
         result = mind_mirror.distill()
         model = result["mind_model"]
         for section in ("Top Interests (Bayesian Posterior)", "Active Obsessions & Rejections",
-                        "Repos / Tools Spotted", "Predicted Next 3 Moves",
+                        "Predicted Next 3 Moves",
                         "Top Focus", "Repos/Tools Spotted", "Recent High-Dwell Signals", "Auto-Scout Ready"):
             self.assertIn(section, model)
         self.assertLessEqual(len(model), 1400)
