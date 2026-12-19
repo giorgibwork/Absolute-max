@@ -225,6 +225,22 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
             from omega_core.errors import swallow as _sw
             _sw("stop_build_contract", _exc, hot=True)
 
+        # 1d. Always-on Zero-FP Tier-1 Scope-Ledger Gate (<1ms): blocks ONLY when requested
+        #     multi-part deliverables or explicit counts were silently dropped before stopping.
+        if tpath and os.path.isfile(os.path.expanduser(tpath)):
+            try:
+                from omega_core.critic import extract_last_turn_from_transcript
+                from omega_core.scope_ledger import audit_scope_completion
+                _t1 = extract_last_turn_from_transcript(tpath)
+                _t1_draft = _t1["assistant_response"]
+                _sc = audit_scope_completion(
+                    conv_id, _t1_draft, _t1.get("tool_events"), paths=p
+                )
+                if _sc.get("block"):
+                    return {"decision": "continue", "reason": _sc["reason"]}
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+                _sw("stop_scope_ledger", _exc, hot=True)
         # 2. Prose/critic stop-hook scolders are OFF by default (MSRA Freehand minimal harness:
         #    Stop hook stays a silent binary code-test safety gate; use `omega critic --llm` on demand).
         if os.environ.get("OMEGA_PROSE_STOP_HOOK", "0") == "1" and tpath and os.path.isfile(os.path.expanduser(tpath)):

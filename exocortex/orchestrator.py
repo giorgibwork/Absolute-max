@@ -65,14 +65,18 @@ def _run_step(cmd: str, mission: dict, timeout: int) -> tuple:
         timeout = max(1, int(timeout))
     except (TypeError, ValueError, OverflowError):
         timeout = 60
+    env = os.environ.copy()
     full = cmd
-    for key, val in (("GOAL", mission["goal"]), ("MISSION_ID", mission["id"]),
-                     ("DOMAIN", mission.get("domain", "general")),
+    for key, val in (("GOAL", str(mission["goal"])), ("MISSION_ID", str(mission["id"])),
+                     ("DOMAIN", str(mission.get("domain", "general"))),
                      ("CONTEXT", ", ".join(mission.get("context", []))[:2000])):
-        full = full.replace(f"{{{{{key}}}}}", val)
+        env_key = f"OMEGA_TMPL_{key}"
+        env[env_key] = val
+        full = full.replace(f'"{{{{{key}}}}}"', f'"${env_key}"')
+        full = full.replace(f"{{{{{key}}}}}", f'"${env_key}"')
     try:
         proc = subprocess.run(full, shell=True, capture_output=True,
-                              text=True, timeout=timeout)
+                              text=True, timeout=timeout, env=env)
         tail = ((proc.stdout or "") + (proc.stderr or ""))[-1500:]
         return proc.returncode == 0, tail
     except subprocess.TimeoutExpired:

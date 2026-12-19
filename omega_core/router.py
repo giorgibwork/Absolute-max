@@ -1092,6 +1092,14 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                     lane_b.append((_oc, False, "text", None))
             except Exception as _exc:
                 _omega_swallow("router_cog_reset", _exc, hot=True)
+            try:
+                from .scope_ledger import latch_turn_scope, render_scope_ledger
+                latch_turn_scope(conv_id, msg_hash, user_input, paths=p)
+                _sl = render_scope_ledger(conv_id, paths=p)
+                if _sl and not is_trivial:
+                    lane_b.append((_sl, False, "text", None))
+            except Exception as _exc:
+                _omega_swallow("router_scope_ledger", _exc, hot=True)
 
             _verbose = os.environ.get("OMEGA_VERBOSE_ROUTER", "1") != "0"
             if _verbose and not is_trivial:
