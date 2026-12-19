@@ -312,5 +312,33 @@ class OmegaRuthlessE2EGate(unittest.TestCase):
         )
         self.assertTrue(allowed_ok["ok"], allowed_ok)
 
+    def test_e2e_10_cohesive_mind_manifest_omnifetch_and_risk(self) -> None:
+        from omega_core.conformal_evalue import conformal_prediction_set
+        from omega_core.dro_robas import evaluate_dro_robas
+        from omega_core.omni_fetch import StealthFetcher
+        from omega_core.tool_manifest import get_live_tool_manifest
+
+        manifest = get_live_tool_manifest(force=True)
+        for tok in ("fp", "e2e", "risk", "omega fp audit", "omega e2e"):
+            self.assertIn(tok, manifest, f"manifest missing {tok}: {manifest}")
+
+        sf = StealthFetcher(timeout=10, max_attempts=1)
+        res = sf.get("https://example.com/")
+        self.assertTrue(res.ok, f"StealthFetcher failed: {res.error} attempts={res.attempts}")
+        self.assertIn("documentation examples", res.text)
+
+        cp = conformal_prediction_set([0.1, 0.2, 0.3, 0.4, 0.5], {"a": 0.2, "b": 0.9}, alpha=0.2)
+        self.assertIn("a", cp.get("prediction_set", []))
+        dro = evaluate_dro_robas(
+            ["safe", "risky"],
+            ["good", "bad"],
+            {"good": 0.7, "bad": 0.3},
+            {"safe": {"good": 10.0, "bad": 8.0}, "risky": {"good": 15.0, "bad": -100.0}},
+            radius_delta=0.2,
+            bankroll=2050.0,
+            ruin_floor=2000.0,
+        )
+        self.assertEqual(dro.get("dro_robas_winner"), "safe", dro)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -619,6 +619,41 @@ def cmd_fp(args) -> None:
             raise SystemExit(1)
 
 
+
+
+def cmd_risk(args) -> None:
+    import json
+
+    from omega_core.conformal_evalue import anytime_valid_eprocess, conformal_prediction_set
+    from omega_core.dro_robas import evaluate_dro_robas
+
+    raw = " ".join(args.payload).strip()
+    data = json.loads(raw) if raw else {}
+    if args.risk_action == "conformal":
+        res = conformal_prediction_set(
+            data["cal_scores"],
+            data["candidates"],
+            alpha=float(data.get("alpha", 0.10)),
+        )
+    elif args.risk_action == "eprocess":
+        res = anytime_valid_eprocess(
+            data["e_values"],
+            alpha=float(data.get("alpha", 0.05)),
+            max_risk_budget=data.get("max_risk_budget"),
+        )
+    else:
+        res = evaluate_dro_robas(
+            data["options"],
+            data["states"],
+            data["posterior_probs"],
+            data["payoff_matrix"],
+            radius_delta=float(data.get("radius_delta", 0.15)),
+            bankroll=float(data.get("bankroll", 0.0)),
+            ruin_floor=float(data.get("ruin_floor", 0.0)),
+        )
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+
+
 def cmd_e2e(args) -> None:
     import subprocess
     import sys
@@ -942,6 +977,12 @@ def build_parser() -> argparse.ArgumentParser:
     pfp.add_argument("--max-hours", type=float, default=None)
     pfp.add_argument("--max-stake", type=float, default=None)
     pfp.set_defaults(func=cmd_fp)
+
+
+    prisk = sub.add_parser("risk", help="Conformal prediction sets, anytime-valid e-process stopping, and DRO worst-case EV")
+    prisk.add_argument("risk_action", choices=["conformal", "eprocess", "dro"])
+    prisk.add_argument("payload", nargs="*")
+    prisk.set_defaults(func=cmd_risk)
 
     pe2e = sub.add_parser("e2e", help="Run ruthless 8-test live E2E functional gate (core self-verification: daemon, wiring, tx_gate, guard, research, scrapling, veriharness, moss/errors)")
     pe2e.set_defaults(func=cmd_e2e)

@@ -1767,6 +1767,29 @@ class StealthFetcher:
                     attempts.append({"attempt": i + 1, "tier": "scrapling", "profile": profile, "error": f"{type(e).__name__}: {str(e)[:120]}"})
                     last_block = f"scrapling_exc:{type(e).__name__}"
 
+            # Tier 0.5: Android .venv Scrapling bridge (system Python 3.14 + LD_LIBRARY_PATH)
+            if sf is None and not is_wiki and i == 0:
+                try:
+                    from omega_core.research import _scrapling_get as _sg_get
+
+                    s_status, s_text = _sg_get(target, timeout=timeout, max_bytes=262144)
+                    s_raw = s_text.encode("utf-8", "replace")
+                    s_block = detect_block(s_status, s_text)
+                    attempts.append({
+                        "attempt": i + 1, "tier": "scrapling_bridge", "profile": profile,
+                        "status": s_status, "bytes": len(s_raw), "blocked": s_block or None,
+                    })
+                    if not s_block and s_status in (200, 203, 206) and len(s_raw) > 80:
+                        res = self._finish_raw(
+                            s_raw, target, url, s_status, {},
+                            "scrapling_bridge", profile, attempts, t0,
+                        )
+                        if res.ok and len(res.text) >= 120:
+                            self.identities.set_identity(host, profile, self.identities.get_tier(host))
+                            return res
+                except Exception as _sge:
+                    attempts.append({"attempt": i + 1, "tier": "scrapling_bridge", "profile": profile, "error": f"{type(_sge).__name__}: {str(_sge)[:120]}"})
+
             # Tier 1: Direct curl_cffi fallback
             if cr is not None:
                 try:

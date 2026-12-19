@@ -477,6 +477,22 @@ _CONTRACTS: list[dict[str, Any]] = [
         ],
     },
     {
+        "artifact": "conformal_evalue.conformal_prediction_set",
+        "producer": "omega_core/conformal_evalue.py",
+        "producer_tokens": ["conformal_prediction_set", "anytime_valid_eprocess"],
+        "callers": [
+            ("omega_core/cli.py", ["conformal_prediction_set", "anytime_valid_eprocess"]),
+        ],
+    },
+    {
+        "artifact": "dro_robas.evaluate_dro_robas",
+        "producer": "omega_core/dro_robas.py",
+        "producer_tokens": ["evaluate_dro_robas"],
+        "callers": [
+            ("omega_core/cli.py", ["evaluate_dro_robas"]),
+        ],
+    },
+    {
         "artifact": "first_principles.compile_pinned_constraints",
         "producer": "omega_core/first_principles.py",
         "producer_tokens": ["compile_pinned_constraints", "audit_first_principles", "check_candidate"],
