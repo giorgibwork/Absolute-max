@@ -346,6 +346,8 @@ static bool is_daemon_fast_cli(int argc, char **argv) {
     if (argc < 1) return false;
     if (wants_help(argc, argv)) return false;  /* --help/-h must reach argparse via cli.py */
     const char *c = argv[0];
+    if (strcmp(c, "policy") == 0) return true;
+    if (strcmp(c, "bg") == 0 && argc >= 2 && (strcmp(argv[1], "list") == 0 || strcmp(argv[1], "watchdog") == 0 || strcmp(argv[1], "logs") == 0)) return true;
     if (strcmp(c, "status") == 0 || strcmp(c, "dashboard") == 0 || strcmp(c, "gate") == 0 ||
         strcmp(c, "cache-audit") == 0 || strcmp(c, "ledger") == 0 || strcmp(c, "bavar") == 0) {
         return true;

@@ -20,6 +20,19 @@ import concurrent.futures
 import fcntl
 import hashlib
 import importlib.util
+import json as _stdlib_json
+try:
+    import orjson as _orjson  # type: ignore
+
+    def _fast_loads(s: str | bytes) -> Any:
+        return _orjson.loads(s)
+
+    def _fast_dumps(obj: Any) -> str:
+        return _orjson.dumps(obj).decode("utf-8")
+except Exception:
+    _orjson = None  # type: ignore
+    _fast_loads = _stdlib_json.loads  # type: ignore
+    _fast_dumps = _stdlib_json.dumps  # type: ignore
 import json
 import os
 from pathlib import Path
@@ -112,7 +125,7 @@ def _last_audit_hash(audit_path: str) -> str:
             f.seek(max(0, size - 4096))
             for ln in reversed(f.read().decode("utf-8", "replace").splitlines()):
                 if ln.strip():
-                    return json.loads(ln).get("hash", "0" * 64)
+                    return _fast_loads(ln).get("hash", "0" * 64)
     except Exception as _exc:
         _omega_swallow("daemon", _exc, hot=True)
     return "0" * 64
@@ -324,7 +337,7 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
         if not raw_stdin.strip():
             return 0, json.dumps({"decision": "deny", "reason": "Fail-closed PreToolUse gate: empty hook payload."}) + "\n"
         try:
-            payload = json.loads(raw_stdin)
+            payload = _fast_loads(raw_stdin)
             parse_err = False
         except Exception:
             payload = None
@@ -374,7 +387,7 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
         return 0, json.dumps(dec.to_hook_json(), ensure_ascii=False) + "\n"
 
     try:
-        payload = json.loads(raw_stdin) if raw_stdin.strip() else {}
+        payload = _fast_loads(raw_stdin) if raw_stdin.strip() else {}
     except Exception:
         payload = {}
 
@@ -510,7 +523,7 @@ def serve(sock_path: str | None = None) -> None:
             raw = _recv_exact(conn, length)
             if not raw:
                 return
-            req = json.loads(raw.decode("utf-8", errors="replace"))
+            req = _fast_loads(raw.decode("utf-8", errors="replace"))
             op = str(req.get("op") or "")
             paths = get_paths(omega_home=req.get("omega_home") or None)
             if op == "hook":
@@ -559,7 +572,7 @@ def serve(sock_path: str | None = None) -> None:
                 slots.release()
                 c.close()
                 return
-            req = json.loads(raw.decode("utf-8", errors="replace"))
+            req = _fast_loads(raw.decode("utf-8", errors="replace"))
             op = str(req.get("op", ""))
         except Exception as _exc:
             _omega_swallow("daemon", _exc, hot=True)
@@ -582,7 +595,7 @@ def serve(sock_path: str | None = None) -> None:
                     if argv == ["status"]:
                         rc, out = handle_cli(argv, paths, cwd=req.get("cwd") or None)
                         try:
-                            d = json.loads(out)
+                            d = _fast_loads(out)
                             with _lat_lock:
                                 d["daemon_op_p50_ms"] = {
                                     k: round(sorted(v)[len(v) // 2], 2) for k, v in _op_latencies.items() if v

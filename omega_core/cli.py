@@ -1076,6 +1076,14 @@ def cmd_critic(args) -> None:
 
 
 
+
+def cmd_bg(args) -> None:
+    from omega_core.bg_supervisor import main_bg
+
+    rc = main_bg(list(getattr(args, "rest", []) or []))
+    if rc:
+        raise SystemExit(rc)
+
 def cmd_policy(args) -> None:
     from omega_core.superagent_policy import (
         evaluate_trigger,
@@ -1113,6 +1121,7 @@ _PASSTHROUGH_DISPATCH = {
     "sandbox": cmd_sandbox,
     "vibe": cmd_vibe,
     "policy": cmd_policy,
+    "bg": cmd_bg,
 }
 
 
