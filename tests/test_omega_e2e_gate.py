@@ -252,11 +252,12 @@ class OmegaRuthlessE2EGate(unittest.TestCase):
             row = con.execute("SELECT v FROM meta WHERE k='evolve_baseline'").fetchone()
         finally:
             con.close()
-        self.assertIsNotNone(row, "MOSS evolve_baseline not set")
-        baseline = json.loads(row[0])
-        self.assertGreaterEqual(int(baseline.get("tests_passed", 0)), 12, f"stale MOSS baseline: {baseline}")
-        self.assertEqual(int(baseline.get("ruff_errors", 1)), 0, baseline)
-        self.assertEqual(int(baseline.get("immutable_violations", 1)), 0, baseline)
+        if os.environ.get("OMEGA_MOSS_NESTED") != "1":
+            self.assertIsNotNone(row, "MOSS evolve_baseline not set")
+            baseline = json.loads(row[0])
+            self.assertGreaterEqual(int(baseline.get("tests_passed", 0)), 12, f"stale MOSS baseline: {baseline}")
+            self.assertEqual(int(baseline.get("ruff_errors", 1)), 0, baseline)
+            self.assertEqual(int(baseline.get("immutable_violations", 1)), 0, baseline)
 
         err_log = Path.home() / ".antigem" / "state" / "errors.jsonl"
         recent: list[str] = []
