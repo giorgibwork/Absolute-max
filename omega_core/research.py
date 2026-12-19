@@ -16,6 +16,7 @@ import json
 import os
 import re
 import subprocess
+import atexit as _atexit
 import threading
 import time
 from typing import Any
@@ -547,7 +548,6 @@ def _scrapling_cleanup_all() -> None:
         _SCRAPLING_IDLE.clear()
 
 
-import atexit as _atexit
 _atexit.register(_scrapling_cleanup_all)
 
 
