@@ -42,6 +42,7 @@ struct ServiceStatus {
     name: &'static str,
     port: u16,
     up: bool,
+    enabled: bool,
     latency_ms: u64,
     restarts: u64,
     fail_count: u32,
@@ -116,6 +117,7 @@ struct AppState {
     db: Mutex<Connection>,
     git_lock: tokio::sync::Mutex<()>,
     services: RwLock<Vec<ServiceStatus>>,
+    watched: tokio::sync::Mutex<Vec<WatchedService>>,
     started_at: Instant,
     sse_tx: broadcast::Sender<String>,
 }
@@ -256,7 +258,29 @@ async fn git_diff_summary(state: &AppState) -> Value {
     })
 }
 
-async fn probe_tcp(name: &'static str, port: u16, restarts: u64, fail_count: u32) -> ServiceStatus {
+
+fn read_proc_kv_kb(path: &str, key: &str) -> Option<u64> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix(key) {
+            return rest
+                .trim()
+                .trim_start_matches(':')
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<u64>().ok());
+        }
+    }
+    None
+}
+
+fn is_service_enabled(state: &AppState, name: &str) -> bool {
+    get_meta(state, &format!("service_enabled:{name}"), Value::Bool(true))
+        .as_bool()
+        .unwrap_or(true)
+}
+
+async fn probe_tcp(name: &'static str, port: u16, enabled: bool, restarts: u64, fail_count: u32) -> ServiceStatus {
     let t0 = Instant::now();
     let addr = format!("127.0.0.1:{port}");
     let up = matches!(
@@ -267,17 +291,19 @@ async fn probe_tcp(name: &'static str, port: u16, restarts: u64, fail_count: u32
         name,
         port,
         up,
+        enabled,
         latency_ms: t0.elapsed().as_millis() as u64,
         restarts,
         fail_count,
     }
 }
 
-async fn collect_and_heal(watched: &mut [WatchedService], auto_restart: bool) -> Vec<ServiceStatus> {
+async fn collect_and_heal(watched: &mut [WatchedService], enabled_flags: &[bool], auto_restart: bool, force_now: bool) -> Vec<ServiceStatus> {
     let now = Instant::now();
     let mut out = Vec::with_capacity(watched.len());
-    for svc in watched.iter_mut() {
-        let mut status = probe_tcp(svc.name, svc.port, svc.restarts, svc.fail_count).await;
+    for (idx, svc) in watched.iter_mut().enumerate() {
+        let enabled = enabled_flags.get(idx).copied().unwrap_or(true);
+        let mut status = probe_tcp(svc.name, svc.port, enabled, svc.restarts, svc.fail_count).await;
         if status.up {
             if svc.fail_count > 0 {
                 eprintln!("[omega-daemon] {}:{} RECOVERED (restarts={})", svc.name, svc.port, svc.restarts);
@@ -285,8 +311,8 @@ async fn collect_and_heal(watched: &mut [WatchedService], auto_restart: bool) ->
             svc.fail_count = 0;
             svc.next_try = None;
             status.fail_count = 0;
-        } else if auto_restart {
-            let due = svc.next_try.map(|t| now >= t).unwrap_or(true);
+        } else if enabled && (auto_restart || force_now) {
+            let due = force_now || svc.next_try.map(|t| now >= t).unwrap_or(true);
             if due {
                 let shift = svc.fail_count.min(4);
                 let backoff_s = 5u64 << shift;
@@ -639,6 +665,160 @@ print(json.dumps(res, ensure_ascii=False))
     Json(bridge_python(&state, script, body).await)
 }
 
+
+async fn api_metrics(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let services = state.services.read().await.clone();
+    let rss_kb = read_proc_kv_kb("/proc/self/status", "VmRSS");
+    let mem_avail_kb = read_proc_kv_kb("/proc/meminfo", "MemAvailable");
+    let mem_total_kb = read_proc_kv_kb("/proc/meminfo", "MemTotal");
+    let up_count = services.iter().filter(|s| s.up).count();
+    Json(json!({
+        "ok": true,
+        "engine": "rust",
+        "uptime_s": state.started_at.elapsed().as_secs(),
+        "rss_kb": rss_kb,
+        "mem_available_kb": mem_avail_kb,
+        "mem_total_kb": mem_total_kb,
+        "services_up": up_count,
+        "services_total": services.len(),
+        "services": services,
+    }))
+}
+
+#[derive(Deserialize)]
+struct ServiceControlReq {
+    service: Option<String>,
+    action: Option<String>,
+}
+
+async fn api_service_control(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<ServiceControlReq>,
+) -> impl IntoResponse {
+    let target = body.service.unwrap_or_default().trim().to_string();
+    let action = body.action.unwrap_or_else(|| "probe".to_string()).trim().to_lowercase();
+    let valid_targets = ["omega-llm", "searxng", "1mcp", "mcp-bridge", "all"];
+    if !valid_targets.contains(&target.as_str()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "invalid_service", "valid": valid_targets})),
+        );
+    }
+    let names: Vec<&str> = if target == "all" {
+        vec!["omega-llm", "searxng", "1mcp", "mcp-bridge"]
+    } else {
+        vec![target.as_str()]
+    };
+
+    match action.as_str() {
+        "enable" => {
+            for n in &names {
+                let _ = set_meta(&state, &format!("service_enabled:{n}"), &Value::Bool(true));
+            }
+        }
+        "disable" => {
+            for n in &names {
+                let _ = set_meta(&state, &format!("service_enabled:{n}"), &Value::Bool(false));
+            }
+        }
+        "start" | "restart" => {
+            for n in &names {
+                let _ = set_meta(&state, &format!("service_enabled:{n}"), &Value::Bool(true));
+            }
+            let mut watched = state.watched.lock().await;
+            for svc in watched.iter_mut() {
+                if names.contains(&svc.name) {
+                    svc.next_try = None;
+                    spawn_detached(svc.start_cmd).await;
+                    svc.restarts = svc.restarts.saturating_add(1);
+                }
+            }
+            drop(watched);
+            tokio::time::sleep(Duration::from_millis(800)).await;
+        }
+        "probe" => {}
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"ok": false, "error": "invalid_action", "valid": ["enable", "disable", "start", "restart", "probe"]})),
+            );
+        }
+    }
+
+    let mut watched = state.watched.lock().await;
+    let flags: Vec<bool> = watched.iter().map(|w| is_service_enabled(&state, w.name)).collect();
+    let services = collect_and_heal(&mut watched, &flags, false, false).await;
+    drop(watched);
+    *state.services.write().await = services.clone();
+    (StatusCode::OK, Json(json!({"ok": true, "service": target, "action": action, "services": services})))
+}
+
+async fn api_doctor(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let mut watched = state.watched.lock().await;
+    let flags: Vec<bool> = watched.iter().map(|w| is_service_enabled(&state, w.name)).collect();
+    let services = collect_and_heal(&mut watched, &flags, false, false).await;
+    drop(watched);
+    *state.services.write().await = services.clone();
+
+    let (sqlite_ok, wal_bytes) = {
+        let ok = state
+            .db
+            .lock()
+            .ok()
+            .and_then(|con| con.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).ok())
+            .map(|s| s == "ok")
+            .unwrap_or(false);
+        let wal_p = PathBuf::from(format!("{}-wal", state.db_path.to_string_lossy()));
+        let wal = std::fs::metadata(&wal_p).map(|m| m.len()).unwrap_or(0);
+        (ok, wal)
+    };
+    let omegactld_sock = home_dir().join(".antigem/state/omegactld.sock").exists();
+    let rss_kb = read_proc_kv_kb("/proc/self/status", "VmRSS");
+    let mem_avail_kb = read_proc_kv_kb("/proc/meminfo", "MemAvailable");
+    let git = git_diff_summary(&state).await;
+
+    Json(json!({
+        "ok": sqlite_ok,
+        "engine": "rust",
+        "sqlite_integrity_ok": sqlite_ok,
+        "sqlite_wal_bytes": wal_bytes,
+        "omegactld_sock_present": omegactld_sock,
+        "rss_kb": rss_kb,
+        "mem_available_kb": mem_avail_kb,
+        "services": services,
+        "git": git,
+    }))
+}
+
+async fn api_heal(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let wal_checkpoint = state
+        .db
+        .lock()
+        .ok()
+        .map(|con| con.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").is_ok())
+        .unwrap_or(false);
+
+    let mut watched = state.watched.lock().await;
+    let flags: Vec<bool> = watched.iter().map(|w| is_service_enabled(&state, w.name)).collect();
+    let before = collect_and_heal(&mut watched, &flags, false, false).await;
+    let _ = collect_and_heal(&mut watched, &flags, true, true).await;
+    drop(watched);
+
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    let mut watched = state.watched.lock().await;
+    let after = collect_and_heal(&mut watched, &flags, false, false).await;
+    drop(watched);
+    *state.services.write().await = after.clone();
+
+    Json(json!({
+        "ok": true,
+        "wal_checkpoint_ok": wal_checkpoint,
+        "before": before,
+        "after": after,
+    }))
+}
+
 async fn api_sse(
     State(state): State<Arc<AppState>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
@@ -667,7 +847,8 @@ async fn main() {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--once" || a == "--status") {
         let mut watched = default_watched();
-        let services = collect_and_heal(&mut watched, false).await;
+        let flags = vec![true; watched.len()];
+        let services = collect_and_heal(&mut watched, &flags, false, false).await;
         if args.iter().any(|a| a == "--status") {
             println!("{}", json!({"ok": true, "engine": "rust", "services": services}));
         } else {
@@ -684,7 +865,8 @@ async fn main() {
 
     let con = open_db(&db_path).expect("failed to open SQLite WAL database");
     let mut watched = default_watched();
-    let initial_services = collect_and_heal(&mut watched, false).await;
+    let init_flags = vec![true; watched.len()];
+    let initial_services = collect_and_heal(&mut watched, &init_flags, false, false).await;
     let (sse_tx, _) = broadcast::channel::<String>(32);
 
     let state = Arc::new(AppState {
@@ -693,20 +875,25 @@ async fn main() {
         db: Mutex::new(con),
         git_lock: tokio::sync::Mutex::new(()),
         services: RwLock::new(initial_services),
+        watched: tokio::sync::Mutex::new(watched),
         started_at: Instant::now(),
         sse_tx,
     });
 
-    // Background self-healing watchdog task (15s cadence, exponential backoff, pushes SSE ticks)
+    // Background self-healing watchdog task (15s cadence, exponential backoff, respects enable/disable toggles)
     let wd_state = state.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(15));
         loop {
             tick.tick().await;
-            let services = collect_and_heal(&mut watched, auto_restart).await;
+            let services = {
+                let mut w = wd_state.watched.lock().await;
+                let flags: Vec<bool> = w.iter().map(|s| is_service_enabled(&wd_state, s.name)).collect();
+                collect_and_heal(&mut w, &flags, auto_restart, false).await
+            };
             {
-                let mut w = wd_state.services.write().await;
-                *w = services.clone();
+                let mut rw = wd_state.services.write().await;
+                *rw = services.clone();
             }
             let evt = json!({
                 "type": "heartbeat",
@@ -722,6 +909,10 @@ async fn main() {
         .route("/", get(root_html))
         .route("/index.html", get(root_html))
         .route("/api/health", get(api_health))
+        .route("/api/metrics", get(api_metrics))
+        .route("/api/doctor", post(api_doctor))
+        .route("/api/heal", post(api_heal))
+        .route("/api/services/control", post(api_service_control))
         .route("/api/status", get(api_status))
         .route("/api/providers", get(api_providers))
         .route("/api/threads", get(api_threads))
