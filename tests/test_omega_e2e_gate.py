@@ -275,5 +275,42 @@ class OmegaRuthlessE2EGate(unittest.TestCase):
         self.assertEqual(recent, [], f"recent unhandled runtime errors in errors.jsonl: {recent[:5]}")
 
 
+    def test_e2e_09_first_principles_and_pinned_constraints_live(self) -> None:
+        from omega_core.first_principles import (
+            audit_first_principles,
+            check_candidate,
+            compile_pinned_constraints,
+        )
+
+        sync = compile_pinned_constraints()
+        self.assertTrue(sync["ok"])
+        self.assertEqual(sync["compiled"]["principal_floor"], 2000.0)
+        self.assertTrue(Path(sync["path"]).is_file())
+
+        audit_bad = audit_first_principles(
+            "Launch a cold-email agency on free-tier phone-only hardware",
+            assumptions=["everyone uses this template"],
+        )
+        self.assertFalse(audit_bad["ok"], f"slop not caught: {audit_bad}")
+        self.assertGreaterEqual(len(audit_bad["axiom_violations"]), 1)
+        self.assertGreaterEqual(len(audit_bad["inherited_assumptions"]), 2)
+        self.assertGreaterEqual(len(audit_bad["temporary_constraints"]), 2)
+
+        blocked_2yr = check_candidate(
+            {"title": "2028 election", "hours_to_close": 17520.0, "stake": 20.0, "remaining_capital": 2200.0},
+            max_hours_to_close=2.0,
+        )
+        self.assertFalse(blocked_2yr["ok"])
+        blocked_floor = check_candidate(
+            {"title": "short bet", "hours_to_close": 1.0, "stake": 100.0, "remaining_capital": 2050.0},
+            max_hours_to_close=2.0,
+        )
+        self.assertFalse(blocked_floor["ok"])
+        allowed_ok = check_candidate(
+            {"title": "clean 90m setup", "hours_to_close": 1.5, "stake": 25.0, "remaining_capital": 2200.0},
+            max_hours_to_close=2.0,
+        )
+        self.assertTrue(allowed_ok["ok"], allowed_ok)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -476,6 +476,14 @@ _CONTRACTS: list[dict[str, Any]] = [
             ("adapters/antigem/pre_tool_guard.py", ["enforce_action_constraints"]),
         ],
     },
+    {
+        "artifact": "first_principles.compile_pinned_constraints",
+        "producer": "omega_core/first_principles.py",
+        "producer_tokens": ["compile_pinned_constraints", "audit_first_principles", "check_candidate"],
+        "callers": [
+            ("omega_core/cli.py", ["compile_pinned_constraints", "audit_first_principles", "check_candidate"]),
+        ],
+    },
 ]
 
 

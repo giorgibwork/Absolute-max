@@ -584,6 +584,41 @@ def cmd_build(args) -> None:
         sys.exit(rc)
 
 
+
+
+def cmd_fp(args) -> None:
+    import json
+
+    from omega_core.first_principles import (
+        audit_first_principles,
+        check_candidate,
+        compile_pinned_constraints,
+    )
+
+    action = args.fp_action
+    if action == "sync":
+        print(json.dumps(compile_pinned_constraints(), indent=2, ensure_ascii=False))
+        return
+    if action == "audit":
+        goal = " ".join(args.text).strip()
+        if not goal:
+            raise SystemExit("omega fp audit requires a goal text")
+        res = audit_first_principles(goal, assumptions=args.assume or [], proposed_solution=args.solution or "")
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        if not res["ok"]:
+            raise SystemExit(1)
+        return
+    if action == "check":
+        raw = " ".join(args.text).strip()
+        if not raw:
+            raise SystemExit("omega fp check requires a JSON candidate object")
+        cand = json.loads(raw)
+        res = check_candidate(cand, max_hours_to_close=args.max_hours, max_stake=args.max_stake)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        if not res["ok"]:
+            raise SystemExit(1)
+
+
 def cmd_e2e(args) -> None:
     import subprocess
     import sys
@@ -897,6 +932,16 @@ def build_parser() -> argparse.ArgumentParser:
     pds.add_argument("prompt", nargs="*")
     pds.add_argument("--timeout", type=int, default=120)
     pds.set_defaults(func=cmd_deepseek)
+
+
+    pfp = sub.add_parser("fp", help="First-principles audit, pinned-constraint compiler, and fail-closed candidate gate")
+    pfp.add_argument("fp_action", choices=["sync", "audit", "check"])
+    pfp.add_argument("text", nargs="*")
+    pfp.add_argument("--assume", action="append", default=[])
+    pfp.add_argument("--solution", default="")
+    pfp.add_argument("--max-hours", type=float, default=None)
+    pfp.add_argument("--max-stake", type=float, default=None)
+    pfp.set_defaults(func=cmd_fp)
 
     pe2e = sub.add_parser("e2e", help="Run ruthless 8-test live E2E functional gate (core self-verification: daemon, wiring, tx_gate, guard, research, scrapling, veriharness, moss/errors)")
     pe2e.set_defaults(func=cmd_e2e)
