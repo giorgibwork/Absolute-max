@@ -107,8 +107,11 @@ class TestFrontierWave2(unittest.TestCase):
         self.assertEqual(isl["selected_count"], 3)
 
     def test_cli_frontier2_live(self) -> None:
+        import shutil
+        import sys
+        cmd = ["omega"] if shutil.which("omega") else [sys.executable, "-m", "omega_core.cli"]
         p = subprocess.run(
-            ["omega", "frontier2", "varentropy", "--payload", '{"probs":[0.97,0.02,0.01]}'],
+            cmd + ["frontier2", "varentropy", "--payload", '{"probs":[0.97,0.02,0.01]}'],
             capture_output=True,
             text=True,
             timeout=10,

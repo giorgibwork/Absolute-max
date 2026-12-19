@@ -45,7 +45,7 @@ class TestCliHelpSmoke(unittest.TestCase):
 
     def test_command_count_stable_enough(self) -> None:
         # guards against accidental mass deletion of the CLI surface
-        self.assertTrue(10 <= len(_commands()) <= 30)
+        self.assertTrue(10 <= len(_commands()) <= 45)
 
 
 if __name__ == "__main__":

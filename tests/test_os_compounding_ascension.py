@@ -288,8 +288,11 @@ class TestNativeHookHomeResolution(IsolatedCase):
         fake_home = self.root / "fake" / "files" / "home"
         bin_dir = fake_home / "bin"
         bin_dir.mkdir(parents=True, exist_ok=True)
+        src_bin = os.path.join(REPO, "native", binary)
+        if not os.path.exists(src_bin):
+            self.skipTest(f"native binary not present: {src_bin}")
         copied = bin_dir / binary
-        shutil.copy2(os.path.join(REPO, "native", binary), copied)
+        shutil.copy2(src_bin, copied)
         copied.chmod(0o755)
         stub_dir = self.root / "stubbin"
         stub_dir.mkdir(exist_ok=True)
