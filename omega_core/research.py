@@ -177,7 +177,6 @@ ZH_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b(?:android|kernel|termux|lmdb|wal|fsync|flash|ufs|emmc|io_uring)\b", re.IGNORECASE), "Android Linux 内核 性能优化 实测 源码"),
     (re.compile(r"\b(?:agent|harness|memory|llm|ai|model|gemini|antigravity|rag|mcp|prompt)\b", re.IGNORECASE), "智能体 工程架构 上下文工程 实测 优化"),
     (re.compile(r"\b(?:trading|quant|polymarket|kelly|market|crypto|alpha|arbitrage|defi|ton)\b", re.IGNORECASE), "量化 交易 策略 预测市场 实战"),
-    (re.compile(r"\b(?:wrist\s*flexion|cupping|hook|toproll|side\s*pressure|thick\s*handle|rolling\s*handle|forearm|isometric)\b", re.IGNORECASE), "掰手腕 屈腕 等长收缩 动力性 粗握把 握力 生物力学"),
     (re.compile(r"\b(?:armwrestling|gym|hypertrophy|strength|protein|fat\s*loss|workout|pronation|tendon)\b", re.IGNORECASE), "腕力 力量训练 增肌 减脂 生物力学"),
     (re.compile(r"\b(?:obsidian|knowledge\s*graph|notes|workflow|productivity)\b", re.IGNORECASE), "知识图谱 双链 Obsidian 工作流 配置"),
     (re.compile(r"\b(?:security|audit|injection|sandbox|exploit|vulnerability|auth)\b", re.IGNORECASE), "安全 审计 提示注入 沙箱 防护"),
@@ -446,10 +445,19 @@ def expand_russian_query(question: str) -> str:
     return f"{core_en} разбор".strip()
 
 
-def native_chinese_query(question: str, *, max_terms: int = 3) -> str:
-    """Pure native Hanzi/CN-twin query for Chinese indexes (ZERO dumb English POCO/vermeer strings!)."""
+def native_chinese_query(question: str, *, max_terms: int = 6) -> str:
+    """Dynamic native Chinese query for ANY topic the AI asks (live cached translation first, static map offline fallback)."""
     if re.search(r"[\u4e00-\u9fff]", question):
-        return extract_anchor_terms(question, max_terms=max_terms)
+        return " ".join(question.strip().split())[:100]
+    q_norm = re.sub(r"\b(?:poco\s+f6(?:\s+pro)?|vermeer)\b", "红米K70", question, flags=re.IGNORECASE)
+    try:
+        from omega_core.translate import translate_query as _tr_q
+        tr_zh = _tr_q(q_norm, "zh-CN")
+        if tr_zh and re.search(r"[\u4e00-\u9fff]", tr_zh):
+            # Strip leftover English words if pure Hanzi/model query is cleaner
+            return tr_zh.strip()[:90]
+    except Exception as _exc:
+        _omega_swallow("research_native_tr_zh", _exc, hot=True)
     primary = _collect_alias_terms(question, CN_CONCEPT_ALIASES)
     if primary:
         if len(primary) == 1:
@@ -500,8 +508,11 @@ _SCRAPLING_JUNK_DOMAINS: tuple[str, ...] = (
     "depositphotos.com",
     "pinterest.com",
 )
-_SCRAPLING_LOCK = threading.Lock()
-_SCRAPLING_PROC: subprocess.Popen[str] | None = None
+_SCRAPLING_POOL_SIZE = 4
+_SCRAPLING_POOL_LOCK = threading.Lock()
+_SCRAPLING_IDLE: list[subprocess.Popen[str]] = []
+_SCRAPLING_ALL: list[subprocess.Popen[str]] = []
+_SCRAPLING_SEM = threading.BoundedSemaphore(_SCRAPLING_POOL_SIZE)
 _SCRAPLING_WORKER_CODE = "\n".join([
     "import json, logging, sys",
     "logging.getLogger('scrapling').setLevel(logging.WARNING)",
@@ -523,11 +534,25 @@ _SCRAPLING_WORKER_CODE = "\n".join([
     "    sys.stdout.flush()",
 ])
 
-def _scrapling_worker_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str]:
-    """Send a GET request to the warm persistent Scrapling child worker (auto-restarts on failure)."""
-    global _SCRAPLING_PROC
-    import sys
 
+def _scrapling_cleanup_all() -> None:
+    with _SCRAPLING_POOL_LOCK:
+        for p in list(_SCRAPLING_ALL):
+            try:
+                if p.poll() is None:
+                    p.kill()
+            except Exception as _exc:
+                _omega_swallow("research_scrapling_atexit", _exc, hot=True)
+        _SCRAPLING_ALL.clear()
+        _SCRAPLING_IDLE.clear()
+
+
+import atexit as _atexit
+_atexit.register(_scrapling_cleanup_all)
+
+
+def _scrapling_spawn_worker() -> subprocess.Popen[str] | None:
+    import sys
     prefix = os.environ.get("PREFIX") or "/data/user/0/ai.antigem/files/usr"
     lib_dir = os.path.join(prefix, "lib")
     child_env = os.environ.copy()
@@ -539,56 +564,67 @@ def _scrapling_worker_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str]:
         child_env["SSL_CERT_FILE"] = cert
     sys_py = os.path.join(prefix, "bin", "python3")
     py_bin = sys_py if os.path.isfile(sys_py) else sys.executable
+    try:
+        proc = subprocess.Popen(
+            [py_bin, "-u", "-c", _SCRAPLING_WORKER_CODE],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            env=child_env,
+            start_new_session=True,
+        )
+        ready_line = proc.stdout.readline() if proc.stdout else ""
+        if not ready_line:
+            proc.kill()
+            return None
+        with _SCRAPLING_POOL_LOCK:
+            _SCRAPLING_ALL.append(proc)
+        return proc
+    except Exception as _exc:
+        _omega_swallow("research_scrapling_worker_start", _exc, hot=True)
+        return None
 
-    with _SCRAPLING_LOCK:
+
+def _scrapling_worker_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str]:
+    """Send a GET request to a 4-worker warm persistent Scrapling pool (parallel + auto-healing)."""
+    import select
+    with _SCRAPLING_SEM:
         for _attempt in range(2):
-            if _SCRAPLING_PROC is None or _SCRAPLING_PROC.poll() is not None:
-                try:
-                    proc = subprocess.Popen(
-                        [py_bin, "-u", "-c", _SCRAPLING_WORKER_CODE],
-                        stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL,
-                        text=True,
-                        env=child_env,
-                        start_new_session=True,
-                    )
-                    ready_line = proc.stdout.readline() if proc.stdout else ""
-                    if not ready_line:
-                        proc.kill()
-                        continue
-                    _SCRAPLING_PROC = proc
-                except Exception as _exc:
-                    _omega_swallow("research_scrapling_worker_start", _exc, hot=True)
-                    _SCRAPLING_PROC = None
-                    continue
+            proc: subprocess.Popen[str] | None = None
+            with _SCRAPLING_POOL_LOCK:
+                while _SCRAPLING_IDLE:
+                    cand = _SCRAPLING_IDLE.pop()
+                    if cand.poll() is None:
+                        proc = cand
+                        break
+            if proc is None:
+                proc = _scrapling_spawn_worker()
+            if proc is None:
+                continue
             try:
-                assert _SCRAPLING_PROC.stdin is not None and _SCRAPLING_PROC.stdout is not None
-                _SCRAPLING_PROC.stdin.write(json.dumps({"url": url, "t": t_sec, "c": cap}) + "\n")
-                _SCRAPLING_PROC.stdin.flush()
-                import select
-                rlist, _, _ = select.select([_SCRAPLING_PROC.stdout], [], [], t_sec + 6)
+                assert proc.stdin is not None and proc.stdout is not None
+                proc.stdin.write(json.dumps({"url": url, "t": t_sec, "c": cap}) + "\n")
+                proc.stdin.flush()
+                rlist, _, _ = select.select([proc.stdout], [], [], t_sec + 6)
                 if not rlist:
-                    _SCRAPLING_PROC.kill()
-                    _SCRAPLING_PROC = None
+                    proc.kill()
                     continue
-                resp_line = _SCRAPLING_PROC.stdout.readline()
+                resp_line = proc.stdout.readline()
                 if not resp_line:
-                    _SCRAPLING_PROC.kill()
-                    _SCRAPLING_PROC = None
+                    proc.kill()
                     continue
                 payload = json.loads(resp_line)
+                with _SCRAPLING_POOL_LOCK:
+                    _SCRAPLING_IDLE.append(proc)
                 return int(payload.get("status", 0) or 0), str(payload.get("text", ""))[:cap]
             except Exception as _exc:
                 _omega_swallow("research_scrapling_worker_req", _exc, hot=True)
                 try:
-                    if _SCRAPLING_PROC is not None:
-                        _SCRAPLING_PROC.kill()
+                    proc.kill()
                 except Exception as _kexc:
                     _omega_swallow("research_scrapling_worker_kill", _kexc, hot=True)
-                _SCRAPLING_PROC = None
     return 0, ""
-
 
 def _scrapling_get(url: str, timeout: int = 7, max_bytes: int = 262144) -> tuple[int, str]:
     """Stealth GET via Scrapling 0.5.2 Fetcher (skips known stock/junk domains; uses warm worker on Android ImportError)."""
