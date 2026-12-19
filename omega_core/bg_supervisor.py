@@ -264,6 +264,121 @@ def clean_scratch(*, max_age_hours: float = 24.0) -> list[str]:
     return removed
 
 
+
+def run_auto_bg(
+    name: str,
+    cmd: list[str],
+    *,
+    detach_after_sec: float = 5.0,
+    cwd: str | None = None,
+) -> dict:
+    """DeepSeek Super-Agent pattern: run command in foreground up to detach_after_sec;
+    if still running, seamlessly promote it to a tracked background job and return its handle."""
+    if not cmd:
+        raise ValueError("cmd must not be empty")
+    safe = _safe_name(name)
+    log_file = _log_path(safe)
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.monotonic()
+    with open(log_file, "ab") as lf:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=lf,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    _SPAWNED_PROCS[proc.pid] = proc
+    meta = {
+        "name": safe,
+        "pid": proc.pid,
+        "cmd": cmd,
+        "cwd": cwd or os.getcwd(),
+        "log_path": str(log_file),
+        "started_at": time.time(),
+        "detach_after_sec": detach_after_sec,
+    }
+    _meta_path(safe).write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    try:
+        rc = proc.wait(timeout=max(0.05, float(detach_after_sec)))
+        elapsed = round(time.monotonic() - t0, 3)
+        out = log_file.read_text(encoding="utf-8", errors="replace")
+        return {
+            "status": "completed",
+            "name": safe,
+            "pid": proc.pid,
+            "returncode": rc,
+            "elapsed_s": elapsed,
+            "output": out[-4000:],
+            "log_path": str(log_file),
+        }
+    except subprocess.TimeoutExpired:
+        elapsed = round(time.monotonic() - t0, 3)
+        return {
+            "status": "backgrounded",
+            "name": safe,
+            "pid": proc.pid,
+            "elapsed_s": elapsed,
+            "log_path": str(log_file),
+            "hint": f"Still running after {detach_after_sec}s; inspect with `omega-bg logs {safe}` or `omega-bg stop {safe}`",
+        }
+
+
+def watchdog_check(*, stall_sec: float = 120.0, auto_recover: bool = False) -> dict:
+    """DeepSeek Super-Agent watchdog: detect dead or stalled background workers,
+    write a recovery note, and optionally restart stalled jobs."""
+    now = time.time()
+    jobs = list_jobs()
+    healthy: list[dict] = []
+    stalled: list[dict] = []
+    dead: list[dict] = []
+    recovered: list[dict] = []
+    notes_path = state_dir() / "recovery_notes.jsonl"
+
+    for j in jobs:
+        name = j.get("name", "")
+        lp = Path(j.get("log_path", ""))
+        mtime = lp.stat().st_mtime if lp.exists() else float(j.get("started_at", now))
+        idle_s = round(max(0.0, now - mtime), 1)
+        entry = {
+            "name": name,
+            "pid": j.get("pid"),
+            "alive": bool(j.get("alive")),
+            "idle_s": idle_s,
+            "log_path": str(lp),
+        }
+        if not j.get("alive"):
+            dead.append(entry)
+            continue
+        if idle_s >= stall_sec:
+            stalled.append(entry)
+            note = {
+                "ts": int(now),
+                "name": name,
+                "pid": j.get("pid"),
+                "idle_s": idle_s,
+                "action": "recover" if auto_recover else "flagged_stalled",
+                "cmd": j.get("cmd", []),
+            }
+            with open(notes_path, "a", encoding="utf-8") as nf:
+                nf.write(json.dumps(note) + "\n")
+            if auto_recover and j.get("cmd"):
+                stop_job(name, grace_sec=2.0)
+                new_meta = start_job(name, list(j["cmd"]), cwd=j.get("cwd"), replace=True)
+                recovered.append({"name": name, "new_pid": new_meta.get("pid"), "old_pid": j.get("pid")})
+        else:
+            healthy.append(entry)
+
+    return {
+        "checked": len(jobs),
+        "healthy": healthy,
+        "stalled": stalled,
+        "dead": dead,
+        "recovered": recovered,
+        "notes_path": str(notes_path),
+    }
+
 def main_bg(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="omega-bg", description="Named background process supervisor")
     sub = parser.add_subparsers(dest="action", required=True)
@@ -293,6 +408,16 @@ def main_bg(argv: list[str] | None = None) -> int:
     p_stop = sub.add_parser("stop", help="Stop a named background job")
     p_stop.add_argument("name")
 
+    p_run = sub.add_parser("run", help="Run foreground up to --detach seconds, then auto-background")
+    p_run.add_argument("name")
+    p_run.add_argument("--detach", type=float, default=5.0)
+    p_run.add_argument("--cwd", default=None)
+    p_run.add_argument("cmd", nargs=argparse.REMAINDER)
+
+    p_wd = sub.add_parser("watchdog", help="Check tracked jobs for dead/stalled workers")
+    p_wd.add_argument("--stall", type=float, default=120.0)
+    p_wd.add_argument("--recover", action="store_true")
+
     args = parser.parse_args(argv)
 
     if args.action == "start":
@@ -320,6 +445,17 @@ def main_bg(argv: list[str] | None = None) -> int:
         res = stop_job(args.name)
         print(json.dumps(res))
         return 0 if res.get("stopped") else 1
+    if args.action == "run":
+        cmd = list(args.cmd)
+        if cmd and cmd[0] == "--":
+            cmd = cmd[1:]
+        res = run_auto_bg(args.name, cmd, detach_after_sec=args.detach, cwd=args.cwd)
+        print(json.dumps(res))
+        return 0 if res.get("status") == "backgrounded" else int(res.get("returncode", 0))
+    if args.action == "watchdog":
+        res = watchdog_check(stall_sec=args.stall, auto_recover=args.recover)
+        print(json.dumps(res, indent=2))
+        return 0
     return 2
 
 

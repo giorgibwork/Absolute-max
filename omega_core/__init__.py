@@ -58,9 +58,12 @@ def ensure_venv_site_packages() -> bool:
         if site_packages not in sys.path:
             sys.path.append(site_packages)
         try:
-            import glob
-
-            for pth_path in sorted(glob.glob(os.path.join(site_packages, "*.pth"))):
+            pth_entries = sorted(
+                e.path for e in os.scandir(site_packages) if e.name.endswith(".pth") and e.is_file()
+            )
+            exec_lines: list[str] = []
+            added_dirs: list[str] = []
+            for pth_path in pth_entries:
                 try:
                     with open(pth_path, encoding="utf-8", errors="ignore") as f:
                         for raw_line in f:
@@ -68,9 +71,19 @@ def ensure_venv_site_packages() -> bool:
                             if not line or line.startswith("#"):
                                 continue
                             if line.startswith("import "):
-                                exec(line, {})
-                            elif os.path.isdir(line) and line not in sys.path:
-                                sys.path.append(line)
+                                exec_lines.append(line)
+                            elif os.path.isdir(line):
+                                added_dirs.append(line)
+                                if line not in sys.path:
+                                    sys.path.append(line)
+                except Exception as _exc:
+                    _venv_swallow("venv_pth_replay", _exc)
+            # Skip redundant editable finder exec when a plain .pth directory already mounts that package
+            for line in exec_lines:
+                if "__editable___scrapling_" in line and any(d.endswith("/Scrapling") for d in added_dirs):
+                    continue
+                try:
+                    exec(line, {})
                 except Exception as _exc:
                     _venv_swallow("venv_pth_replay", _exc)
         except Exception as _exc:
@@ -202,7 +215,7 @@ def tune_sqlite(conn, *, read_only: bool = False) -> None:
         conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA temp_store=MEMORY;")
     conn.execute("PRAGMA mmap_size=67108864;")
-    conn.execute("PRAGMA cache_size=-8000;")
+    conn.execute("PRAGMA cache_size=-16000;")
     conn.execute("PRAGMA busy_timeout=5000;")
 
 
@@ -279,13 +292,21 @@ def safe_fts_query(raw: str, *, mode: str = "OR", max_terms: int = 6, raw_fts: b
 
 
 def atomic_json_write(path: str, data: Any, *, indent: int | None = None) -> None:
-    """Write JSON atomically using a PID-unique temp file + os.replace (safe under parallel hooks)."""
-    import json
-
+    """Write JSON atomically using a PID-unique temp file + os.replace (uses orjson when available)."""
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = f"{path}.{os.getpid()}.{id(data) & 0xFFFF:04x}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=indent)
+    try:
+        import orjson  # type: ignore
+
+        opts = orjson.OPT_INDENT_2 if indent else 0
+        payload = orjson.dumps(data, option=opts)
+        with open(tmp, "wb") as f:
+            f.write(payload)
+    except Exception:
+        import json
+
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=indent)
     os.replace(tmp, path)
 
 
@@ -362,7 +383,12 @@ def append_grepmem_fast(
         "mission_id": mission_id,
         "data": data,
     }
-    line = json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n"
+    try:
+        import orjson  # type: ignore
+
+        line = orjson.dumps(rec, option=orjson.OPT_SORT_KEYS).decode("utf-8") + "\n"
+    except Exception:
+        line = json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n"
     lock_path = paths.grepmem_log + ".lock"
 
     def _op() -> None:

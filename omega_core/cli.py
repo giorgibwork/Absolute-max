@@ -1075,6 +1075,30 @@ def cmd_critic(args) -> None:
     _jprint(res)
 
 
+
+def cmd_policy(args) -> None:
+    from omega_core.superagent_policy import (
+        evaluate_trigger,
+        load_policy,
+        read_observe_log,
+        set_rule_mode,
+    )
+
+    rest = list(getattr(args, "rest", []) or [])
+    action = rest[0] if rest else "status"
+    if action == "status":
+        _jprint(load_policy())
+    elif action == "set" and len(rest) >= 3:
+        _jprint(set_rule_mode(rest[1], rest[2]))
+    elif action == "log":
+        tail = int(rest[1]) if len(rest) >= 2 and rest[1].isdigit() else 20
+        _jprint({"entries": read_observe_log(tail=tail)})
+    elif action == "eval" and len(rest) >= 2:
+        src_mode = rest[2] if len(rest) >= 3 else "inferred"
+        _jprint(evaluate_trigger(rest[1], source=src_mode))
+    else:
+        _jprint({"usage": "omega policy [status | set <rule> off|observe|auto | log [N] | eval <rule> [inferred|explicit]]"})
+
 _PASSTHROUGH_DISPATCH = {
     "arsenal": cmd_arsenal,
     "hub": cmd_hub,
@@ -1088,6 +1112,7 @@ _PASSTHROUGH_DISPATCH = {
     "om": cmd_om,
     "sandbox": cmd_sandbox,
     "vibe": cmd_vibe,
+    "policy": cmd_policy,
 }
 
 
