@@ -1192,7 +1192,7 @@ def run_non_consensus_v2(
             _hr_q = _goal_anchor(goal) or goal
             def _probe_hr(_q: str = _hr_q) -> list[dict[str, Any]]:
                 from .research_pro import hyperresearch_scholar_search
-                return hyperresearch_scholar_search(_q, limit=3, timeout_s=4.0)
+                return hyperresearch_scholar_search(_q, limit=8, timeout_s=8.0)
             tasks.append(("hyperresearch_scholar", _probe_hr))
 
         with ThreadPoolExecutor(max_workers=6) as ex:

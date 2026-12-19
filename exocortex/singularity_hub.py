@@ -592,7 +592,7 @@ def connect(offline: bool = False, *, reflect_threshold_chars: int = 40000) -> d
 
     1. mind_mirror.distill() — clean UI chrome, merge near-duplicate
        scroll frames, recompute Bayesian posteriors + spotted entities.
-    2. mind_mirror.scout_pending(limit=3, offline=offline) — scout cards.
+    2. mind_mirror.scout_pending(limit=10, offline=offline) — scout cards.
     3. deal_sniper.scan_sources(offline=offline, include_mind=True) —
        reclassifies mind signals, cleaning stale false-positive deals.
     4. observational_memory.sync_sources() — sync new events into OM.

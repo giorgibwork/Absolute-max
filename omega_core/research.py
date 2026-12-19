@@ -1622,7 +1622,7 @@ def _discover_cn_forums_search(query: str, limit: int = 5) -> list[dict[str, str
     out: list[dict[str, str]] = []
     seen_u: set[str] = set()
     for tag, site in (("cn_coolapk", "coolapk.com"), ("cn_zhihu", "zhihu.com"), ("cn_tieba", "tieba.baidu.com")):
-        hits = _discover_web_index(f"site:{site} {q_short}", limit=2)
+        hits = _discover_web_index(f"site:{site} {q_short}", limit=6)
         for h in hits:
             u = str(h.get("url") or "")
             if u and u not in seen_u:
