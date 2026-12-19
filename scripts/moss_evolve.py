@@ -40,7 +40,7 @@ MAX_CHANGED_LINES = 300
 DEFAULT_MODEL = "openrouter/prime-intellect/intellect-4:free"
 
 
-def _run(cmd: list[str], cwd: Path = WORKSPACE, timeout_s: int = 90) -> tuple[int, str, str]:
+def _run(cmd: list[str], cwd: Path = WORKSPACE, timeout_s: int = 90, env: dict[str, str] | None = None) -> tuple[int, str, str]:
     try:
         p = subprocess.run(
             cmd,
@@ -49,6 +49,7 @@ def _run(cmd: list[str], cwd: Path = WORKSPACE, timeout_s: int = 90) -> tuple[in
             text=True,
             timeout=timeout_s,
             stdin=subprocess.DEVNULL,
+            env=env,
         )
         return p.returncode, (p.stdout or "").strip(), (p.stderr or "").strip()
     except subprocess.TimeoutExpired:
@@ -128,9 +129,18 @@ def measure_workspace(cwd: Path = WORKSPACE) -> dict[str, Any]:
     ruff_errors = 0 if rc_ruff == 0 else max(1, len([ln for ln in out_ruff.splitlines() if ln.strip()]))
 
     rc_ut, out_ut, err_ut = _run(
-        [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_moss_evolve.py", "-v"],
+        [
+            sys.executable,
+            "-m",
+            "unittest",
+            "tests/test_moss_evolve.py",
+            "tests/test_tx_gate.py",
+            "tests/test_omega_e2e_gate.py",
+            "-v",
+        ],
         cwd=cwd,
-        timeout_s=60,
+        timeout_s=90,
+        env={**os.environ, "OMEGA_MOSS_NESTED": "1"},
     )
     combined = f"{out_ut}\n{err_ut}"
     m = re.search(r"Ran\s+(\d+)\s+test", combined)

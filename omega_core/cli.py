@@ -584,6 +584,16 @@ def cmd_build(args) -> None:
         sys.exit(rc)
 
 
+def cmd_e2e(args) -> None:
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    gate = Path(__file__).resolve().parent.parent / "tests" / "test_omega_e2e_gate.py"
+    proc = subprocess.run([sys.executable, str(gate)], cwd=str(gate.parent.parent))
+    sys.exit(proc.returncode)
+
+
 def cmd_deepseek(args) -> None:
     from omega_core.free_compute import DEEPSEEK_V41_1214, run_deepseek_1214
     prompt = " ".join(args.prompt or []).strip()
@@ -887,6 +897,9 @@ def build_parser() -> argparse.ArgumentParser:
     pds.add_argument("prompt", nargs="*")
     pds.add_argument("--timeout", type=int, default=120)
     pds.set_defaults(func=cmd_deepseek)
+
+    pe2e = sub.add_parser("e2e", help="Run ruthless 5-test live E2E functional gate (daemon, wiring, tx_gate, research, veriharness)")
+    pe2e.set_defaults(func=cmd_e2e)
 
     return p
 

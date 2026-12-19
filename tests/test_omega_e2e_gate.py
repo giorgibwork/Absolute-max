@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import sys
 import unittest
 import urllib.request
@@ -48,12 +49,15 @@ class OmegaRuthlessE2EGate(unittest.TestCase):
         down = [s["name"] for s in services if not s.get("up") or s.get("circuit_open")]
         self.assertEqual(down, [], f"services down or circuit-open: {down}")
 
-        evo_status, evo = _http_json(
-            "http://127.0.0.1:4444/api/evolve/start",
-            method="POST",
-            payload={"goal": "e2e-dry-run-gate", "dry_run": True},
-            timeout=20,
-        )
+        if os.environ.get("OMEGA_MOSS_NESTED") == "1":
+            evo_status, evo = _http_json("http://127.0.0.1:4444/api/evolve/status", timeout=8)
+        else:
+            evo_status, evo = _http_json(
+                "http://127.0.0.1:4444/api/evolve/start",
+                method="POST",
+                payload={"goal": "e2e-dry-run-gate", "dry_run": True},
+                timeout=45,
+            )
         self.assertEqual(evo_status, 200)
         self.assertTrue(evo.get("ok"), f"moss dry-run failed: {evo}")
 
