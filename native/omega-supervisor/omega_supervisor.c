@@ -48,9 +48,10 @@ static void spawn_detached(const char *cmd) {
 }
 
 int main(int argc, char **argv) {
-    int once = 0, json_only = 0;
+    int once = 1, json_only = 0;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--once") == 0) once = 1;
+        if (strcmp(argv[i], "--daemon") == 0 || strcmp(argv[i], "serve") == 0) once = 0;
+        else if (strcmp(argv[i], "--once") == 0) once = 1;
         else if (strcmp(argv[i], "--status") == 0) { once = 1; json_only = 1; }
     }
     signal(SIGTERM, on_sig);
