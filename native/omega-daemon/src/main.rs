@@ -43,6 +43,7 @@ struct ServiceStatus {
     port: u16,
     up: bool,
     enabled: bool,
+    circuit_open: bool,
     latency_ms: u64,
     restarts: u64,
     fail_count: u32,
@@ -149,6 +150,10 @@ fn open_db(db_path: &Path) -> rusqlite::Result<Connection> {
     )?;
     con.execute(
         "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, role TEXT, payload TEXT, ts REAL NOT NULL)",
+        [],
+    )?;
+    con.execute(
+        "CREATE TABLE IF NOT EXISTS incidents (id INTEGER PRIMARY KEY AUTOINCREMENT, sig TEXT UNIQUE NOT NULL, detail TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1, last_ts REAL NOT NULL, status TEXT NOT NULL DEFAULT 'open')",
         [],
     )?;
     Ok(con)
@@ -280,6 +285,25 @@ fn is_service_enabled(state: &AppState, name: &str) -> bool {
         .unwrap_or(true)
 }
 
+
+fn record_incident(state: &AppState, sig: &str, detail: &str) {
+    if let Ok(con) = state.db.lock() {
+        let _ = con.execute(
+            "INSERT INTO incidents (sig, detail, count, last_ts, status) VALUES (?1, ?2, 1, ?3, 'open')              ON CONFLICT(sig) DO UPDATE SET count = count + 1, detail = excluded.detail, last_ts = excluded.last_ts, status = 'open'",
+            params![sig, detail, now_epoch_f64()],
+        );
+    }
+}
+
+fn resolve_incident(state: &AppState, sig: &str) {
+    if let Ok(con) = state.db.lock() {
+        let _ = con.execute(
+            "UPDATE incidents SET status = 'resolved', last_ts = ?2 WHERE sig = ?1",
+            params![sig, now_epoch_f64()],
+        );
+    }
+}
+
 async fn probe_tcp(name: &'static str, port: u16, enabled: bool, restarts: u64, fail_count: u32) -> ServiceStatus {
     let t0 = Instant::now();
     let addr = format!("127.0.0.1:{port}");
@@ -292,6 +316,7 @@ async fn probe_tcp(name: &'static str, port: u16, enabled: bool, restarts: u64, 
         port,
         up,
         enabled,
+        circuit_open: fail_count >= 5 && !up,
         latency_ms: t0.elapsed().as_millis() as u64,
         restarts,
         fail_count,
@@ -312,7 +337,11 @@ async fn collect_and_heal(watched: &mut [WatchedService], enabled_flags: &[bool]
             svc.next_try = None;
             status.fail_count = 0;
         } else if enabled && (auto_restart || force_now) {
-            let due = force_now || svc.next_try.map(|t| now >= t).unwrap_or(true);
+            if force_now && svc.fail_count >= 5 {
+                svc.fail_count = 0;
+                svc.next_try = None;
+            }
+            let due = (force_now || svc.next_try.map(|t| now >= t).unwrap_or(true)) && svc.fail_count < 5;
             if due {
                 let shift = svc.fail_count.min(4);
                 let backoff_s = 5u64 << shift;
@@ -819,6 +848,129 @@ async fn api_heal(State(state): State<Arc<AppState>>) -> Json<Value> {
     }))
 }
 
+
+async fn api_evolve_signals(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let mut incidents: Vec<Value> = Vec::new();
+    let mut total_events: i64 = 0;
+    if let Ok(con) = state.db.lock() {
+        total_events = con
+            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0);
+        if let Ok(mut stmt) = con.prepare(
+            "SELECT sig, detail, count, last_ts, status FROM incidents ORDER BY last_ts DESC LIMIT 20",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok(json!({
+                    "sig": r.get::<_, String>(0)?,
+                    "detail": r.get::<_, String>(1)?,
+                    "count": r.get::<_, i64>(2)?,
+                    "last_ts": r.get::<_, f64>(3)?,
+                    "status": r.get::<_, String>(4)?,
+                }))
+            }) {
+                for row in rows.flatten() {
+                    incidents.push(row);
+                }
+            }
+        }
+    }
+    Json(json!({
+        "ok": true,
+        "total_thread_events": total_events,
+        "incidents": incidents,
+    }))
+}
+
+async fn api_evolve_status(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let baseline = get_meta(&state, "evolve_baseline", Value::Null);
+    let history = get_meta(&state, "evolve_history", json!([]));
+    let (_, branches_raw, _) = run_git(&state.workspace, &["branch", "--list", "evolve/*"]).await;
+    let branches: Vec<String> = branches_raw
+        .lines()
+        .map(|l| l.trim().trim_start_matches("* ").to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    Json(json!({
+        "ok": true,
+        "baseline": baseline,
+        "history": history,
+        "evolve_branches": branches,
+    }))
+}
+
+async fn api_evolve_baseline(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let out = timeout(
+        Duration::from_secs(90),
+        Command::new("python3")
+            .args(["scripts/moss_evolve.py", "baseline"])
+            .current_dir(&state.workspace)
+            .stdin(Stdio::null())
+            .output(),
+    )
+    .await;
+    match out {
+        Ok(Ok(o)) => serde_json::from_slice(&o.stdout).unwrap_or_else(|_| {
+            json!({"ok": o.status.success(), "stdout": String::from_utf8_lossy(&o.stdout).trim(), "stderr": String::from_utf8_lossy(&o.stderr).trim()})
+        }),
+        Ok(Err(e)) => json!({"ok": false, "error": e.to_string()}),
+        Err(_) => json!({"ok": false, "error": "baseline_timeout_90s"}),
+    }
+    .into()
+}
+
+#[derive(Deserialize)]
+struct EvolveStartReq {
+    goal: Option<String>,
+    model: Option<String>,
+    dry_run: Option<bool>,
+}
+
+async fn api_evolve_start(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<EvolveStartReq>,
+) -> impl IntoResponse {
+    let goal = body.goal.unwrap_or_default().trim().to_string();
+    if goal.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "goal_required"})),
+        );
+    }
+    let model = body
+        .model
+        .unwrap_or_else(|| "openrouter/prime-intellect/intellect-4:free".to_string());
+    let dry_run = body.dry_run.unwrap_or(false);
+    let mut args = vec![
+        "scripts/moss_evolve.py".to_string(),
+        "run".to_string(),
+        "--goal".to_string(),
+        goal,
+        "--model".to_string(),
+        model,
+    ];
+    if dry_run {
+        args.push("--dry-run".to_string());
+    }
+    let out = timeout(
+        Duration::from_secs(150),
+        Command::new("python3")
+            .args(&args)
+            .current_dir(&state.workspace)
+            .stdin(Stdio::null())
+            .output(),
+    )
+    .await;
+    let payload = match out {
+        Ok(Ok(o)) => serde_json::from_slice(&o.stdout).unwrap_or_else(|_| {
+            json!({"ok": o.status.success(), "stdout": String::from_utf8_lossy(&o.stdout).trim(), "stderr": String::from_utf8_lossy(&o.stderr).trim()})
+        }),
+        Ok(Err(e)) => json!({"ok": false, "error": e.to_string()}),
+        Err(_) => json!({"ok": false, "error": "evolve_timeout_150s"}),
+    };
+    let _ = state.sse_tx.send(json!({"type": "evolve_done", "result": payload}).to_string());
+    (StatusCode::OK, Json(payload))
+}
+
 async fn api_sse(
     State(state): State<Arc<AppState>>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
@@ -895,6 +1047,14 @@ async fn main() {
                 let mut rw = wd_state.services.write().await;
                 *rw = services.clone();
             }
+            for svc in &services {
+                let sig = format!("service_down:{}", svc.name);
+                if svc.circuit_open {
+                    record_incident(&wd_state, &sig, &format!("{}:{} circuit opened after {} failures", svc.name, svc.port, svc.fail_count));
+                } else if svc.up {
+                    resolve_incident(&wd_state, &sig);
+                }
+            }
             let evt = json!({
                 "type": "heartbeat",
                 "ts": now_epoch_f64(),
@@ -913,6 +1073,10 @@ async fn main() {
         .route("/api/doctor", post(api_doctor))
         .route("/api/heal", post(api_heal))
         .route("/api/services/control", post(api_service_control))
+        .route("/api/evolve/signals", get(api_evolve_signals))
+        .route("/api/evolve/status", get(api_evolve_status))
+        .route("/api/evolve/baseline", post(api_evolve_baseline))
+        .route("/api/evolve/start", post(api_evolve_start))
         .route("/api/status", get(api_status))
         .route("/api/providers", get(api_providers))
         .route("/api/threads", get(api_threads))
