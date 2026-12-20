@@ -308,6 +308,139 @@ def distill_experience(
     }
 
 
+def _extract_rules_heuristic_md(text: str, source: str) -> list[dict[str, str]]:
+    """Offline fallback: extract explicit rules, gotchas, and fixes from a markdown chat export."""
+    found: list[dict[str, str]] = []
+    pat = re.compile(
+        r"\b(never|always|must|workaround|gotcha|bug|fixed|avoid|do not|don't)\b",
+        re.IGNORECASE,
+    )
+    for raw in text.splitlines():
+        line = re.sub(r"^[#>*\-\d.\s]+", "", raw).strip()
+        if len(line) < 28 or len(line) > 240 or "```" in line or line.startswith("http"):
+            continue
+        if pat.search(line):
+            low = line.lower()
+            kind = "ANTI_PATTERN" if any(k in low for k in ("never", "avoid", "bug", "don't", "do not", "failed")) else "WORKFLOW_RULE"
+            trig = re.sub(r"[^a-z0-9]+", "_", low)[:48].strip("_") or "chat_rule"
+            found.append({
+                "kind": kind,
+                "source": source,
+                "trigger": f"md:{trig}",
+                "rule": line[:240],
+            })
+            if len(found) >= 8:
+                break
+    return found
+
+
+def distill_markdown_file(
+    md_path: str | Path,
+    *,
+    db_path: Path = SKILLS_DB_PATH,
+    obsidian_path: Path | None = OBSIDIAN_INDEX_PATH,
+    max_rules: int = DEFAULT_MAX_RULES,
+    use_llm: bool = True,
+) -> dict[str, Any]:
+    """Distill reusable wins, gotchas, and workflow rules from a full Markdown chat/doc file."""
+    fp = Path(md_path).expanduser().resolve()
+    if not fp.exists():
+        return {"ok": False, "error": f"file_not_found:{fp}"}
+    raw_text = fp.read_text(encoding="utf-8", errors="replace")
+    if not raw_text.strip():
+        return {"ok": False, "error": "empty_file"}
+
+    now = time.time()
+    db = _load_db(db_path)
+    src_tag = f"md:{fp.name}:{hashlib.sha256(raw_text.encode('utf-8')).hexdigest()[:8]}"
+
+    # Chunk large transcripts into <= 8000-char slices (cap at 6 slices so even huge chats stay fast)
+    chunk_size = 8000
+    chunks = [raw_text[i : i + chunk_size] for i in range(0, min(len(raw_text), chunk_size * 6), chunk_size)]
+    extracted: list[dict[str, str]] = []
+    llm_used = False
+
+    if use_llm:
+        from omega_core.llm_pool import call_free_llm
+
+        for idx, ch in enumerate(chunks, 1):
+            prompt = (
+                "Extract ONLY high-signal, reusable engineering rules, verified fixes, "
+                "or gotchas from this chat transcript chunk. Ignore chitchat, greetings, "
+                "and one-off status updates. Return STRICT JSON: "
+                '{"rules": [{"kind": "WINNING_PATTERN"|"ANTI_PATTERN"|"WORKFLOW_RULE", '
+                '"trigger": "short_snake_key", "rule": "1-sentence actionable rule"}]}. '
+                "Return at most 4 rules for this chunk.\n\n"
+                f"Chunk {idx}/{len(chunks)}:\n{ch}"
+            )
+            res = call_free_llm(prompt, max_tokens=1024, timeout_s=25.0, json_mode=True)
+            if not res.get("ok"):
+                continue
+            try:
+                txt = res["text"].strip()
+                m = re.search(r"\{.*\}", txt, re.DOTALL)
+                parsed = fast_json.loads(m.group(0) if m else txt)
+                for item in (parsed.get("rules") or [])[:4]:
+                    rule_txt = str(item.get("rule") or "").strip()
+                    trig = str(item.get("trigger") or "chat_lesson").strip()
+                    kind = str(item.get("kind") or "WORKFLOW_RULE").upper()
+                    if kind not in ("WINNING_PATTERN", "ANTI_PATTERN", "WORKFLOW_RULE"):
+                        kind = "WORKFLOW_RULE"
+                    if len(rule_txt) >= 15:
+                        extracted.append({
+                            "kind": kind,
+                            "source": f"{src_tag}:c{idx}",
+                            "trigger": trig[:120],
+                            "rule": rule_txt[:260],
+                        })
+                        llm_used = True
+            except Exception:
+                continue
+
+    if not extracted:
+        extracted = _extract_rules_heuristic_md(raw_text, src_tag)
+
+    processed: set[str] = set(db.get("processed_signals") or [])
+    added = 0
+    updated = 0
+    for item in extracted:
+        dedup_key = f"{item['kind']}|{item['trigger']}|{item['source']}"
+        if dedup_key in processed:
+            continue
+        processed.add(dedup_key)
+        is_new = _upsert_rule(
+            db,
+            kind=item["kind"],
+            source=item["source"],
+            trigger=item["trigger"],
+            rule=item["rule"],
+            now=now,
+        )
+        if is_new:
+            added += 1
+        else:
+            updated += 1
+
+    db["processed_signals"] = sorted(processed)[-500:]
+    pruned = _prune_rules(db, max_rules=max_rules)
+    db["updated_at"] = round(now, 2)
+    db["total_distill_runs"] = int(db.get("total_distill_runs", 0)) + 1
+    _save_db(db, db_path)
+    obsidian_synced = _write_obsidian_index(db, obsidian_path) if obsidian_path else False
+
+    return {
+        "ok": True,
+        "file": str(fp),
+        "chunks_scanned": len(chunks),
+        "llm_used": llm_used,
+        "new_rules_added": added,
+        "rules_updated": updated,
+        "rules_pruned": pruned,
+        "total_active_rules": len(db["rules"]),
+        "obsidian_synced": obsidian_synced,
+    }
+
+
 def get_prompt_rules(*, limit: int = 6, db_path: Path = SKILLS_DB_PATH) -> list[str]:
     """Return top compact distilled rules for injection into outer-loop prompts."""
     db = _load_db(db_path)
@@ -327,10 +460,19 @@ def main_distill(argv: list[str] | None = None) -> int:
     p_run.add_argument("--llm", action="store_true", help="Also synthesize a meta-rule via $0 llm_pool")
     p_run.add_argument("--max-rules", type=int, default=DEFAULT_MAX_RULES)
 
+    p_file = sub.add_parser("file", help="Distill reusable rules from a full Markdown chat or doc file")
+    p_file.add_argument("path", help="Path to .md file")
+    p_file.add_argument("--no-llm", action="store_true", help="Use fast offline heuristic extraction only")
+    p_file.add_argument("--max-rules", type=int, default=DEFAULT_MAX_RULES)
+
     p_list = sub.add_parser("list", help="List active distilled skills/rules")
     p_list.add_argument("--limit", type=int, default=15)
 
     args = parser.parse_args(argv or ["run"])
+    if args.action == "file":
+        out = distill_markdown_file(args.path, max_rules=args.max_rules, use_llm=not args.no_llm)
+        print(fast_json.dumps(out, indent=2))
+        return 0
     if args.action == "list":
         db = _load_db()
         ranked = sorted(

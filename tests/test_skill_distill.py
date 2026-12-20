@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from omega_core.skill_distill import distill_experience, get_prompt_rules
+from omega_core.skill_distill import distill_experience, distill_markdown_file, get_prompt_rules
 
 
 class TestSkillDistill(unittest.TestCase):
@@ -69,6 +69,27 @@ class TestSkillDistill(unittest.TestCase):
             )
             self.assertEqual(res2["new_rules_added"], 0)
             self.assertEqual(len(get_prompt_rules(limit=5, db_path=db_p)), 2)
+
+
+
+    def test_distill_markdown_file_offline(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            md = root / "chat.md"
+            md.write_text(
+                "# Chat Log\n"
+                "- Never run --self-update under Android glibc wrapper because it overwrites ld-linux-aarch64.so.1.\n"
+                "- Always place --replace before the job name in omega-bg start commands.\n",
+                encoding="utf-8",
+            )
+            res = distill_markdown_file(
+                md,
+                db_path=root / "skills.json",
+                obsidian_path=root / "idx.md",
+                use_llm=False,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["new_rules_added"], 2)
 
 
 if __name__ == "__main__":
