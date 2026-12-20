@@ -1643,6 +1643,41 @@ _DDG_PACER_LOCK = threading.Lock()
 _DDG_LAST_TS = 0.0
 
 
+def _discover_rustxng(query: str, limit: int = 5) -> list[dict[str, str]]:
+    """Query local/self-hosted RustXNG (`OMEGA_RUSTXNG_URL` or http://127.0.0.1:29483) via JSON."""
+    base = (os.environ.get("OMEGA_RUSTXNG_URL") or "http://127.0.0.1:29483").strip().rstrip("/")
+    if not base:
+        return []
+    site_m = re.search(r"\bsite:([a-zA-Z0-9.-]+)", query)
+    site_filter = site_m.group(1).lower() if site_m else ""
+    url = f"{base}/search?" + urllib.parse.urlencode({"q": query, "format": "json", "max_results": str(max(1, limit))})
+    data = _http_get_json(url, timeout=4)
+    if not isinstance(data, dict):
+        return []
+    out: list[dict[str, str]] = []
+    seen_u: set[str] = set()
+    for it in data.get("results") or []:
+        u = str(it.get("url") or "")
+        if not u.startswith(("http://", "https://")) or ":///" in u or u in seen_u:
+            continue
+        if site_filter and site_filter not in u.lower():
+            continue
+        seen_u.add(u)
+        out.append(
+            {
+                "lane": "web",
+                "source": f"rustxng({it.get('engine', 'meta')})",
+                "url": u,
+                "title": str(it.get("title") or u)[:180],
+                "snippet": str(it.get("content") or "")[:500],
+                "published_at": str(it.get("publishedDate") or "")[:20],
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
 def _discover_searxng(query: str, limit: int = 5) -> list[dict[str, str]]:
     """Query local/self-hosted SearXNG (`OMEGA_SEARXNG_URL` or http://127.0.0.1:8888) via JSON."""
     base = (os.environ.get("OMEGA_SEARXNG_URL") or "http://127.0.0.1:8888").strip().rstrip("/")
@@ -1755,10 +1790,21 @@ def _discover_gov_uk(query: str, limit: int = 8) -> list[dict[str, str]]:
     return hits
 
 
-def _discover_web_index(query: str, limit: int = 4) -> list[dict[str, str]]:
-    """Unified $0 web search: Local SearXNG -> Tavily free key -> rate-paced DDG Lite."""
+def _discover_web_index(query: str, limit: int = 5) -> list[dict[str, str]]:
+    """Unified $0 web search: Local RustXNG -> Local SearXNG -> Tavily free key -> DDG Lite."""
     global _DDG_LAST_TS
-    hits = _discover_searxng(query, limit=limit)
+    hits = _discover_rustxng(query, limit=limit)
+    if len(hits) >= limit:
+        return hits
+    sx_hits = _discover_searxng(query, limit=limit)
+    if sx_hits:
+        seen = {h["url"] for h in hits}
+        for h in sx_hits:
+            if h["url"] not in seen:
+                hits.append(h)
+                seen.add(h["url"])
+                if len(hits) >= limit:
+                    break
     if hits:
         return hits
     hits = _discover_tavily_free(query, limit=limit)
