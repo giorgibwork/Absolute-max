@@ -305,7 +305,7 @@ def main_ralph(argv: list[str] | None = None) -> int:
             print(fast_json.dumps({"ok": False, "error": "missing_command_after_--"}))
             return 2
         if args.bg:
-            from omega_core.bg_supervisor import start_bg
+            from omega_core.bg_supervisor import start_job
 
             inner = [
                 sys.executable, "-m", "omega_core.cli", "ralph", "start", args.job_id,
@@ -324,7 +324,7 @@ def main_ralph(argv: list[str] | None = None) -> int:
                 inner.append("--stop-on-zero")
             inner.append("--")
             inner.extend(cmd)
-            out = start_bg(f"ralph_{args.job_id}", inner, replace=True)
+            out = start_job(f"ralph_{args.job_id}", inner, replace=True)
             print(fast_json.dumps(out, indent=2))
             return 0
         out = run_ralph_loop(
@@ -345,10 +345,10 @@ def main_ralph(argv: list[str] | None = None) -> int:
 
     if args.action == "resume":
         if args.bg:
-            from omega_core.bg_supervisor import start_bg
+            from omega_core.bg_supervisor import start_job
 
             inner = [sys.executable, "-m", "omega_core.cli", "ralph", "resume", args.job_id]
-            out = start_bg(f"ralph_{args.job_id}", inner, replace=True)
+            out = start_job(f"ralph_{args.job_id}", inner, replace=True)
             print(fast_json.dumps(out, indent=2))
             return 0
         out = run_ralph_loop(args.job_id, [], resume=True)
