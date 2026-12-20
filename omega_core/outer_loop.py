@@ -578,12 +578,17 @@ def run_llm_outer_loop(
     src_text = target_path.read_text(encoding="utf-8")
     for idx in range(max(1, int(iters))):
         history = _build_history_digest(candidates_dir, max_runs=5)
+        try:
+            from omega_core.skill_distill import get_prompt_rules
+            distilled_rules = "\n".join(get_prompt_rules(limit=6)) or "None yet."
+        except Exception:
+            distilled_rules = "None yet."
         prompt = (
             "You are a Meta-Harness outer-loop code optimizer. Inspect the raw candidate history "
             "and target Python file below, then propose ONE minimal, high-leverage edit that improves "
             "reliability, import speed, or code cleanliness without changing public behavior.\n"
             f"Target file: {norm_target}\n"
-            f"Recent candidate history:\n{history}\n\n"
+            f"Recent candidate history:\n{history}\nDistilled rules from prior sessions:\n{distilled_rules}\n\n"
             "Return STRICT JSON with keys: hypothesis (short string), old_str (exact verbatim snippet "
             "from the file, <= 25 lines), new_str (replacement snippet, <= 25 lines).\n\n"
             f"File content (first 6000 chars):\n{src_text[:6000]}"

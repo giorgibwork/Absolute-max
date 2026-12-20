@@ -1,0 +1,75 @@
+"""Unmocked tests for omega_core.skill_distill (post-session experience distillation)."""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from omega_core.skill_distill import distill_experience, get_prompt_rules
+
+
+class TestSkillDistill(unittest.TestCase):
+    def test_distill_dedup_and_anti_bloat_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cdir = root / "candidates"
+            rdir = root / "ralph"
+            db_p = root / "skills.json"
+            obs_p = root / "index.md"
+            err_p = root / "errors.jsonl"
+
+            # Create fake outer-loop rejected + accepted runs
+            for rid, dec, reason in [
+                ("run_001", "REJECTED", "held_out_regression"),
+                ("run_002", "ACCEPTED", "improved:90->95"),
+            ]:
+                rd = cdir / rid
+                rd.mkdir(parents=True)
+                (rd / "manifest.json").write_text(json.dumps({
+                    "run_id": rid,
+                    "decision": dec,
+                    "reason": reason,
+                    "hypothesis": "test_hyp",
+                    "safety": {"touched_files": ["omega_core/router.py"]},
+                }))
+                (rd / "score.json").write_text(json.dumps({"fitness": 95.0, "weaknesses": [reason]}))
+
+            # Create fake ralph stuck loop
+            jd = rdir / "job1"
+            jd.mkdir(parents=True)
+            (jd / "state.json").write_text(json.dumps({
+                "job_id": "job1",
+                "status": "STUCK_LOOP",
+                "reason": "identical_state_x3",
+                "iter": 3,
+            }))
+
+            res1 = distill_experience(
+                candidates_dir=cdir,
+                ralph_dir=rdir,
+                errors_path=err_p,
+                db_path=db_p,
+                obsidian_path=obs_p,
+                max_rules=2,
+            )
+            self.assertTrue(res1["ok"])
+            self.assertEqual(res1["total_active_rules"], 2)  # hard anti-bloat cap enforced
+            self.assertEqual(res1["rules_pruned"], 1)
+            self.assertTrue(obs_p.exists())
+
+            # Second pass on same sources must NOT duplicate or inflate
+            res2 = distill_experience(
+                candidates_dir=cdir,
+                ralph_dir=rdir,
+                errors_path=err_p,
+                db_path=db_p,
+                obsidian_path=obs_p,
+                max_rules=2,
+            )
+            self.assertEqual(res2["new_rules_added"], 0)
+            self.assertEqual(len(get_prompt_rules(limit=5, db_path=db_p)), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
