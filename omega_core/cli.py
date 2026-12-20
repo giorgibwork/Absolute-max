@@ -1096,6 +1096,14 @@ def cmd_code_run(args) -> None:
     else:
         raise SystemExit(2)
 
+def cmd_ralph(args) -> None:
+    from omega_core.ralph_loop import main_ralph
+
+    rc = main_ralph(list(getattr(args, "rest", []) or []))
+    if rc:
+        sys.exit(rc)
+
+
 def cmd_outer_loop(args) -> None:
     from omega_core.outer_loop import main_outer_loop
 
@@ -1151,6 +1159,7 @@ _PASSTHROUGH_DISPATCH = {
     "bg": cmd_bg,
     "code-run": cmd_code_run,
     "outer-loop": cmd_outer_loop,
+    "ralph": cmd_ralph,
 }
 
 
