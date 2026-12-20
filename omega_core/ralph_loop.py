@@ -279,7 +279,7 @@ def main_ralph(argv: list[str] | None = None) -> int:
     p_start.add_argument("--done-regex", default=None)
     p_start.add_argument("--stop-on-zero", action="store_true")
     p_start.add_argument("--bg", action="store_true", help="Launch detached via omega-bg")
-    p_start.add_argument("cmd", nargs=argparse.REMAINDER, help="Command after --")
+    p_start.add_argument("cmd", nargs="*", help="Command after --")
 
     p_res = sub.add_parser("resume", help="Resume a previous Ralph Loop job from checkpoint")
     p_res.add_argument("job_id", help="Job name to resume")
@@ -291,12 +291,16 @@ def main_ralph(argv: list[str] | None = None) -> int:
     p_stop = sub.add_parser("stop", help="Request graceful stop for a Ralph Loop job")
     p_stop.add_argument("job_id", help="Job name to stop")
 
-    args = parser.parse_args(argv or ["status"])
+    raw_argv = list(argv or ["status"])
+    explicit_cmd: list[str] = []
+    if "--" in raw_argv:
+        sep = raw_argv.index("--")
+        explicit_cmd = raw_argv[sep + 1 :]
+        raw_argv = raw_argv[:sep]
+    args = parser.parse_args(raw_argv)
 
     if args.action == "start":
-        cmd = list(args.cmd)
-        if cmd and cmd[0] == "--":
-            cmd = cmd[1:]
+        cmd = explicit_cmd if explicit_cmd else list(args.cmd)
         if not cmd:
             print(fast_json.dumps({"ok": False, "error": "missing_command_after_--"}))
             return 2
