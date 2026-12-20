@@ -341,6 +341,7 @@ def distill_markdown_file(
     obsidian_path: Path | None = OBSIDIAN_INDEX_PATH,
     max_rules: int = DEFAULT_MAX_RULES,
     use_llm: bool = True,
+    model: str = "helium",
 ) -> dict[str, Any]:
     """Distill reusable wins, gotchas, and workflow rules from a full Markdown chat/doc file."""
     fp = Path(md_path).expanduser().resolve()
@@ -360,8 +361,34 @@ def distill_markdown_file(
     extracted: list[dict[str, str]] = []
     llm_used = False
 
+    model_used = ""
     if use_llm:
+        from omega_core.harness import call_provider
         from omega_core.llm_pool import call_free_llm
+
+        model_map = {
+            "helium": "agy/gemini-helium-high",
+            "hydrogen": "agy/gemini-4-hydrogen-high",
+        }
+        preferred = model_map.get(model.lower(), model)
+        cascade = [preferred] + [
+            m for m in ("agy/gemini-helium-high", "agy/gemini-4-hydrogen-high") if m != preferred
+        ]
+
+        def _ask_distill(p_text: str) -> tuple[str, str]:
+            for spec in cascade:
+                res = call_provider(
+                    spec,
+                    [{"role": "user", "content": p_text}],
+                    max_tokens=2048,
+                    timeout_s=35.0,
+                )
+                if res.get("ok") and res.get("text"):
+                    return str(res["text"]), spec
+            res = call_free_llm(p_text, max_tokens=2048, timeout_s=25.0, json_mode=True)
+            if res.get("ok") and res.get("text"):
+                return str(res["text"]), str(res.get("model") or res.get("provider") or "llm_pool")
+            return "", ""
 
         for idx, ch in enumerate(chunks, 1):
             prompt = (
@@ -373,13 +400,15 @@ def distill_markdown_file(
                 "Return at most 4 rules for this chunk.\n\n"
                 f"Chunk {idx}/{len(chunks)}:\n{ch}"
             )
-            res = call_free_llm(prompt, max_tokens=1024, timeout_s=25.0, json_mode=True)
-            if not res.get("ok"):
+            raw_txt, used_m = _ask_distill(prompt)
+            if not raw_txt:
                 continue
+            model_used = used_m
             try:
-                txt = res["text"].strip()
-                m = re.search(r"\{.*\}", txt, re.DOTALL)
-                parsed = fast_json.loads(m.group(0) if m else txt)
+                txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt.strip(), flags=re.IGNORECASE)
+                start = txt.find("{")
+                end = txt.rfind("}")
+                parsed = fast_json.loads(txt[start : end + 1] if start != -1 and end > start else txt)
                 for item in (parsed.get("rules") or [])[:4]:
                     rule_txt = str(item.get("rule") or "").strip()
                     trig = str(item.get("trigger") or "chat_lesson").strip()
@@ -433,6 +462,7 @@ def distill_markdown_file(
         "file": str(fp),
         "chunks_scanned": len(chunks),
         "llm_used": llm_used,
+        "model_used": model_used,
         "new_rules_added": added,
         "rules_updated": updated,
         "rules_pruned": pruned,
@@ -462,6 +492,7 @@ def main_distill(argv: list[str] | None = None) -> int:
 
     p_file = sub.add_parser("file", help="Distill reusable rules from a full Markdown chat or doc file")
     p_file.add_argument("path", help="Path to .md file")
+    p_file.add_argument("--model", default="helium", help="Preferred model: helium (default) or hydrogen")
     p_file.add_argument("--no-llm", action="store_true", help="Use fast offline heuristic extraction only")
     p_file.add_argument("--max-rules", type=int, default=DEFAULT_MAX_RULES)
 
@@ -470,7 +501,7 @@ def main_distill(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv or ["run"])
     if args.action == "file":
-        out = distill_markdown_file(args.path, max_rules=args.max_rules, use_llm=not args.no_llm)
+        out = distill_markdown_file(args.path, max_rules=args.max_rules, use_llm=not args.no_llm, model=args.model)
         print(fast_json.dumps(out, indent=2))
         return 0
     if args.action == "list":

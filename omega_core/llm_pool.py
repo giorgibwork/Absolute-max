@@ -70,6 +70,14 @@ def _build_providers() -> list[dict[str, Any]]:
             "api_key": gkey,
             "timeout_s": 20.0,
         })
+        providers.append({
+            "name": "gemini_helium",
+            "kind": "gemini_native",
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent",
+            "model": "gemini-helium",
+            "api_key": gkey,
+            "timeout_s": 30.0,
+        })
 
     if os.environ.get("GROQ_API_KEY"):
         providers.append({
@@ -192,11 +200,10 @@ def _call_gemini_native(
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": gen_cfg,
     }
-    url = f"{provider['url']}?key={provider['api_key']}"
     req = urllib.request.Request(
-        url,
+        provider["url"],
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": "omega-llm-pool/1.0"},
+        headers={"Content-Type": "application/json", "x-goog-api-key": provider["api_key"], "User-Agent": "omega-llm-pool/1.0"},
         method="POST",
     )
     eff_timeout = min(timeout_s or provider["timeout_s"], provider["timeout_s"])
