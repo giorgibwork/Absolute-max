@@ -52,13 +52,50 @@ def reset_cooldowns() -> None:
 def _build_providers() -> list[dict[str, Any]]:
     providers: list[dict[str, Any]] = []
 
+    if os.environ.get("GEMINI_API_KEY"):
+        gkey = os.environ["GEMINI_API_KEY"]
+        providers.append({
+            "name": "gemini_flash",
+            "kind": "gemini_native",
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent",
+            "model": "gemini-3-flash-preview",
+            "api_key": gkey,
+            "timeout_s": 25.0,
+        })
+        providers.append({
+            "name": "gemini_flash_lite",
+            "kind": "gemini_native",
+            "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent",
+            "model": "gemini-3.1-flash-lite",
+            "api_key": gkey,
+            "timeout_s": 20.0,
+        })
+
     if os.environ.get("GROQ_API_KEY"):
         providers.append({
             "name": "groq",
             "url": "https://api.groq.com/openai/v1/chat/completions",
             "model": "llama-3.3-70b-versatile",
             "api_key": os.environ["GROQ_API_KEY"],
-            "timeout_s": 10.0,
+            "timeout_s": 12.0,
+        })
+
+    if os.environ.get("CEREBRAS_API_KEY"):
+        providers.append({
+            "name": "cerebras",
+            "url": "https://api.cerebras.ai/v1/chat/completions",
+            "model": "llama-3.3-70b",
+            "api_key": os.environ["CEREBRAS_API_KEY"],
+            "timeout_s": 12.0,
+        })
+
+    if os.environ.get("SAMBANOVA_API_KEY"):
+        providers.append({
+            "name": "sambanova",
+            "url": "https://api.sambanova.ai/v1/chat/completions",
+            "model": "Meta-Llama-3.3-70B-Instruct",
+            "api_key": os.environ["SAMBANOVA_API_KEY"],
+            "timeout_s": 14.0,
         })
 
     if os.environ.get("NVIDIA_API_KEY"):
@@ -67,7 +104,25 @@ def _build_providers() -> list[dict[str, Any]]:
             "url": "https://integrate.api.nvidia.com/v1/chat/completions",
             "model": "meta/llama-3.3-70b-instruct",
             "api_key": os.environ["NVIDIA_API_KEY"],
-            "timeout_s": 12.0,
+            "timeout_s": 14.0,
+        })
+
+    if os.environ.get("MISTRAL_API_KEY"):
+        providers.append({
+            "name": "mistral",
+            "url": "https://api.mistral.ai/v1/chat/completions",
+            "model": "mistral-small-latest",
+            "api_key": os.environ["MISTRAL_API_KEY"],
+            "timeout_s": 14.0,
+        })
+
+    if os.environ.get("HF_TOKEN"):
+        providers.append({
+            "name": "hf_router",
+            "url": "https://router.huggingface.co/v1/chat/completions",
+            "model": "Qwen/Qwen2.5-72B-Instruct",
+            "api_key": os.environ["HF_TOKEN"],
+            "timeout_s": 16.0,
         })
 
     providers.append({
@@ -119,6 +174,40 @@ def list_providers() -> list[dict[str, Any]]:
             "cooldown_remaining_s": round(cd, 1),
         })
     return out
+
+
+def _call_gemini_native(
+    provider: dict[str, Any],
+    prompt: str,
+    *,
+    max_tokens: int = 1024,
+    timeout_s: float | None = None,
+    json_mode: bool = False,
+) -> str:
+    gen_cfg: dict[str, Any] = {"maxOutputTokens": max_tokens, "temperature": 0.3}
+    if json_mode:
+        gen_cfg["responseMimeType"] = "application/json"
+        gen_cfg["maxOutputTokens"] = max(max_tokens, 4096)
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": gen_cfg,
+    }
+    url = f"{provider['url']}?key={provider['api_key']}"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "User-Agent": "omega-llm-pool/1.0"},
+        method="POST",
+    )
+    eff_timeout = min(timeout_s or provider["timeout_s"], provider["timeout_s"])
+    with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    cands = data.get("candidates") or []
+    if not cands:
+        return ""
+    parts = (cands[0].get("content") or {}).get("parts") or []
+    raw_content = "".join(str(part.get("text") or "") for part in parts)
+    return _strip_thinking(raw_content)
 
 
 def _call_openai_compat(
@@ -212,7 +301,8 @@ def call_free_llm(
                 attempts.append({"provider": prov["name"], "status": "skipped_busy"})
                 continue
         try:
-            text = _call_openai_compat(
+            caller = _call_gemini_native if prov.get("kind") == "gemini_native" else _call_openai_compat
+            text = caller(
                 prov,
                 prompt,
                 max_tokens=max_tokens,
