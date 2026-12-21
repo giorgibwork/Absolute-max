@@ -12,7 +12,7 @@ import sys
 from dataclasses import dataclass
 from typing import Any
 
-VERSION = "10.0.0-apex"
+VERSION = "21.1.0"
 __version__ = VERSION
 
 _VENV_SITE_PACKAGES_MOUNTED = False
@@ -29,18 +29,7 @@ def _venv_swallow(tag: str, exc: BaseException) -> None:
 
 
 def ensure_venv_site_packages() -> bool:
-    """Append repo ``.venv`` site-packages to ``sys.path`` once (idempotent, fail-safe).
-
-    Plain ``python3`` (not ``.venv/bin/python``) cannot otherwise import
-    curl_cffi / trafilatura / pypdf / scrapling. Manually appending
-    site-packages does NOT process ``.pth`` files, so editable installs
-    (Scrapling 0.5.2) stay invisible — replay each ``.pth`` exactly as
-    ``site.py`` would: plain directory lines are appended, ``import ...``
-    lines are executed once (repo's own venv bootstrap, same trust level).
-    Repeat calls are O(1) via the module flag. Returns True iff a ``.venv``
-    site-packages dir for this interpreter exists (mounted or already present).
-    Never raises: an absent ``.venv`` simply returns False.
-    """
+    """Append repo ``.venv`` site-packages and plain directory entries without executing code."""
     global _VENV_SITE_PACKAGES_MOUNTED
     if _VENV_SITE_PACKAGES_MOUNTED:
         return True
@@ -58,34 +47,16 @@ def ensure_venv_site_packages() -> bool:
         if site_packages not in sys.path:
             sys.path.append(site_packages)
         try:
-            pth_entries = sorted(
-                e.path for e in os.scandir(site_packages) if e.name.endswith(".pth") and e.is_file()
-            )
-            exec_lines: list[str] = []
-            added_dirs: list[str] = []
-            for pth_path in pth_entries:
-                try:
-                    with open(pth_path, encoding="utf-8", errors="ignore") as f:
-                        for raw_line in f:
-                            line = raw_line.strip()
-                            if not line or line.startswith("#"):
-                                continue
-                            if line.startswith("import "):
-                                exec_lines.append(line)
-                            elif os.path.isdir(line):
-                                added_dirs.append(line)
-                                if line not in sys.path:
-                                    sys.path.append(line)
-                except Exception as _exc:
-                    _venv_swallow("venv_pth_replay", _exc)
-            # Skip redundant editable finder exec when a plain .pth directory already mounts that package
-            for line in exec_lines:
-                if "__editable___scrapling_" in line and any(d.endswith("/Scrapling") for d in added_dirs):
-                    continue
-                try:
-                    exec(line, {})
-                except Exception as _exc:
-                    _venv_swallow("venv_pth_replay", _exc)
+            for pth_path in sorted(
+                entry.path for entry in os.scandir(site_packages) if entry.name.endswith(".pth") and entry.is_file()
+            ):
+                with open(pth_path, encoding="utf-8", errors="ignore") as handle:
+                    for raw_line in handle:
+                        line = raw_line.strip()
+                        if not line or line.startswith("#") or line.startswith("import "):
+                            continue
+                        if os.path.isdir(line) and line not in sys.path:
+                            sys.path.append(line)
         except Exception as _exc:
             _venv_swallow("venv_pth_scan", _exc)
         _VENV_SITE_PACKAGES_MOUNTED = True

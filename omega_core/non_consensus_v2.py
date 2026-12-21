@@ -1488,10 +1488,10 @@ def prosecute_consensus_slop(
     raw = _call_free_gemini(prompt, max_tokens=512, timeout_s=max(timeout_s, 8), thinking_budget=192, json_mode=True)
     obj = _extract_json_obj(raw)
     if not obj or "error" in obj:
-        return {"ok": True, "verdict": "PASS", "mode": "fail_open_offline", "reason": ""}
+        return {"ok": False, "verdict": "VETO", "mode": "fail_closed_offline", "reason": "prosecutor unavailable; draft blocked"}
     verdict = str(obj.get("verdict") or "").strip().upper()
     if verdict not in ("PASS", "VETO"):
-        return {"ok": True, "verdict": "PASS", "mode": "fail_open_offline", "reason": ""}
+        return {"ok": False, "verdict": "VETO", "mode": "fail_closed_offline", "reason": "prosecutor unavailable; draft blocked"}
     if verdict != "VETO":
         return {"ok": True, "verdict": "PASS", "mode": "gemini_prosecutor_free", "reason": str(obj.get("reason") or "")}
     return {

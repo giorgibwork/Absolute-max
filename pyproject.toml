@@ -1,7 +1,7 @@
 [project]
 name = "omega-os"
 version = "21.1.0"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 
 [tool.ruff]
 target-version = "py312"

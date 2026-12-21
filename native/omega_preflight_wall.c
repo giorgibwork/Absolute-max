@@ -173,7 +173,7 @@ int main(int argc, char **argv) {
     const char *home = getenv("HOME");
     if (!home) fallback_python(repo_ptr, argc, argv);
     char statedir[PATH_MAX];
-    snprintf(statedir, sizeof(statedir), "%s/.antigem/state", home);
+    snprintf(statedir, sizeof(statedir), "%.3800s/.antigem/state", home);
     DIR *d = opendir(statedir);
     if (!d) fallback_python(repo_ptr, argc, argv);
 
@@ -185,7 +185,7 @@ int main(int argc, char **argv) {
         if (strncmp(name, "preflight_cache.", 16) != 0) continue;
         if (nl < 5 || strcmp(name + nl - 5, ".sigs") != 0) continue;
         char cand[PATH_MAX];
-        snprintf(cand, sizeof(cand), "%s/%s", statedir, name);
+        snprintf(cand, sizeof(cand), "%.3800s/%.255s", statedir, name);
         int n = verify_sigs(cand, repo);
         if (n >= 50) { files_checked = n; break; }
     }

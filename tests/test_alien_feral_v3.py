@@ -347,7 +347,7 @@ class ArsenalAndCliTests(IsolatedFeralTest):
         self.assertEqual(dropped["score"], 0.2)
         self.assertEqual(calls[0][2].get("threshold"), 0.70)
 
-    def test_prescreen_cli_keyless_fail_open(self):
+    def test_prescreen_cli_keyless_fail_closed(self):
         env = {k: v for k, v in os.environ.items() if k != "GEMINI_API_KEY"}
         env["HOME"] = self.iso  # no ~/.omega_env fallback key
         proc = subprocess.run(
@@ -357,8 +357,8 @@ class ArsenalAndCliTests(IsolatedFeralTest):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr[-800:])
         res = json.loads(proc.stdout)
-        self.assertTrue(res["ok"], res)
-        self.assertTrue(res["kept"], res)  # keyless -> skipped fail-open
+        self.assertFalse(res["ok"], res)
+        self.assertFalse(res["kept"], res)
         self.assertTrue(res["skipped"], res)
 
     def test_cli_nc_feral_and_apex_feral(self):

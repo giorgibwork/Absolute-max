@@ -254,11 +254,13 @@ class TestPruneContextBatch(IsolatedOmegaTest):
         self.assertEqual([it["text"] for it in res["items"]], ["doc0 unique body 0"])
         self.assertEqual(seen["calls"], 1)
 
-    def test_offline_fallback_returns_all_unchanged(self) -> None:
+    def test_offline_fallback_fails_closed(self) -> None:
         with patch.object(decisions, "decide", return_value={"ok": False, "error": "offline"}):
             res = decisions.prune_context_batch("query", self.ITEMS)
+        self.assertFalse(res["ok"])
         self.assertFalse(res["pruned"])
-        self.assertEqual(res["items"], self.ITEMS)
+        self.assertEqual(res["items"], [])
+        self.assertEqual(res["kept_count"], 0)
 
     def test_empty_items_no_call(self) -> None:
         called = {"n": 0}
@@ -420,18 +422,20 @@ class TestObservationalSemanticPrune(IsolatedOmegaTest):
         self.assertEqual(res["items"], [{"text": "keep"}])
         self.assertEqual(mock_prune.call_args.kwargs.get("threshold"), 0.8)
 
-    def test_offline_fallback_never_loses_items(self) -> None:
+    def test_offline_fallback_fails_closed(self) -> None:
         items = [{"text": "a"}, {"text": "b"}]
         with patch.object(decisions, "prune_context_batch", side_effect=RuntimeError("boom")):
             res = self.om.semantic_prune_items("focus", items)
-        self.assertEqual(res["items"], items)
+        self.assertEqual(res["items"], [])
+        self.assertFalse(res["ok"])
         self.assertFalse(res["pruned"])
 
     def test_real_prune_offline_via_decide(self) -> None:
         items = [{"text": "a"}, {"text": "b"}]
         with patch.object(decisions, "decide", return_value={"ok": False, "error": "offline"}):
             res = self.om.semantic_prune_items("focus", items)
-        self.assertEqual(res["items"], items)
+        self.assertEqual(res["items"], [])
+        self.assertFalse(res["ok"])
         self.assertFalse(res["pruned"])
 
 

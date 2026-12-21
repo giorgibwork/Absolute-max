@@ -104,12 +104,12 @@ async function ensureChromiumRunning() {
   const bin = process.env.EGO_CHROMIUM_BIN || "chromium-browser";
   const args = [
     "--headless=new",
-    "--no-sandbox",
     "--disable-gpu",
     "--disable-dev-shm-usage",
     "--mute-audio",
     "--disable-blink-features=AutomationControlled",
     `--user-agent=${DEFAULT_UA}`,
+    `--remote-debugging-address=127.0.0.1`,
     `--remote-debugging-port=${CDP_PORT}`,
     `--user-data-dir=${PROFILE_DIR}`,
     "--window-size=412,860",

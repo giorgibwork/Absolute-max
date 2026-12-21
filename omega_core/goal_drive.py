@@ -406,10 +406,10 @@ def _audit_cognition(goal_req: str, draft: str, conv_id: str, code_edited: bool,
             return fn(goal_req, draft, code_edited=code_edited) or {}
         except Exception as _exc:
             _omega_swallow("goal_drive_cognition", _exc)
-            return {"verdict": "PASS", "defects": [], "error": type(_exc).__name__}
+            return {"verdict": "REVISE", "defects": [{"code": "COGNITION_AUDIT_UNAVAILABLE", "detail": type(_exc).__name__}], "error": type(_exc).__name__}
     except Exception as _exc:
         _omega_swallow("goal_drive_cognition", _exc)
-        return {"verdict": "PASS", "defects": [], "error": type(_exc).__name__}
+        return {"verdict": "REVISE", "defects": [{"code": "COGNITION_AUDIT_UNAVAILABLE", "detail": type(_exc).__name__}], "error": type(_exc).__name__}
 
 
 def _decide_is_patched() -> bool:
@@ -691,7 +691,10 @@ def audit_goal_completion(goal_req: str, draft: str, *, workspace: str | None = 
             gemini_critic = _run_gemini_goal_critic(
                 goal_str, draft_str, reqs, workspace=workspace or p.repo_root, conv_id=conv_id, paths=p
             )
-            if gemini_critic.get("status") == "rejected":
+            if gemini_critic.get("status") in ("unavailable", "parse_error"):
+                failed_gates.append("GEMINI_GOAL_CRITIC")
+                details.append(f"Gate6 GEMINI_GOAL_CRITIC unavailable ({gemini_critic.get('status')})")
+            elif gemini_critic.get("status") == "rejected":
                 failed_gates.append("GEMINI_GOAL_CRITIC")
                 gaps = "; ".join(str(g)[:140] for g in (gemini_critic.get("gaps") or [])[:3])
                 req_fix = str(gemini_critic.get("required_fix") or "")[:240]
@@ -790,12 +793,12 @@ def _run_gemini_goal_critic(
         res = _cmod.call_gemini_rest(prompt, timeout_s=25)
     except Exception as _exc:
         _omega_swallow("goal_drive_gemini_critic_call", _exc)
-        return {"status": "unavailable", "ok": True, "warning": f"Gemini REST error: {_exc}"}
+        return {"status": "unavailable", "ok": False, "warning": f"Gemini REST error: {_exc}"}
 
     if not isinstance(res, dict) or not res.get("ok"):
         return {
             "status": "unavailable",
-            "ok": True,
+            "ok": False,
             "model": (res or {}).get("model", "") if isinstance(res, dict) else "",
             "quota_exhausted": bool((res or {}).get("quota_exhausted")) if isinstance(res, dict) else False,
             "warning": str((res or {}).get("error") or "Gemini REST critic unavailable")[:200],
@@ -815,7 +818,7 @@ def _run_gemini_goal_critic(
     if not isinstance(parsed, dict) or "pass" not in parsed:
         return {
             "status": "parse_error",
-            "ok": True,
+            "ok": False,
             "model": res.get("model", ""),
             "warning": f"non-JSON critic reply: {raw_text[:140]}",
         }

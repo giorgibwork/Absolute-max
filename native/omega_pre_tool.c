@@ -33,8 +33,13 @@ static const char *omega_home(void) {
 static const char *guard_script(void) {
     const char *env = getenv("OMEGA_GUARD_SCRIPT");
     if (env && env[0]) return env;
-    static char path[512];
-    snprintf(path, sizeof(path), "%s/projects/Absolute-max/adapters/antigem/pre_tool_guard.py", omega_home());
+    const char *repo = getenv("OMEGA_REPO");
+    static char path[1024];
+    if (repo && repo[0]) {
+        snprintf(path, sizeof(path), "%.900s/adapters/antigem/pre_tool_guard.py", repo);
+    } else {
+        snprintf(path, sizeof(path), "%.900s/projects/Absolute-max/adapters/antigem/pre_tool_guard.py", omega_home());
+    }
     return path;
 }
 
@@ -146,11 +151,12 @@ static bool under_sub(const char *p, const char *base, const char *sub) {
 
 static bool path_in_safe_roots(const char *p) {
     const char *h = omega_home();
-    return under_sub(p, h, "projects") ||
-           under_sub(p, h, "tools") ||
-           under_sub(p, h, "vermeer_opt") ||
-           under_sub(p, h, ".local/bin") ||
-           under_sub(p, h, ".config/opencode") ||
+    const char *oh = getenv("OMEGA_HOME");
+    const char *tmp = getenv("TMPDIR");
+    return under_sub(p, h, "projects/Absolute-max") ||
+           under_sub(p, h, ".antigem") ||
+           (oh && oh[0] && under_sub(p, oh, "")) ||
+           (tmp && tmp[0] && under_sub(p, tmp, "")) ||
            (strncmp(p, "/sdcard/Documents/OmegaVault/", 29) == 0) ||
            (strcmp(p, "/sdcard/Documents/OmegaVault") == 0);
 }
@@ -346,7 +352,7 @@ static int delegate_to_python(const char *buf, size_t len) {
 
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
-    char *buf = malloc(MAX_FAST_BUF + 1);
+    char *buf = malloc(MAX_FAST_BUF + 2);
     if (!buf) {
         puts("{\"decision\": \"deny\", \"reason\": \"Fail-closed: OOM in omega-pre-tool.\"}");
         return 0;
@@ -376,17 +382,16 @@ int main(void) {
         }
         if (len == MAX_FAST_BUF) truncated = true;
     }
+    if (len > MAX_FAST_BUF) len = MAX_FAST_BUF;
     buf[len] = '\0';
 
-    /* Caller ring: clamp to 0..3, default R2 (matching the Python adapter default).
-       A declared ring does NOT disable the fast path — read-only tools are
-       permitted at every valid ring by the constitutional gate, so a valid ring
-       is safe to fast-path. Only an absent/blank/malformed/out-of-range ring is
-       delegated (fail-closed on ambiguity, never blanket-delegated). */
+    /* Missing, blank, malformed, or out-of-range identity always delegates to
+       the Python R0 fail-closed fallback. A declared valid ring may use the
+       fast path without weakening the underlying policy. */
     const char *ring_env = getenv("OMEGA_CALLER_RING");
     bool ring_delegate = false;
     if (ring_env == NULL) {
-        ring_delegate = false;  // absent ring: host did not declare one
+        ring_delegate = true;
     } else if (ring_env[0] == '\0') {
         ring_delegate = true;   // blank ring -> fail closed via Python parity
     } else {
@@ -405,7 +410,7 @@ int main(void) {
     }
 
     char tool[64];
-    long caller_ring = 2;
+    long caller_ring = 0;
     if (ring_env && ring_env[0]) caller_ring = strtol(ring_env, NULL, 10);
     if (extract_tool_name(buf, tool, sizeof(tool)) &&
         !has_sensitive_or_injection(buf) &&

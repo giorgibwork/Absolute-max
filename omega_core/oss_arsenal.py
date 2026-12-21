@@ -101,6 +101,20 @@ class _MiniGraph:
         return cycles
 
 
+def _runtime_import_nodes(tree: ast.Module):
+    def walk(nodes):
+        for node in nodes:
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                yield node
+            elif isinstance(node, (ast.If, ast.Try, ast.With)):
+                for field in ("body", "orelse", "finalbody"):
+                    yield from walk(getattr(node, field, []) or [])
+                if isinstance(node, ast.Try):
+                    for handler in node.handlers:
+                        yield from walk(handler.body)
+    yield from walk(tree.body)
+
+
 def code_metrics(root_dir: str = ".") -> dict[str, Any]:
     """Fuse `tokei` LOC breakdown with `networkx` Python import-graph PageRank & cycle detection."""
     t0 = time.perf_counter()
@@ -135,6 +149,7 @@ def code_metrics(root_dir: str = ".") -> dict[str, Any]:
     _tokei_fut = _tokei_ex.submit(_run_tokei)
     # Pure-stdlib _MiniGraph computes identical PageRank + cycles in <2ms (eliminates ~600ms networkx import)
     g = _MiniGraph()
+    g_runtime = _MiniGraph()
     skip_dirs = {".git", ".venv", "venv", "node_modules", "__pycache__", ".ruff_cache"}
     py_files: dict[str, Path] = {}
     for dp, dirs, files in os.walk(root):
@@ -147,6 +162,7 @@ def code_metrics(root_dir: str = ".") -> dict[str, Any]:
                 if mod:
                     py_files[mod] = fp
                     g.add_node(mod)
+                    g_runtime.add_node(mod)
 
     for mod, fp in py_files.items():
         pkg = mod.rsplit(".", 1)[0] if "." in mod else ""
@@ -158,37 +174,48 @@ def code_metrics(root_dir: str = ".") -> dict[str, Any]:
         ckey = (str(fp), pkg)
         cached = _IMPORT_EDGE_CACHE.get(ckey)
         if cached is not None and cached[0] == sig:
-            targets_all = cached[1]
+            targets_all, runtime_targets_all = cached[1], cached[2]
         else:
-            targets_all = []
+            targets_all: list[str] = []
+            runtime_targets_all: list[str] = []
             try:
                 tree = ast.parse(fp.read_text(encoding="utf-8", errors="ignore"))
             except SyntaxError:
                 continue
-            for node in ast.walk(tree):
+
+            def resolve(node, out: list[str], pkg=pkg) -> None:
                 if isinstance(node, ast.Import):
-                    for a in node.names:
-                        targets_all.append(a.name)
+                    for alias in node.names:
+                        out.append(alias.name)
                 elif isinstance(node, ast.ImportFrom):
                     if node.level > 0 and pkg:
                         base_parts = pkg.split(".")[: max(0, len(pkg.split(".")) - (node.level - 1))]
                         base = ".".join(base_parts)
                         if node.module:
-                            targets_all.append(f"{base}.{node.module}" if base else node.module)
+                            out.append(f"{base}.{node.module}" if base else node.module)
                         else:
-                            for a in node.names:
-                                targets_all.append(f"{base}.{a.name}" if base else a.name)
+                            for alias in node.names:
+                                out.append(f"{base}.{alias.name}" if base else alias.name)
                     elif node.module:
-                        targets_all.append(node.module)
+                        out.append(node.module)
+
+            for node in ast.walk(tree):
+                resolve(node, targets_all)
+            for node in _runtime_import_nodes(tree):
+                resolve(node, runtime_targets_all)
             if len(_IMPORT_EDGE_CACHE) > 2048:
                 _IMPORT_EDGE_CACHE.clear()
-            _IMPORT_EDGE_CACHE[ckey] = (sig, targets_all)
-        for t in targets_all:
-            if t in py_files and t != mod:
-                g.add_edge(mod, t)
+            _IMPORT_EDGE_CACHE[ckey] = (sig, targets_all, runtime_targets_all)
+        for target in targets_all:
+            if target in py_files and target != mod:
+                g.add_edge(mod, target)
+        for target in runtime_targets_all:
+            if target in py_files and target != mod:
+                g_runtime.add_edge(mod, target)
 
     top_central: list[dict[str, Any]] = []
     cycles: list[list[str]] = []
+    runtime_cycles: list[list[str]] = []
     if g.number_of_nodes() > 0:
         pr = g.pagerank() if g.number_of_edges() > 0 else {n: 1.0 / g.number_of_nodes() for n in g.nodes()}
         top_central = [
@@ -197,6 +224,10 @@ def code_metrics(root_dir: str = ".") -> dict[str, Any]:
         ]
         for idx, cyc in enumerate(g.simple_cycles()):
             cycles.append(cyc)
+            if idx >= 9:
+                break
+        for idx, cyc in enumerate(g_runtime.simple_cycles()):
+            runtime_cycles.append(cyc)
             if idx >= 9:
                 break
 
@@ -211,6 +242,7 @@ def code_metrics(root_dir: str = ".") -> dict[str, Any]:
             "edges": g.number_of_edges(),
             "top_central": top_central,
             "circular_imports": cycles,
+            "import_time_circular_imports": runtime_cycles,
         },
         "ms": round((time.perf_counter() - t0) * 1000.0, 1),
     }

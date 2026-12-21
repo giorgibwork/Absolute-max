@@ -1,4 +1,4 @@
-# OMEGA APEX / Absolute Max OS — Implementation Status Ledger (`v9.0.0-apex`)
+# OMEGA APEX / Absolute Max OS — Implementation Status Ledger (`v21.1.0-apex`)
 
 - **Host:** AntiGem Android (`aarch64`, POCO F6 Pro `vermeer`)
 - **Primary Model Pin:** `gemini-4-neon-xhigh` (100% pure Gemini 4 + Antigravity — 6 base models, 17 effort endpoints, 2 Gemini quota pools)

@@ -176,10 +176,10 @@ class TestNonConsensusV2Fixes(IsolatedOmegaTest):
                     patch("omega_core.non_consensus_v2._call_free_gemini", return_value='{"note": "no verdict field"}'):
                 r2 = nc.prosecute_consensus_slop("goal", draft)
 
-        self.assertEqual(r1["mode"], "fail_open_offline")
-        self.assertEqual(r1["verdict"], "PASS")
-        self.assertEqual(r2["mode"], "fail_open_offline")
-        self.assertEqual(r2["verdict"], "PASS")
+        self.assertEqual(r1["mode"], "fail_closed_offline")
+        self.assertEqual(r1["verdict"], "VETO")
+        self.assertEqual(r2["mode"], "fail_closed_offline")
+        self.assertEqual(r2["verdict"], "VETO")
 
     def test_decompose_move37_axes_canonical_and_no_kernel_arxiv_leakage(self) -> None:
         canonical = {"contract_dissolution", "control_inversion", "substrate_subsidy", "asymmetry_arbitrage"}

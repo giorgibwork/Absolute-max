@@ -4,8 +4,6 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
-from pathlib import Path
-from unittest import mock
 
 from omega_core import get_paths
 from omega_core.bounty_sniper import _HONEYPOT_TITLE_RX, _SPAM_REPO_RX

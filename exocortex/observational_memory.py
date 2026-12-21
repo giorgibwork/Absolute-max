@@ -1146,23 +1146,23 @@ def run_selftest() -> dict:
 def semantic_prune_items(focus, items, *, threshold=0.70):
     """Decision-2 relevance prune of memory items against ``focus``.
 
-    Thin wrapper over ``omega_core.decisions.prune_context_batch``; any import
-    or API failure degrades gracefully to all items unchanged (``pruned=False``)
-    so memory recall never loses items to a dead judge.
+    Thin wrapper over ``omega_core.decisions.prune_context_batch``; import,
+    API, or judge failure fails closed with no items kept.
     """
     all_items = list(items or [])
     thr = float(threshold)
     fallback = {
-        "ok": True,
+        "ok": False,
         "skipped": True,
-        "items": all_items,
-        "kept_items": all_items,
+        "items": [],
+        "kept_items": [],
         "scores": [],
         "pruned": False,
         "model": "models/gemini-decision-2",
-        "kept_count": len(all_items),
+        "kept_count": 0,
         "input_count": len(all_items),
         "threshold": thr,
+        "error": "decision2_unavailable",
     }
     try:
         from omega_core.decisions import prune_context_batch

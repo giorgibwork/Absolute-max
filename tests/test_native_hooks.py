@@ -23,6 +23,8 @@ RM_RF_PAYLOAD = json.dumps({"toolCall": {"name": "run_command", "args": {"Comman
 SECRET_WRITE = json.dumps({"toolCall": {"name": "write_file", "args": {"Path": "/.mcp_secret", "Content": "x"}}})
 UNKNOWN_TOOL = json.dumps({"toolCall": {"name": "zzz_unknown_tool", "args": {}}})
 R0_WRITE = json.dumps({"toolCall": {"name": "write_file", "args": {"Path": "/x", "Content": "y"}}})
+SAFE_WRITE = json.dumps({"toolCall": {"name": "write_file", "args": {"Path": os.path.join(_REPO, "README.md"), "Content": "x"}}})
+OUTSIDE_WRITE = json.dumps({"toolCall": {"name": "write_file", "args": {"Path": "/etc/omega-audit", "Content": "x"}}})
 
 
 def _run_pre(payload: str, ring: str | None = "2", extra_env: dict | None = None) -> dict:
@@ -73,6 +75,14 @@ class TestPreToolHookSecurity(unittest.TestCase):
 
     def test_r0_write_denied(self):
         d = _run_pre(R0_WRITE, ring="0")
+        self.assertEqual(d.get("decision"), "deny")
+
+    def test_missing_ring_cannot_grant_workspace_write(self):
+        d = _run_pre(SAFE_WRITE, ring=None)
+        self.assertEqual(d.get("decision"), "deny")
+
+    def test_out_of_workspace_write_denied(self):
+        d = _run_pre(OUTSIDE_WRITE, ring="2")
         self.assertEqual(d.get("decision"), "deny")
 
 

@@ -9,6 +9,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.io.File
 
 data class GitSummary(
     val repo: String = "Absolute-max",
@@ -76,12 +77,25 @@ data class TerminalEntry(
 object OmegaApi {
     private const val BASE_URL = "http://127.0.0.1:4444"
 
+    var authToken: String? = null
+
+    private fun loadToken(): String {
+        authToken?.let { if (it.isNotBlank()) return it }
+        System.getenv("OMEGA_DAEMON_TOKEN")?.let { if (it.isNotBlank()) return it }
+        val file = System.getenv("OMEGA_DAEMON_TOKEN_FILE")?.let(::File)
+            ?: File(System.getProperty("user.home"), ".antigem/state/omega_daemon_token")
+        return if (file.isFile) file.readText().trim() else ""
+    }
+
     private fun request(method: String, path: String, body: String? = null, timeoutMs: Int = 45_000): JSONObject {
         val conn = (URL("$BASE_URL$path").openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 5_000
             readTimeout = timeoutMs
             setRequestProperty("Accept", "application/json")
+            loadToken().let { token ->
+                if (token.isNotBlank()) setRequestProperty("Authorization", "Bearer $token")
+            }
             if (body != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -172,8 +186,10 @@ object OmegaApi {
         )
     }
 
-    suspend fun commitAll(message: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        val payload = JSONObject().put("message", message)
+    suspend fun commitAll(message: String, paths: List<String>): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("message", message)
+            .put("paths", JSONArray(paths))
         val res = request("POST", "/api/git/commit", body = payload.toString(), timeoutMs = 15_000)
         val ok = res.optBoolean("ok", false)
         val msg = if (ok) res.optString("stdout", "Committed") else res.optString("stderr", res.optString("error", "Commit failed"))

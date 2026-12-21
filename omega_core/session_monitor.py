@@ -1895,9 +1895,8 @@ class LivelockMonitor:
         path = self._extract_path(args)
         if is_read and path:
             prev = self.file_reads.get(path)
-            if prev is not None:
-                if self.compaction_seq > int(prev.get("compaction_seq", 0)) and self.writes_since_compaction == 0:
-                    self._add_flag("read_compact_reread_cycle")
+            if prev is not None and self.compaction_seq > int(prev.get("compaction_seq", 0)) and self.writes_since_compaction == 0:
+                self._add_flag("read_compact_reread_cycle")
             self.file_reads[path] = {
                 "count": int((prev or {}).get("count", 0)) + 1,
                 "last_turn": turn,

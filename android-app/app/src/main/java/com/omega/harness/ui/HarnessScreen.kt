@@ -382,7 +382,8 @@ fun HarnessScreen() {
                                 if (msg.isEmpty()) return@T3DiffScreen
                                 scope.launch {
                                     runCatching {
-                                        val (_, out) = OmegaApi.commitAll(msg)
+                                        val paths = diffPayload?.files?.map { it.path } ?: emptyList()
+                                        val (_, out) = OmegaApi.commitAll(msg, paths)
                                         commitNote = out
                                         commitMsg = ""
                                         loadDiff()

@@ -319,7 +319,8 @@ class GoalDriveTests(unittest.TestCase):
         saved_home = os.environ.pop("OMEGA_HOME", None)
         os.environ["GEMINI_API_KEY"] = "dummy-test-key"
         try:
-            with mock.patch.object(decisions_mod, "decide", fake_decide):
+            with mock.patch.object(decisions_mod, "decide", fake_decide), \
+                    mock.patch.object(goal_drive_mod, "_run_gemini_goal_critic", return_value={"status": "passed", "ok": True}):
                 r = audit_goal_completion(
                     _GOAL, _CLEAN_DRAFT, code_edited=True, tests_passed=True,
                     verification_ran=True, use_llm=True, paths=self.paths,

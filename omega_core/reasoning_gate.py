@@ -39,9 +39,7 @@ def _is_clarification_or_plan_turn(request: str, draft: str, *, code_edited: boo
         return True
     if _PLAN_ARTIFACT_RX.search(dr):
         return True
-    if "?" in dr and _NUMBERED_CHOICE_RX.search(dr):
-        return True
-    return False
+    return "?" in dr and bool(_NUMBERED_CHOICE_RX.search(dr))
 
 
 def audit(conv_id: str, request: str, draft: str, *, code_edited: bool = False,

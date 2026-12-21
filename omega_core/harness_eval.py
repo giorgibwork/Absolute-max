@@ -18,8 +18,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from omega_core.errors import swallow as _omega_swallow
 from omega_core.replay_harness import normalize_record, replay_fixture
@@ -638,10 +639,7 @@ def _run_cold_audit(eval_dir: Path, eval_summary: dict[str, Any]) -> dict[str, A
             and float(eval_summary.get("mutation_kill_rate") or 0.0) >= 1.0
             and float(eval_summary.get("turn2_token_ratio") or 1.0) < 0.5
         )
-        if eval_summary.get("verdict") == "PASS" or fallback_pass:
-            verdict = "PASS"
-        else:
-            verdict = "FAIL"
+        verdict = "PASS" if eval_summary.get("verdict") == "PASS" or fallback_pass else "FAIL"
         reason = "deterministic_fallback"
     return {
         "ok": True,
