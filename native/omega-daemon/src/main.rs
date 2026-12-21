@@ -239,6 +239,170 @@ fn open_db(db_path: &Path) -> rusqlite::Result<Connection> {
     Ok(con)
 }
 
+fn organism_db_path() -> PathBuf {
+    if let Ok(base) = env::var("OMEGA_HOME") {
+        let path = PathBuf::from(base);
+        if path.is_dir() {
+            return path.join("state/organism.db");
+        }
+    }
+    home_dir().join(".antigem/state/organism.db")
+}
+
+fn open_organism_db() -> rusqlite::Result<Connection> {
+    let path = organism_db_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    }
+    let con = Connection::open(path)?;
+    con.busy_timeout(Duration::from_secs(5))?;
+    con.pragma_update(None, "journal_mode", "WAL")?;
+    con.pragma_update(None, "synchronous", "NORMAL")?;
+    con.execute_batch(
+        "CREATE TABLE IF NOT EXISTS organism_events (\n            event_id TEXT PRIMARY KEY,\n            run_id TEXT NOT NULL,\n            ts INTEGER NOT NULL,\n            kind TEXT NOT NULL,\n            signal_key TEXT NOT NULL,\n            payload TEXT NOT NULL\n        );\n        CREATE TABLE IF NOT EXISTS organism_state (\n            signal_key TEXT PRIMARY KEY,\n            wins INTEGER NOT NULL DEFAULT 0,\n            failures INTEGER NOT NULL DEFAULT 0,\n            last_outcome TEXT NOT NULL DEFAULT '',\n            last_metric REAL NOT NULL DEFAULT 0,\n            updated_at INTEGER NOT NULL\n        );",
+    )?;
+    Ok(con)
+}
+
+async fn api_organism_state() -> Response {
+    let con = match open_organism_db() {
+        Ok(con) => con,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok": false, "error": "organism_state_unavailable"})),
+            )
+                .into_response()
+        }
+    };
+    let result = (|| -> rusqlite::Result<Vec<Value>> {
+        let mut stmt = con.prepare(
+            "SELECT signal_key, wins, failures, last_outcome, last_metric, updated_at FROM organism_state ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "signal_key": row.get::<_, String>(0)?,
+                    "wins": row.get::<_, i64>(1)?,
+                    "failures": row.get::<_, i64>(2)?,
+                    "last_outcome": row.get::<_, String>(3)?,
+                    "last_metric": row.get::<_, f64>(4)?,
+                    "updated_at": row.get::<_, i64>(5)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<Vec<Value>>>()?;
+        Ok(rows)
+    })();
+    match result {
+        Ok(rows) => (StatusCode::OK, Json(json!({"ok": true, "state": rows}))).into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": "organism_state_read_failed"})),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_organism_outcome(Json(body): Json<Value>) -> Response {
+    let signal_key = body
+        .get("signal_key")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let outcome = body
+        .get("outcome")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let run_id = body
+        .get("run_id")
+        .and_then(Value::as_str)
+        .unwrap_or("native")
+        .trim()
+        .to_string();
+    let payload = body.get("payload").cloned().unwrap_or_else(|| json!({}));
+    if signal_key.is_empty()
+        || signal_key.len() > 500
+        || run_id.is_empty()
+        || run_id.len() > 100
+        || !matches!(outcome.as_str(), "win" | "failure" | "blocked")
+        || !payload.is_object()
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "invalid_organism_outcome"})),
+        )
+            .into_response();
+    }
+    let metric = body.get("metric").and_then(Value::as_f64).unwrap_or(0.0);
+    let mut con = match open_organism_db() {
+        Ok(con) => con,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok": false, "error": "organism_state_unavailable"})),
+            )
+                .into_response()
+        }
+    };
+    let transaction = match con.transaction() {
+        Ok(transaction) => transaction,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok": false, "error": "organism_state_write_failed"})),
+            )
+                .into_response()
+        }
+    };
+    let event_id = format!(
+        "native-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    );
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let (wins, failures) = if outcome == "win" { (1, 0) } else { (0, 1) };
+    let write = (|| -> rusqlite::Result<()> {
+        transaction.execute(
+            "INSERT INTO organism_events(event_id, run_id, ts, kind, signal_key, payload) VALUES (?1, ?2, ?3, 'outcome', ?4, ?5)",
+            params![event_id, run_id, now, signal_key, payload.to_string()],
+        )?;
+        transaction.execute(
+            "INSERT INTO organism_state(signal_key, wins, failures, last_outcome, last_metric, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)\n            ON CONFLICT(signal_key) DO UPDATE SET wins=wins+excluded.wins, failures=failures+excluded.failures, last_outcome=excluded.last_outcome, last_metric=excluded.last_metric, updated_at=excluded.updated_at",
+            params![signal_key, wins, failures, outcome, metric, now],
+        )?;
+        Ok(())
+    })();
+    match write {
+        Ok(()) => match transaction.commit() {
+            Ok(()) => (
+                StatusCode::OK,
+                Json(json!({"ok": true, "signal_key": signal_key, "outcome": outcome})),
+            )
+                .into_response(),
+            Err(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok": false, "error": "organism_state_commit_failed"})),
+            )
+                .into_response(),
+        },
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": "organism_state_write_failed"})),
+        )
+            .into_response(),
+    }
+}
+
 fn get_meta(state: &AppState, key: &str, default: Value) -> Value {
     let Ok(con) = state.db.lock() else {
         return default;
@@ -1199,6 +1363,8 @@ async fn main() {
         .route("/api/evolve/status", get(api_evolve_status))
         .route("/api/evolve/baseline", post(api_evolve_baseline))
         .route("/api/evolve/start", post(api_evolve_start))
+        .route("/api/organism/state", get(api_organism_state))
+        .route("/api/organism/outcome", post(api_organism_outcome))
         .route("/api/status", get(api_status))
         .route("/api/providers", get(api_providers))
         .route("/api/threads", get(api_threads))

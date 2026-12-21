@@ -67,10 +67,12 @@ class DaemonAuthTests(unittest.TestCase):
         cls.token_file = home / ".antigem" / "state" / "omega_daemon_token"
         cls.token_file.parent.mkdir(parents=True)
         cls.token_file.write_text("test-token", encoding="utf-8")
+        cls.omega_home = home / ".antigem" / "omega"
+        cls.omega_home.mkdir(parents=True)
         env = dict(os.environ)
         env.update(
             HOME=str(home),
-            OMEGA_HOME=str(home / ".antigem/omega"),
+            OMEGA_HOME=str(cls.omega_home),
             OMEGA_WORKSPACE=str(REPO),
             OMEGA_DB_PATH=str(home / "test.db"),
             OMEGA_DAEMON_TOKEN_FILE=str(cls.token_file),
@@ -134,6 +136,36 @@ class DaemonAuthTests(unittest.TestCase):
 
     def test_commit_requires_explicit_paths(self) -> None:
         status, _ = _request(self.port, "/api/git/commit", token="test-token", payload={"message": "test"})
+        self.assertEqual(status, 400)
+
+    def test_native_outcome_updates_python_organism_prior(self) -> None:
+        key = "https://example.com/native-play"
+        status, body = _request(
+            self.port,
+            "/api/organism/outcome",
+            token="test-token",
+            payload={"run_id": "native-test", "signal_key": key, "outcome": "failure", "metric": 0.0},
+        )
+        self.assertEqual(status, 200, body)
+        status, state = _request(self.port, "/api/organism/state", token="test-token")
+        self.assertEqual(status, 200, state)
+        row = next(item for item in state["state"] if item["signal_key"] == key)
+        self.assertEqual(row["failures"], 1)
+        from omega_core import ensure_dirs, get_paths
+        from omega_core.organism import _routing_snapshot
+
+        paths = get_paths(omega_home=str(self.omega_home))
+        ensure_dirs(paths)
+        python_row = next(item for item in _routing_snapshot(paths) if item["signal_key"] == key)
+        self.assertAlmostEqual(python_row["utility"], 1.0 / 3.0, places=6)
+
+    def test_native_outcome_rejects_invalid_input(self) -> None:
+        status, _ = _request(
+            self.port,
+            "/api/organism/outcome",
+            token="test-token",
+            payload={"signal_key": "https://example.com/play", "outcome": "maybe"},
+        )
         self.assertEqual(status, 400)
 
 
