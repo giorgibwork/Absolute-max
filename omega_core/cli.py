@@ -65,6 +65,11 @@ def cmd_doctor(args) -> None:
 
 
 def cmd_research(args) -> None:
+    if getattr(args, "edge", False):
+        from omega_core.edge_engine import run_edge_engine
+
+        _jprint(run_edge_engine(" ".join(args.query), discovery_budget_s=8.0))
+        return
     from omega_core.research import ResearchEngine
     eng = ResearchEngine(get_paths())
     res = eng.run(" ".join(args.query), mode=args.mode)
@@ -72,6 +77,28 @@ def cmd_research(args) -> None:
         _jprint(res)
     else:
         print(res.get("brief") or json.dumps(res, indent=2, ensure_ascii=False, default=str))
+
+
+def cmd_edge(args) -> None:
+    if args.scoreboard:
+        from omega_core.intelligence_scoreboard import run_intelligence_scoreboard
+
+        _jprint(run_intelligence_scoreboard())
+        return
+    from omega_core.edge_engine import run_edge_engine
+
+    if not args.query:
+        raise ValueError(" Provide a query or use --scoreboard")
+    constraints = json.loads(args.constraints) if args.constraints else {}
+    if not isinstance(constraints, dict):
+        raise ValueError("--constraints must be a JSON object")
+    _jprint(run_edge_engine(
+        " ".join(args.query),
+        constraints=constraints,
+        max_sources=args.max_sources,
+        discovery_budget_s=args.budget,
+        fetch_timeout=args.fetch_timeout,
+    ))
 
 
 def cmd_crawl(args) -> None:
@@ -782,7 +809,17 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("query", nargs="+")
     pr.add_argument("--mode", default="APEX", choices=["APEX", "DEEP", "MASSIVE", "MAX", "STANDARD", "FAST", "QUICK"], help="Unified single max mode: APEX (500p/300s, all lanes + HyperResearch + 2-hop citations + jury; legacy flags auto-promote to APEX)")
     pr.add_argument("--json", action="store_true")
+    pr.add_argument("--edge", action="store_true", help="Use the end-to-end Edge Engine instead of the legacy research summary")
     pr.set_defaults(func=cmd_research)
+
+    pedge = sub.add_parser("edge", help="Discover, score, and gate executable non-consensus plays")
+    pedge.add_argument("query", nargs="*")
+    pedge.add_argument("--scoreboard", action="store_true", help="Run the unmocked before/after Intelligence Scoreboard")
+    pedge.add_argument("--constraints", default="", help="JSON object for tx_gate deterministic constraints")
+    pedge.add_argument("--max-sources", type=int, default=12)
+    pedge.add_argument("--budget", type=float, default=8.0)
+    pedge.add_argument("--fetch-timeout", type=int, default=6)
+    pedge.set_defaults(func=cmd_edge)
 
     pf = sub.add_parser("fetch", help="Unified stealth web fetch")
     pf.add_argument("url")
