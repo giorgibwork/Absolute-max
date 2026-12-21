@@ -87,6 +87,10 @@ SPEND_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 # 3. Privilege escalation / core bootloop-risky system mutations (non-bootloop uid 2000 reads & reversible tweaks auto-run!)
 PRIVILEGE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
+        re.compile(r"\b(?:su|sudo|adb|rish|axsh|magisk|ksud|fastboot|setenforce)\b"),
+        "Device root or Android shell access requires explicit human approval.",
+    ),
+    (
         re.compile(
             r"(?:^|[;&|]\s*|['\"(]\s*|\b(?:adb\s+shell|rish\s+-c|axsh\s+-c)\s+['\"]?)(?:/(?:usr/)?bin/)?(?:su|sudo|magisk|ksud|fastboot|setenforce)\b|"
             r"\badb\s+(?:root|remount|disable-verity)\b|"
@@ -118,8 +122,12 @@ PRIVILEGE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 
 EXTERNAL_MUTATION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
-        re.compile(r"\bgit\s+push\b[^\n]*\s(?:--force|-f)\b"),
-        "Force-push to remote requires explicit human approval.",
+        re.compile(r"\bgit\s+push\b"),
+        "Remote push requires explicit human approval.",
+    ),
+    (
+        re.compile(r"\b(?:npm|pnpm|yarn|pip|pip3|cargo|go)\s+(?:install|ci|add|get)\b"),
+        "Package installation changes the environment and requires explicit approval.",
     ),
     (
         re.compile(r"\bgh\s+(?:repo\s+delete|pr\s+merge|release\s+delete)\b"),
@@ -161,9 +169,18 @@ MUTATING_CMD_RX = re.compile(
 WRITE_TOOLS = {"write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content"}
 MUTATING_TOOLS = WRITE_TOOLS | {"run_command", "run_workflow"}
 
-SHELL_CHAIN_RX = re.compile(r"[;&|><`$()]|\n")
+SHELL_CHAIN_RX = re.compile(r"&&|\|\||[;|&><`]|\$\(|\n")
 SAFE_AUTO_APPROVE_RX = re.compile(
     r"^(?:omega\s+(?:dashboard|status|feed|code\s+(?:find|callers|outline)|crawl\b[^\n]*--query-only)|git\s+(?:status|diff|log|rev-parse|branch))\b"
+)
+READ_ONLY_CMD_RX = re.compile(
+    r"^(?:git\s+(?:status|diff|log|rev-parse|branch|show|ls-files|remote\s+-v)|"
+    r"omega\s+(?:dashboard|status|feed)|ls|dir|cat|head|tail|less|more|rg|grep|egrep|fgrep|"
+    r"sed\s+-n|awk\s+['\"]?\{print|wc|file|stat|pwd|echo)\b"
+)
+WORKSPACE_CMD_RX = re.compile(
+    r"^(?:git\s+(?:add|commit)|python3?\s+-m\s+(?:unittest|compileall|pytest)|"
+    r"make|cargo\s+test|node\s+--check|bash\s+-n|ruff\s+check)\b"
 )
 
 
@@ -265,8 +282,32 @@ def _is_within_root(target: str, root: str) -> bool:
         rt = os.path.realpath(os.path.expanduser(target))
         rr = os.path.realpath(os.path.expanduser(root))
         return os.path.commonpath([rt, rr]) == rr
-    except ValueError:
+    except (ValueError, OSError):
         return False
+
+
+def _collect_path_values(obj: Any, out: list[str], *, depth: int = 0) -> None:
+    if depth > 12:
+        return
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            key_lc = str(key).lower()
+            if isinstance(value, str) and any(token in key_lc for token in ("path", "file", "target", "destination")):
+                out.append(value)
+            _collect_path_values(value, out, depth=depth + 1)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            _collect_path_values(item, out, depth=depth + 1)
+
+
+def _allowed_write_roots(paths: OmegaPaths, caller_ring: int) -> list[str]:
+    if caller_ring == R1_SANDBOX:
+        return [paths.tmpdir, paths.omega_home]
+    roots = [paths.repo_root, paths.omega_home, paths.tmpdir]
+    vault = "/sdcard/Documents/OmegaVault"
+    if os.path.isdir(vault):
+        roots.append(vault)
+    return roots
 
 
 def _init_delegation_table(paths: OmegaPaths) -> sqlite3.Connection:
@@ -367,19 +408,21 @@ def _check_approved_ticket(paths: OmegaPaths, action_sig: str, *, ttl_s: int = 3
 
 
 def classify_command(cmd: str) -> tuple[str, int, str]:
-    """Return (action_class, required_ring, reason)."""
+    """Return (action_class, required_ring, reason) with deny-by-default semantics."""
+    if not cmd or not cmd.strip():
+        return "UNKNOWN_COMMAND", R3_EXTERNAL_APPROVED + 1, "Empty shell command."
     is_text_search = (
         bool(re.match(r"^\s*(?:rg|grep|git\s+grep)\b", cmd))
         and ">" not in cmd
-        and not re.search(r"(?:&&|\|\||;|\n|\$\(|`)", cmd)
+        and not SHELL_CHAIN_RX.search(cmd)
     )
     for rx, reason in HARD_DENY_PATTERNS:
         if "Blocked /tmp" in reason and is_text_search and not re.search(r"\s/tmp(?:/|\s|$)", cmd):
             continue
         if rx.search(cmd):
             return "DESTRUCTIVE", R3_EXTERNAL_APPROVED + 1, reason
-    if is_text_search:
-        return "READ", R0_READONLY, "Read-only code/text search."
+    if SHELL_CHAIN_RX.search(cmd) and not is_text_search:
+        return "UNKNOWN_COMMAND", R3_EXTERNAL_APPROVED + 1, "Chained shell commands are denied; issue separate commands."
     for rx, reason in SPEND_PATTERNS:
         if rx.search(cmd):
             return "SPEND", R3_EXTERNAL_APPROVED, reason
@@ -389,15 +432,17 @@ def classify_command(cmd: str) -> tuple[str, int, str]:
     for rx, reason in EXTERNAL_MUTATION_PATTERNS:
         if rx.search(cmd):
             return "EXTERNAL_MUTATION", R3_EXTERNAL_APPROVED, reason
-    if MUTATING_CMD_RX.search(cmd):
+    if MUTATING_CMD_RX.search(cmd) or WORKSPACE_CMD_RX.match(cmd):
         return "WORKSPACE_MUTATION", R2_WORKSPACE, "Workspace write/mutation command."
-    return "READ", R0_READONLY, "Read-only or local inspection command."
+    if READ_ONLY_CMD_RX.match(cmd):
+        return "READ", R0_READONLY, "Allowlisted read-only command."
+    return "UNKNOWN_COMMAND", R3_EXTERNAL_APPROVED + 1, "Unrecognized shell command; fail closed."
 
 
-def evaluate_tool_call(
+def _evaluate_tool_call_unchecked(
     payload: dict[str, Any] | None,
     *,
-    caller_ring: int = R2_WORKSPACE,
+    caller_ring: int = R0_READONLY,
     autonomy_mode: str = "PREPARE_ONLY",
     paths: OmegaPaths | None = None,
     raw_parse_error: bool = False,
@@ -405,8 +450,13 @@ def evaluate_tool_call(
 ) -> GateDecision:
     """Evaluate a tool invocation against Constitutional laws (fail-closed)."""
     p = paths or get_paths()
-    # Clamp untrusted caller_ring (R0..R3) so out-of-range values cannot bypass ring checks.
-    caller_ring = max(R0_READONLY, min(R3_EXTERNAL_APPROVED, int(caller_ring or 0)))
+    try:
+        ring = int(caller_ring)
+    except (TypeError, ValueError):
+        return GateDecision("deny", "INVALID_IDENTITY", "Caller ring must be an integer from R0 to R3.", R0_READONLY)
+    if ring < R0_READONLY or ring > R3_EXTERNAL_APPROVED:
+        return GateDecision("deny", "INVALID_IDENTITY", "Caller ring is outside R0 to R3.", R0_READONLY)
+    caller_ring = ring
 
     # TICKET-AND-TOOLS v5.4: no ticket → no high-impact tools
     if ticket is not None:
@@ -512,24 +562,25 @@ def evaluate_tool_call(
                 reason=f"Weakest-Agent gate: caller ring {RING_NAMES.get(caller_ring, caller_ring)} cannot invoke {tool}.",
                 ring_required=R2_WORKSPACE,
             )
-        if caller_ring == R1_SANDBOX and not (_is_within_root(target_path, p.tmpdir) or _is_within_root(target_path, p.omega_home)):
-            return GateDecision(
-                decision="deny",
-                action_class="WORKSPACE_MUTATION",
-                reason=f"Sandbox ring R1_SANDBOX blocked write outside sandbox/tmpdir: {target_path}",
-                ring_required=R2_WORKSPACE,
-            )
+        path_values: list[str] = []
+        if target_path:
+            path_values.append(target_path)
+        _collect_path_values(args, path_values)
+        path_values = list(dict.fromkeys(path_values))
+        if not path_values:
+            return GateDecision("deny", "MALFORMED_INPUT", "Write tool did not provide a target path.", R2_WORKSPACE)
         leaves: list[str] = []
         _collect_string_leaves(args, leaves)
         full_payload_text = "\n".join(leaves)
-        if TAINT_SINK_RX.search(target_path):
-            return GateDecision(
-                decision="force_ask",
-                action_class="PRIVILEGE_CHANGE",
-                reason=f"REV3 write to sensitive credential path requires explicit un-cached approval: {target_path}",
-                ring_required=R3_EXTERNAL_APPROVED,
-                reversibility_class=REV3_HARD_TO_RECOVER,
-            )
+        for target in path_values:
+            if TAINT_SINK_RX.search(target):
+                return GateDecision(
+                    decision="force_ask",
+                    action_class="PRIVILEGE_CHANGE",
+                    reason=f"REV3 write to sensitive credential path requires explicit un-cached approval: {target}",
+                    ring_required=R3_EXTERNAL_APPROVED,
+                    reversibility_class=REV3_HARD_TO_RECOVER,
+                )
         sec_hits = scan_secrets(full_payload_text)
         if sec_hits:
             return GateDecision(
@@ -539,6 +590,16 @@ def evaluate_tool_call(
                 ring_required=R3_EXTERNAL_APPROVED,
                 reversibility_class=REV4_IRREVERSIBLE,
             )
+        allowed_roots = _allowed_write_roots(p, caller_ring)
+        for target in path_values:
+            if not any(_is_within_root(target, root) for root in allowed_roots):
+                return GateDecision(
+                    decision="deny",
+                    action_class="WORKSPACE_MUTATION",
+                    reason=f"Write target is outside approved roots: {target}",
+                    ring_required=R3_EXTERNAL_APPROVED + 1,
+                    reversibility_class=REV3_HARD_TO_RECOVER,
+                )
         return GateDecision("allow", "WORKSPACE_MUTATION", "Permitted workspace file edit.", R2_WORKSPACE, reversibility_class=REV1_RESTORABLE)
 
     # 1b. SPIDES taint gate on read_file / view_file / read_url_content (blocks credential exfil after web taint)
@@ -633,7 +694,7 @@ def evaluate_tool_call(
             and caller_ring >= R2_WORKSPACE
             and stripped_cmd
             and not SHELL_CHAIN_RX.search(stripped_cmd)
-            and SAFE_AUTO_APPROVE_RX.match(stripped_cmd)
+            and READ_ONLY_CMD_RX.match(stripped_cmd)
         ):
             return GateDecision("auto_approve", action_class, "REV0 read-only diagnostic auto-approved.", req_ring, reversibility_class=REV0_NO_EFFECT)
 
@@ -679,6 +740,35 @@ def evaluate_tool_call(
             ring_required=R2_WORKSPACE,
         )
     return GateDecision("allow", "READ", "Permitted tool call.", R0_READONLY)
+
+
+def evaluate_tool_call(
+    payload: dict[str, Any] | None,
+    *,
+    caller_ring: int = R0_READONLY,
+    autonomy_mode: str = "PREPARE_ONLY",
+    paths: OmegaPaths | None = None,
+    raw_parse_error: bool = False,
+    ticket: Ticket | None = None,
+) -> GateDecision:
+    """Public fail-closed gate: no exception or malformed identity can become an allow."""
+    try:
+        return _evaluate_tool_call_unchecked(
+            payload,
+            caller_ring=caller_ring,
+            autonomy_mode=autonomy_mode,
+            paths=paths,
+            raw_parse_error=raw_parse_error,
+            ticket=ticket,
+        )
+    except Exception as exc:
+        return GateDecision(
+            decision="deny",
+            action_class="GATE_EXCEPTION",
+            reason=f"Constitutional gate failed closed: {type(exc).__name__}",
+            ring_required=R3_EXTERNAL_APPROVED + 1,
+            reversibility_class=REV4_IRREVERSIBLE,
+        )
 
 
 # ---------------------------------------------------------------------------

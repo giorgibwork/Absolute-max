@@ -689,10 +689,7 @@ _SPEC_MISSING_SENTINEL = "MISSING"
 
 def lock_spec_hashes(paths: Any) -> dict[str, Any]:
     """Compute SHA-256 hashes of locked test/spec files (anti-reward-hacking lock)."""
-    if isinstance(paths, (str, os.PathLike)):
-        items = [paths]
-    else:
-        items = list(paths or [])
+    items = [paths] if isinstance(paths, (str, os.PathLike)) else list(paths or [])
     locked: dict[str, str] = {}
     for raw in items:
         p = Path(os.path.expanduser(str(raw))).resolve()

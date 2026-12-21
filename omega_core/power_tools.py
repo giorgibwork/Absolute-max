@@ -559,8 +559,11 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
 
     # 2b. Rust omega-daemon :4444 health (auto-heal spawn if down!)
     def _daemon_4444_probe(timeout_s: float = 1.5) -> bool:
+        from omega_core.daemon_auth import auth_headers
+
         try:
-            with urllib.request.urlopen("http://127.0.0.1:4444/api/health", timeout=timeout_s) as _resp:
+            request = urllib.request.Request("http://127.0.0.1:4444/api/health", headers=auth_headers())
+            with urllib.request.urlopen(request, timeout=timeout_s) as _resp:
                 return int(getattr(_resp, "status", 0) or 0) == 200
         except (OSError, ValueError):
             return False
@@ -613,16 +616,12 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
                                 search_paths.append(_sp)
             except OSError:
                 pass
+            from omega_core import pth_directory_entries
+
             for sd in site_dirs:
                 for pth in _glob.glob(os.path.join(sd, "*.pth")):
-                    try:
-                        with open(pth, encoding="utf-8", errors="ignore") as _pf:
-                            for ln in _pf:
-                                s = ln.strip()
-                                if s and not s.startswith(("#", "import ")) and os.path.isdir(s):
-                                    search_paths.append(s)
-                    except OSError:
-                        pass
+                    with contextlib.suppress(OSError):
+                        search_paths.extend(pth_directory_entries(pth))
             return {m: (_ilm.PathFinder.find_spec(m, search_paths) is not None) for m in _VENV_MODS}
         venv_py = os.path.join(REPO_ROOT, ".venv", "bin", "python3")
         if not os.path.isfile(venv_py):

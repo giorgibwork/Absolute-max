@@ -49,8 +49,8 @@ static const char *omega_home(void) {
 }
 static const char *router_script(void) {
     const char *h = omega_home();
-    static char path[512];
-    snprintf(path, sizeof(path), "%s/projects/Absolute-max/adapters/antigem/pre_invocation_router.py", h);
+    static char path[1024];
+    snprintf(path, sizeof(path), "%.900s/projects/Absolute-max/adapters/antigem/pre_invocation_router.py", h);
     return path;
 }
 
@@ -257,7 +257,7 @@ static int delegate_to_python(const char *buf, size_t len) {
 }
 
 int main(void) {
-    char *buf = malloc(MAX_FAST_BUF + 1);
+    char *buf = malloc(MAX_FAST_BUF + 2);
     if (!buf) { puts("{}"); return 0; }
     size_t len = 0;
     bool truncated = false;
@@ -268,6 +268,7 @@ int main(void) {
         len += (size_t)r;
     }
     if (len == MAX_FAST_BUF) truncated = true;
+    if (len > MAX_FAST_BUF) len = MAX_FAST_BUF;
     buf[len] = '\0';
 
     if (len == 0) { puts("{}"); free(buf); return 0; }

@@ -111,7 +111,7 @@ def _load_vibe_shield():
 
 
 def _quota_shield() -> dict:
-    """Hard 5% floor check for sparing stages; fail-open if shield unavailable."""
+    """Hard 5% floor check for sparing stages; unavailable shield denies sparing."""
     try:
         module = _load_vibe_shield()
         if module is not None and hasattr(module, "check_quota_floor"):
@@ -119,8 +119,8 @@ def _quota_shield() -> dict:
             if isinstance(result, dict):
                 return result
     except Exception:
-        return {"allow_sparing_neon": True, "action": "ALLOW_NEON_UNMETERED_FALLBACK_READY"}
-    return {"allow_sparing_neon": True, "action": "ALLOW_NEON_UNMETERED_FALLBACK_READY"}
+        return {"allow_sparing_neon": False, "action": "DENY_NEON_SHIELD_UNAVAILABLE"}
+    return {"allow_sparing_neon": False, "action": "DENY_NEON_SHIELD_UNAVAILABLE"}
 
 
 def _today() -> str:
@@ -137,7 +137,7 @@ def _spend_file() -> dict:
 def pick(stage: str) -> dict:
     if stage in ("orchestrate", "synth", "review"):
         quota = _quota_shield()
-        if not quota.get("allow_sparing_neon", True):
+        if not quota.get("allow_sparing_neon", False):
             return {"ok": True, "engine": "opencode/deepseek-v4.1-flash-free",
                     "sparing": False, "quota_shield_triggered": True,
                     "min_remaining_pct": quota.get("min_remaining_pct"),
@@ -161,7 +161,7 @@ def pick(stage: str) -> dict:
 def spend(stage: str) -> dict:
     if stage in ("orchestrate", "synth", "review"):
         quota = _quota_shield()
-        if not quota.get("allow_sparing_neon", True):
+        if not quota.get("allow_sparing_neon", False):
             print(f"QUOTA FLOOR for {stage}: {quota.get('min_remaining_pct')}% remaining "
                   f"<= 5.0% - sparing Neon/Carbon refused, use free pool",
                   file=sys.stderr)

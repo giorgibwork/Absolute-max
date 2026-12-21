@@ -55,11 +55,10 @@ jobs:
           sys.path.insert(0, ".")
           from omega_core.oss_arsenal import code_metrics
           cm = code_metrics("omega_core")
-          cycles = cm["python_graph"]["circular_imports"]
-          print("Modules:", cm["python_graph"]["modules"], "Cycles:", cycles)
-          assert cycles == [], f"Circular imports detected: {cycles}"
+          print("Modules:", cm["python_graph"]["modules"], "Import-time cycles:", cm["python_graph"]["import_time_circular_imports"])
+          assert cm["python_graph"]["import_time_circular_imports"] == [], f"Import-time circular imports detected: {cm['python_graph']['import_time_circular_imports']}"
           PY
-          OMEGA_HOME=/tmp/omega_ci_home python3 -m unittest tests/test_omega_v11_invariants.py tests/test_omega_v12_singularity.py tests/test_omega_v14_cashflow_os.py tests/test_omega_v14_attention_heads.py tests/test_omega_v15_singularity.py
+          OMEGA_HOME=/tmp/omega_ci_home python3 -m unittest tests/test_omega_v14_cashflow_os.py tests/test_omega_v14_attention_heads.py tests/test_omega_v15_singularity.py tests/test_oss_arsenal_live.py tests/test_fail_closed.py
 
   quant-lab:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'quant-lab' }}

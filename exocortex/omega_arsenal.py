@@ -492,8 +492,7 @@ def prescreen(text: str) -> dict:
 
     Scores one copied text for scout-worthiness in ONE batched Decision-2
     call (``prune_context_batch``, threshold 0.70). Offline/keyless runs
-    degrade to ``kept=True`` (fail-open: the caller's local sensitive and
-    gatekeeper fences already ran first). Persisted via ``_persist`` so
+    fail closed with ``kept=False``. Persisted via ``_persist`` so
     the AntiGem watcher reads the verdict back from ``last_runs.json``;
     ``text_hash`` matches the Kotlin ``Contract.textHash`` normalization
     (lowercase, whitespace-collapsed, SHA-256 hex) for race detection.
@@ -505,9 +504,9 @@ def prescreen(text: str) -> dict:
     text_hash = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
     if not normalized:
         return _persist("prescreen", {
-            "ok": True, "text_hash": text_hash, "kept": True, "score": None,
+            "ok": False, "text_hash": text_hash, "kept": False, "score": None,
             "skipped": True, "pruned": False, "model": "", "threshold": 0.70,
-            "empty": True,
+            "empty": True, "error": "empty_input",
         })
     from omega_core.decisions import prune_context_batch
 
@@ -518,14 +517,15 @@ def prescreen(text: str) -> dict:
     )
     scores = verdict.get("all_scores") or verdict.get("scores") or []
     result = {
-        "ok": True,
+        "ok": bool(verdict.get("ok", False)),
         "text_hash": text_hash,
-        "kept": int(verdict.get("kept_count") or 0) > 0,
+        "kept": bool(verdict.get("ok", False)) and int(verdict.get("kept_count") or 0) > 0,
         "score": scores[0] if scores else None,
         "skipped": bool(verdict.get("skipped")),
         "pruned": bool(verdict.get("pruned")),
         "model": str(verdict.get("model") or ""),
         "threshold": verdict.get("threshold"),
+        "error": verdict.get("error", ""),
     }
     return _persist("prescreen", result)
 

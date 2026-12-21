@@ -42,9 +42,14 @@ static const char *get_home_dir(void) {
 }
 
 static const char *get_repo_root(void) {
-    static char repo[512];
+    static char repo[2048];
     if (!repo[0]) {
-        snprintf(repo, sizeof(repo), "%s/projects/Absolute-max", get_home_dir());
+        const char *override = getenv("OMEGA_REPO");
+        if (override && override[0]) {
+            snprintf(repo, sizeof(repo), "%.1900s", override);
+        } else {
+            snprintf(repo, sizeof(repo), "%.1900s/projects/Absolute-max", get_home_dir());
+        }
     }
     return repo;
 }
@@ -204,7 +209,7 @@ static void trigger_daemon_autostart(void) {
             dup2(devnull, 2);
             if (devnull > 2) close(devnull);
         }
-        char daemon_script[512];
+        char daemon_script[4096];
         snprintf(daemon_script, sizeof(daemon_script), "%s/omega_core/daemon.py", get_repo_root());
         char *args[] = {"python3", "-S", daemon_script, "serve", NULL};
         execvp("python3", args);
@@ -309,7 +314,7 @@ static void exec_python_fallback(const char *script_path, bool use_dash_s, int e
     char **args = (char **)calloc((size_t)max_args, sizeof(char *));
     if (!args) _exit(1);
     const char *py_bin = "python3";
-    char venv_py[512]; snprintf(venv_py, sizeof(venv_py), "%s/.venv/bin/python3", get_repo_root());
+    char venv_py[4096]; snprintf(venv_py, sizeof(venv_py), "%s/.venv/bin/python3", get_repo_root());
     if (!use_dash_s && access(venv_py, X_OK) == 0) py_bin = venv_py;
     int idx = 0;
     args[idx++] = (char *)py_bin;
@@ -369,7 +374,7 @@ static bool is_daemon_fast_cli(int argc, char **argv) {
 }
 
 static const char *hook_script_for(const char *ev) {
-    static char ev_path[512];
+    static char ev_path[4096];
     if (strcmp(ev, "session_start") == 0) { snprintf(ev_path, sizeof(ev_path), "%s/adapters/antigem/session_start.py", get_repo_root()); return ev_path; }
     if (strcmp(ev, "pre_invocation") == 0) { snprintf(ev_path, sizeof(ev_path), "%s/adapters/antigem/pre_invocation_router.py", get_repo_root()); return ev_path; }
     if (strcmp(ev, "pre_tool") == 0) { snprintf(ev_path, sizeof(ev_path), "%s/adapters/antigem/pre_tool_guard.py", get_repo_root()); return ev_path; }
@@ -504,6 +509,6 @@ int main(int argc, char **argv) {
     }
 
     /* Heavy/network/write CLI commands or offline daemon -> direct cli.py exec */
-    { char cli_py[512]; snprintf(cli_py, sizeof(cli_py), "%s/omega_core/cli.py", get_repo_root()); exec_python_fallback(cli_py, false, cli_argc, cli_argv, NULL); }
+    { char cli_py[4096]; snprintf(cli_py, sizeof(cli_py), "%s/omega_core/cli.py", get_repo_root()); exec_python_fallback(cli_py, false, cli_argc, cli_argv, NULL); }
     return 1;
 }

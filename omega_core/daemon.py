@@ -16,7 +16,6 @@ Features:
 """
 from __future__ import annotations
 
-import concurrent.futures
 import fcntl
 import hashlib
 import importlib.util
@@ -48,21 +47,22 @@ from omega_core import (
     get_paths,
     locked_file_op,
 )
-from omega_core.compact_anchor import update_anchor_from_tool
 from omega_core.errors import swallow as _omega_swallow
-from omega_core.kernel import evaluate_tool_call
-from omega_core.memory import KnowledgeFabric
-from omega_core.router import route_invocation
 import contextlib
 
 MAX_FRAME = 4 * 1024 * 1024
 
-# Load stop_verify module cleanly once at daemon startup
-_STOP_PATH = os.path.join(_REPO, "adapters", "antigem", "stop_verify.py")
-_stop_spec = importlib.util.spec_from_file_location("omega_stop_verify", _STOP_PATH)
-_stop_mod = importlib.util.module_from_spec(_stop_spec)
-assert _stop_spec and _stop_spec.loader
-_stop_spec.loader.exec_module(_stop_mod)
+def _load_stop_mod():
+    global _stop_mod
+    if "_stop_mod" not in globals():
+        stop_path = os.path.join(_REPO, "adapters", "antigem", "stop_verify.py")
+        spec = importlib.util.spec_from_file_location("omega_stop_verify", stop_path)
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["omega_stop_verify"] = module
+        spec.loader.exec_module(module)
+        globals()["_stop_mod"] = module
+    return globals()["_stop_mod"]
 
 # PostToolUse compiled regexes (identical to adapters/antigem/post_tool_audit.py)
 _WEB_RX = re.compile(
@@ -156,6 +156,8 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
     _v20_spill_large_output(tool, payload)
 
     try:
+        from omega_core.compact_anchor import update_anchor_from_tool
+
         update_anchor_from_tool(conv_id, tool, args, ok=not bool(err), err=err, paths=paths)
     except Exception as e:
         print(f"[DAEMON] anchor update failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
@@ -285,6 +287,8 @@ def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, A
     if served_to_credit:
         def _bg_credit(keys: list[str], positive: bool) -> None:
             try:
+                from omega_core.memory import KnowledgeFabric
+
                 kf = KnowledgeFabric(paths)
                 for k in keys:
                     try:
@@ -331,12 +335,14 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
             payload = None
             parse_err = True
         if caller_ring_raw is None:
-            ring = R2_WORKSPACE
+            ring = R0_READONLY
         else:
             try:
                 ring = int(caller_ring_raw)
             except ValueError:
                 ring = R0_READONLY
+        from omega_core.kernel import evaluate_tool_call
+
         dec = evaluate_tool_call(payload, caller_ring=ring, raw_parse_error=parse_err, paths=paths)
         if dec.decision in ("allow", "auto_approve") and isinstance(payload, dict):
             try:
@@ -380,6 +386,8 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
         payload = {}
 
     if event == "session_start":
+        from omega_core.memory import KnowledgeFabric
+
         cid = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"
         kf = KnowledgeFabric(paths)
         compiled = kf.compile_context(task_family="global", mission_id=None, caller_ring=R2_WORKSPACE, budget_chars=4000, telegraphic=True, conv_id=cid)
@@ -389,6 +397,8 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
         return 0, fast_json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": ctx}}]}, ensure_ascii=False) + "\n"
 
     if event == "pre_invocation":
+        from omega_core.router import route_invocation
+
         out = route_invocation(payload, paths=paths)
         return 0, fast_json.dumps(out, ensure_ascii=False) + "\n"
 
@@ -397,7 +407,7 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
         return 0, fast_json.dumps(out, ensure_ascii=False) + "\n"
 
     if event == "stop":
-        out = _stop_mod.evaluate_stop(payload, paths=paths)
+        out = _load_stop_mod().evaluate_stop(payload, paths=paths)
         return 0, fast_json.dumps(out, ensure_ascii=False) + "\n"
 
     return 1, fast_json.dumps({"error": f"unknown_hook:{event}"}) + "\n"
@@ -552,6 +562,8 @@ def serve(sock_path: str | None = None) -> None:
             except Exception as _exc:
                 _omega_swallow("daemon", _exc, hot=True)
             slots.release()
+
+    import concurrent.futures
 
     hook_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="omega-hook")
     cli_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="omega-cli")

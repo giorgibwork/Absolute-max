@@ -1,9 +1,10 @@
 use axum::{
-    extract::{Path as AxumPath, State},
+    extract::{Path as AxumPath, Request, State},
     http::StatusCode,
+    middleware::{self, Next},
     response::{
         sse::{Event, KeepAlive, Sse},
-        Html, IntoResponse,
+        Html, IntoResponse, Response,
     },
     routing::{get, post},
     Json, Router,
@@ -15,6 +16,7 @@ use serde_json::{json, Value};
 use std::{
     convert::Infallible,
     env,
+    io::{Read, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
     process::Stdio,
@@ -123,6 +125,7 @@ async fn spawn_detached(cmd: &str) {
 struct AppState {
     workspace: PathBuf,
     db_path: PathBuf,
+    auth_token: String,
     db: Mutex<Connection>,
     git_lock: tokio::sync::Mutex<()>,
     services: RwLock<Vec<ServiceStatus>>,
@@ -142,6 +145,75 @@ fn home_dir() -> PathBuf {
     env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn generate_token() -> String {
+    let mut bytes = [0u8; 32];
+    if let Ok(mut random) = std::fs::File::open("/dev/urandom") {
+        if random.read_exact(&mut bytes).is_ok() {
+            return bytes.iter().map(|b| format!("{:02x}", b)).collect();
+        }
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{:016x}{:016x}", nanos, std::process::id())
+}
+
+fn token_file_path() -> PathBuf {
+    env::var("OMEGA_DAEMON_TOKEN_FILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home_dir().join(".antigem/state/omega_daemon_token"))
+}
+
+fn load_or_create_token() -> String {
+    if let Ok(token) = env::var("OMEGA_DAEMON_TOKEN") {
+        if !token.trim().is_empty() {
+            return token.trim().to_string();
+        }
+    }
+    let path = token_file_path();
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        let existing = existing.trim();
+        if !existing.is_empty() {
+            return existing.to_string();
+        }
+    }
+    let token = generate_token();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("failed to create daemon token directory");
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path).expect("failed to open daemon token file");
+    file.write_all(token.as_bytes()).expect("failed to write daemon token file");
+    token
+}
+
+async fn auth_middleware(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.uri().path().starts_with("/api/") {
+        let authorized = request
+            .headers()
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .map(|token| token == state.auth_token)
+            .unwrap_or(false);
+        if !authorized {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+    }
+    next.run(request).await
 }
 
 fn open_db(db_path: &Path) -> rusqlite::Result<Connection> {
@@ -165,6 +237,170 @@ fn open_db(db_path: &Path) -> rusqlite::Result<Connection> {
         [],
     )?;
     Ok(con)
+}
+
+fn organism_db_path() -> PathBuf {
+    if let Ok(base) = env::var("OMEGA_HOME") {
+        let path = PathBuf::from(base);
+        if path.is_dir() {
+            return path.join("state/organism.db");
+        }
+    }
+    home_dir().join(".antigem/state/organism.db")
+}
+
+fn open_organism_db() -> rusqlite::Result<Connection> {
+    let path = organism_db_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    }
+    let con = Connection::open(path)?;
+    con.busy_timeout(Duration::from_secs(5))?;
+    con.pragma_update(None, "journal_mode", "WAL")?;
+    con.pragma_update(None, "synchronous", "NORMAL")?;
+    con.execute_batch(
+        "CREATE TABLE IF NOT EXISTS organism_events (\n            event_id TEXT PRIMARY KEY,\n            run_id TEXT NOT NULL,\n            ts INTEGER NOT NULL,\n            kind TEXT NOT NULL,\n            signal_key TEXT NOT NULL,\n            payload TEXT NOT NULL\n        );\n        CREATE TABLE IF NOT EXISTS organism_state (\n            signal_key TEXT PRIMARY KEY,\n            wins INTEGER NOT NULL DEFAULT 0,\n            failures INTEGER NOT NULL DEFAULT 0,\n            last_outcome TEXT NOT NULL DEFAULT '',\n            last_metric REAL NOT NULL DEFAULT 0,\n            updated_at INTEGER NOT NULL\n        );",
+    )?;
+    Ok(con)
+}
+
+async fn api_organism_state() -> Response {
+    let con = match open_organism_db() {
+        Ok(con) => con,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok": false, "error": "organism_state_unavailable"})),
+            )
+                .into_response()
+        }
+    };
+    let result = (|| -> rusqlite::Result<Vec<Value>> {
+        let mut stmt = con.prepare(
+            "SELECT signal_key, wins, failures, last_outcome, last_metric, updated_at FROM organism_state ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(json!({
+                    "signal_key": row.get::<_, String>(0)?,
+                    "wins": row.get::<_, i64>(1)?,
+                    "failures": row.get::<_, i64>(2)?,
+                    "last_outcome": row.get::<_, String>(3)?,
+                    "last_metric": row.get::<_, f64>(4)?,
+                    "updated_at": row.get::<_, i64>(5)?,
+                }))
+            })?
+            .collect::<rusqlite::Result<Vec<Value>>>()?;
+        Ok(rows)
+    })();
+    match result {
+        Ok(rows) => (StatusCode::OK, Json(json!({"ok": true, "state": rows}))).into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": "organism_state_read_failed"})),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_organism_outcome(Json(body): Json<Value>) -> Response {
+    let signal_key = body
+        .get("signal_key")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let outcome = body
+        .get("outcome")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let run_id = body
+        .get("run_id")
+        .and_then(Value::as_str)
+        .unwrap_or("native")
+        .trim()
+        .to_string();
+    let payload = body.get("payload").cloned().unwrap_or_else(|| json!({}));
+    if signal_key.is_empty()
+        || signal_key.len() > 500
+        || run_id.is_empty()
+        || run_id.len() > 100
+        || !matches!(outcome.as_str(), "win" | "failure" | "blocked")
+        || !payload.is_object()
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "invalid_organism_outcome"})),
+        )
+            .into_response();
+    }
+    let metric = body.get("metric").and_then(Value::as_f64).unwrap_or(0.0);
+    let mut con = match open_organism_db() {
+        Ok(con) => con,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok": false, "error": "organism_state_unavailable"})),
+            )
+                .into_response()
+        }
+    };
+    let transaction = match con.transaction() {
+        Ok(transaction) => transaction,
+        Err(_) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok": false, "error": "organism_state_write_failed"})),
+            )
+                .into_response()
+        }
+    };
+    let event_id = format!(
+        "native-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    );
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0);
+    let (wins, failures) = if outcome == "win" { (1, 0) } else { (0, 1) };
+    let write = (|| -> rusqlite::Result<()> {
+        transaction.execute(
+            "INSERT INTO organism_events(event_id, run_id, ts, kind, signal_key, payload) VALUES (?1, ?2, ?3, 'outcome', ?4, ?5)",
+            params![event_id, run_id, now, signal_key, payload.to_string()],
+        )?;
+        transaction.execute(
+            "INSERT INTO organism_state(signal_key, wins, failures, last_outcome, last_metric, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)\n            ON CONFLICT(signal_key) DO UPDATE SET wins=wins+excluded.wins, failures=failures+excluded.failures, last_outcome=excluded.last_outcome, last_metric=excluded.last_metric, updated_at=excluded.updated_at",
+            params![signal_key, wins, failures, outcome, metric, now],
+        )?;
+        Ok(())
+    })();
+    match write {
+        Ok(()) => match transaction.commit() {
+            Ok(()) => (
+                StatusCode::OK,
+                Json(json!({"ok": true, "signal_key": signal_key, "outcome": outcome})),
+            )
+                .into_response(),
+            Err(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok": false, "error": "organism_state_commit_failed"})),
+            )
+                .into_response(),
+        },
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"ok": false, "error": "organism_state_write_failed"})),
+        )
+            .into_response(),
+    }
 }
 
 fn get_meta(state: &AppState, key: &str, default: Value) -> Value {
@@ -512,6 +748,7 @@ async fn api_diff(State(state): State<Arc<AppState>>) -> Json<Value> {
 #[derive(Deserialize)]
 struct CommitReq {
     message: Option<String>,
+    paths: Option<Vec<String>>,
 }
 
 async fn api_git_commit(
@@ -525,13 +762,28 @@ async fn api_git_commit(
             Json(json!({"ok": false, "error": "commit_message_required"})),
         );
     }
-    let _guard = state.git_lock.lock().await;
-    let (rc1, _, err1) = run_git(&state.workspace, &["add", "-A"]).await;
-    if rc1 != 0 {
+    let paths = body.paths.unwrap_or_default();
+    if paths.is_empty() {
         return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"ok": false, "error": err1})),
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "paths_required"})),
         );
+    }
+    if paths.iter().any(|path| path.starts_with('/') || path.split('/').any(|part| part == "..")) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"ok": false, "error": "invalid_repo_path"})),
+        );
+    }
+    let _guard = state.git_lock.lock().await;
+    for path in &paths {
+        let (rc, _, err) = run_git(&state.workspace, &["add", "--", path]).await;
+        if rc != 0 {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"ok": false, "error": err})),
+            );
+        }
     }
     let (rc2, out2, err2) = run_git(&state.workspace, &["commit", "-m", &msg]).await;
     drop(_guard);
@@ -563,10 +815,10 @@ async fn api_terminal(
             Json(json!({"ok": false, "error": "empty_cmd"})),
         );
     }
-    if is_forbidden_shell(&cmd) {
+    if is_forbidden_shell(&cmd) || !python_command_allowed(&state, &cmd).await {
         return (
             StatusCode::FORBIDDEN,
-            Json(json!({"ok": false, "error": "blocked_by_android_shell_guard"})),
+            Json(json!({"ok": false, "error": "blocked_by_fail_closed_gate"})),
         );
     }
     let t0 = Instant::now();
@@ -656,6 +908,22 @@ async fn bridge_python(state: &AppState, code: &str, payload: Value) -> Value {
         Ok(Err(e)) => json!({"ok": false, "error": e.to_string()}),
         Err(_) => json!({"ok": false, "error": "python_bridge_timeout_60s"}),
     }
+}
+
+async fn python_command_allowed(state: &AppState, cmd: &str) -> bool {
+    let script = r#"
+import json, os
+from omega_core.kernel import R2_WORKSPACE, evaluate_tool_call
+b = json.loads(os.environ.get("OMEGA_DAEMON_PAYLOAD", "{}"))
+d = evaluate_tool_call(
+    {"conversationId": "daemon", "toolCall": {"name": "run_command", "args": {"CommandLine": b.get("cmd", "")}}},
+    caller_ring=R2_WORKSPACE,
+    autonomy_mode=os.environ.get("OMEGA_AUTONOMY_MODE", "PREPARE_ONLY"),
+)
+print(json.dumps({"allowed": d.decision in ("allow", "auto_approve")}))
+"#;
+    let result = bridge_python(state, script, json!({"cmd": cmd})).await;
+    result.get("allowed").and_then(|value| value.as_bool()).unwrap_or(false)
 }
 
 async fn api_run(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> Json<Value> {
@@ -1031,6 +1299,7 @@ async fn main() {
         .map(|v| v != "0" && v.to_lowercase() != "false")
         .unwrap_or(true);
 
+    let auth_token = load_or_create_token();
     let con = open_db(&db_path).expect("failed to open SQLite WAL database");
     let mut watched = default_watched();
     let init_flags = vec![true; watched.len()];
@@ -1040,6 +1309,7 @@ async fn main() {
     let state = Arc::new(AppState {
         workspace,
         db_path,
+        auth_token,
         db: Mutex::new(con),
         git_lock: tokio::sync::Mutex::new(()),
         services: RwLock::new(initial_services),
@@ -1093,6 +1363,8 @@ async fn main() {
         .route("/api/evolve/status", get(api_evolve_status))
         .route("/api/evolve/baseline", post(api_evolve_baseline))
         .route("/api/evolve/start", post(api_evolve_start))
+        .route("/api/organism/state", get(api_organism_state))
+        .route("/api/organism/outcome", post(api_organism_outcome))
         .route("/api/status", get(api_status))
         .route("/api/providers", get(api_providers))
         .route("/api/threads", get(api_threads))
@@ -1104,6 +1376,7 @@ async fn main() {
         .route("/api/run", post(api_run))
         .route("/api/think", post(api_think))
         .route("/api/sse", get(api_sse))
+        .layer(middleware::from_fn_with_state(state.clone(), auth_middleware))
         .with_state(state);
 
     let addr: SocketAddr = format!("{host}:{port}")

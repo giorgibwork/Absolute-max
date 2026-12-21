@@ -1164,6 +1164,8 @@ PROFILE_LADDER = ("chrome_android",) + DESKTOP_PROFILES + ("chrome99_android", "
 
 # Browser-like header sets matched to each profile family (keep order — JA4H
 # fingerprints header order, not just names).
+_CHROME_UA = "Mozilla/5.0 (Linux; Android 15; POCO F6 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
 _PROFILE_HEADERS: dict[str, dict[str, str]] = {
     "chrome": {
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
@@ -1717,7 +1719,6 @@ class StealthFetcher:
 
         if sf is None and cr is None:
             attempts.append({"tier": "scrapling_curl_cffi", "ok": False, "reason": "impersonation_unavailable"})
-            return self._fallback(url, timeout, attempts, t0, reason="impersonation_unavailable")
 
         last_block = ""
         consecutive_errors = 0
@@ -1854,7 +1855,7 @@ class StealthFetcher:
         return self._finish_raw(raw, str(r.url), url, int(r.status_code), hdrs, "curl_cffi_stealth", profile, attempts, t0)
 
     def _fallback(self, url: str, timeout: int, attempts: list[dict[str, Any]], t0: float, reason: str) -> StealthResult:
-        hdrs = {"User-Agent": _WIKI_UA} if _is_wikimedia(url) else _profile_headers("chrome")
+        hdrs = {"User-Agent": _WIKI_UA} if _is_wikimedia(url) else {"User-Agent": _CHROME_UA, **_profile_headers("chrome")}
 
         # Tier 2: httpx HTTP/2 with domain-smart headers
         try:

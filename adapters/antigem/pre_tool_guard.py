@@ -21,7 +21,7 @@ _REPO = os.environ.get("OMEGA_REPO") or os.path.expanduser("~/projects/Absolute-
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
-from omega_core import R0_READONLY, R2_WORKSPACE
+from omega_core import R0_READONLY, R3_EXTERNAL_APPROVED
 from omega_core.kernel import evaluate_tool_call
 
 
@@ -39,14 +39,18 @@ def main() -> None:
 
     raw_ring = os.environ.get("OMEGA_CALLER_RING")
     if raw_ring is None:
-        ring = R2_WORKSPACE
+        ring = R0_READONLY
     else:
         try:
             ring = int(raw_ring)
         except ValueError:
-            # Fail-closed to R0_READONLY on malformed caller ring env var
             ring = R0_READONLY
-    dec = evaluate_tool_call(payload, caller_ring=ring, raw_parse_error=parse_err)
+    try:
+        dec = evaluate_tool_call(payload, caller_ring=ring, raw_parse_error=parse_err)
+    except Exception as exc:
+        from omega_core.kernel import GateDecision
+
+        dec = GateDecision("deny", "GATE_EXCEPTION", f"Pre-tool gate failed closed: {type(exc).__name__}", R3_EXTERNAL_APPROVED + 1)
     if dec.decision in ("allow", "auto_approve") and isinstance(payload, dict):
         try:
             from omega_core.cognitive_kernel import check_pre_tool_cognition

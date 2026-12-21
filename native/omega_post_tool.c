@@ -52,8 +52,8 @@ static const char *audit_script(void) {
     const char *env = getenv("OMEGA_AUDIT_SCRIPT");
     if (env && env[0]) return env;
     const char *h = omega_home();
-    static char path[512];
-    snprintf(path, sizeof(path), "%s/projects/Absolute-max/adapters/antigem/post_tool_audit.py", h);
+    static char path[1024];
+    snprintf(path, sizeof(path), "%.900s/projects/Absolute-max/adapters/antigem/post_tool_audit.py", h);
     return path;
 }
 
@@ -258,7 +258,7 @@ static int run_detached(const char *buf, size_t len) {
 
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
-    char *buf = malloc(MAX_FAST_BUF + 1);
+    char *buf = malloc(MAX_FAST_BUF + 2);
     if (!buf) {
         puts("{}");
         return 0;
@@ -281,6 +281,7 @@ int main(void) {
         len += (size_t)r;
     }
     if (len == MAX_FAST_BUF) truncated = true;
+    if (len > MAX_FAST_BUF) len = MAX_FAST_BUF;
     buf[len] = '\0';
 
     if (len == 0) {

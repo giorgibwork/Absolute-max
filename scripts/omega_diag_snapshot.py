@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
 
 def _run(cmd: list[str]) -> str:
     try:
@@ -19,9 +21,12 @@ def _run(cmd: list[str]) -> str:
 
 
 def main() -> int:
+    from omega_core.daemon_auth import auth_headers
+
     daemon = {"up": False}
     try:
-        with urllib.request.urlopen("http://127.0.0.1:4444/api/health", timeout=2) as resp:
+        request = urllib.request.Request("http://127.0.0.1:4444/api/health", headers=auth_headers())
+        with urllib.request.urlopen(request, timeout=2) as resp:
             daemon = json.loads(resp.read().decode("utf-8", errors="replace"))
     except Exception as exc:
         daemon = {"up": False, "error": type(exc).__name__}

@@ -22,11 +22,21 @@ jobs:
           python-version: "3.12"
       - name: Install ruff
         run: python -m pip install --quiet ruff
+      - name: Build native C hooks
+        run: make -C native clean all CC=gcc
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Build Rust daemon
+        run: cargo build --manifest-path native/omega-daemon/Cargo.toml
+      - name: Rust unit tests
+        run: cargo test --manifest-path native/omega-daemon/Cargo.toml
       - name: Ruff lint
-        run: ruff check --exclude tests/unfakeable_everything_test.py omega_core exocortex adapters/antigem/post_tool_audit.py tests
+        run: ruff check omega_core exocortex adapters/antigem/post_tool_audit.py tests
       - name: Portable unit tests
         env:
           OMEGA_HOME: ${{ runner.temp }}/omega_ci_home
+          OMEGA_REPO: ${{ github.workspace }}
+          OMEGA_DAEMON_BIN: ${{ github.workspace }}/native/omega-daemon/target/debug/omega-daemon
         run: |
           mkdir -p "$HOME/projects" "$OMEGA_HOME"
           ln -sfn "$GITHUB_WORKSPACE" "$HOME/projects/Absolute-max"
@@ -50,10 +60,11 @@ jobs:
               "test_verification_and_decision_engines.py",
               "test_alien_feral_v3.py",
               "test_omega_e2e_gate.py",
+              "unfakeable_everything_test.py",
           }
           loader = unittest.TestLoader()
           suite = unittest.TestSuite()
-          for path in sorted(glob.glob("tests/test_*.py")):
+          for path in sorted(glob.glob("tests/test_*.py") + glob.glob("tests/*_test.py")):
               if os.path.basename(path) in DEVICE_ONLY:
                   continue
               mod = "tests." + os.path.basename(path)[:-3]

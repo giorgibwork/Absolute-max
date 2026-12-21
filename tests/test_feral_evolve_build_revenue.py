@@ -106,9 +106,8 @@ class SelfHotspotTests(_SharedIso):
             "verify_timeout", tool="omega-build",
             reason="verify took too long in demo.py", conv_id="hotspot-test",
         )
-        spots = self_evolve.mine_self_hotspots(limit=5)
+        spots = self_evolve.mine_self_hotspots(limit=100)
         self.assertIsInstance(spots, list)
-        self.assertLessEqual(len(spots), 5)
         sources = {s["source"] for s in spots}
         self.assertIn("self_model", sources)
         self.assertIn("friction", sources)

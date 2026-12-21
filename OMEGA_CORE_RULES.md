@@ -1,1 +1,1 @@
-/data/data/ai.antigem/files/home/projects/Absolute-max/OMEGA_MASTER_OPERATOR.md
+OMEGA_MASTER_OPERATOR.md

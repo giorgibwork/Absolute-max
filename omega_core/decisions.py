@@ -443,7 +443,7 @@ def prune_context_batch(
     """Relevance-filter up to ``max_items`` items in ONE batched Decision-2 call.
 
     Keeps only items with ``noul >= threshold``, sorted by descending noul.
-    Offline/unavailable returns all items unchanged with ``pruned=False``.
+    Offline/unavailable fails closed with no items kept.
     """
     use_model = model or DEFAULT_DECISION_MODEL
     all_items = list(items or [])
@@ -467,9 +467,9 @@ def prune_context_batch(
     answers = _answers_or_none(res)
     if answers is None:
         return {
-            "ok": True, "skipped": True, "items": all_items, "kept_items": all_items, "scores": [],
-            "pruned": False, "model": use_model, "kept_count": len(all_items),
-            "input_count": len(all_items), "threshold": thr,
+            "ok": False, "skipped": True, "items": [], "kept_items": [], "scores": [],
+            "pruned": False, "model": use_model, "kept_count": 0,
+            "input_count": len(all_items), "threshold": thr, "error": "decision2_unavailable",
         }
     lowered = {str(k).lower(): v for k, v in answers.items()}
     ordered = list(answers.values())

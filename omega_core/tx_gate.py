@@ -178,6 +178,7 @@ def audit_research_lanes(
     min_lanes: int = 2,
     max_age_years: int = 3,
     current_year: int | None = None,
+    preserve_primary: bool = False,
 ) -> dict[str, Any]:
     """Enforce non-consensus at data-ingestion time: drop SEO/blog & stale items, require >=min_lanes."""
     yr_now = current_year or datetime.datetime.now(datetime.UTC).year
@@ -196,12 +197,18 @@ def audit_research_lanes(
             dropped_seo += 1
             continue
 
+        lane = _classify_lane(url, title)
+        primary_lane = lane in {"primary_code", "papers_specs", "cn_ru_alt", "hostile_issues"} or str(item.get("edge_lane") or "") in {
+            "github_primary",
+            "papers_primary",
+            "cn_ru_practitioner",
+            "niche_feed",
+        }
         years = [int(y) for y in _YEAR_RX.findall(f"{url} {title} {snippet}")]
-        if years and max(years) < (yr_now - max_age_years):
+        if years and max(years) < (yr_now - max_age_years) and not (preserve_primary and primary_lane):
             dropped_stale += 1
             continue
 
-        lane = _classify_lane(url, title)
         lanes.add(lane)
         survivors.append({**item, "lane": lane})
 

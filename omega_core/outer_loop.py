@@ -49,7 +49,7 @@ PROTECTED_PATTERNS = (
 
 HELD_OUT_TEST_FILES = (
     "tests/test_superagent_upgrades.py",
-    "tests/test_verification_and_decision_engines.py",
+    "tests/test_fail_closed.py",
 )
 
 DEFAULT_MAX_DIFF_LINES = 80

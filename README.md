@@ -1,6 +1,6 @@
 # OMEGA APEX / Absolute Max OS — Personal AI Operating System
 
-**$0.00 · pure Python 3.14 stdlib + SQLite · model-disposable · host-independent · runs live on AntiGem (ARM64 Android, non-root).**
+**$0.00 · stdlib-first Python + SQLite · optional free integrations · model-disposable · portable core · AntiGem Android integration.**
 
 This is **not** a collection of ideas. It is the actual, running source code of OMEGA — a personal AI operating system, executing live on Android under AntiGem. Every file here is code that is either in the running process or verified by a test that runs against it. Nothing here is aspirational vapor.
 
@@ -82,17 +82,17 @@ The `omega-enforce` OpenCode plugin injects this contract into every request (co
 
 ---
 
-## 5. Key live capabilities (verified green)
+## 5. Key capabilities (portable verification; live Android UNVERIFIED)
 
 - **`omega apex --feral`** (online): feral swarm → Decision-2 tournament → proven winner with `[UNASKED 100x LEAP — SURVIVED GUILLOTINE]` tag (~40s live)
 - **`omega apex --offline`** (deterministic): ~1.1s, Move-37 source
 - **`omega hub connect --offline`**: hub ready — 437 mind events, 14 scout cards, 62 deals
 - **`omega om status`**: 140 observations, reflecting, 437 mind model chars
-- **Decision-2 prescreen**: 0-output-token clipboard scoring, p>=0.70 threshold, fail-open offline/keyless
+- **Decision-2 prescreen**: 0-output-token clipboard scoring, p>=0.70 threshold, fail-closed offline/keyless
 - **`omega build selftest`**: Planner→Coder→Test→Audit→Rebuild loop, rc=0
 - **`omega v21 ironclad`**: ok=True, 5-layer verification, 0 defects
 - **`omega doctor`**: ok=True, 0 failed checks
-- **Test suite**: 763 tests OK (4 skipped), rc=0 (full `unittest discover -s tests`)
+- **Portable test suite**: 727 tests OK (2 skipped), rc=0 (CI-equivalent discovery)
 - **Selftest**: 44/44 checks passed
 - **OpenCode doctor**: ok=True, 0 issues
 
@@ -135,7 +135,7 @@ omega apex --feral --offline "speed up kernel benchmark latency on the phone"
 omega mission new "Ship verified patch" --family coding --accept "all unit tests pass"
 ```
 
-Requirements: Python 3.14+ stdlib only. No external dependencies. Runs on AntiGem Android today; any Linux/macOS/VPS tomorrow.
+Requirements: Python 3.12+ for the stdlib core. Optional research/browser integrations use their own free packages. Live Android/AntiGem behavior is UNVERIFIED until run on device.
 
 ---
 
@@ -176,4 +176,4 @@ Core operating intentions:
 
 ---
 
-*Built, verified, and shipped live on ARM64 Android under AntiGem. `omega doctor` → ok=True. 763 tests OK. 44/44 selftest. CI green.*
+*Portable CI covers lint, native C, Rust, and portable tests. Live Android/AntiGem behavior remains UNVERIFIED in this environment.*

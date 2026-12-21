@@ -10,7 +10,7 @@ import path from "node:path";
 import os from "node:os";
 import { spawn } from "node:child_process";
 
-const CDP_HOST = process.env.EGO_CDP_HOST || "127.0.0.1";
+const CDP_HOST = "127.0.0.1";
 const CDP_PORT = Number(process.env.EGO_CDP_PORT || 19333);
 const CDP_BASE = `http://${CDP_HOST}:${CDP_PORT}`;
 const PROFILE_DIR =
@@ -26,6 +26,10 @@ const REFS_FILE = path.join(STATE_DIR, "refs.json");
 const DEFAULT_UA =
   process.env.EGO_USER_AGENT ||
   "Mozilla/5.0 (Linux; Android 15; POCO F6 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
+const IS_ANDROID =
+  os.platform() === "android" ||
+  (process.env.EGO_PLATFORM || "").toLowerCase() === "android" ||
+  Boolean(process.env.TERMUX_VERSION);
 
 function ensureStateDir() {
   fs.mkdirSync(STATE_DIR, { recursive: true });
@@ -104,12 +108,13 @@ async function ensureChromiumRunning() {
   const bin = process.env.EGO_CHROMIUM_BIN || "chromium-browser";
   const args = [
     "--headless=new",
-    "--no-sandbox",
     "--disable-gpu",
     "--disable-dev-shm-usage",
     "--mute-audio",
     "--disable-blink-features=AutomationControlled",
+    ...(IS_ANDROID ? ["--no-sandbox"] : []),
     `--user-agent=${DEFAULT_UA}`,
+    `--remote-debugging-address=127.0.0.1`,
     `--remote-debugging-port=${CDP_PORT}`,
     `--user-data-dir=${PROFILE_DIR}`,
     "--window-size=412,860",

@@ -31,10 +31,11 @@ REPO = Path(__file__).resolve().parent.parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-
 def _http_json(url: str, *, method: str = "GET", payload: dict[str, Any] | None = None, timeout: int = 12) -> tuple[int, Any]:
+    from omega_core.daemon_auth import auth_headers
+
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {"User-Agent": "omega-e2e-gate/2.0"}
+    headers = {"User-Agent": "omega-e2e-gate/2.0", **auth_headers()}
     if data is not None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
