@@ -576,7 +576,7 @@ def _scrapling_spawn_worker() -> subprocess.Popen[str] | None:
         )
         ready_line = proc.stdout.readline() if proc.stdout else ""
         if not ready_line:
-            proc.kill()
+            _reap_scrapling_worker(proc)
             return None
         with _SCRAPLING_POOL_LOCK:
             _SCRAPLING_ALL.append(proc)
@@ -584,6 +584,25 @@ def _scrapling_spawn_worker() -> subprocess.Popen[str] | None:
     except Exception as _exc:
         _omega_swallow("research_scrapling_worker_start", _exc, hot=True)
         return None
+
+
+def _reap_scrapling_worker(proc: subprocess.Popen[str]) -> None:
+    """Close worker pipes, terminate if still alive, and reap exit status to prevent fd/zombie leaks."""
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception as _sexc:
+                _omega_swallow("research_scrapling_pipe_close", _sexc, hot=True)
+    if proc.poll() is None:
+        try:
+            proc.kill()
+        except Exception as _kexc:
+            _omega_swallow("research_scrapling_worker_kill", _kexc, hot=True)
+    try:
+        proc.wait(timeout=1.0)
+    except Exception as _wexc:
+        _omega_swallow("research_scrapling_worker_wait", _wexc, hot=True)
 
 
 def _scrapling_worker_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str]:
@@ -608,11 +627,11 @@ def _scrapling_worker_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str]:
                 proc.stdin.flush()
                 rlist, _, _ = select.select([proc.stdout], [], [], t_sec + 6)
                 if not rlist:
-                    proc.kill()
+                    _reap_scrapling_worker(proc)
                     continue
                 resp_line = proc.stdout.readline()
                 if not resp_line:
-                    proc.kill()
+                    _reap_scrapling_worker(proc)
                     continue
                 payload = fast_json.loads(resp_line)
                 with _SCRAPLING_POOL_LOCK:
@@ -620,10 +639,7 @@ def _scrapling_worker_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str]:
                 return int(payload.get("status", 0) or 0), str(payload.get("text", ""))[:cap]
             except Exception as _exc:
                 _omega_swallow("research_scrapling_worker_req", _exc, hot=True)
-                try:
-                    proc.kill()
-                except Exception as _kexc:
-                    _omega_swallow("research_scrapling_worker_kill", _kexc, hot=True)
+                _reap_scrapling_worker(proc)
     return 0, ""
 
 _SCRAPLING_SPAWN_TRIED = False

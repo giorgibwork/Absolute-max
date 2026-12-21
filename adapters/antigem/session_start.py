@@ -108,7 +108,22 @@ def main() -> None:
         with socket.create_connection(("127.0.0.1", 4444), timeout=0.06):
             _daemon_up = True
     except OSError:
-        _daemon_up = False
+        _daemon_bin = os.path.expanduser("~/.local/bin/omega-daemon")
+        if os.path.isfile(_daemon_bin) and os.access(_daemon_bin, os.X_OK):
+            with contextlib.suppress(Exception):
+                _dlog_dir = os.path.expanduser("~/logs")
+                os.makedirs(_dlog_dir, exist_ok=True)
+                with open(os.path.join(_dlog_dir, "omega_daemon.log"), "ab") as _dlog:
+                    subprocess.Popen(
+                        [_daemon_bin],
+                        stdin=subprocess.DEVNULL,
+                        stdout=_dlog,
+                        stderr=_dlog,
+                        start_new_session=True,
+                    )
+                __import__('time').sleep(0.18)
+                with socket.create_connection(("127.0.0.1", 4444), timeout=0.12):
+                    _daemon_up = True
     _err_path = os.path.expanduser("~/.antigem/state/errors.jsonl")
     _err_bytes = os.path.getsize(_err_path) if os.path.isfile(_err_path) else 0
     _pin_count = 0
