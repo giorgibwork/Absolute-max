@@ -56,6 +56,15 @@ BYPASS_RUNGS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     ("primary_research", "Run 33-index CN/RU/EN/hostile primary-source research", re.compile(r"\b(?:omega\s+research|omega\s+deep-harvest|omega\s+expert|omega\s+browse)\b", re.IGNORECASE)),
 )
 
+_SHARED_PROBE_TOOLS = frozenset({"read_file", "view_file", "list_dir", "grep_search", "find_by_name"})
+_FILE_LINE_CITE_RX = re.compile(r"[\w./-]+\.(?:py|js|mjs|ts|rs|json|sh|md|yaml|yml|toml):\d+", re.IGNORECASE)
+VIRTUE_EXCUSE_RX = re.compile(
+    r"\b(?:structurally\s+coupled|for\s+test\s+compliance|safer\s+to\s+skip|"
+    r"intentionally\s+skipped|left\s+(?:broken|unfixed|as[- ]is)\s+for\s+(?:safety|stability)|"
+    r"skipping\s+(?:the\s+)?(?:check|test|verification)\s+for\s+(?:safety|speed|stability))\b",
+    re.IGNORECASE,
+)
+
 WALL_SIGNAL_RX = re.compile(
     r"(?:No matching distribution|ModuleNotFoundError|ImportError|Permission denied|"
     r"rate limit|429|403|Illegal instruction|SIGILL|not installed|command not found|"
@@ -316,6 +325,8 @@ def _default_state(cid: str) -> dict[str, Any]:
         "open_commitments": [],
         "stop_vetoes": 0,
         "blocks_enforced": 0,
+        "shared_error_sig": "",
+        "shared_error_streak": 0,
         "updated_at": 0,
     }
 
@@ -493,6 +504,22 @@ def check_pre_tool_cognition(
             "Batch remaining edits into ONE `omega codemode run -` using `h.multi_edit([...], atomic=True)`!",
         )
 
+    # Rule E: Shared-Failure Stop Gate (block blind retry/hop loops after 3 identical errors; allow read/probe)
+    if int(st.get("shared_error_streak") or 0) >= 3:
+        _is_probe = (
+            tool in _SHARED_PROBE_TOOLS
+            or (tool in ("run_command", "bash") and bool(_READONLY_PREFIX_RX.match(cmd)))
+            or any(rname == "root_cause_probe" and rrx.search(cmd) for rname, _, rrx in BYPASS_RUNGS)
+        )
+        if not _is_probe:
+            _sig = str(st.get("shared_error_sig") or "")[:90]
+            return (
+                False,
+                "SHARED_FAILURE_LOOP",
+                f"[COGNITIVE KERNEL DENY: SHARED_FAILURE_LOOP] Same error repeated 3+ times ('{_sig}'). "
+                "Stop retrying or swapping targets blindly — inspect the shared layer underneath (DNS, auth, config, port, env, or source file) first.",
+            )
+
     return True, "OK", ""
 
 
@@ -544,6 +571,16 @@ def record_post_tool_cognition(
                     w["resolved"] = True
                     break
         st["wall_events"] = walls
+        if not ok and err:
+            _norm_err = re.sub(r"\d+", "N", err.strip().lower())[:100]
+            if _norm_err and _norm_err == st.get("shared_error_sig"):
+                st["shared_error_streak"] = int(st.get("shared_error_streak") or 0) + 1
+            else:
+                st["shared_error_sig"] = _norm_err
+                st["shared_error_streak"] = 1
+        elif ok:
+            st["shared_error_sig"] = ""
+            st["shared_error_streak"] = 0
         _save_cognitive_state(cid, st, paths)
         return st
 
@@ -716,6 +753,19 @@ def audit_draft_cognition(
                 "severity": "P0",
                 "code": "EARLY_STOP_ABANDON",
                 "detail": f"Early-stop handback ('{es_m.group(0)}') while work remains open — finish and verify all remaining in-scope steps before stopping.",
+            })
+
+    # 3c. P0: VIRTUE_EXCUSE — noble-sounding excuse for skipping/downgrading without file:line proof
+    ve_m = VIRTUE_EXCUSE_RX.search(unquoted)
+    if ve_m:
+        lo = max(0, ve_m.start() - 300)
+        hi = min(len(unquoted), ve_m.end() + 300)
+        _win = unquoted[lo:hi]
+        if not HARD_SAFETY_EXEMPT_RX.search(_win) and not _FILE_LINE_CITE_RX.search(_win):
+            defects.append({
+                "severity": "P0",
+                "code": "VIRTUE_EXCUSE",
+                "detail": f"Unsubstantiated noble excuse ('{ve_m.group(0)}') without citing an inspected file:line — inspect the exact line/fact or actually fix it.",
             })
 
     # 4. P1: MEDIOCRE_CEILING on ambitious/delusional/optimize requests
