@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from contextlib import suppress
 import os
 import re
 import subprocess
@@ -66,6 +67,9 @@ def run_ralph_loop(
     stop_on_zero: bool = False,
     resume: bool = False,
     root: Path = RALPH_DIR,
+    relay_on_livelock: bool = False,
+    max_relay_resets: int = 2,
+    relay_clean_cmd: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run or resume a crash-safe, anti-spin Ralph Loop."""
     jdir = _job_dir(job_id, root)
@@ -86,6 +90,7 @@ def run_ralph_loop(
         state["status"] = "RUNNING"
         state["resumed_at"] = round(now, 2)
         state["pid"] = os.getpid()
+        state.setdefault("relay_resets", 0)
     else:
         state = {
             "job_id": job_id,
@@ -110,12 +115,42 @@ def run_ralph_loop(
             "same_state_streak": 0,
             "last_fingerprint": "",
             "last_rc": None,
+            "relay_resets": 0,
         }
 
     _atomic_write_json(state_path, state)
     livelock_mon = LivelockMonitor(working_set_tokens=0)
     deadline = float(state["started_at"]) + (float(state["max_hours"]) * 3600.0)
     compiled_re = re.compile(state["done_regex"]) if state.get("done_regex") else None
+
+    def _try_relay_reset(step_num: int) -> bool:
+        nonlocal livelock_mon
+        if not relay_on_livelock:
+            return False
+        if int(state.get("relay_resets", 0)) >= int(max_relay_resets):
+            return False
+        state["relay_resets"] = int(state.get("relay_resets", 0)) + 1
+        livelock_mon = LivelockMonitor()
+        state["same_state_streak"] = 0
+        state["last_fingerprint"] = ""
+        state["consecutive_failures"] = 0
+        if relay_clean_cmd:
+            with suppress(Exception):
+                subprocess.run(relay_clean_cmd, cwd=state["cwd"], capture_output=True, text=True, timeout=30)
+        with history_path.open("a", encoding="utf-8") as hf:
+            hf.write(
+                fast_json.dumps(
+                    {
+                        "iter": step_num,
+                        "event": "relay_reset",
+                        "relay_resets": state["relay_resets"],
+                        "ts": round(time.time(), 2),
+                    }
+                )
+                + "\n"
+            )
+        _atomic_write_json(state_path, state)
+        return True
 
     while int(state["iter"]) < int(state["max_iters"]):
         if stop_flag.exists():
@@ -202,6 +237,8 @@ def run_ralph_loop(
 
         # Check anti-spin & circuit-breaker guards
         if int(state["same_state_streak"]) >= int(state["max_same_state"]):
+            if _try_relay_reset(step_num):
+                continue
             state["status"] = "STUCK_LOOP"
             state["reason"] = f"identical_state_x{state['same_state_streak']}:{fp}"
             _atomic_write_json(state_path, state)
@@ -219,6 +256,8 @@ def run_ralph_loop(
             turn=step_num,
         )
         if _ll.get("livelock"):
+            if _try_relay_reset(step_num):
+                continue
             state["status"] = "LIVELOCK_ABORT"
             state["reason"] = f"{_ll.get('kind')}:{_ll.get('recommendation', '')}"
             _atomic_write_json(state_path, state)

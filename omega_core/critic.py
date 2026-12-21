@@ -41,6 +41,8 @@ CRITIC_JSON_SCHEMA: dict[str, Any] = {
         "score": {"type": "number"},
         "missed_requirements": {"type": "array", "items": {"type": "string"}},
         "unverified_claims": {"type": "array", "items": {"type": "string"}},
+        "blind_spots": {"type": "array", "items": {"type": "string"}},
+        "structural_impossibilities": {"type": "array", "items": {"type": "string"}},
         "defects": {
             "type": "array",
             "items": {
@@ -198,6 +200,90 @@ def _extract_requirement_anchors(user_request: str) -> list[str]:
     return out[:10]
 
 
+_STRUCTURAL_RX = re.compile(
+    r"structural\s+impossibility|cannot\b[^.\n]{0,120}?without\s+breaking|invariant|trade-?off|conservation\s+law",
+    re.IGNORECASE,
+)
+_VERIFICATION_RX = re.compile(
+    r"\b(?:pytest|unittest|py_compile|verification|verify|verified|tests?\s+pass\w*|test\s+run|e2e|lint|ruff)\b|ran\s+(?:the\s+)?tests?|running\s+tests?|test[s]?:",
+    re.IGNORECASE,
+)
+_LIVE_RX = re.compile(
+    r"\b(?:curl|wget|http|https|network|socket|live|runtime|ping|fetch|request|api|endpoint|boundary|server|daemon)\b",
+    re.IGNORECASE,
+)
+_LIVE_TRIGGER_RX = re.compile(
+    r"\b(?:network|live|runtime|http|https|api|endpoint|daemon|server|integration|external|database|login|socket|boundary)\b",
+    re.IGNORECASE,
+)
+_SECURITY_TRIGGER_RX = re.compile(
+    r"\b(?:security|race|concurren\w*|daemon|hooks?|auth\w*|permission\w*|secret\w*|token\w*)\b",
+    re.IGNORECASE,
+)
+_SECURITY_INSPECT_RX = re.compile(
+    r"\b(?:security|race|concurren\w*|daemon|hook|auth|permission|secret|token|grep|audit|inspect\w*|read\w*|search\w*)\b",
+    re.IGNORECASE,
+)
+
+
+def audit_blind_spots(
+    user_request: str,
+    draft_response: str,
+    *,
+    tool_events: list[str] | None = None,
+    failed_tools: list[str] | None = None,
+) -> dict[str, list[str]]:
+    """Deterministically detect unchecked surfaces + stated structural limits."""
+    req = user_request or ""
+    resp = draft_response or ""
+    events = [str(e) for e in (tool_events or [])]
+    events_blob = "\n".join(events)
+    fails = [str(f) for f in (failed_tools or [])]
+
+    blind_spots: list[str] = []
+    if not _VERIFICATION_RX.search(events_blob):
+        blind_spots.append("no test/verification run observed")
+    combined_prompt = f"{req}\n{resp}"
+    if _LIVE_TRIGGER_RX.search(combined_prompt) and not _LIVE_RX.search(events_blob):
+        blind_spots.append("no live boundary/network/runtime check observed")
+    if fails:
+        joined = ", ".join(fails[:3])
+        blind_spots.append(f"failed tools left unresolved ({len(fails)}): {joined}")
+    if _SECURITY_TRIGGER_RX.search(req) and not _SECURITY_INSPECT_RX.search(events_blob):
+        blind_spots.append("security/concurrency surface uninspected")
+    elif _SECURITY_TRIGGER_RX.search(req) and events and not re.search(
+        r"security|race|concurren|daemon|hook|grep|audit", events_blob, re.IGNORECASE
+    ):
+        # A generic read of an unrelated file does not inspect the security surface.
+        blind_spots.append("security/concurrency surface uninspected")
+
+    structural: list[str] = []
+    seen: set[str] = set()
+    fragments: list[str] = []
+    for line in resp.splitlines():
+        fragments.extend(p.strip() for p in re.split(r"(?<=[.!?])\s+", line.strip()) if p.strip())
+    if not fragments and resp.strip():
+        fragments = [resp.strip()]
+    for frag in fragments:
+        if _STRUCTURAL_RX.search(frag):
+            clean = re.sub(r"\s+", " ", frag).strip()[:300]
+            if clean and clean not in seen:
+                seen.add(clean)
+                structural.append(clean)
+
+    return {"blind_spots": blind_spots, "structural_impossibilities": structural}
+
+
+def format_audit_footer(result: dict[str, Any]) -> str:
+    """Compact plain-text footer summarizing blind spots and structural limits."""
+    result = result if isinstance(result, dict) else {}
+    blind = [str(x) for x in (result.get("blind_spots") or [])]
+    structural = [str(x) for x in (result.get("structural_impossibilities") or [])]
+    blind_text = "; ".join(blind) if blind else "none detected"
+    structural_text = "; ".join(structural) if structural else "none stated"
+    return f"Blind Spots: {blind_text}\nStructural Limits (structural impossibilities): {structural_text}"
+
+
 def deterministic_critique(
     user_request: str,
     draft_response: str,
@@ -331,6 +417,8 @@ def deterministic_critique(
     else:
         critique = "Deterministic skeptic checks passed (no unverified victory claims, whitewashed errors, or obvious omissions)."
 
+    _audit = audit_blind_spots(req, resp, tool_events=events, failed_tools=fails)
+
     return {
         "verdict": verdict,
         "mode": "deterministic",
@@ -338,6 +426,8 @@ def deterministic_critique(
         "score": score,
         "missed_requirements": missed,
         "unverified_claims": unverified,
+        "blind_spots": _audit["blind_spots"],
+        "structural_impossibilities": _audit["structural_impossibilities"],
         "defects": defects,
         "critique": critique,
         "tool_events_checked": len(events),
@@ -367,7 +457,10 @@ def _build_hostile_critic_prompt(
         "which sections you examined and why each is sound. A bare PASS with no examination record is invalid.\n"
         "5. DEPTH CHECK: flag coverage-without-mechanism (lists with no WHY), unpaired raw counts (no quality measure), "
         "single-hypothesis anchoring (no alternative considered), and missing falsifiers.\n"
-        "6. Return ONLY valid JSON matching the exact schema. Return PASS ONLY if genuinely thorough and verified.\n\n"
+        "6. Return ONLY valid JSON matching the exact schema. Return PASS ONLY if genuinely thorough and verified.\n"
+        "7. Report blind_spots (surfaces not inspected: no test/verification run, no live boundary check, "
+        "unresolved failed tools, or uninspected security/concurrency surface) and structural_impossibilities "
+        "(what cannot be changed without violating an invariant or conservation law) as arrays of strings.\n\n"
         f"<USER_REQUEST>\n{(user_request or '')[:2500]}\n</USER_REQUEST>\n\n"
         f"<TOOL_TRACE>\n{tools_blob}\n</TOOL_TRACE>\n\n"
         f"<FAILED_TOOLS>\n{fails_blob}\n</FAILED_TOOLS>\n\n"
@@ -731,6 +824,8 @@ def critique_response(
                 "missed_requirements": list(dict.fromkeys(det["missed_requirements"] + (st.get("missed_requirements") or []))),
                 "unverified_claims": list(dict.fromkeys(det["unverified_claims"] + (st.get("unverified_claims") or []))),
                 "defects": list(det["defects"]) + list(st.get("defects") or []),
+                "blind_spots": list(dict.fromkeys(list(det.get("blind_spots") or []) + list(st.get("blind_spots") or []))),
+                "structural_impossibilities": list(dict.fromkeys(list(det.get("structural_impossibilities") or []) + list(st.get("structural_impossibilities") or []))),
                 "critique": str(st.get("critique") or det["critique"]),
                 "deterministic_verdict": det["verdict"],
                 "llm_critic_status": "ok:gemini_rest",
@@ -755,6 +850,8 @@ def critique_response(
                 "missed_requirements": list(dict.fromkeys(det["missed_requirements"] + list(st.get("missed_requirements") or []))),
                 "unverified_claims": list(dict.fromkeys(det["unverified_claims"] + list(st.get("unverified_claims") or []))),
                 "defects": list(det["defects"]) + list(st.get("defects") or []),
+                "blind_spots": list(dict.fromkeys(list(det.get("blind_spots") or []) + list(st.get("blind_spots") or []))),
+                "structural_impossibilities": list(dict.fromkeys(list(det.get("structural_impossibilities") or []) + list(st.get("structural_impossibilities") or []))),
                 "critique": str(st.get("critique") or det["critique"]),
                 "deterministic_verdict": det["verdict"],
                 "llm_critic_status": "ok:gemini_cli",
@@ -799,6 +896,8 @@ def critique_response(
                     "missed_requirements": list(dict.fromkeys(det["missed_requirements"] + list(structured.get("missed_requirements") or []))),
                     "unverified_claims": list(dict.fromkeys(det["unverified_claims"] + list(structured.get("unverified_claims") or []))),
                     "defects": merged_defects,
+                    "blind_spots": list(dict.fromkeys(list(det.get("blind_spots") or []) + list(structured.get("blind_spots") or []))),
+                    "structural_impossibilities": list(dict.fromkeys(list(det.get("structural_impossibilities") or []) + list(structured.get("structural_impossibilities") or []))),
                     "critique": str(structured.get("critique") or det["critique"]),
                     "deterministic_verdict": det["verdict"],
                     "llm_critic_status": "ok:agy_headless",
@@ -825,6 +924,8 @@ def critique_response(
             "missed_requirements": list(dict.fromkeys(det["missed_requirements"] + list(st.get("missed_requirements") or []))),
             "unverified_claims": list(dict.fromkeys(det["unverified_claims"] + list(st.get("unverified_claims") or []))),
             "defects": list(det["defects"]) + list(st.get("defects") or []),
+            "blind_spots": list(dict.fromkeys(list(det.get("blind_spots") or []) + list(st.get("blind_spots") or []))),
+            "structural_impossibilities": list(dict.fromkeys(list(det.get("structural_impossibilities") or []) + list(st.get("structural_impossibilities") or []))),
             "critique": str(st.get("critique") or det["critique"]),
             "deterministic_verdict": det["verdict"],
             "llm_critic_status": "ok:gemini_rest",

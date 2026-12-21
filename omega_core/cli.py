@@ -1075,6 +1075,10 @@ def _build_power_kit_parser() -> argparse.ArgumentParser:
     pds.add_argument("--timeout", type=int, default=120)
     pds.set_defaults(func=cmd_deepseek)
 
+    pcm = sub.add_parser("codegraph-mcp", help="Local SQLite CodeGraph MCP server over stdio (JSON-RPC)")
+    pcm.add_argument("--db-home", default=None, dest="db_home", help="Omega home directory for codegraph.db")
+    pcm.set_defaults(func=cmd_codegraph_mcp)
+
     return pk
 
 
@@ -1234,6 +1238,17 @@ _EXTRA_CMDS = frozenset({
     "frontier2", "causal", "game", "deepseek",
 })
 
+def cmd_codegraph_mcp(args) -> None:
+    """Run the local CodeGraph MCP stdio server until EOF."""
+    from omega_core.codegraph_mcp import main as codegraph_mcp_main
+
+    mcp_argv: list[str] = []
+    db_home = getattr(args, "db_home", None)
+    if db_home:
+        mcp_argv.extend(["--db-home", str(db_home)])
+    raise SystemExit(codegraph_mcp_main(mcp_argv))
+
+
 def cmd_harness_eval(args) -> None:
     """Locked-judge harness eval (manifest SHA-256 + replay + ablation/mutation/cold)."""
     from omega_core.harness_eval import run_harness_eval
@@ -1248,7 +1263,7 @@ def cmd_harness_eval(args) -> None:
         raise SystemExit(1)
 
 
-_POWER_KIT_CMDS = frozenset({"translate", "lang", "yt", "doc2md", "critic", "harness-eval"}) | _EXTRA_CMDS
+_POWER_KIT_CMDS = frozenset({"translate", "lang", "yt", "doc2md", "critic", "harness-eval", "codegraph-mcp"}) | _EXTRA_CMDS
 
 
 def main(argv: list[str] | None = None) -> None:

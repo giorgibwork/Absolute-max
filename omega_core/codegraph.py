@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -29,6 +30,172 @@ from . import (
 )
 
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", "dist", "build", ".antigem"}
+
+_NONPYTHON_EXTS = {".ts", ".tsx", ".js", ".mjs", ".kt", ".rs"}
+_SUPPORTED_EXTS = {".py"} | _NONPYTHON_EXTS
+_CALL_KEYWORDS = {
+    "if", "for", "while", "switch", "catch", "return", "typeof", "instanceof",
+    "new", "delete", "void", "in", "of", "await", "yield", "function", "fn",
+    "fun", "class", "interface", "impl", "struct", "enum", "trait", "match",
+    "union", "namespace", "type", "object", "val", "var",
+}
+
+
+def _parse_nonpython_source(fp: str, src: str, ext: str) -> tuple[list[tuple], list[tuple]]:
+    """Fast stdlib regex symbol/call extractor for TS/JS/Kotlin/Rust sources."""
+    lines = src.splitlines()
+    is_js = ext in {".ts", ".tsx", ".js", ".mjs"}
+    is_kotlin = ext == ".kt"
+    is_rust = ext == ".rs"
+
+    depth_before: list[int] = []
+    _depth = 0
+    for _ln in lines:
+        depth_before.append(_depth)
+        _depth += _ln.count("{") - _ln.count("}")
+
+    raw: list[dict[str, Any]] = []
+    seen_line_name: set[tuple[int, str]] = set()
+    def_positions: dict[int, set[int]] = {}
+    container: dict[str, Any] | None = None
+
+    def _add(name: str, qualname: str, kind: str, lineno: int, signature: str, name_col: int) -> None:
+        clean = name.strip("`")
+        if not clean or (lineno, clean) in seen_line_name:
+            return
+        seen_line_name.add((lineno, clean))
+        raw.append(
+            {
+                "name": clean,
+                "qualname": qualname.strip("`") or clean,
+                "kind": kind,
+                "start": lineno,
+                "signature": signature[:200],
+            }
+        )
+        def_positions.setdefault(lineno, set()).add(name_col)
+
+    for idx, line in enumerate(lines):
+        lineno = idx + 1
+        if container is not None and lineno > container["line"] and depth_before[idx] <= container["depth"]:
+            container = None
+        stripped = line.strip()
+        if not stripped or stripped.startswith("//"):
+            continue
+        sig = stripped
+        line_container_name = container["name"] if container else ""
+
+        if is_js:
+            m = re.search(r"\b(class|interface|enum|namespace)\s+([A-Za-z_$][\w$]*)", line)
+            if m:
+                _add(m.group(2), m.group(2), m.group(1), lineno, sig, m.start(2))
+                container = {"name": m.group(2), "line": lineno, "depth": depth_before[idx]}
+                continue
+            m = re.search(r"\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)", line)
+            if m:
+                kind = "method" if line_container_name else "function"
+                qn = f"{line_container_name}.{m.group(1)}" if line_container_name else m.group(1)
+                _add(m.group(1), qn, kind, lineno, sig, m.start(1))
+                continue
+            m = re.search(r"\btype\s+([A-Za-z_$][\w$]*)\s*(?:<[^>]*>)?\s*=", line)
+            if m:
+                _add(m.group(1), m.group(1), "type", lineno, sig, m.start(1))
+                continue
+            m = re.search(
+                r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|[A-Za-z_$][\w$]*\s*=>)",
+                line,
+            )
+            if m:
+                _add(m.group(1), m.group(1), "function", lineno, sig, m.start(1))
+                continue
+            m = re.match(
+                r"^\s*(?:public\s+|private\s+|protected\s+|static\s+|async\s+|readonly\s+|abstract\s+|override\s+|get\s+|set\s+)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::[^{;]+)?\{",
+                line,
+            )
+            if m and m.group(1) not in _CALL_KEYWORDS:
+                qn = f"{line_container_name}.{m.group(1)}" if line_container_name else m.group(1)
+                kind = "method" if line_container_name else "function"
+                _add(m.group(1), qn, kind, lineno, sig, m.start(1))
+                continue
+        elif is_kotlin:
+            m = re.search(
+                r"\b(?:data\s+|sealed\s+|open\s+|abstract\s+|inner\s+|value\s+|annotation\s+)?(class|interface|object)\s+([A-Za-z_][\w]*)",
+                line,
+            )
+            if not m:
+                m = re.search(r"\benum\s+class\s+([A-Za-z_][\w]*)", line)
+                if m:
+                    _add(m.group(1), m.group(1), "enum", lineno, sig, m.start(1))
+                    container = {"name": m.group(1), "line": lineno, "depth": depth_before[idx]}
+                    continue
+            if m:
+                _add(m.group(2), m.group(2), m.group(1), lineno, sig, m.start(2))
+                container = {"name": m.group(2), "line": lineno, "depth": depth_before[idx]}
+                continue
+            m = re.search(
+                r"\bfun\s+(?:<[^>]+>\s+)?(?:([A-Za-z_][\w]*)\.)?([A-Za-z_][\w]*|`[^`]+`)\s*(?:<[^>]*>)?\s*\(",
+                line,
+            )
+            if m:
+                recv, nm = m.group(1), m.group(2).strip("`")
+                prefix = recv or line_container_name
+                qn = f"{prefix}.{nm}" if prefix else nm
+                kind = "method" if prefix else "function"
+                _add(nm, qn, kind, lineno, sig, m.start(2))
+                continue
+        elif is_rust:
+            m = re.search(r"\bimpl\s+(?:<[^>]*>\s+)?([A-Za-z_][\w]*)(?:\s+for\s+([A-Za-z_][\w]*))?", line)
+            if m:
+                nm = m.group(2) or m.group(1)
+                _add(nm, nm, "impl", lineno, sig, m.start(2) if m.group(2) else m.start(1))
+                container = {"name": nm, "line": lineno, "depth": depth_before[idx]}
+                continue
+            m = re.search(r"\b(?:pub\s+)?(struct|enum|trait|union)\s+([A-Za-z_][\w]*)", line)
+            if m:
+                _add(m.group(2), m.group(2), m.group(1), lineno, sig, m.start(2))
+                if m.group(1) == "trait":
+                    container = {"name": m.group(2), "line": lineno, "depth": depth_before[idx]}
+                continue
+            m = re.search(r"\bfn\s+([A-Za-z_][\w]*)\s*(?:<[^>]*>)?\s*\(", line)
+            if m:
+                qn = f"{line_container_name}.{m.group(1)}" if line_container_name else m.group(1)
+                kind = "method" if line_container_name else "function"
+                _add(m.group(1), qn, kind, lineno, sig, m.start(1))
+                continue
+
+    raw.sort(key=lambda s: (s["start"], s["name"]))
+    syms: list[tuple] = []
+    for i, s in enumerate(raw):
+        end = raw[i + 1]["start"] - 1 if i + 1 < len(raw) and raw[i + 1]["start"] > s["start"] else (len(lines) if lines else s["start"])
+        if end < s["start"]:
+            end = s["start"]
+        s["end"] = end
+        syms.append((fp, s["name"], s["qualname"], s["kind"], s["start"], end, s["signature"], ""))
+
+    callable_syms = [s for s in raw if s["kind"] in {"function", "method"}]
+    edges: list[tuple] = []
+    seen_edges: set[tuple[str, str, int]] = set()
+    for idx, line in enumerate(lines):
+        lineno = idx + 1
+        code = line.split("//", 1)[0]
+        for m in re.finditer(r"([A-Za-z_$][\w$]*)\s*\(", code):
+            callee = m.group(1)
+            if callee in _CALL_KEYWORDS:
+                continue
+            if m.start(1) in def_positions.get(lineno, set()):
+                continue
+            caller = "<module>"
+            for s in callable_syms:
+                if s["start"] <= lineno <= s["end"]:
+                    caller = s["qualname"]
+                elif s["start"] > lineno:
+                    break
+            key = (caller, callee, lineno)
+            if key in seen_edges:
+                continue
+            seen_edges.add(key)
+            edges.append((fp, caller, callee, lineno))
+    return syms, edges
 
 
 def _db_path(paths: OmegaPaths) -> str:
@@ -160,7 +327,7 @@ class CodeGraph:
         self._invalidate_ro()
 
     def index_directory(self, root_dir: str) -> dict[str, Any]:
-        """Incrementally index all .py files under root_dir (skips unchanged files by SHA-256)."""
+        """Incrementally index .py/.ts/.tsx/.js/.mjs/.kt/.rs files under root_dir (SHA-256 skip)."""
         t0 = time.monotonic()
         abs_root = os.path.abspath(os.path.expanduser(root_dir))
         self._invalidate_ro()  # clear stale read snapshot before writing
@@ -178,7 +345,8 @@ class CodeGraph:
             for root, dirs, files in os.walk(abs_root):
                 dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
                 for fn in sorted(files):
-                    if not fn.endswith(".py") or ".bak" in fn:
+                    ext = os.path.splitext(fn)[1].lower()
+                    if ext not in _SUPPORTED_EXTS or ".bak" in fn:
                         continue
                     fp = os.path.join(root, fn)
                     seen_on_disk.add(fp)
@@ -211,13 +379,15 @@ class CodeGraph:
                     conn.execute("DELETE FROM symbols WHERE file_path = ?", (fp,))
                     conn.execute("DELETE FROM call_edges WHERE caller_file = ?", (fp,))
                     conn.execute("DELETE FROM files WHERE path = ?", (fp,))
-                    try:
-                        tree = ast.parse(src, filename=fp)
-                    except SyntaxError:
-                        errors += 1
-                        continue
-
-                    syms, edges = self._parse_tree(fp, tree)
+                    if ext == ".py":
+                        try:
+                            tree = ast.parse(src, filename=fp)
+                        except SyntaxError:
+                            errors += 1
+                            continue
+                        syms, edges = self._parse_tree(fp, tree)
+                    else:
+                        syms, edges = _parse_nonpython_source(fp, src, ext)
                     conn.executemany(
                         """
                         INSERT INTO symbols (file_path, name, qualname, kind, start_line, end_line, signature, docstring)

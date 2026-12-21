@@ -610,6 +610,26 @@ def _build_history_digest(
     return f"{_body}\n{_err_section}"
 
 
+def build_relay_prompt(
+    target_rel: str,
+    best_code: str,
+    *,
+    current_score: float,
+    stretch_target: float | None = None,
+) -> str:
+    """Clean-artifact relay prompt: target + scores + verbatim best code only."""
+    stretch_line = f"stretch_target: {stretch_target}\n" if stretch_target is not None else ""
+    return (
+        "You are a code optimizer. Propose ONE minimal edit that improves the file below.\n"
+        f"Target file: {target_rel}\n"
+        f"current_score: {current_score}\n"
+        f"{stretch_line}"
+        'Return STRICT JSON with keys: hypothesis (short string), old_str (exact verbatim snippet '
+        "from the file, <= 25 lines), new_str (replacement snippet, <= 25 lines).\n\n"
+        f"File content:\n{(best_code or '')[:6000]}"
+    )
+
+
 def run_llm_outer_loop(
     target_rel: str,
     *,
@@ -619,6 +639,9 @@ def run_llm_outer_loop(
     archive_path: Path = ARCHIVE_PATH,
     max_diff_lines: int = DEFAULT_MAX_DIFF_LINES,
     full_e2e: bool = False,
+    relay_mode: bool = True,
+    plateau_patience: int = 2,
+    stretch_target: float | None = None,
 ) -> dict[str, Any]:
     """Full Meta-Harness / Self-Harness loop using $0 llm_pool proposer + worktree validation."""
     from omega_core.llm_pool import call_free_llm
@@ -631,36 +654,63 @@ def run_llm_outer_loop(
     if not target_path.exists():
         return {"ok": False, "error": f"target_not_found:{norm_target}"}
 
-    if _load_latest_baseline(candidates_dir) is None:
-        mine_baseline(
+    baseline = _load_latest_baseline(candidates_dir)
+    if baseline is None:
+        mined = mine_baseline(
             repo_root=repo_root,
             candidates_dir=candidates_dir,
             archive_path=archive_path,
             full_e2e=full_e2e,
         )
+        baseline = {
+            "run_id": mined.get("run_id", ""),
+            "manifest": mined.get("manifest", {}),
+            "score": mined.get("score", {}),
+        }
 
     results: list[dict[str, Any]] = []
     src_text = target_path.read_text(encoding="utf-8")
+    best_code = src_text
+    try:
+        best_fitness = float((baseline.get("score") or {}).get("fitness", 0.0))
+    except (TypeError, ValueError):
+        best_fitness = 0.0
+    stagnant_rounds = 0
+    relay_resets = 0
+    prompt_modes: list[str] = []
     for idx in range(max(1, int(iters))):
-        history = _build_history_digest(candidates_dir, max_runs=5)
-        try:
-            from omega_core.skill_distill import get_prompt_rules
-            distilled_rules = "\n".join(get_prompt_rules(limit=6)) or "None yet."
-        except Exception:
-            distilled_rules = "None yet."
-        prompt = (
-            "You are a Meta-Harness outer-loop code optimizer. Inspect the raw candidate history "
-            "and target Python file below, then propose ONE minimal, high-leverage edit that improves "
-            "reliability, import speed, or code cleanliness without changing public behavior.\n"
-            f"Target file: {norm_target}\n"
-            f"Recent candidate history:\n{history}\nDistilled rules from prior sessions:\n{distilled_rules}\n\n"
-            "Return STRICT JSON with keys: hypothesis (short string), old_str (exact verbatim snippet "
-            "from the file, <= 25 lines), new_str (replacement snippet, <= 25 lines).\n\n"
-            f"File content (first 6000 chars):\n{src_text[:6000]}"
-        )
+        if relay_mode and stagnant_rounds >= max(1, int(plateau_patience)):
+            relay_resets += 1
+            stagnant_rounds = 0
+            prompt = build_relay_prompt(
+                norm_target,
+                best_code,
+                current_score=best_fitness,
+                stretch_target=stretch_target,
+            )
+            prompt_modes.append("relay")
+        else:
+            history = _build_history_digest(candidates_dir, max_runs=5)
+            try:
+                from omega_core.skill_distill import get_prompt_rules
+                distilled_rules = "\n".join(get_prompt_rules(limit=6)) or "None yet."
+            except Exception:
+                distilled_rules = "None yet."
+            prompt = (
+                "You are a Meta-Harness outer-loop code optimizer. Inspect the raw candidate history "
+                "and target Python file below, then propose ONE minimal, high-leverage edit that improves "
+                "reliability, import speed, or code cleanliness without changing public behavior.\n"
+                f"Target file: {norm_target}\n"
+                f"Recent candidate history:\n{history}\nDistilled rules from prior sessions:\n{distilled_rules}\n\n"
+                "Return STRICT JSON with keys: hypothesis (short string), old_str (exact verbatim snippet "
+                "from the file, <= 25 lines), new_str (replacement snippet, <= 25 lines).\n\n"
+                f"File content (first 6000 chars):\n{src_text[:6000]}"
+            )
+            prompt_modes.append("history")
         llm_res = call_free_llm(prompt, max_tokens=1400, timeout_s=30.0, json_mode=True)
         if not llm_res.get("ok"):
             results.append({"iter": idx + 1, "ok": False, "error": "llm_pool_unavailable"})
+            stagnant_rounds += 1
             continue
         try:
             raw = llm_res["text"].strip()
@@ -671,10 +721,12 @@ def run_llm_outer_loop(
             hyp = str(prop.get("hypothesis", "llm_outer_loop_proposal"))[:200]
         except Exception as exc:
             results.append({"iter": idx + 1, "ok": False, "error": f"proposal_parse_failed:{exc}"})
+            stagnant_rounds += 1
             continue
 
         if not old_str or old_str == new_str or src_text.count(old_str) != 1:
             results.append({"iter": idx + 1, "ok": False, "error": "old_str_not_unique_or_noop"})
+            stagnant_rounds += 1
             continue
 
         # Generate exact unified diff inside a scratch worktree
@@ -698,8 +750,27 @@ def run_llm_outer_loop(
         ev["iter"] = idx + 1
         ev["provider"] = llm_res.get("provider", "unknown")
         results.append(ev)
+        cand_fitness = ev.get("candidate_fitness")
+        if cand_fitness is None and isinstance(ev.get("score"), dict):
+            cand_fitness = ev["score"].get("fitness")
+        try:
+            cand_fitness_f = float(cand_fitness) if cand_fitness is not None else None
+        except (TypeError, ValueError):
+            cand_fitness_f = None
+        if ev.get("decision") == "ACCEPTED" and cand_fitness_f is not None and cand_fitness_f > best_fitness:
+            best_fitness = cand_fitness_f
+            stagnant_rounds = 0
+            best_code = best_code.replace(old_str, new_str, 1) if old_str in best_code else src_text.replace(old_str, new_str, 1)
+        else:
+            stagnant_rounds += 1
 
-    return {"ok": True, "target": norm_target, "iterations": results}
+    return {
+        "ok": True,
+        "target": norm_target,
+        "iterations": results,
+        "relay_resets": relay_resets,
+        "prompt_modes": prompt_modes,
+    }
 
 
 def _promotion_eval_fields(eval_result: dict[str, Any] | None) -> dict[str, Any]:
