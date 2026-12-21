@@ -1063,6 +1063,15 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             _cfg_warn = _config_drift_warning(st)
             if _cfg_warn:
                 lane_b.append((_cfg_warn, True, "kv_cfg", None))
+            if re.search(r"\b(?:research|edge|discovery|non-consensus|play)\b", user_input, re.IGNORECASE):
+                try:
+                    from .organism import routing_directive
+
+                    _organism_directive = routing_directive(user_input, p)
+                    if _organism_directive:
+                        lane_b.append((_organism_directive, False, "organism_routing", None))
+                except Exception as _exc:
+                    _omega_swallow("router_organism_routing", _exc, hot=True)
 
         _kv_warn = _kv_switch_warning(conv_id, st, transcript_path=tpath_hint)
         if _kv_warn:

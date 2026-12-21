@@ -555,6 +555,7 @@ def run_edge_engine(
             "action": "verify",
             "next_step": f"Reproduce the measured mechanism from {url}",
             "evidence_urls": [url],
+            "verification_url": str(finding.get("verification_url") or url),
             "asymmetry_score": finding.get("asymmetry_score"),
             "bayesian_confidence": round(confidence, 6),
             "fetch_ok": finding.get("fetch_ok"),

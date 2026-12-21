@@ -92,6 +92,16 @@ def cmd_edge(args) -> None:
     constraints = json.loads(args.constraints) if args.constraints else {}
     if not isinstance(constraints, dict):
         raise ValueError("--constraints must be a JSON object")
+    if args.closed_loop:
+        from omega_core.organism import closed_loop_run
+
+        _jprint(closed_loop_run(
+            " ".join(args.query),
+            constraints=constraints,
+            discovery_budget_s=args.budget,
+            fetch_timeout=args.fetch_timeout,
+        ))
+        return
     _jprint(run_edge_engine(
         " ".join(args.query),
         constraints=constraints,
@@ -815,6 +825,7 @@ def build_parser() -> argparse.ArgumentParser:
     pedge = sub.add_parser("edge", help="Discover, score, and gate executable non-consensus plays")
     pedge.add_argument("query", nargs="*")
     pedge.add_argument("--scoreboard", action="store_true", help="Run the unmocked before/after Intelligence Scoreboard")
+    pedge.add_argument("--closed-loop", action="store_true", help="Run discovery through execution, memory, and the next routing prior")
     pedge.add_argument("--constraints", default="", help="JSON object for tx_gate deterministic constraints")
     pedge.add_argument("--max-sources", type=int, default=12)
     pedge.add_argument("--budget", type=float, default=8.0)
