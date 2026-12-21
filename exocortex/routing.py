@@ -127,6 +127,18 @@ def _today() -> str:
     return time.strftime("%Y-%m-%d")  # local day: caps reset at the user's midnight
 
 
+def _organism_module():
+    try:
+        from omega_core import organism
+        return organism
+    except Exception:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from omega_core import organism
+        return organism
+
+
 def _spend_file() -> dict:
     data = _io_safety.safe_json_load(SPEND, {}, dict)
     if data.get("day") == _today() and isinstance(data.get("counts"), dict):
@@ -134,7 +146,7 @@ def _spend_file() -> dict:
     return {"day": _today(), "counts": {}}
 
 
-def pick(stage: str) -> dict:
+def pick(stage: str, *, paths=None) -> dict:
     if stage in ("orchestrate", "synth", "review"):
         quota = _quota_shield()
         if not quota.get("allow_sparing_neon", False):
@@ -143,7 +155,7 @@ def pick(stage: str) -> dict:
                     "min_remaining_pct": quota.get("min_remaining_pct"),
                     "action": quota.get("action", "FORCE_FREE_POOL")}
     cfg = _load()
-    engines = cfg["stages"].get(stage)
+    engines = list(cfg["stages"].get(stage) or [])
     if not engines:
         return {"ok": False, "reason": f"unknown stage {stage!r}"}
     caps = cfg.get("sparing_daily_caps", {})
@@ -155,7 +167,18 @@ def pick(stage: str) -> dict:
                     f"({used}/{caps[stage]} today) — fall back to a free engine or wait"}
         return {"ok": True, "engine": engines[0], "sparing": True,
                 "used_today": used, "cap": caps[stage]}
-    return {"ok": True, "engine": engines[0], "sparing": False, "fallbacks": engines[1:]}
+    priors = {}
+    try:
+        priors = _organism_module().priors_for("exocortex", engines, paths=paths)
+        engines = sorted(
+            engines,
+            key=lambda engine: float((priors.get(engine) or {}).get("utility") or 0.5),
+            reverse=True,
+        )
+    except Exception:
+        priors = {}
+    return {"ok": True, "engine": engines[0], "sparing": False, "fallbacks": engines[1:],
+            "organism_priors": priors}
 
 
 def spend(stage: str) -> dict:

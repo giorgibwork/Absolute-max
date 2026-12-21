@@ -135,6 +135,29 @@ def check(paths: OmegaPaths | None = None, *, force: bool = False,
                 "output": d.get("last_output", ""),
                 "attempts": int(d.get("attempts") or 0)}
     cmds = [str(d.get("until") or "false")] + extra
+    try:
+        from .organism import priors_for
+
+        cmd_priors = priors_for("goal_drive", cmds, question=str(d.get("objective") or ""), paths=paths)
+        cmds = sorted(cmds, key=lambda cmd: float((cmd_priors.get(cmd) or {}).get("utility") or 0.5))
+    except Exception as _exc:
+        _omega_swallow("goal_drive_organism_prior", _exc, hot=True)
+
+    def _record_check(cmd: str, rc: int) -> None:
+        try:
+            from .organism import record_subsystem_outcome
+
+            record_subsystem_outcome(
+                "goal_drive",
+                cmd,
+                "win" if rc == 0 else "failure",
+                metric=rc,
+                question=str(d.get("objective") or ""),
+                paths=paths,
+            )
+        except Exception as _exc:
+            _omega_swallow("goal_drive_organism_outcome", _exc, hot=True)
+
     cwd = (paths or get_paths()).repo_root
     deadline = (now + float(budget_s)) if budget_s else None
 
@@ -157,10 +180,11 @@ def check(paths: OmegaPaths | None = None, *, force: bool = False,
             if remaining <= 0:
                 return _budget_hit()
             rc, out = _run_one_check(c, cwd, timeout_s=min(90.0, remaining))
-            if rc == 124:
-                return _budget_hit()
         else:
             rc, out = _run_one_check(c, cwd)
+        _record_check(c, rc)
+        if rc == 124:
+            return _budget_hit()
         results.append({"cmd": c, "returncode": rc, "output": out})
     failures = [r for r in results if r["returncode"] != 0]
     if not failures:

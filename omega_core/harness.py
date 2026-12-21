@@ -391,6 +391,39 @@ def run_ptc_batch(
     return [r for r in results if r is not None]
 
 
+def route_model(model: str, goal: str, *, paths: Any = None) -> dict[str, Any]:
+    candidates = [model] + [
+        candidate
+        for candidate in ("local_omega_llm", "openrouter/free", "gemini-3.5-flash-lite")
+        if candidate != model
+    ]
+    try:
+        from .organism import priors_for
+
+        priors = priors_for("harness", candidates, question=goal, paths=paths)
+    except Exception as exc:
+        return {
+            "model": model,
+            "requested_model": model,
+            "routed": False,
+            "prior": {},
+            "error": f"{type(exc).__name__}: {exc}"[:240],
+        }
+    ranked = sorted(
+        candidates,
+        key=lambda candidate: float((priors.get(candidate) or {}).get("utility") or 0.5),
+        reverse=True,
+    )
+    selected = ranked[0]
+    return {
+        "model": selected,
+        "requested_model": model,
+        "routed": selected != model,
+        "prior": priors.get(model) or {},
+        "candidates": [{"model": candidate, **priors.get(candidate, {})} for candidate in ranked],
+    }
+
+
 def run_harness(
     goal: str,
     *,
@@ -404,9 +437,12 @@ def run_harness(
     workspace: Path | str | None = None,
     db_path: Path | str = DEFAULT_DB_PATH,
     timeout_s: float = 22.0,
+    organism_paths: Any = None,
 ) -> dict[str, Any]:
     """Run one gated turn on a persistent SQLite thread (switch models freely mid-thread)."""
     t0 = time.monotonic()
+    organism_route = route_model(model, goal, paths=organism_paths)
+    model = str(organism_route.get("model") or model)
     ws = Path(workspace).resolve() if workspace else (Path.home() / "projects" / "Absolute-max").resolve()
     tid = (thread_id or f"thr-{uuid.uuid4().hex[:8]}").strip()
     store = ThreadStore(db_path)
@@ -463,7 +499,7 @@ def run_harness(
 
     store.append(tid, "audit", "specializer+decision2", {"auditor": auditor, "d2_passed": d2_judge.get("passed_count", 0)})
 
-    return {
+    result = {
         "ok": bool(res["ok"] and ans and auditor["passed"]),
         "thread_id": tid,
         "model": model,
@@ -487,4 +523,19 @@ def run_harness(
             "weakest_axis": d2_judge.get("weakest_axis"),
         },
         "thread_events": len(store.history(tid, limit=50)),
+        "organism_route": organism_route,
     }
+    try:
+        from .organism import record_subsystem_outcome
+
+        record_subsystem_outcome(
+            "harness",
+            model,
+            "win" if result["ok"] else "failure",
+            metric=result["wall_ms"],
+            question=goal,
+            paths=organism_paths,
+        )
+    except Exception as exc:
+        result["organism_outcome_error"] = f"{type(exc).__name__}: {exc}"[:240]
+    return result

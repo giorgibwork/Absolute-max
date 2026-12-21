@@ -59,6 +59,43 @@ def _checkpoint(mission_id: str, state: str, extra: dict = None) -> None:
     _io_safety.atomic_json_save(CHECKPOINT, data)
 
 
+def _organism_module():
+    try:
+        from omega_core import organism
+        return organism
+    except Exception:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from omega_core import organism
+        return organism
+
+
+def _record_step(mission: dict, state: str, cmd: str, ok: bool, paths=None) -> dict:
+    try:
+        organism = _organism_module()
+        keys = [state, cmd]
+        if state == "verifying" and mission.get("engine"):
+            keys.append(str(mission["engine"]))
+        outcomes = [
+            {"key": key, "outcome": "win" if ok else "failure", "metric": 0 if ok else 1}
+            for key in dict.fromkeys(keys)
+        ]
+        recorded = organism.record_subsystem_outcomes(
+            "exocortex", outcomes, paths=paths
+        )
+        return recorded[0] if recorded else {}
+    except Exception:
+        return {}
+
+
+def _step_prior(cmd: str, paths=None) -> dict:
+    try:
+        return _organism_module().subsystem_prior("exocortex", cmd, paths=paths)
+    except Exception:
+        return {}
+
+
 def _run_step(cmd: str, mission: dict, timeout: int) -> tuple:
     """Run one wired command. Returns (ok, tail). Fails loud, never silently."""
     try:
@@ -88,7 +125,7 @@ def budget_exceeded(mission: dict, started: float) -> bool:
     return (time.time() - started) > limit
 
 
-def process(mission: dict, cfg: dict, log=print) -> str:
+def process(mission: dict, cfg: dict, log=print, *, organism_paths=None) -> str:
     if cfg.get("verify_cmd", "true").strip() in ("true", ":", ""):
         mission_queue.set_status(
             mission["id"], "escalated",
@@ -108,6 +145,7 @@ def process(mission: dict, cfg: dict, log=print) -> str:
 
     for state, cmd in steps:
         ok, tail = False, ""
+        prior = _step_prior(cmd, organism_paths)
         for attempt in range(1, MAX_ATTEMPTS + 1):
             if budget_exceeded(mission, started):
                 log(f"[orch] {mission['id']} BUDGET EXCEEDED at {state}")
@@ -115,7 +153,11 @@ def process(mission: dict, cfg: dict, log=print) -> str:
                                          note=f"budget exceeded at {state}")
                 return "escalated"
             ok, tail = _run_step(cmd, mission, timeout)
-            _checkpoint(mission["id"], state, {"attempt": attempt, "ok": ok})
+            outcome = _record_step(mission, state, cmd, ok, organism_paths)
+            _checkpoint(mission["id"], state, {
+                "attempt": attempt, "ok": ok, "organism_prior": prior,
+                "organism_outcome": outcome,
+            })
             if ok:
                 break
             log(f"[orch] {mission['id']} {state} attempt {attempt} failed")
@@ -162,14 +204,14 @@ def recover_stuck(max_age_minutes: float = 180.0) -> list:
     return actions
 
 
-def run_once(tier_max: int = 0, max_missions: int = 3) -> list:
+def run_once(tier_max: int = 0, max_missions: int = 3, *, organism_paths=None) -> list:
     cfg = load_config()
     results = []
     for _ in range(max_missions):
         mission = mission_queue.next_queued(tier_max)
         if not mission:
             break
-        results.append((mission["id"], process(mission, cfg)))
+        results.append((mission["id"], process(mission, cfg, organism_paths=organism_paths)))
     return results
 
 

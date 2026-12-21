@@ -147,7 +147,16 @@ def record_execution(run_id: str, play: dict[str, Any], receipt: dict[str, Any],
         con.close()
 
 
-def record_outcome(run_id: str, question: str, play: dict[str, Any], outcome: Any, metric: Any, paths: OmegaPaths) -> dict[str, Any]:
+def record_outcome(
+    run_id: str,
+    question: str,
+    play: dict[str, Any],
+    outcome: Any,
+    metric: Any,
+    paths: OmegaPaths,
+    *,
+    persist_episode: bool = True,
+) -> dict[str, Any]:
     key = _signal_key(play)
     outcome_name = _outcome_name(outcome)
     metric_value = _finite_float(metric)
@@ -182,22 +191,23 @@ def record_outcome(run_id: str, question: str, play: dict[str, Any], outcome: An
     wins = int(row["wins"]) if row else win
     failures = int(row["failures"]) if row else failure
     utility = (wins + 1.0) / (wins + failures + 2.0)
-    episode: dict[str, Any] = {"ok": False, "error": "not_attempted"}
-    try:
-        from .episodes import episode_add
+    episode: dict[str, Any] = {"ok": True, "skipped": True} if not persist_episode else {"ok": False, "error": "not_attempted"}
+    if persist_episode:
+        try:
+            from .episodes import episode_add
 
-        episode = episode_add(
-            domain=question[:60],
-            goal=question,
-            strategy=f"{play.get('title', '')} {key}".strip(),
-            outcome=outcome_name,
-            tools_used="edge-engine-organism",
-            leverage_metric=f"{metric_value:.6f}",
-            lesson=f"{outcome_name}: {play.get('title', '')} {key}".strip(),
-            paths=paths,
-        )
-    except Exception as exc:
-        episode = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:240]}
+            episode = episode_add(
+                domain=question[:60],
+                goal=question,
+                strategy=f"{play.get('title', '')} {key}".strip(),
+                outcome=outcome_name,
+                tools_used="edge-engine-organism",
+                leverage_metric=f"{metric_value:.6f}",
+                lesson=f"{outcome_name}: {play.get('title', '')} {key}".strip(),
+                paths=paths,
+            )
+        except Exception as exc:
+            episode = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:240]}
     return {
         "signal_key": key,
         "outcome": outcome_name,
@@ -227,6 +237,274 @@ def _episode_utility(episodes: list[dict[str, Any]], key: str) -> float | None:
     wins = sum(1 for episode in matches if _outcome_name(episode.get("outcome")) == "win")
     failures = len(matches) - wins
     return (wins + 1.0) / (wins + failures + 2.0)
+
+
+def _subsystem_key(subsystem: str, key: Any, question: str = "", scope: str = "") -> str:
+    clean_subsystem = re.sub(r"[^a-zA-Z0-9_.-]+", "_", str(subsystem or "subsystem")).strip("_")[:48] or "subsystem"
+    clean_key = str(key or "unknown").strip()[:400] or "unknown"
+    context = hashlib.sha256(f"{question}\n{scope}".encode()).hexdigest()[:12]
+    return f"{clean_subsystem}://{context}://{clean_key}"
+
+
+def record_subsystem_outcomes(
+    subsystem: str,
+    outcomes: list[dict[str, Any]],
+    *,
+    question: str = "",
+    scope: str = "",
+    paths: OmegaPaths | None = None,
+) -> list[dict[str, Any]]:
+    p = paths or get_paths()
+    con = _connect(p)
+    results: list[dict[str, Any]] = []
+    try:
+        for item in outcomes:
+            if not isinstance(item, dict):
+                continue
+            key = _subsystem_key(subsystem, item.get("key"), question, scope)
+            outcome_name = _outcome_name(item.get("outcome"))
+            metric_value = _finite_float(item.get("metric"))
+            win = 1 if outcome_name == "win" else 0
+            failure = 0 if outcome_name == "win" else 1
+            run_id = f"{subsystem}-{time.time_ns()}-{len(results)}"
+            _insert_event(
+                con,
+                run_id,
+                "outcome",
+                key,
+                {"question": question, "scope": scope, "outcome": outcome_name, "metric": metric_value, "subsystem": subsystem},
+            )
+            con.execute(
+                """
+                INSERT INTO organism_state(signal_key, wins, failures, last_outcome, last_metric, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(signal_key) DO UPDATE SET
+                    wins=wins+excluded.wins,
+                    failures=failures+excluded.failures,
+                    last_outcome=excluded.last_outcome,
+                    last_metric=excluded.last_metric,
+                    updated_at=excluded.updated_at
+                """,
+                (key, win, failure, outcome_name, metric_value, int(time.time())),
+            )
+            row = con.execute("SELECT wins, failures FROM organism_state WHERE signal_key=?", (key,)).fetchone()
+            wins = int(row["wins"]) if row else win
+            failures = int(row["failures"]) if row else failure
+            results.append({
+                "signal_key": key,
+                "outcome": outcome_name,
+                "wins": wins,
+                "failures": failures,
+                "utility": round((wins + 1.0) / (wins + failures + 2.0), 6),
+            })
+        con.commit()
+    finally:
+        con.close()
+    return results
+
+
+def record_subsystem_outcome(
+    subsystem: str,
+    key: Any,
+    outcome: Any,
+    *,
+    metric: Any = 0.0,
+    question: str = "",
+    scope: str = "",
+    paths: OmegaPaths | None = None,
+    title: str = "",
+    persist_episode: bool = False,
+) -> dict[str, Any]:
+    p = paths or get_paths()
+    namespaced = _subsystem_key(subsystem, key, question, scope)
+    if persist_episode:
+        play = {"title": title or str(key), "evidence_urls": [namespaced]}
+        return record_outcome(
+            f"{subsystem}-{time.time_ns()}",
+            question or str(subsystem),
+            play,
+            outcome,
+            metric,
+            p,
+            persist_episode=True,
+        )
+    results = record_subsystem_outcomes(
+        subsystem,
+        [{"key": key, "outcome": outcome, "metric": metric}],
+        question=question,
+        scope=scope,
+        paths=p,
+    )
+    return results[0] if results else {"ok": False, "error": "outcome_not_recorded"}
+
+
+def priors_for(
+    subsystem: str,
+    keys: list[Any],
+    *,
+    question: str = "",
+    scope: str = "",
+    paths: OmegaPaths | None = None,
+) -> dict[str, dict[str, Any]]:
+    p = paths or get_paths()
+    raw_keys = list(dict.fromkeys(str(key) for key in keys if str(key)))
+    namespaced = {key: _subsystem_key(subsystem, key, question, scope) for key in raw_keys}
+    result: dict[str, dict[str, Any]] = {
+        key: {"signal_key": namespaced[key], "utility": 0.5, "source": "default"}
+        for key in raw_keys
+    }
+    if not raw_keys:
+        return result
+    con = _connect(p)
+    try:
+        placeholders = ",".join("?" for _ in namespaced.values())
+        rows = con.execute(
+            f"SELECT signal_key, wins, failures, last_outcome FROM organism_state WHERE signal_key IN ({placeholders})",
+            tuple(namespaced.values()),
+        ).fetchall()
+    finally:
+        con.close()
+    by_namespaced = {namespaced[key]: key for key in raw_keys}
+    missing: list[str] = []
+    for row in rows:
+        raw = by_namespaced.get(row["signal_key"])
+        if raw is None:
+            continue
+        wins, failures = int(row["wins"]), int(row["failures"])
+        result[raw] = {
+            "signal_key": row["signal_key"],
+            "utility": round((wins + 1.0) / (wins + failures + 2.0), 6),
+            "source": "state",
+            "wins": wins,
+            "failures": failures,
+            "last_outcome": row["last_outcome"],
+        }
+    missing = [key for key in raw_keys if result[key]["source"] == "default" and question]
+    if missing:
+        try:
+            from .episodes import episode_recall
+
+            episodes = episode_recall(question, limit=50, paths=p).get("episodes") or []
+        except Exception:
+            episodes = []
+        for key in missing:
+            utility = _episode_utility(episodes, namespaced[key])
+            if utility is not None:
+                result[key] = {
+                    "signal_key": namespaced[key],
+                    "utility": round(utility, 6),
+                    "source": "episodes",
+                }
+    return result
+
+
+def subsystem_prior(
+    subsystem: str,
+    key: Any,
+    *,
+    question: str = "",
+    scope: str = "",
+    paths: OmegaPaths | None = None,
+) -> dict[str, Any]:
+    raw = str(key)
+    return priors_for(subsystem, [raw], question=question, scope=scope, paths=paths).get(
+        raw,
+        {"signal_key": _subsystem_key(subsystem, raw, question, scope), "utility": 0.5, "source": "default"},
+    )
+
+
+def _hotspot_target(key: str) -> str:
+    low = key.lower()
+    if "plan_build" in low or "coder" in low or "build" in low:
+        return "omega_core/plan_build_loop.py"
+    if "harness" in low or "provider" in low or "model" in low:
+        return "omega_core/harness.py"
+    if "goal" in low or "acceptance" in low:
+        return "omega_core/goal_drive.py"
+    if "research" in low or "fetch" in low or "source" in low:
+        return "omega_core/research.py"
+    if "exocortex" in low or "mission" in low or "orchestrat" in low:
+        return "exocortex/orchestrator.py"
+    if "moss" in low or "evolve" in low:
+        return "scripts/moss_evolve.py"
+    return "omega_core/self_heal.py"
+
+
+def failure_hotspots(
+    *,
+    paths: OmegaPaths | None = None,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    p = paths or get_paths()
+    con = _connect(p)
+    try:
+        rows = con.execute(
+            "SELECT * FROM organism_state WHERE failures > 0 ORDER BY failures DESC, updated_at DESC"
+        ).fetchall()
+    finally:
+        con.close()
+    entries: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        key = str(row["signal_key"])
+        wins, failures = int(row["wins"]), int(row["failures"])
+        entries[key] = {
+            "signal_key": key,
+            "subsystem": key.split("://", 1)[0],
+            "target": _hotspot_target(key),
+            "wins": wins,
+            "failures": failures,
+            "error_count": 0,
+            "utility": round((wins + 1.0) / (wins + failures + 2.0), 6),
+            "last_outcome": row["last_outcome"],
+        }
+    error_counts: dict[str, int] = {}
+    for filename in ("errors.jsonl", "friction.jsonl"):
+        path = os.path.join(p.state_dir, filename)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                for line in handle:
+                    try:
+                        record = json.loads(line)
+                    except Exception:
+                        continue
+                    if not isinstance(record, dict):
+                        continue
+                    kind = str(record.get("kind") or record.get("type") or "error")
+                    tool = str(record.get("tool") or record.get("action_class") or "")
+                    label = f"{kind}:{tool}" if tool else kind
+                    error_counts[label] = error_counts.get(label, 0) + 1
+        except OSError:
+            continue
+    for label, count in error_counts.items():
+        matched = False
+        for key in entries:
+            raw = key.split("://", 1)[-1].lower()
+            if label.lower() in key.lower() or raw in label.lower():
+                entries[key]["error_count"] += count
+                matched = True
+        if not matched:
+            key = f"error://{label}"
+            entries[key] = {
+                "signal_key": key,
+                "subsystem": "error_log",
+                "target": _hotspot_target(label),
+                "wins": 0,
+                "failures": 0,
+                "error_count": count,
+                "utility": 0.5,
+                "last_outcome": "error",
+            }
+    hotspots = []
+    for entry in entries.values():
+        entry["impact"] = round(
+            entry["failures"] * 2.0 + entry["error_count"] * 3.0 + (1.0 - entry["utility"]) * 10.0,
+            3,
+        )
+        hotspots.append(entry)
+    hotspots.sort(key=lambda item: (item["impact"], item["failures"], item["error_count"]), reverse=True)
+    return hotspots[: max(1, int(limit))]
 
 
 def _routing_snapshot(paths: OmegaPaths) -> list[dict[str, Any]]:

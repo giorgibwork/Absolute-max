@@ -1304,6 +1304,7 @@ def execute_plan_build_loop(
     backoff_fn=None,
     feral_race: bool = False,
     actions: list[dict[str, Any]] | None = None,
+    organism_paths: Any = None,
 ) -> dict[str, Any]:
     """Run coder rounds (alternating the pool) until verify exits 0.
 
@@ -1315,10 +1316,27 @@ def execute_plan_build_loop(
     vs feral optimizer) and only the verified winner is copied back; the
     default ``False`` keeps the classic sequential loop byte-identical.
     """
+    def _record_coder(coder_name: str, outcome: str, metric: Any) -> None:
+        try:
+            from .organism import record_subsystem_outcome
+
+            record_subsystem_outcome(
+                "plan_build_loop",
+                coder_name,
+                outcome,
+                metric=metric,
+                question=plan.goal,
+                scope=str(cwd or ""),
+                paths=organism_paths,
+            )
+        except Exception:
+            return
+
     user_coder = coder_fn is not None
     user_verify = verify_fn is not None
     _batch_gate = batch_review_gate(plan, actions=actions)
     if not _batch_gate.get("ok"):
+        _record_coder(f"plan:{plan.verify_cmd}", "failure", 1)
         return {
             "ok": False,
             "status": "NEEDS_BOUNDARY_REVIEW",
@@ -1333,13 +1351,15 @@ def execute_plan_build_loop(
             "round_snapshots": [],
         }
     if feral_race:
-        return _execute_feral_race(
+        result = _execute_feral_race(
             plan, cwd=cwd, coder_fn=coder_fn, verify_fn=verify_fn,
             user_coder=user_coder, user_verify=user_verify,
             timeout_s=timeout_s, verify_timeout_s=verify_timeout_s,
             persist_trajectory=persist_trajectory, critic=critic,
             critic_fn=critic_fn, critic_timeout_s=critic_timeout_s,
         )
+        _record_coder(f"feral_race:{plan.verify_cmd}", "win" if result.get("ok") else "failure", result.get("verify_rc") or 1)
+        return result
     if coder_fn is None:
         coder_fn = _make_default_coder(plan, cwd, timeout_s)
 
@@ -1348,6 +1368,22 @@ def execute_plan_build_loop(
             return _default_verify(cmd, int(timeout), cwd)
 
     coders = tuple(plan.coders) or DEFAULT_CODERS
+    try:
+        from .organism import priors_for
+
+        coder_priors = priors_for(
+            "plan_build_loop", list(coders), question=plan.goal,
+            scope=str(cwd or ""), paths=organism_paths,
+        )
+        coders = tuple(
+            sorted(
+                coders,
+                key=lambda coder: float((coder_priors.get(coder) or {}).get("utility") or 0.5),
+                reverse=True,
+            )
+        )
+    except Exception:
+        coder_priors = {}
     rounds_total = max(1, int(max_rounds))
     history: list[dict[str, Any]] = []
     snapshots: list[dict[str, Any]] = []
@@ -1401,6 +1437,7 @@ def execute_plan_build_loop(
             })
 
             if (not parsed_coder["ok"]) and (not hashes_changed):
+                _record_coder(cand_coder, "failure", parsed_coder["rc"])
                 unhealthy_coders.add(cand_coder)
                 coders_failed.append(cand_coder)
                 verify_rc = int(parsed_coder["rc"]) or 1
@@ -1424,6 +1461,7 @@ def execute_plan_build_loop(
                     verify_fn(plan.verify_cmd, verify_timeout_s * 2)
                 )
             ran_verify = True
+            _record_coder(cand_coder, "win" if verify_rc == 0 else "failure", verify_rc)
             post_hashes = _file_hashes(plan, cwd)
             break
 
