@@ -784,23 +784,10 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--json", action="store_true")
     pr.set_defaults(func=cmd_research)
 
-    pc = sub.add_parser("crawl", help="Local FTS5 site crawl via unified deep harvest")
-    pc.add_argument("url")
-    pc.add_argument("--max-pages", type=int, default=30)
-    pc.add_argument("--depth", type=int, default=2)
-    pc.set_defaults(func=cmd_crawl)
-
     pf = sub.add_parser("fetch", help="Unified stealth web fetch")
     pf.add_argument("url")
     pf.add_argument("--timeout", type=int, default=12)
     pf.set_defaults(func=cmd_fetch)
-
-    pj = sub.add_parser("jury", help="Asymmetric jury with automatic OpenCode free failover")
-    pj.add_argument("question", nargs="+")
-    pj.add_argument("--evidence", default="")
-    pj.add_argument("--hostile", default="")
-    pj.add_argument("--timeout", type=int, default=45)
-    pj.set_defaults(func=cmd_jury)
 
     pm = sub.add_parser("mem", help="Local SQLite memory vault")
     msub = pm.add_subparsers(dest="mem_cmd", required=True)
@@ -834,21 +821,6 @@ def build_parser() -> argparse.ArgumentParser:
     pmvs = msub.add_parser("vault-stats", help="Print vault schema/index stats and integrity")
     pmvs.set_defaults(func=cmd_vault_stats)
 
-    po = sub.add_parser("obsidian", help="Obsidian vault sync & inbox ingest")
-    osub = po.add_subparsers(dest="obs_cmd", required=True)
-    osub.add_parser("sync").set_defaults(func=cmd_obsidian)
-    osub.add_parser("ingest").set_defaults(func=cmd_obsidian)
-
-    pcode = sub.add_parser("code", help="Local CodeGraph AST index & lookup")
-    csub = pcode.add_subparsers(dest="code_cmd", required=True)
-    pci = csub.add_parser("index")
-    pci.add_argument("target", nargs="?", default=None)
-    pci.set_defaults(func=cmd_code)
-    for cname in ("find", "callers", "outline"):
-        px = csub.add_parser(cname)
-        px.add_argument("symbol")
-        px.set_defaults(func=cmd_code)
-
     pda = sub.add_parser("daemon", help="Warm background daemon control")
     dsub = pda.add_subparsers(dest="daemon_cmd", required=True)
     dsub.add_parser("status").set_defaults(func=cmd_daemon)
@@ -872,56 +844,6 @@ def build_parser() -> argparse.ArgumentParser:
     pnc.add_argument("--offline", action="store_true")
     pnc.add_argument("--feral", action="store_true", help="Alien Space v3 feral swarm + Cold Guillotine (omega_arsenal feral)")
     pnc.set_defaults(func=cmd_nc)
-
-    pui = sub.add_parser("ui", help="Start mobile-first OMEGA Harness Web UI on http://127.0.0.1:4444")
-    pui.add_argument("--port", type=int, default=4444)
-    pui.set_defaults(func=cmd_ui)
-
-    prun = sub.add_parser("run", help="Unified OMEGA Harness (SQLite threads, mid-thread model switch, direct HTTP, PTC tools, 4-gate Auditor + Decision-2)")
-    prun.add_argument("goal", nargs="?", default="", help="Goal to execute")
-    prun.add_argument("--model", default="gemini-3.5-flash-lite", help="Model spec (gemini-3.5-flash-lite, gemini-helium, local_omega_llm, openrouter/*, kilo/*, nvidia/*)")
-    prun.add_argument("--thread", default=None, help="Existing thread_id to resume or switch models mid-thread")
-    prun.add_argument("--tools", default=None, help='JSON list of PTC tool calls, e.g. [{"tool":"read","args":{"path":"omega_core/harness.py"}}]')
-    prun.add_argument("--perm", choices=["read", "plan", "full"], default="read")
-    prun.add_argument("--mode", choices=["normal", "plan"], default="normal")
-    prun.add_argument("--forbid", default="", help="Semicolon-separated hard-veto forbidden terms")
-    prun.add_argument("--no-judge", action="store_true", help="Skip Gemini Decision 2 12-axis judge")
-    prun.add_argument("--providers", action="store_true", help="List direct-HTTP providers and live readiness")
-    prun.add_argument("--timeout", type=float, default=22.0)
-    prun.set_defaults(func=cmd_run)
-
-    pth = sub.add_parser("think", help="Enforced 4-stage ReDNA -> WorldEvolver -> Minority Sentinel -> Goodhart loop on real models")
-    pth.add_argument("target", help="Object / substrate (goal is physically withheld in Stage 1)")
-    pth.add_argument("--goal", required=True, help="Actual goal (only revealed in Stage 2 narrowing)")
-    pth.add_argument("--models", default="gemini-3.5-flash-lite,gemini-helium,opencode/deepseek-v4.1-flash-free,kilo/openrouter/free", help="Comma-separated model specs")
-    pth.add_argument("--failures", default="retry 1 failed;retry 2 failed", help="Semicolon-separated prior failed attempts")
-    pth.add_argument("--forbid", default="", help="Semicolon-separated hard-veto forbidden terms")
-    pth.add_argument("--timeout", type=float, default=22.0)
-    pth.set_defaults(func=cmd_think)
-
-    pf2 = sub.add_parser("frontier2", help="Wave-2 frontier engines: ReDNA, Minority Sentinel, WorldEvolver, Belief/Goodhart, ODAR/CodeEvolve")
-    pf2.add_argument("op", choices=["redna", "momentum", "minority", "dissent", "split_control", "world_record", "world_warn", "belief_cap", "goodhart", "probe_hacks", "varentropy", "islands"])
-    pf2.add_argument("--payload", default="{}", help="JSON object payload")
-    pf2.set_defaults(func=cmd_frontier2)
-
-    pcaus = sub.add_parser("causal", help="Cinelli-Hazlett RV_q & Pearl DAG collider audit (causal_rv)")
-    pcaus.add_argument("--t-stat", type=float, default=None)
-    pcaus.add_argument("--dof", type=int, default=None)
-    pcaus.add_argument("--q", type=float, default=1.0)
-    pcaus.add_argument("--edges", default=None, help="JSON list of [src, dst] DAG edges")
-    pcaus.add_argument("--treatment", default=None)
-    pcaus.add_argument("--outcome", default=None)
-    pcaus.add_argument("--adjust", default="", help="Comma-separated adjustment set")
-    pcaus.set_defaults(func=cmd_causal)
-
-    pgame = sub.add_parser("game", help="Stackelberg commitment or CFR+ minimax solver (stackelberg_cfr)")
-    pgame.add_argument("--mode", choices=["stackelberg", "cfr"], default="stackelberg")
-    pgame.add_argument("--leader", default='["L1","L2"]')
-    pgame.add_argument("--follower", default='["F1","F2"]')
-    pgame.add_argument("--p1-payoffs", required=True, help="JSON 2D payoff matrix for leader / player 1")
-    pgame.add_argument("--p2-payoffs", default="[[0,0],[0,0]]", help="JSON 2D payoff matrix for follower")
-    pgame.add_argument("--iters", type=int, default=200)
-    pgame.set_defaults(func=cmd_game)
 
     pb = sub.add_parser("bayes", help="Bayesian belief update (+ minimax/Kelly) via omega_arsenal")
     pb.add_argument("--topic", required=True)
@@ -985,12 +907,6 @@ def build_parser() -> argparse.ArgumentParser:
     pbuild = sub.add_parser("build", help="Mechanical plan -> coder pool -> verify -> rebuild loop (selftest/--goal/--plan-json)")
     pbuild.add_argument("rest", nargs=argparse.REMAINDER)
     pbuild.set_defaults(func=cmd_build)
-
-    pds = sub.add_parser("deepseek", help="Zero-cost DeepSeek-V4.1-Flash-1214 (opencode/deepseek-v4.1-flash-free)")
-    pds.add_argument("prompt", nargs="*")
-    pds.add_argument("--timeout", type=int, default=120)
-    pds.set_defaults(func=cmd_deepseek)
-
 
     pfp = sub.add_parser("fp", help="First-principles audit, pinned-constraint compiler, and fail-closed candidate gate")
     pfp.add_argument("fp_action", choices=["sync", "audit", "check"])
@@ -1059,6 +975,106 @@ def _build_power_kit_parser() -> argparse.ArgumentParser:
     pcrit.add_argument("--transcript", default="")
     pcrit.add_argument("--llm", action="store_true")
     pcrit.set_defaults(func=cmd_critic)
+
+    pc = sub.add_parser("crawl", help="Local FTS5 site crawl via unified deep harvest")
+    pc.add_argument("url")
+    pc.add_argument("--max-pages", type=int, default=30)
+    pc.add_argument("--depth", type=int, default=2)
+    pc.set_defaults(func=cmd_crawl)
+
+
+    pj = sub.add_parser("jury", help="Asymmetric jury with automatic OpenCode free failover")
+    pj.add_argument("question", nargs="+")
+    pj.add_argument("--evidence", default="")
+    pj.add_argument("--hostile", default="")
+    pj.add_argument("--timeout", type=int, default=45)
+    pj.set_defaults(func=cmd_jury)
+
+
+    po = sub.add_parser("obsidian", help="Obsidian vault sync & inbox ingest")
+    osub = po.add_subparsers(dest="obs_cmd", required=True)
+    osub.add_parser("sync").set_defaults(func=cmd_obsidian)
+    osub.add_parser("ingest").set_defaults(func=cmd_obsidian)
+
+
+    pcode = sub.add_parser("code", help="Local CodeGraph AST index & lookup")
+    csub = pcode.add_subparsers(dest="code_cmd", required=True)
+    pci = csub.add_parser("index")
+    pci.add_argument("target", nargs="?", default=None)
+    pci.set_defaults(func=cmd_code)
+    for cname in ("find", "callers", "outline"):
+        px = csub.add_parser(cname)
+        px.add_argument("symbol")
+        px.set_defaults(func=cmd_code)
+
+
+    pui = sub.add_parser("ui", help="Start mobile-first OMEGA Harness Web UI on http://127.0.0.1:4444")
+    pui.add_argument("--port", type=int, default=4444)
+    pui.set_defaults(func=cmd_ui)
+
+
+    prun = sub.add_parser("run", help="Unified OMEGA Harness (SQLite threads, mid-thread model switch, direct HTTP, PTC tools, 4-gate Auditor + Decision-2)")
+    prun.add_argument("goal", nargs="?", default="", help="Goal to execute")
+    prun.add_argument("--model", default="gemini-3.5-flash-lite", help="Model spec (gemini-3.5-flash-lite, gemini-helium, local_omega_llm, openrouter/*, kilo/*, nvidia/*)")
+    prun.add_argument("--thread", default=None, help="Existing thread_id to resume or switch models mid-thread")
+    prun.add_argument("--tools", default=None, help='JSON list of PTC tool calls, e.g. [{"tool":"read","args":{"path":"omega_core/harness.py"}}]')
+    prun.add_argument("--perm", choices=["read", "plan", "full"], default="read")
+    prun.add_argument("--mode", choices=["normal", "plan"], default="normal")
+    prun.add_argument("--forbid", default="", help="Semicolon-separated hard-veto forbidden terms")
+    prun.add_argument("--no-judge", action="store_true", help="Skip Gemini Decision 2 12-axis judge")
+    prun.add_argument("--providers", action="store_true", help="List direct-HTTP providers and live readiness")
+    prun.add_argument("--timeout", type=float, default=22.0)
+    prun.set_defaults(func=cmd_run)
+
+
+    pth = sub.add_parser("think", help="Enforced 4-stage ReDNA -> WorldEvolver -> Minority Sentinel -> Goodhart loop on real models")
+    pth.add_argument("target", help="Object / substrate (goal is physically withheld in Stage 1)")
+    pth.add_argument("--goal", required=True, help="Actual goal (only revealed in Stage 2 narrowing)")
+    pth.add_argument("--models", default="gemini-3.5-flash-lite,gemini-helium,opencode/deepseek-v4.1-flash-free,kilo/openrouter/free", help="Comma-separated model specs")
+    pth.add_argument("--failures", default="retry 1 failed;retry 2 failed", help="Semicolon-separated prior failed attempts")
+    pth.add_argument("--forbid", default="", help="Semicolon-separated hard-veto forbidden terms")
+    pth.add_argument("--timeout", type=float, default=22.0)
+    pth.set_defaults(func=cmd_think)
+
+
+    pf2 = sub.add_parser("frontier2", help="Wave-2 frontier engines: ReDNA, Minority Sentinel, WorldEvolver, Belief/Goodhart, ODAR/CodeEvolve")
+    pf2.add_argument("op", choices=["redna", "momentum", "minority", "dissent", "split_control", "world_record", "world_warn", "belief_cap", "goodhart", "probe_hacks", "varentropy", "islands"])
+    pf2.add_argument("--payload", default="{}", help="JSON object payload")
+    pf2.set_defaults(func=cmd_frontier2)
+
+
+    pcaus = sub.add_parser("causal", help="Cinelli-Hazlett RV_q & Pearl DAG collider audit (causal_rv)")
+    pcaus.add_argument("--t-stat", type=float, default=None)
+    pcaus.add_argument("--dof", type=int, default=None)
+    pcaus.add_argument("--q", type=float, default=1.0)
+    pcaus.add_argument("--edges", default=None, help="JSON list of [src, dst] DAG edges")
+    pcaus.add_argument("--treatment", default=None)
+    pcaus.add_argument("--outcome", default=None)
+    pcaus.add_argument("--adjust", default="", help="Comma-separated adjustment set")
+    pcaus.set_defaults(func=cmd_causal)
+
+
+    pgame = sub.add_parser("game", help="Stackelberg commitment or CFR+ minimax solver (stackelberg_cfr)")
+    pgame.add_argument("--mode", choices=["stackelberg", "cfr"], default="stackelberg")
+    pgame.add_argument("--leader", default='["L1","L2"]')
+    pgame.add_argument("--follower", default='["F1","F2"]')
+    pgame.add_argument("--p1-payoffs", required=True, help="JSON 2D payoff matrix for leader / player 1")
+    pgame.add_argument("--p2-payoffs", default="[[0,0],[0,0]]", help="JSON 2D payoff matrix for follower")
+    pgame.add_argument("--iters", type=int, default=200)
+    pgame.set_defaults(func=cmd_game)
+
+
+    phe = sub.add_parser("harness-eval", help="Locked-judge harness eval: manifest SHA-256 + replay (+ --ablate/--mutate/--cold-audit)")
+    phe.add_argument("--ablate", action="store_true", help="Compare Bare vs OMEGA-active token injection")
+    phe.add_argument("--mutate", action="store_true", help="Run real sandbox mutation flip-tests")
+    phe.add_argument("--cold-audit", action="store_true", help="Run cold external $0 judge audit")
+    phe.set_defaults(func=cmd_harness_eval)
+
+    pds = sub.add_parser("deepseek", help="Zero-cost DeepSeek-V4.1-Flash-1214 (opencode/deepseek-v4.1-flash-free)")
+    pds.add_argument("prompt", nargs="*")
+    pds.add_argument("--timeout", type=int, default=120)
+    pds.set_defaults(func=cmd_deepseek)
+
     return pk
 
 
@@ -1213,7 +1229,26 @@ _PASSTHROUGH_DISPATCH = {
 }
 
 
-_POWER_KIT_CMDS = frozenset({"translate", "lang", "yt", "doc2md", "critic"})
+_EXTRA_CMDS = frozenset({
+    "crawl", "jury", "obsidian", "code", "ui", "run", "think",
+    "frontier2", "causal", "game", "deepseek",
+})
+
+def cmd_harness_eval(args) -> None:
+    """Locked-judge harness eval (manifest SHA-256 + replay + ablation/mutation/cold)."""
+    from omega_core.harness_eval import run_harness_eval
+
+    out = run_harness_eval(
+        ablate=bool(getattr(args, "ablate", False)),
+        mutate=bool(getattr(args, "mutate", False)),
+        cold_audit=bool(getattr(args, "cold_audit", False)),
+    )
+    _jprint(out)
+    if not out.get("ok"):
+        raise SystemExit(1)
+
+
+_POWER_KIT_CMDS = frozenset({"translate", "lang", "yt", "doc2md", "critic", "harness-eval"}) | _EXTRA_CMDS
 
 
 def main(argv: list[str] | None = None) -> None:

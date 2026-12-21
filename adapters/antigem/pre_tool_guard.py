@@ -95,7 +95,22 @@ def main() -> None:
                         or _args.get("content")
                         or ""
                     )
-                _tx_res = enforce_action_constraints(_cand, _constraints)
+                _is_explicit_constraints = isinstance(payload.get("constraints") or _args.get("constraints"), dict)
+                _tx_fields = ("stake", "cost_usd", "capital", "remaining_capital", "hours_to_close", "close_time", "expiry", "market")
+                _has_tx_fields = any(k in _cand for k in _tx_fields)
+                _tool_lc = str(_cand.get("tool") or "").lower()
+                _txt_lc = str(_cand.get("text") or "").lower()
+                _looks_financial = _is_explicit_constraints or _has_tx_fields or any(
+                    kw in _tool_lc for kw in ("trade", "order", "bet", "spend", "pay", "transfer", "withdraw", "polymarket")
+                ) or (
+                    _tool_lc == "run_command"
+                    and any(kw in _txt_lc for kw in ("place_order", "submit_order", "buy_market", "transfer_funds", "withdraw"))
+                )
+                _scoped_constraints = _constraints if _looks_financial else {
+                    k: v for k, v in _constraints.items()
+                    if k not in ("principal_floor", "max_stake", "max_hours_to_close", "min_hours_to_close")
+                }
+                _tx_res = enforce_action_constraints(_cand, _scoped_constraints) if _scoped_constraints else {"ok": True}
                 if not _tx_res.get("ok", False):
                     from omega_core.kernel import GateDecision
 

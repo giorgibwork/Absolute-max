@@ -239,3 +239,80 @@ def audit_transcript(transcript_path: str, *, threshold_pct: float = 97.0) -> di
         "neon_equiv_cost_with_cache_usd": round(cost_with_cache, 2),
         "neon_equiv_cache_savings_usd": round(saved_usd, 2),
     }
+
+
+def audit_lazysweep_efficiency(events: Any) -> dict[str, Any]:
+    """Compare eager masking vs LazySweep rent-vs-recompute cost on dead-span events.
+
+    Each event describes one marked-dead span (or one turn):
+      - dead tokens: ``dead_tokens`` / ``tokens`` / ``masked_tokens``
+      - retained prefix size: ``retained_tokens`` (defaults to dead tokens)
+      - observed dead lifetime: ``turns_alive`` / ``turns`` / ``age_turns`` /
+        ``sweep_turn - marked_turn`` (defaults to 1 turn)
+      - optional per-event ``cache_read_ratio`` (defaults to 0.10)
+    """
+    if isinstance(events, dict):
+        raw_events = events.get("events")
+        if not isinstance(raw_events, list):
+            raw_events = [events] if events else []
+    elif isinstance(events, (list, tuple)):
+        raw_events = list(events)
+    else:
+        raw_events = []
+
+    eager_cost = 0.0
+    lazysweep_cost = 0.0
+    spans = 0
+    for ev in raw_events:
+        ratio = 0.10
+        if isinstance(ev, (list, tuple)):
+            tok = int(ev[0]) if len(ev) >= 1 and ev[0] is not None else 0
+            retained = int(ev[1]) if len(ev) >= 2 and ev[1] is not None else max(tok, 0)
+            turns = int(ev[2]) if len(ev) >= 3 and ev[2] is not None else 1
+            explicit_eager = None
+            explicit_lazy = None
+        elif isinstance(ev, dict):
+            tok = int(ev.get("dead_tokens", ev.get("tokens", ev.get("masked_tokens", 0))) or 0)
+            retained_raw = ev.get("retained_tokens", ev.get("total_tokens", ev.get("context_tokens")))
+            retained = int(retained_raw) if retained_raw is not None else max(tok, 0)
+            turns_raw = ev.get(
+                "turns_alive",
+                ev.get("turns", ev.get("age_turns", ev.get("age", ev.get("duration_turns", ev.get("lifetime_turns"))))),
+            )
+            if turns_raw is None and ev.get("sweep_turn") is not None and ev.get("marked_turn") is not None:
+                turns_raw = int(ev.get("sweep_turn") or 0) - int(ev.get("marked_turn") or 0)
+            turns = max(1, int(turns_raw)) if turns_raw is not None else 1
+            ratio = float(ev.get("cache_read_ratio", 0.10))
+            explicit_eager = ev.get("eager_cost")
+            explicit_lazy = ev.get("lazysweep_cost")
+        else:
+            continue
+        tok = max(0, int(tok))
+        retained = max(0, int(retained))
+        turns = max(1, int(turns))
+        price = float(retained)
+        if explicit_eager is not None and explicit_lazy is not None:
+            eager_cost += float(explicit_eager)
+            lazysweep_cost += float(explicit_lazy)
+            spans += 1
+            continue
+        # Eager masking sweeps immediately: pays full retained-prefix recompute.
+        eager = price if price > 0 else float(tok)
+        # LazySweep pays cache-read rent each turn until rent >= recompute price.
+        rent_stream = float(tok) * float(ratio) * float(turns)
+        lazy = min(eager, rent_stream)
+        eager_cost += eager
+        lazysweep_cost += lazy
+        spans += 1
+
+    savings_ratio = 0.0
+    if eager_cost > 0:
+        savings_ratio = round(max(0.0, min(1.0, (eager_cost - lazysweep_cost) / eager_cost)), 4)
+    return {
+        "ok": True,
+        "event_count": spans,
+        "eager_cost": round(eager_cost, 4),
+        "lazysweep_cost": round(lazysweep_cost, 4),
+        "savings_ratio": savings_ratio,
+        "savings_pct": round(savings_ratio * 100.0, 2),
+    }

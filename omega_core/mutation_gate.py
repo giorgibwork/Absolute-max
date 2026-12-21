@@ -28,6 +28,7 @@ terminal ESCALATED/NEEDS_ARCHITECT_REVIEW state:
 from __future__ import annotations
 
 import ast
+import hashlib
 import io
 import json
 import os
@@ -50,7 +51,9 @@ except Exception:  # pragma: no cover - errors module is a leaf, always present
 __all__ = [
     "check_state_machine_liveness",
     "generate_line_mutants",
+    "lock_spec_hashes",
     "run_mutation_gate",
+    "verify_spec_hashes",
 ]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -675,4 +678,75 @@ def check_state_machine_liveness() -> dict:
             "omega_persist_js": js_check,
         },
         "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+    }
+
+
+# ---------------------------------------------------------------------------
+# #8 CuVerFlo Immutable Spec Lock (arXiv:2612.29125)
+# ---------------------------------------------------------------------------
+_SPEC_MISSING_SENTINEL = "MISSING"
+
+
+def lock_spec_hashes(paths: Any) -> dict[str, Any]:
+    """Compute SHA-256 hashes of locked test/spec files (anti-reward-hacking lock)."""
+    if isinstance(paths, (str, os.PathLike)):
+        items = [paths]
+    else:
+        items = list(paths or [])
+    locked: dict[str, str] = {}
+    for raw in items:
+        p = Path(os.path.expanduser(str(raw))).resolve()
+        key = str(p)
+        if p.is_file():
+            h = hashlib.sha256()
+            with p.open("rb") as f:
+                for chunk in iter(lambda: f.read(65536), b""):
+                    h.update(chunk)
+            locked[key] = h.hexdigest()
+        else:
+            locked[key] = _SPEC_MISSING_SENTINEL
+    return locked
+
+
+def verify_spec_hashes(lock_map: dict[str, Any]) -> dict[str, Any]:
+    """Verify locked test/spec files were not tampered with before trusting a pass."""
+    hashes = lock_map.get("hashes") if isinstance(lock_map, dict) and isinstance(lock_map.get("hashes"), dict) else lock_map
+    if not isinstance(hashes, dict):
+        return {
+            "ok": False,
+            "verified": False,
+            "error": "INVALID_LOCK_MAP",
+            "checked": 0,
+            "total": 0,
+            "tampered": [],
+            "missing": [],
+            "changed": [],
+        }
+    tampered: list[str] = []
+    missing: list[str] = []
+    changed: list[dict[str, Any]] = []
+    for raw_path, expected in hashes.items():
+        p = Path(os.path.expanduser(str(raw_path))).resolve()
+        if not p.is_file():
+            missing.append(str(p))
+            tampered.append(str(p))
+            continue
+        h = hashlib.sha256()
+        with p.open("rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        actual = h.hexdigest()
+        if str(expected) != actual:
+            tampered.append(str(p))
+            changed.append({"path": str(p), "expected": str(expected), "actual": actual})
+    total = len(hashes)
+    ok = bool(total > 0 and not tampered)
+    return {
+        "ok": ok,
+        "verified": ok,
+        "checked": total - len(missing),
+        "total": total,
+        "tampered": tampered,
+        "changed": changed,
+        "missing": missing,
     }

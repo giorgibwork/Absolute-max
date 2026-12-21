@@ -110,10 +110,11 @@ def main() -> None:
     except OSError:
         _daemon_bin = os.path.expanduser("~/.local/bin/omega-daemon")
         if os.path.isfile(_daemon_bin) and os.access(_daemon_bin, os.X_OK):
-            with contextlib.suppress(Exception):
-                _dlog_dir = os.path.expanduser("~/logs")
+            _dlog_dir = os.path.expanduser("~/logs")
+            _dlog_path = os.path.join(_dlog_dir, "omega_daemon.log")
+            try:
                 os.makedirs(_dlog_dir, exist_ok=True)
-                with open(os.path.join(_dlog_dir, "omega_daemon.log"), "ab") as _dlog:
+                with open(_dlog_path, "ab") as _dlog:
                     subprocess.Popen(
                         [_daemon_bin],
                         stdin=subprocess.DEVNULL,
@@ -121,9 +122,31 @@ def main() -> None:
                         stderr=_dlog,
                         start_new_session=True,
                     )
-                __import__('time').sleep(0.18)
-                with socket.create_connection(("127.0.0.1", 4444), timeout=0.12):
-                    _daemon_up = True
+            except Exception as _exc:
+                try:
+                    os.makedirs(_dlog_dir, exist_ok=True)
+                    with open(_dlog_path, "a", encoding="utf-8") as _dlog:
+                        _dlog.write(f"omega-daemon spawn failed: {_exc!r}\n")
+                except OSError as _log_exc:
+                    from omega_core.errors import swallow as _sw_dlog
+                    _sw_dlog("session_start_daemon_log", _log_exc, hot=True)
+            else:
+                import time as _time_mod
+
+                _deadline = _time_mod.monotonic() + 0.6
+                while _time_mod.monotonic() < _deadline and not _daemon_up:
+                    try:
+                        with socket.create_connection(("127.0.0.1", 4444), timeout=0.12):
+                            _daemon_up = True
+                    except OSError:
+                        _time_mod.sleep(0.06)
+                if not _daemon_up:
+                    try:
+                        with open(_dlog_path, "a", encoding="utf-8") as _dlog:
+                            _dlog.write("omega-daemon spawn did not answer on 127.0.0.1:4444 within 0.6s\n")
+                    except OSError as _log_exc:
+                        from omega_core.errors import swallow as _sw_dlog
+                        _sw_dlog("session_start_daemon_log", _log_exc, hot=True)
     _err_path = os.path.expanduser("~/.antigem/state/errors.jsonl")
     _err_bytes = os.path.getsize(_err_path) if os.path.isfile(_err_path) else 0
     _pin_count = 0

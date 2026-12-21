@@ -16,11 +16,41 @@ from .opencode_enforce import enforce
 MISSING_PROOF_RX = re.compile(
     r"\b(?:everything is fixed|all tests pass|fully verified|done and perfect)\b", re.IGNORECASE)
 
+_PLAN_ARTIFACT_RX = re.compile(r"\[[^\]]*\]\([^)]*\.md[^)]*\)|(?:[\w\-]+/)*[\w\-]+\.md\b")
+_NUMBERED_CHOICE_RX = re.compile(r"(?m)^\s*1[.)]\s+\S")
+
+
+def _is_clarification_or_plan_turn(request: str, draft: str, *, code_edited: bool) -> bool:
+    """True for non-final grill/plan turns that must not trip synthesis gates.
+
+    A clarification/plan turn has no code edits, claims no completion/victory,
+    and either invokes /grill-me or /plan, links a plan .md artifact, or asks
+    a single numbered clarification choice. Victory/surrender defects still
+    apply to these turns (enforced by audit()).
+    """
+    if code_edited:
+        return False
+    req = request or ""
+    dr = draft or ""
+    if "<!-- GOAL_COMPLETE -->" in dr or MISSING_PROOF_RX.search(dr):
+        return False
+    low_req = req.lower()
+    if "/grill-me" in low_req or "/plan" in low_req:
+        return True
+    if _PLAN_ARTIFACT_RX.search(dr):
+        return True
+    if "?" in dr and _NUMBERED_CHOICE_RX.search(dr):
+        return True
+    return False
+
 
 def audit(conv_id: str, request: str, draft: str, *, code_edited: bool = False,
           paths: OmegaPaths | None = None) -> dict[str, Any]:
     defects: list[dict[str, str]] = []
     cid = conv_id or "default"
+    _clarification_turn = _is_clarification_or_plan_turn(
+        request or "", draft or "", code_edited=code_edited)
+    _plan_handoff = "/plan" in (request or "").lower() and bool(_PLAN_ARTIFACT_RX.search(draft or ""))
     open_walls = 0
     rungs_n = 0
     try:
@@ -37,7 +67,11 @@ def audit(conv_id: str, request: str, draft: str, *, code_edited: bool = False,
                                   code_edited=code_edited, paths=paths)
         cg_capped = bool(cg.get("capped"))
         if cg.get("block"):
-            defects.append({"source": "cognitive_kernel", "code": "cognitive_veto", "detail": str(cg.get("reason", ""))})
+            _cg_codes = [str(d.get("code", "")).upper() for d in ((cg.get("audit") or {}).get("defects") or [])]
+            if _plan_handoff and _cg_codes and all(c == "CONFIRMATION_WASTE" for c in _cg_codes):
+                pass  # strict /plan handoff awaiting Proceed: not confirmation waste
+            else:
+                defects.append({"source": "cognitive_kernel", "code": "cognitive_veto", "detail": str(cg.get("reason", ""))})
     except Exception as exc:
         defects.append({"source": "reasoning_gate", "code": "cognitive_error", "detail": type(exc).__name__})
     try:
@@ -48,6 +82,12 @@ def audit(conv_id: str, request: str, draft: str, *, code_edited: bool = False,
                 d.get("code") == "PREMATURE_SURRENDER"
                 or "premature_surrender" in str(d.get("detail", ""))
             ):
+                continue
+            # Non-final grill/plan turns are exempt from synthesis-depth gates;
+            # victory/proof and real PREMATURE_SURRENDER still enforce below/above.
+            if _clarification_turn and d.get("code") in ("non_consensus_missing", "shallow_synthesis"):
+                continue
+            if _plan_handoff and d.get("code") == "confirmation_waste":
                 continue
             defects.append({"source": "opencode_enforce", "code": d.get("code", ""), "detail": d.get("detail", "")})
     except Exception as exc:

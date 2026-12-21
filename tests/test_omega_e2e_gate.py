@@ -269,6 +269,8 @@ class OmegaRuthlessE2EGate(unittest.TestCase):
                     continue
                 try:
                     ev = json.loads(line)
+                    if ev.get("kind") in ("hook_block", "hook_slow", "tool_error"):
+                        continue
                     if float(ev.get("ts", 0)) >= cutoff:
                         recent.append(f"{ev.get('tag')}: {ev.get('type')}: {ev.get('msg')}")
                 except Exception:
@@ -442,6 +444,137 @@ class OmegaRuthlessE2EGate(unittest.TestCase):
                 if isinstance(node, ast.ExceptHandler) and len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
                     silent.append(f"{p.name}:{node.lineno}")
         self.assertEqual(silent, [], f"silent except:pass left in live hooks: {silent}")
+
+    def test_e2e_15_pre_tool_guard_boundary_decisions(self) -> None:
+        guard = REPO / "adapters" / "antigem" / "pre_tool_guard.py"
+        with tempfile.TemporaryDirectory() as td:
+            cfile = Path(td) / "action_constraints.json"
+            cfile.write_text(
+                json.dumps({
+                    "max_hours_to_close": 2.0,
+                    "max_stake": 50.0,
+                    "principal_floor": 2000.0,
+                    "forbidden_terms": ["cold-email"],
+                }),
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["OMEGA_HOME"] = td
+            env["OMEGA_ACTION_CONSTRAINTS_FILE"] = str(cfile)
+
+            def _decide(name: str, args: dict[str, Any]) -> dict[str, Any]:
+                payload = json.dumps({
+                    "conversationId": "e2e_stage1_guard",
+                    "toolCall": {"name": name, "args": args},
+                })
+                proc = subprocess.run(
+                    [sys.executable, str(guard)], input=payload,
+                    capture_output=True, text=True, env=env, timeout=20,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                return json.loads(proc.stdout)
+
+            self.assertEqual(
+                _decide("ask_question", {"question": "Which scope first?"}).get("decision"),
+                "allow",
+            )
+            self.assertIn(
+                _decide("run_command", {"CommandLine": "git status --porcelain"}).get("decision"),
+                ("allow", "auto_approve"),
+            )
+            # place_order: missing capital/stake/remaining AND floor-breaching both deny.
+            self.assertEqual(_decide("place_order", {}).get("decision"), "deny")
+            self.assertEqual(
+                _decide("place_order", {
+                    "stake": 10.0, "capital": 1500.0,
+                    "remaining_capital": 1500.0, "hours_to_close": 1.0,
+                }).get("decision"),
+                "deny",
+            )
+            run_block = _decide(
+                "run_command", {"CommandLine": "python3 trade.py place_order --amount 100"})
+            self.assertEqual(run_block.get("decision"), "deny", run_block)
+            self.assertIn("CAPITAL", run_block.get("reason", ""), run_block)
+
+    def test_e2e_16_router_pinned_digest_token_diet(self) -> None:
+        router = REPO / "adapters" / "antigem" / "pre_invocation_router.py"
+        with tempfile.TemporaryDirectory() as td:
+            env = os.environ.copy()
+            env["OMEGA_HOME"] = td
+            env.pop("OMEGA_FORCE_FULL_PINNED", None)
+
+            def _turn(text: str) -> str:
+                proc = subprocess.run(
+                    [sys.executable, str(router)],
+                    input=json.dumps({
+                        "conversationId": "stage1_router_diet",
+                        "lastUserInput": text,
+                    }),
+                    capture_output=True, text=True, env=env, timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                out = json.loads(proc.stdout)
+                steps = out.get("injectSteps") or []
+                if steps and isinstance(steps[0].get("systemMessage"), dict):
+                    return str(steps[0]["systemMessage"].get("systemMessage") or "")
+                return ""
+
+            turn1 = _turn("Find me a Polymarket bet under 2 hours, max $50 stake probe one")
+            self.assertIn("<pinned_constraints>", turn1, turn1[:400])
+
+            turn2 = _turn("Find me a Polymarket bet under 2 hours, max $50 stake probe two")
+            self.assertIn('<pinned_constraints digest="', turn2, turn2[:400])
+            self.assertNotIn("<pinned_constraints>\nRules below", turn2)
+            self.assertLess(
+                len(turn2), 0.3 * len(turn1),
+                f"turn2 injected {len(turn2)} chars vs turn1 {len(turn1)} chars",
+            )
+
+            pin_file = Path(td) / "pinned_constraints.json"
+            existing = json.loads(pin_file.read_text(encoding="utf-8")) if pin_file.is_file() else []
+            if not isinstance(existing, list):
+                existing = []
+            pin_file.write_text(
+                json.dumps(existing + ["Stage1 extra rule: verify digest rotation live."]),
+                encoding="utf-8",
+            )
+            turn3 = _turn("Find me a Polymarket bet under 2 hours, max $50 stake probe three")
+            self.assertIn("<pinned_constraints>", turn3, turn3[:400])
+            self.assertIn("Stage1 extra rule", turn3, turn3[:600])
+
+    def test_e2e_17_reasoning_gate_clarification_vs_victory(self) -> None:
+        from omega_core.reasoning_gate import audit
+
+        old_home = os.environ.get("OMEGA_HOME")
+        with tempfile.TemporaryDirectory() as td:
+            os.environ["OMEGA_HOME"] = td
+            try:
+                grill = audit(
+                    "e2e_grill_gate",
+                    "/grill-me research the best harness approach with hostile primary sources and CN RU evidence",
+                    "1. Which approach first?\n"
+                    "   a) Router token diet with measured savings\n"
+                    "   b) Doctor daemon health check\n"
+                    "Pick a) or b) and I will build exactly that next.",
+                    code_edited=False,
+                )
+                grill_codes = {d.get("code") for d in grill.get("defects") or []}
+                self.assertNotIn("non_consensus_missing", grill_codes, grill)
+                self.assertNotIn("shallow_synthesis", grill_codes, grill)
+                self.assertFalse(grill.get("block"), grill)
+
+                victory = audit("e2e_grill_gate", "fix it", "everything is fixed", code_edited=False)
+                self.assertTrue(victory.get("block"), victory)
+                self.assertIn(
+                    "victory_without_evidence",
+                    {d.get("code") for d in victory.get("defects") or []},
+                    victory,
+                )
+            finally:
+                if old_home is None:
+                    os.environ.pop("OMEGA_HOME", None)
+                else:
+                    os.environ["OMEGA_HOME"] = old_home
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

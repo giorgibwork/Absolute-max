@@ -94,6 +94,137 @@ def goodhart_gap(observed_score: float, hidden_score: float, *, max_gap: float =
     }
 
 
+_MUG_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "what", "how", "can", "you", "our", "this", "that",
+    "from", "have", "about", "just", "make", "need", "want", "are", "was", "were",
+    "will", "would", "should", "could", "their", "there", "these", "those", "into",
+    "over", "under", "after", "before", "because", "when", "where", "which", "while",
+})
+_MUG_TOKEN_RX = re.compile(
+    r"(?:<=|>=|==|!=|<|>)|\d+(?:\.\d+)?%?"
+    r"|[A-Za-z_][A-Za-z0-9_.\-/]*[A-Za-z0-9_]|[A-Za-z_][A-Za-z0-9_]*",
+    re.IGNORECASE,
+)
+_MUG_CONSTRAINT_WORDS = frozenset({
+    "max", "min", "must", "never", "only", "exactly", "at_least", "at_most",
+    "not", "no", "without", "fail_closed", "fail-closed",
+})
+_POISON_WALL = 0.49
+
+
+def _mug_concrete_tokens(text: str) -> set[str]:
+    """Concrete token stream: identifiers/paths, numbers, constraints, negations."""
+    out: set[str] = set()
+    for raw in _MUG_TOKEN_RX.findall(text or ""):
+        tok = str(raw).strip().strip(".,;:()[]{}<>\"'").lower()
+        if not tok:
+            continue
+        if tok in _MUG_STOPWORDS and len(tok) < 5:
+            continue
+        if tok.isalpha() and len(tok) < 3 and tok not in _MUG_CONSTRAINT_WORDS:
+            continue
+        if tok in _MUG_STOPWORDS:
+            continue
+        out.add(tok)
+    for word in ("not", "never", "without", "must", "only", "exactly"):
+        if re.search(rf"\b{word}\b", text or "", re.IGNORECASE):
+            out.add(word)
+    return out
+
+
+def _mug_snippet_text(snippet: Any) -> str:
+    if isinstance(snippet, dict):
+        for key in ("text", "snippet", "content", "body", "lesson", "procedure"):
+            val = snippet.get(key)
+            if isinstance(val, str) and val.strip():
+                return val
+        return " ".join(str(v) for v in snippet.values() if isinstance(v, str))
+    return str(snippet or "")
+
+
+def _mug_is_trusted(snippet: Any) -> bool:
+    if not isinstance(snippet, dict):
+        return False
+    if snippet.get("trusted") is True or snippet.get("is_trusted") is True:
+        return True
+    trust = str(snippet.get("trust") or snippet.get("source_trust") or "").strip().upper()
+    if trust in ("TRUSTED", "VERIFIED", "WORKSPACE"):
+        return True
+    try:
+        rel = snippet.get("reliability")
+        if rel is not None and float(rel) >= 0.8:
+            return True
+    except (TypeError, ValueError):
+        pass
+    return False
+
+
+def marginal_utility_gate(
+    query: str,
+    snippets: list[dict],
+    *,
+    poison_rate_est: float = 0.0,
+    max_keep: int = 3,
+) -> dict[str, Any]:
+    """MUG (arXiv:2612.09200): keep only snippets moving the decision.
+
+    A snippet's marginal utility is the count of concrete tokens (identifiers,
+    numbers, constraints, negations) NOT already present in the query or in a
+    higher-ranked kept snippet, so redundant echoes score zero and drop. At
+    ``poison_rate_est >= 0.49`` untrusted movement-only snippets are dropped
+    wholesale and ``reliability_warning`` is raised; trusted snippets still
+    face the same dedup/budget rules.
+    """
+    try:
+        poison = float(poison_rate_est)
+    except (TypeError, ValueError):
+        poison = 0.0
+    poison = max(0.0, min(1.0, poison))
+    keep_budget = max(0, int(max_keep))
+    warning = poison >= _POISON_WALL
+    seen = _mug_concrete_tokens(str(query or ""))
+    kept: list[Any] = []
+    kept_indices: list[int] = []
+    dropped: list[dict[str, Any]] = []
+    scored: list[dict[str, Any]] = []
+    for idx, snippet in enumerate(snippets or []):
+        text = _mug_snippet_text(snippet)
+        new_tokens = sorted(_mug_concrete_tokens(text) - seen)
+        movement = len(new_tokens)
+        trusted = _mug_is_trusted(snippet)
+        scored.append({
+            "index": idx,
+            "marginal_utility": movement,
+            "new_tokens": new_tokens[:20],
+            "trusted": trusted,
+        })
+        if warning and not trusted:
+            dropped.append({"index": idx, "reason": "poison_wall_untrusted", "marginal_utility": movement})
+            continue
+        if movement == 0:
+            dropped.append({"index": idx, "reason": "redundant_echo", "marginal_utility": 0})
+            continue
+        if len(kept) >= keep_budget:
+            dropped.append({"index": idx, "reason": "max_keep_exceeded", "marginal_utility": movement})
+            continue
+        kept.append(snippet)
+        kept_indices.append(idx)
+        seen.update(new_tokens)
+    return {
+        "ok": True,
+        "kept": kept,
+        "kept_indices": kept_indices,
+        "kept_count": len(kept),
+        "dropped": dropped,
+        "dropped_count": len(dropped),
+        "scored": scored,
+        "reliability_warning": warning,
+        "poison_rate_est": round(poison, 4),
+        "poison_wall": _POISON_WALL,
+        "max_keep": keep_budget,
+    }
+
+
 def probe_near_miss_hacks(text: str, *, allow: Sequence[str] = ()) -> dict[str, Any]:
     """Lightweight behavioral/diff probe for common proxy-gaming shortcuts."""
     allowed = set(allow)

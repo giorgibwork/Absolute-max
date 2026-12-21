@@ -289,9 +289,12 @@ class ObsidianSync:
 
         def write_node(name: str, tag: str, body: str) -> None:
             nonlocal nodes_written
+            _body = body.strip()
+            if "[[" not in _body:
+                _body = f"{_body}\n\nHub: [[OMEGA-APEX]]"
             _write_text(
                 os.path.join(nodes_dir, f"{name}.md"),
-                f"---\nomega_exported: true\ntags: [{tag}]\n---\n\n{body.strip()}\n",
+                f"---\nomega_exported: true\ntags: [{tag}]\n---\n\n{_body}\n",
             )
             nodes_written += 1
 

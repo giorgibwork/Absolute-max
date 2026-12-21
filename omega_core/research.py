@@ -16,6 +16,7 @@ from omega_core import fast_json
 import os
 import re
 import subprocess
+import sys
 import atexit as _atexit
 import threading
 import time
@@ -551,7 +552,7 @@ def _scrapling_cleanup_all() -> None:
 _atexit.register(_scrapling_cleanup_all)
 
 
-def _scrapling_spawn_worker() -> subprocess.Popen[str] | None:
+def _scrapling_spawn_worker(timeout_s: float = 15.0) -> subprocess.Popen[str] | None:
     import sys
     prefix = os.environ.get("PREFIX") or "/data/user/0/ai.antigem/files/usr"
     lib_dir = os.path.join(prefix, "lib")
@@ -574,7 +575,13 @@ def _scrapling_spawn_worker() -> subprocess.Popen[str] | None:
             env=child_env,
             start_new_session=True,
         )
-        ready_line = proc.stdout.readline() if proc.stdout else ""
+        ready_line = ""
+        if proc.stdout is not None:
+            import select as _select
+
+            _rlist, _, _ = _select.select([proc.stdout], [], [], max(1.0, float(timeout_s)))
+            if _rlist:
+                ready_line = proc.stdout.readline()
         if not ready_line:
             _reap_scrapling_worker(proc)
             return None
@@ -618,7 +625,7 @@ def _scrapling_worker_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str]:
                         proc = cand
                         break
             if proc is None:
-                proc = _scrapling_spawn_worker()
+                proc = _scrapling_spawn_worker(timeout_s=t_sec + 6)
             if proc is None:
                 continue
             try:
@@ -3638,6 +3645,7 @@ def deep_research_bayesian(
     mode: str = "APEX",
     fetch_top_bodies: int = 8,
     max_bodies: int = 8,
+    max_seconds: int | None = None,
     paths: OmegaPaths | None = None,
 ) -> dict[str, Any]:
     """Hop1 multi-index discovery -> Decision-1 split -> Hop2 full-body fetch
@@ -3649,6 +3657,18 @@ def deep_research_bayesian(
     StealthFetcher when omni_fetch is unavailable.
     """
     t0 = time.monotonic()
+    _deadline = (t0 + float(max_seconds)) if max_seconds else None
+    _verbose = os.environ.get("OMEGA_RESEARCH_VERBOSE") == "1"
+
+    def _progress(msg: str) -> None:
+        _approaching = _deadline is not None and (time.monotonic() > _deadline - 5.0)
+        if _verbose or _approaching:
+            print(f"[deep_research] {msg}", file=sys.stderr, flush=True)
+
+    def _remaining_s() -> float | None:
+        return None if _deadline is None else max(0.0, _deadline - time.monotonic())
+
+    _progress(f"start mode={mode} max_seconds={max_seconds}")
     q = str(question or "")
     p = paths or get_paths()
     hyps = _normalize_hypotheses(q, hypotheses)
@@ -3663,6 +3683,7 @@ def deep_research_bayesian(
         discovered, indexes_hit = [], []
     if not isinstance(discovered, list):
         discovered = []
+    _progress(f"discovery done: {len(discovered)} sources via {indexes_hit}")
     supporting, contradicting, decision1 = _split_support_contradiction(q, list(discovered[:12]), p)
     # Hop 2: full clean bodies for the top URLs, in parallel (PDF/YT/Wayback
     # via omni_fetch; StealthFetcher fallback). 5s per page, max_workers=6.
@@ -3718,7 +3739,8 @@ def deep_research_bayesian(
                     if _accepts_paths:
                         _kw["paths"] = p
                     if _accepts_timeout:
-                        _kw["timeout"] = 5
+                        _rem = _remaining_s()
+                        _kw["timeout"] = 5 if _rem is None else max(1, min(5, int(_rem)))
                     try:
                         res = fetch_any(u, **_kw)
                     except TypeError:
@@ -3740,6 +3762,10 @@ def deep_research_bayesian(
                 _seen.add(u.rstrip("/"))
                 urls.append(u)
         selected = urls[:n_fetch]
+        _rem_sel = _remaining_s()
+        if _rem_sel is not None and _rem_sel <= 0:
+            _progress("max_seconds budget exhausted before fetch; skipping body fetch")
+            selected = []
         if selected:
             import threading as _threading
             from omega_core.daemon_pool import fanout_bounded
@@ -3749,6 +3775,10 @@ def deep_research_bayesian(
                 with _sem:
                     return _fetch_one(_u)
             _overall = 5 * (-(-len(selected) // 6)) + 5
+            _rem0 = _remaining_s()
+            if _rem0 is not None:
+                _overall = min(float(_overall), max(1.0, _rem0))
+                _progress(f"fetch phase bounded by max_seconds budget: {_overall:.1f}s")
             _jobs = [(str(_i), (lambda _u=u: _bounded_fetch(_u))) for _i, u in enumerate(selected)]
             _done, _ = fanout_bounded(
                 _jobs,
@@ -3761,6 +3791,7 @@ def deep_research_bayesian(
                 if _rec is None:
                     _rec = {"ok": False, "url": selected[_i], "requested_url": selected[_i], "title": "", "text": "", "error": "timeout_5s_per_page"}
                 full_bodies.append(_rec)
+    _progress("synthesis starting")
     bayesian = _bayesian_posterior(q, hyps, supporting, contradicting, paths=p)
     from omega_core.tx_gate import audit_research_lanes
     lane_audit = audit_research_lanes(discovered)
@@ -3783,5 +3814,7 @@ def deep_research_bayesian(
             "dropped_seo": lane_audit["dropped_seo"],
             "dropped_stale": lane_audit["dropped_stale"],
         },
+        "max_seconds": max_seconds,
+        "timed_out": bool(_deadline is not None and time.monotonic() > _deadline),
         "ms": round((time.monotonic() - t0) * 1000.0, 1),
     }

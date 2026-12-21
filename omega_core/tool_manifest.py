@@ -120,13 +120,13 @@ def _format_manifest(inv: dict[str, Any]) -> str:
     legacy_n = max(0, len(all_cmds) - len(core))
     skills = ", ".join(inv.get("skills") or [])
     hooks_n = len(inv.get("native_hooks") or [])
+    bin_count = sum(1 for x in (Path.home() / '.local' / 'bin').glob('omega-*') if x.is_file() or x.is_symlink())
     lines = [
-        f"<omega_tools count={inv.get('omega_subcommands_count', 0)} core={len(core)} extra={legacy_n} hooks={hooks_n}/6>",
+        f"<omega_tools count={inv.get('omega_subcommands_count', 0)} core={len(core)} extra={legacy_n} hooks={hooks_n}/6 bins={bin_count}>",
         f"CORE WEAPONS (`omega <cmd>`, warm omegactld): {' '.join(core)}",
         f"AUTO-SKILLS: {skills}",
-        "FAST-PATHS: `omega sync <goal>` · `omega fp audit <goal>` · `omega fp sync` · `omega e2e` · `omega risk dro` · `omega hub connect` · `omega apex <goal>` · `omega mind context` · `omega sniper scan` · `omega-code`",
-        "FREE COMPUTE ($0): opencode/muse-ember-1.1-free · opencode/deepseek-v4.1-flash-free (1214) · opencode/subq-savant-1.4-free · omni_fetch (Chrome-131/Scrapling/YT/PDF/Arctic)",
-        f"LIVE BIN WEAPONS (~/.local/bin): {' '.join(sorted(x.name for x in (Path.home() / '.local' / 'bin').glob('omega-*') if x.is_file() or x.is_symlink()))}",
+        "FAST-PATHS: `omega sync <goal>` · `omega fp audit` · `omega e2e` · `omega risk dro` · `omega vibe quota` · `omega apex <goal>` · `omega-code`",
+        "FREE ($0): muse-ember-1.1-free · deepseek-v4.1-flash-free · subq-savant-1.4-free · omni_fetch",
         "</omega_tools>",
     ]
     return "\n".join(lines)

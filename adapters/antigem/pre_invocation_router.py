@@ -101,37 +101,97 @@ def main() -> None:
         _cid = str(payload.get("conversationId") or "")
         _extra: list[str] = []
 
+        # Router-state tracking (pinned digest + goal sync hash + transcript size):
+        # read the same <cid>_router.json route_invocation just maintained.
+        _cid_san = re.sub(r"[^a-zA-Z0-9_-]", "", _cid)[:48] or "default"
+        if _cid_san != _cid:
+            _cid_san = f"{_cid_san}-{hashlib.sha256(_cid.encode('utf-8')).hexdigest()[:8]}"
+        _router_state_path = os.path.join(_p.state_dir, f"{_cid_san}_router.json")
+        _router_state: dict = {}
+        try:
+            with open(_router_state_path, encoding="utf-8") as _rsf:
+                _loaded_state = json.load(_rsf)
+            if isinstance(_loaded_state, dict):
+                _router_state = _loaded_state
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw_state
+            _sw_state("pre_invoke_router_state_read", _exc, hot=True)
+        _prev_digest = str(_router_state.get("pinned_digest") or "")
+        _prev_goal_uh = str(_router_state.get("last_goal_sync_uh") or "")
+        _prev_transcript_size = _router_state.get("transcript_size")
+        _tpath_main = str(payload.get("transcriptPath") or "").strip()
+        if not _tpath_main and _cid_san != "default":
+            _tpath_main = os.path.expanduser(f"~/.gemini/antigravity-cli/brain/{_cid_san}/.system_generated/logs/transcript.jsonl")
+        _cur_transcript_size = None
+        try:
+            if _tpath_main and os.path.isfile(_tpath_main):
+                _cur_transcript_size = os.path.getsize(_tpath_main)
+        except OSError:
+            _cur_transcript_size = None
+        _transcript_shrunk = (
+            isinstance(_prev_transcript_size, int)
+            and isinstance(_cur_transcript_size, int)
+            and _cur_transcript_size < _prev_transcript_size
+        )
+        _post_compact = bool(_router_state.get("compacted_now") or _router_state.get("post_compact"))
+        _uh = hashlib.sha256(_user.encode("utf-8")).hexdigest()[:16] if _user else ""
+        _new_digest = _prev_digest
+        _sync_uh_to_store = ""
+        _sync_line_to_store = ""
+
         # Automatic goal synchronization on every non-trivial user message
         if _user and len(_user.strip()) >= 8 and _user.strip().lower() not in ("hi", "hello", "hey", "ok", "yes", "no", "thanks"):
             try:
                 from omega_core.goal_state import extract_bounds_from_text as _ext_bounds, sync_goal as _sync_goal
 
-                _mh, _ms = _ext_bounds(_user)
-                _sr = _sync_goal(
-                    _user[:500],
-                    max_hours_to_close=_mh,
-                    max_stake=_ms,
-                    check_daemon=False,
-                    paths=_p,
-                )
-                _parts = [f"floor={_sr.get('principal_floor')}"]
-                if _sr.get("max_hours_to_close") is not None:
-                    _parts.append(f"max_h={_sr['max_hours_to_close']}")
-                if _sr.get("max_stake") is not None:
-                    _parts.append(f"max_stake={_sr['max_stake']}")
-                if _sr.get("slop_blocked"):
-                    _parts.append("SLOP_BLOCKED=" + ",".join(v.get("code", "") for v in (_sr.get("axiom_violations") or [])))
-                _extra.append("<omega_goal_sync " + " ".join(_parts) + " />")
+                # Repeat tool-call loops inside the same user prompt: reuse the
+                # cached sync line instead of rewriting action_constraints.json.
+                if _uh and _uh == _prev_goal_uh and _router_state.get("last_goal_sync_line"):
+                    _extra.append(str(_router_state["last_goal_sync_line"]))
+                else:
+                    _mh, _ms = _ext_bounds(_user)
+                    _sr = _sync_goal(
+                        _user[:500],
+                        max_hours_to_close=_mh,
+                        max_stake=_ms,
+                        check_daemon=False,
+                        paths=_p,
+                    )
+                    _parts = [f"floor={_sr.get('principal_floor')}"]
+                    if _sr.get("max_hours_to_close") is not None:
+                        _parts.append(f"max_h={_sr['max_hours_to_close']}")
+                    if _sr.get("max_stake") is not None:
+                        _parts.append(f"max_stake={_sr['max_stake']}")
+                    if _sr.get("slop_blocked"):
+                        _parts.append("SLOP_BLOCKED=" + ",".join(v.get("code", "") for v in (_sr.get("axiom_violations") or [])))
+                    _goal_line = "<omega_goal_sync " + " ".join(_parts) + " />"
+                    _extra.append(_goal_line)
+                    if _uh:
+                        _sync_uh_to_store = _uh
+                        _sync_line_to_store = _goal_line
             except Exception as _exc:
                 from omega_core.errors import swallow as _sw
                 _sw("pre_invoke_goal_sync", _exc, hot=True)
 
         try:
-            from omega_core.constitution import block as _pin_block
+            from omega_core.constitution import block as _pin_block, digest as _pin_digest, load as _pin_load
 
-            _pb = _pin_block(_p)
-            if _pb:
-                _extra.append(_pb)
+            _cur_digest = _pin_digest(_p)
+            _force_full = os.environ.get("OMEGA_FORCE_FULL_PINNED") == "1"
+            _need_full = (
+                _force_full
+                or not _prev_digest
+                or _prev_digest != _cur_digest
+                or _transcript_shrunk
+                or _post_compact
+            )
+            if _need_full:
+                _pb = _pin_block(_p)
+                if _pb:
+                    _extra.append(_pb)
+            else:
+                _extra.append(f'<pinned_constraints digest="{_cur_digest}" active="{len(_pin_load(_p))}" />')
+            _new_digest = _cur_digest
         except Exception as _exc:
             from omega_core.errors import swallow as _sw
             _sw("pre_invoke_pin_block", _exc, hot=True)
@@ -157,6 +217,24 @@ def main() -> None:
         except Exception as _exc:
             from omega_core.errors import swallow as _sw
             _sw("pre_invoke_drive_block", _exc, hot=True)
+
+        # Persist router tracking keys atomically for the next turn.
+        try:
+            from omega_core import atomic_json_write as _ajw
+
+            _out_state = dict(_router_state)
+            if _new_digest:
+                _out_state["pinned_digest"] = _new_digest
+            if _sync_uh_to_store:
+                _out_state["last_goal_sync_uh"] = _sync_uh_to_store
+                _out_state["last_goal_sync_line"] = _sync_line_to_store
+            if _cur_transcript_size is not None:
+                _out_state["transcript_size"] = _cur_transcript_size
+            if _out_state != _router_state:
+                _ajw(_router_state_path, _out_state)
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw_persist
+            _sw_persist("pre_invoke_router_state_write", _exc, hot=True)
 
         if _extra:
             _extra_txt = "\n".join(_extra)

@@ -119,7 +119,7 @@ def active_role_chain(role: str, today_iso: str | None = None) -> list[str]:
 
 def run_deepseek_1214(prompt: str, *, timeout_s: int = 120, fallback: bool = True) -> dict[str, Any]:
     """Direct $0 zero-retention execution on DeepSeek-V4.1-Flash-1214 (opencode/deepseek-v4.1-flash-free)."""
-    return run_free(prompt, role="reason", model=DEEPSEEK_V41_1214, timeout_s=timeout_s, fallback=fallback)
+    return run_free(prompt, role="reason", model=DEEPSEEK_V41_1214, timeout=timeout_s, fallback=fallback)
 
 ALL_FREE_MODELS: tuple[str, ...] = (
     "opencode/muse-ember-1.1-free",

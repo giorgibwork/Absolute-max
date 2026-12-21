@@ -186,6 +186,7 @@ def evaluate_worktree(
     *,
     changed_files: list[str] | None = None,
     full_e2e: bool = False,
+    use_locked_judge: bool = False,
 ) -> dict[str, Any]:
     """Run unfakeable held-in + held-out verification inside worktree and save raw traces."""
     traces_dir.mkdir(parents=True, exist_ok=True)
@@ -273,7 +274,22 @@ def evaluate_worktree(
     # 6. Import latency benchmark
     import_ms = _measure_import_ms(worktree, runs=3)
 
-    held_out_ok = py_compile_ok and held_out_tests_ok and e2e_ok
+    # 7. Optional locked-judge harness eval (manifest-locked, ablate-only here).
+    locked_judge: dict[str, Any] | None = None
+    if use_locked_judge:
+        try:
+            from omega_core.harness_eval import run_harness_eval
+
+            locked_judge = run_harness_eval(ablate=True, mutate=False, cold_audit=False)
+        except Exception as _exc:
+            locked_judge = {"ok": False, "verdict": "FAIL", "error": f"{type(_exc).__name__}: {_exc}"}
+        (traces_dir / "locked_judge.log").write_text(
+            fast_json.dumps(locked_judge, indent=2), encoding="utf-8"
+        )
+
+    held_out_ok = py_compile_ok and held_out_tests_ok and e2e_ok and (
+        locked_judge is None or bool(locked_judge.get("ok"))
+    )
     speed_bonus = max(0.0, min(20.0, 20.0 - (import_ms / 50.0)))
     ruff_score = max(0.0, 40.0 - (ruff_errors * 4.0))
     test_score = 40.0 if held_out_ok else 0.0
@@ -292,6 +308,8 @@ def evaluate_worktree(
         weaknesses.append(f"runtime_errors_jsonl:{errors_count}")
     if import_ms > 250.0:
         weaknesses.append(f"slow_cli_import_ms:{import_ms}")
+    if locked_judge is not None and not locked_judge.get("ok"):
+        weaknesses.append("locked_judge_failed")
 
     return {
         "held_out_ok": held_out_ok,
@@ -304,6 +322,8 @@ def evaluate_worktree(
         "runtime_errors_count": errors_count,
         "import_ms": import_ms,
         "fitness": fitness,
+        "locked_judge": locked_judge,
+        "use_locked_judge": bool(use_locked_judge),
         "weaknesses": weaknesses,
         "ts": round(time.time(), 2),
     }
@@ -522,9 +542,53 @@ def evaluate_patch_candidate(
     }
 
 
-def _build_history_digest(candidates_dir: Path, max_runs: int = 5) -> str:
+def _errors_jsonl_clusters(errors_path: Path | None = None, *, top_n: int = 5) -> list[str]:
+    """Top error clusters from errors.jsonl grouped by (kind, action_class, tool)."""
+    path = Path(errors_path) if errors_path else ERRORS_JSONL
+    if not path.is_file():
+        return []
+    counts: dict[tuple[str, str, str], int] = {}
+    try:
+        raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    for line in raw_lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = fast_json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        key = (
+            str(rec.get("kind") or ""),
+            str(rec.get("action_class") or ""),
+            str(rec.get("tool") or ""),
+        )
+        counts[key] = counts.get(key, 0) + 1
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[: max(1, int(top_n))]
+    return [
+        f"kind={kind} action_class={action_class} tool={tool} count={count}"
+        for (kind, action_class, tool), count in ranked
+    ]
+
+
+def _build_history_digest(
+    candidates_dir: Path,
+    max_runs: int = 5,
+    *,
+    errors_path: Path | None = None,
+) -> str:
+    _err_path = Path(errors_path) if errors_path else ERRORS_JSONL
+    _err_clusters = _errors_jsonl_clusters(_err_path, top_n=5)
+    _err_section = (
+        "Recent runtime errors (errors.jsonl clusters):\n"
+        + ("\n".join(f"- {c}" for c in _err_clusters) if _err_clusters else "- none (errors.jsonl missing or empty)")
+    )
     if not candidates_dir.exists():
-        return "No prior candidate history."
+        return f"No prior candidate history.\n{_err_section}"
     runs = sorted(
         [d for d in candidates_dir.iterdir() if d.is_dir() and re.fullmatch(r"run_\d+", d.name)],
         key=lambda p: p.name,
@@ -542,7 +606,8 @@ def _build_history_digest(candidates_dir: Path, max_runs: int = 5) -> str:
             f"fitness={sc.get('fitness')} import_ms={sc.get('import_ms')} "
             f"weaknesses={sc.get('weaknesses')} ruff_sample={ruff_tail!r}"
         )
-    return "\n".join(chunks) if chunks else "No prior candidate history."
+    _body = "\n".join(chunks) if chunks else "No prior candidate history."
+    return f"{_body}\n{_err_section}"
 
 
 def run_llm_outer_loop(
@@ -635,6 +700,136 @@ def run_llm_outer_loop(
         results.append(ev)
 
     return {"ok": True, "target": norm_target, "iterations": results}
+
+
+def _promotion_eval_fields(eval_result: dict[str, Any] | None) -> dict[str, Any]:
+    """Normalize evaluate_worktree / evaluate_patch_candidate / plain eval dicts."""
+    ev = eval_result if isinstance(eval_result, dict) else {}
+    score = ev.get("score") if isinstance(ev.get("score"), dict) else {}
+
+    def _pick(*keys: str, default: Any = None) -> Any:
+        for src in (ev, score):
+            for key in keys:
+                if src.get(key) is not None:
+                    return src.get(key)
+        return default
+
+    fitness = _pick("fitness", "candidate_fitness")
+    baseline = _pick("baseline_fitness", "baseline", default=None)
+    if isinstance(baseline, dict):
+        baseline = baseline.get("fitness")
+    regressions = _pick("regressions", "regression_count", default=None)
+    if regressions is None:
+        reg_list = _pick("regression_list", "regressions_list", default=None)
+        regressions = len(reg_list) if isinstance(reg_list, (list, tuple)) else 0
+    held_out_ok = _pick("held_out_ok", default=True)
+    if held_out_ok is False:
+        regressions = max(int(regressions or 0), 1)
+    improved = _pick("improved", default=None)
+    if improved is None:
+        if fitness is not None and baseline is not None:
+            improved = float(fitness) > float(baseline)
+        elif str(ev.get("decision") or "") == "ACCEPTED":
+            improved = True
+        else:
+            improved = False
+    return {
+        "fitness": fitness,
+        "baseline_fitness": baseline,
+        "regressions": int(regressions or 0),
+        "improved": bool(improved),
+        "held_out_ok": bool(held_out_ok),
+        "run_id": str(_pick("run_id", default="") or ""),
+        "safe": _pick("safe", default=True) is not False,
+    }
+
+
+def classify_promotion(
+    diff_text: str,
+    eval_result: dict[str, Any] | None,
+    *,
+    cold_verdict: str = "FAIL",
+    repo_root: Path = REPO_ROOT,
+    run_id: str | None = None,
+) -> dict[str, Any]:
+    """Stage-4 promotion gate: protected -> staged, verified win -> auto-branch.
+
+    - Touches ANY ``PROTECTED_PATTERNS`` -> ``STAGE_FOR_APPROVAL`` (no branch).
+    - Else safe + fitness improves over baseline with 0 regressions +
+      ``cold_verdict == "PASS"`` -> ``AUTO_BRANCH`` on ``omega-auto/<run_id>``.
+    - Otherwise -> ``REJECT`` with a machine-readable reason.
+    """
+    _ = repo_root  # reserved for worktree-bound callers; classification is pure.
+    safety = check_patch_safety(diff_text or "")
+    touched = list(safety.get("touched_files") or [])
+    protected_hits = [
+        rel for rel in touched
+        if any(pat in rel.replace("\\", "/") for pat in PROTECTED_PATTERNS)
+    ]
+    if protected_hits:
+        return {
+            "action": "STAGE_FOR_APPROVAL",
+            "branch": None,
+            "reason": "protected_file",
+            "touched_files": touched,
+            "protected_files": protected_hits,
+            "safety": safety,
+        }
+    fields = _promotion_eval_fields(eval_result)
+    base = {"touched_files": touched, "safety": safety, "eval": fields}
+    if not (diff_text or "").strip():
+        return {"action": "REJECT", "branch": None, "reason": "empty_patch", **base}
+    if not safety.get("safe") or not fields["safe"]:
+        violations = safety.get("violations") or []
+        detail = ",".join(str(v) for v in violations) if violations else "eval_marked_unsafe"
+        return {"action": "REJECT", "branch": None, "reason": f"unsafe_patch:{detail}", **base}
+    if fields["regressions"] > 0:
+        return {"action": "REJECT", "branch": None, "reason": "regressions_detected", **base}
+    if not fields["improved"]:
+        return {"action": "REJECT", "branch": None, "reason": "no_fitness_improvement", **base}
+    if str(cold_verdict or "").strip().upper() != "PASS":
+        return {"action": "REJECT", "branch": None, "reason": "cold_audit_not_pass", **base}
+    rid = str(run_id or fields["run_id"] or "run_000")
+    return {
+        "action": "AUTO_BRANCH",
+        "branch": f"omega-auto/{rid}",
+        "reason": "verified_win",
+        **base,
+    }
+
+
+def stage_protected_patch(
+    run_id: str,
+    diff_text: str,
+    summary: Any,
+    *,
+    state_dir: Path = STATE_DIR,
+) -> str:
+    """Stage a protected-file patch for human approval under <state_dir>/staged/."""
+    import hashlib as _hashlib
+
+    safe_id = re.sub(r"[^A-Za-z0-9_.\-]+", "_", str(run_id or "run_unknown")).strip("._") or "run_unknown"
+    staged_dir = Path(state_dir) / "staged"
+    staged_dir.mkdir(parents=True, exist_ok=True)
+    patch_path = staged_dir / f"{safe_id}.patch"
+    meta_path = staged_dir / f"{safe_id}.json"
+    digest = _hashlib.sha256((diff_text or "").encode("utf-8")).hexdigest()
+    meta = {
+        "run_id": safe_id,
+        "summary": summary if isinstance(summary, (dict, list)) else {"summary": str(summary)},
+        "patch": str(patch_path),
+        "sha256": digest,
+        "staged_for_approval": True,
+        "protected": True,
+        "ts": round(time.time(), 2),
+    }
+    tmp_patch = patch_path.with_suffix(".patch.tmp")
+    tmp_patch.write_text(diff_text or "", encoding="utf-8")
+    tmp_patch.replace(patch_path)
+    tmp_meta = meta_path.with_suffix(".json.tmp")
+    tmp_meta.write_text(fast_json.dumps(meta, indent=2), encoding="utf-8")
+    tmp_meta.replace(meta_path)
+    return str(patch_path)
 
 
 def promote_run(

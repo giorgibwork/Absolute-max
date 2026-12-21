@@ -24,6 +24,8 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 
 _FW_LOAD_LOCK = threading.Lock()
 from typing import Any
@@ -555,6 +557,34 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
             healed.append("restarted_omegactld")
     checks["omegactld_warm"] = {"ok": daemon_ok, "socket": sock}
 
+    # 2b. Rust omega-daemon :4444 health (auto-heal spawn if down!)
+    def _daemon_4444_probe(timeout_s: float = 1.5) -> bool:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:4444/api/health", timeout=timeout_s) as _resp:
+                return int(getattr(_resp, "status", 0) or 0) == 200
+        except (OSError, ValueError):
+            return False
+
+    _daemon_4444_ok = _daemon_4444_probe(1.5)
+    if not _daemon_4444_ok and auto_heal:
+        _daemon_bin = os.path.join(HOME, ".local", "bin", "omega-daemon")
+        if os.access(_daemon_bin, os.X_OK):
+            try:
+                _dlog_dir = os.path.join(HOME, "logs")
+                os.makedirs(_dlog_dir, exist_ok=True)
+                with open(os.path.join(_dlog_dir, "omega_daemon.log"), "ab") as _dlog:
+                    subprocess.Popen([_daemon_bin], stdin=subprocess.DEVNULL, stdout=_dlog, stderr=_dlog, start_new_session=True)
+                _deadline = time.monotonic() + 2.0
+                while time.monotonic() < _deadline and not _daemon_4444_ok:
+                    _daemon_4444_ok = _daemon_4444_probe(0.5)
+                    if not _daemon_4444_ok:
+                        time.sleep(0.1)
+                if _daemon_4444_ok:
+                    healed.append("restarted_omega_daemon_4444")
+            except Exception as _exc:
+                _omega_swallow("power_tools_daemon4444_spawn", _exc)
+    checks["omega_daemon_4444"] = {"ok": _daemon_4444_ok, "url": "http://127.0.0.1:4444/api/health"}
+
     # 3. CLI tools (ffmpeg, duckdb, ruff, hyperfine, gh, rg)
     tools = {t: bool(shutil.which(t)) for t in ("ffmpeg", "duckdb", "ruff", "hyperfine", "gh", "rg")}
     checks["cli_tools"] = tools
@@ -764,6 +794,8 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
                 time.sleep(0.45)
                 fw_st = _fw.status()
                 healed.append("restarted_dead_frame_watch")
+            if fw_st.get("running") and fw_st.get("pid") and fw_st.get("samples", 0) == 0:
+                fw_st["stale_samples"] = True
             checks["frame_watch"] = fw_st
     except Exception as _exc:
         _omega_swallow("power_tools_fw", _exc)
@@ -771,6 +803,7 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
     overall_ok = (
         checks["native_c_binaries"]["ok"]
         and checks["omegactld_warm"]["ok"]
+        and checks["omega_daemon_4444"]["ok"]
         and all(tools.values())
         and all(mods_ok.values())
         and checks["obsidian_galaxy"]["ok"]
@@ -783,7 +816,9 @@ def omega_doctor(*, auto_heal: bool = True) -> dict[str, Any]:
     if checks["native_c_binaries"]["ok"]:
         score += 20
     if checks["omegactld_warm"]["ok"]:
-        score += 20
+        score += 10
+    if checks["omega_daemon_4444"]["ok"]:
+        score += 10
     if ep_ok:
         score += 15
     if bk_err is None:

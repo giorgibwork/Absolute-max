@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from omega_core import fast_json
+from omega_core.errors import swallow as _omega_swallow
 
 HOME = Path.home()
 OMEGA_DIR = HOME / ".antigem" / "omega"
@@ -53,8 +54,8 @@ def _load_db(db_path: Path = SKILLS_DB_PATH) -> dict[str, Any]:
             data = fast_json.loads(db_path.read_text(encoding="utf-8"))
             if isinstance(data, dict) and isinstance(data.get("rules"), dict):
                 return data
-        except Exception:
-            pass
+        except Exception as _exc:
+            _omega_swallow("skill_distill_load_db", _exc, hot=True)
     return {"version": 1, "updated_at": 0.0, "total_distill_runs": 0, "rules": {}}
 
 
@@ -219,6 +220,8 @@ def _write_obsidian_index(db: dict[str, Any], out_path: Path = OBSIDIAN_INDEX_PA
         )
         lines = [
             "# OMEGA Distilled Skills Index",
+            "",
+            "Hub: [[OMEGA-APEX]] · [[Today]]",
             "",
             f"Auto-distilled rules: **{len(rules)}** (hard cap {DEFAULT_MAX_RULES} to prevent bloat).",
             "",
@@ -850,3 +853,188 @@ def main_distill(argv: list[str] | None = None) -> int:
     out = distill_experience(max_rules=getattr(args, "max_rules", DEFAULT_MAX_RULES), use_llm=getattr(args, "llm", False))
     print(fast_json.dumps(out, indent=2))
     return 0
+
+
+def flag_prune_candidates(prune_ids: Any, *, db_path: Path | None = None) -> dict[str, Any]:
+    """Mark distilled rules as prune candidates (``prune_flagged: true``) in distilled_skills.json."""
+    path = Path(db_path) if db_path else SKILLS_DB_PATH
+    db = _load_db(path)
+    ids = [str(x) for x in (prune_ids if isinstance(prune_ids, (list, tuple, set, frozenset)) else [prune_ids]) if str(x).strip()]
+    rules = db.get("rules") if isinstance(db.get("rules"), dict) else {}
+    flagged: list[str] = []
+    missing: list[str] = []
+    for rid in ids:
+        matched = False
+        if rid in rules and isinstance(rules[rid], dict):
+            rules[rid]["prune_flagged"] = True
+            flagged.append(rid)
+            matched = True
+        else:
+            for sig, rule in rules.items():
+                if not isinstance(rule, dict):
+                    continue
+                if str(rule.get("id") or "") == rid or str(rule.get("sig") or "") == rid or str(sig) == rid:
+                    rule["prune_flagged"] = True
+                    flagged.append(str(sig))
+                    matched = True
+                    break
+        if not matched:
+            missing.append(rid)
+    if flagged:
+        db["rules"] = rules
+        db["updated_at"] = time.time()
+        _save_db(db, path)
+    return {
+        "ok": True,
+        "flagged": flagged,
+        "flagged_count": len(flagged),
+        "missing": missing,
+        "db_path": str(path),
+    }
+
+
+def _parse_distill_verified_args(record: Any, args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
+    experience = kwargs.get("experience")
+    if isinstance(experience, dict):
+        return dict(experience)
+    if isinstance(record, dict) and any(k in record for k in ("failing_check", "passing_check", "evaluators", "status")):
+        rec = dict(record)
+        rec["evaluators"] = [str(e) for e in (rec.get("evaluators") or []) if str(e).strip()]
+        if kwargs.get("evaluator_id") and str(kwargs["evaluator_id"]) not in rec["evaluators"]:
+            rec["evaluators"].append(str(kwargs["evaluator_id"]))
+        for extra in (kwargs.get("evaluators") or []):
+            if str(extra) not in rec["evaluators"]:
+                rec["evaluators"].append(str(extra))
+        return rec
+    if kwargs.get("failing_check") is not None or kwargs.get("passing_check") is not None:
+        ev = str(kwargs.get("evaluator_id") or "")
+        evs = [ev] if ev else [str(e) for e in (kwargs.get("evaluators") or [])]
+        return {
+            "failing_check": kwargs.get("failing_check"),
+            "edit_summary": str(kwargs.get("edit_summary") or ""),
+            "passing_check": kwargs.get("passing_check"),
+            "evaluators": evs,
+            "_single_evaluator": ev,
+        }
+    if isinstance(record, dict):
+        rest = list(args)
+        edit_summary = str(rest[0]) if len(rest) > 0 else str(kwargs.get("edit_summary") or "")
+        passing = rest[1] if len(rest) > 1 and isinstance(rest[1], dict) else (
+            kwargs.get("passing_check") if isinstance(kwargs.get("passing_check"), dict) else {}
+        )
+        evaluator = str(rest[2]) if len(rest) > 2 else str(kwargs.get("evaluator_id") or "")
+        evs = [evaluator] if evaluator else [str(e) for e in (kwargs.get("evaluators") or [])]
+        return {
+            "failing_check": record,
+            "edit_summary": edit_summary,
+            "passing_check": passing,
+            "evaluators": evs,
+            "_single_evaluator": evaluator,
+        }
+    return {}
+
+
+def distill_verified_experience(
+    record: Any = None,
+    *args: Any,
+    db_path: Path | None = None,
+    trigger: str | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Promote a verified experience into a shared skill ONLY with >=2 distinct evaluators."""
+    path = Path(db_path) if db_path else SKILLS_DB_PATH
+    rec = _parse_distill_verified_args(record, args, kwargs)
+    failing = rec.get("failing_check") if isinstance(rec.get("failing_check"), dict) else None
+    passing = rec.get("passing_check") if isinstance(rec.get("passing_check"), dict) else None
+    single_eval = str(rec.get("_single_evaluator") or "")
+    if failing is not None and passing is not None and single_eval:
+        try:
+            from omega_core.world_evolver import record_verified_experience as _rec_ve
+
+            ve_store = kwargs.get("store_path") or (path.parent / "verified_experience.json")
+            ve = _rec_ve(
+                failing,
+                str(rec.get("edit_summary") or ""),
+                passing,
+                single_eval,
+                store_path=ve_store,
+            )
+        except Exception as exc:
+            _omega_swallow("skill_distill_verified_record", exc, hot=True)
+            ve = {"accepted": False, "error": "VERIFIED_RECORD_ERROR"}
+        if not ve.get("accepted"):
+            return {
+                "ok": True,
+                "promoted": False,
+                "status": "REJECTED",
+                "error": ve.get("error", ""),
+                "evaluators": [],
+                "evaluator_count": 0,
+            }
+        rec = dict(ve.get("record") or rec)
+        failing = rec.get("failing_check") if isinstance(rec.get("failing_check"), dict) else failing
+        passing = rec.get("passing_check") if isinstance(rec.get("passing_check"), dict) else passing
+
+    if failing is not None and passing is not None:
+        try:
+            f_raw = failing.get("rc")
+            p_raw = passing.get("rc")
+            f_rc = 0 if f_raw is None else int(f_raw)
+            p_rc = 1 if p_raw is None else int(p_raw)
+        except (TypeError, ValueError):
+            f_rc, p_rc = 0, 1
+        if f_rc == 0 or p_rc != 0 or str(failing.get("cmd", "")) != str(passing.get("cmd", "")):
+            return {
+                "ok": True,
+                "promoted": False,
+                "status": "REJECTED",
+                "evaluators": [],
+                "evaluator_count": 0,
+            }
+
+    evaluators = rec.get("evaluators")
+    if not isinstance(evaluators, (list, tuple, set)):
+        evaluators = rec.get("evaluator_ids") if isinstance(rec.get("evaluator_ids"), (list, tuple, set)) else []
+    evs = [str(e) for e in evaluators if str(e).strip()]
+    for extra in (kwargs.get("evaluators") or []):
+        if str(extra) not in evs:
+            evs.append(str(extra))
+    distinct = sorted(set(evs))
+    if len(distinct) < 2:
+        return {
+            "ok": True,
+            "promoted": False,
+            "status": "CANDIDATE",
+            "evaluators": evs,
+            "evaluator_count": len(distinct),
+            "reason": "needs_at_least_2_distinct_evaluators",
+        }
+
+    edit_summary = str(rec.get("edit_summary") or kwargs.get("edit_summary") or "").strip()
+    failing_cmd = str((failing or {}).get("cmd") or kwargs.get("cmd") or trigger or "verified_experience")
+    trig = trigger or f"verified:{failing_cmd[:120]}:{edit_summary[:120]}"
+    sig = _sig("WINNING_PATTERN", trig)
+    db = _load_db(path)
+    db["rules"][sig] = {
+        "id": sig,
+        "sig": sig,
+        "kind": "WINNING_PATTERN",
+        "trigger": trig,
+        "rule": f"Verified transition [{edit_summary[:180]}] passed check `{failing_cmd[:180]}` under {len(distinct)} distinct evaluators: {', '.join(distinct[:4])}.",
+        "status": "SHARED_SKILL",
+        "evaluators": distinct,
+        "evidence_count": int((db["rules"].get(sig) or {}).get("evidence_count", 0)) + 1,
+        "last_seen": time.time(),
+        "source": "verified_experience",
+    }
+    db["updated_at"] = time.time()
+    _save_db(db, path)
+    return {
+        "ok": True,
+        "promoted": True,
+        "status": "SHARED_SKILL",
+        "sig": sig,
+        "evaluators": distinct,
+        "evaluator_count": len(distinct),
+        "db_path": str(path),
+    }

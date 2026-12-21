@@ -344,6 +344,197 @@ class ArtifactSandbox:
 Sandbox = ArtifactSandbox
 
 
+class VirtualWriteOverlay:
+    """ToolVisor (arXiv:2612.17637) virtual write overlay over a real root dir.
+
+    Writes land ONLY in a session-private in-memory overlay plus an append
+    log under ``$TMPDIR``; ``root_dir`` is never mutated until an explicit
+    :meth:`commit`. ``delete_virtual`` records a tombstone. Traversal
+    outside ``root_dir`` (absolute paths, ``..`` escapes) is rejected.
+    """
+
+    def __init__(self, root_dir: str) -> None:
+        self.root_dir = os.path.abspath(str(root_dir))
+        self._overlay: dict[str, str] = {}
+        self._tombstones: set[str] = set()
+        self._baseline: dict[str, str | None] = {}
+        base = os.environ.get("TMPDIR") or tempfile.gettempdir()
+        self.scratch_dir = tempfile.mkdtemp(prefix="omega_virtual_overlay_", dir=base)
+        self.log_path = os.path.join(self.scratch_dir, "overlay_log.jsonl")
+        with open(self.log_path, "a", encoding="utf-8"):
+            pass
+
+    # -- guards / logging -------------------------------------------------
+    def _safe_rel(self, rel_path: str) -> str:
+        raw = str(rel_path).strip().replace("\\", "/")
+        if not raw or raw.startswith("/") or re_match_absolute(raw):
+            raise ValueError(f"virtual_path_must_be_relative:{rel_path!r}")
+        parts = [p for p in raw.split("/") if p not in ("", ".")]
+        if not parts or any(p == ".." for p in parts):
+            raise ValueError(f"virtual_path_traversal:{rel_path!r}")
+        rel = "/".join(parts)
+        joined = os.path.abspath(os.path.join(self.root_dir, rel))
+        if os.path.commonpath([self.root_dir, joined]) != self.root_dir:
+            raise ValueError(f"virtual_path_escape:{rel_path!r}")
+        return rel
+
+    def _real_path(self, rel: str) -> str:
+        return os.path.join(self.root_dir, *rel.split("/"))
+
+    def _capture_baseline(self, rel: str) -> None:
+        if rel in self._baseline:
+            return
+        real = self._real_path(rel)
+        if os.path.isfile(real):
+            try:
+                self._baseline[rel] = _sha256_file(real)
+            except OSError:
+                self._baseline[rel] = None
+        else:
+            self._baseline[rel] = None
+
+    def _log(self, op: str, rel: str, content: str | None = None) -> None:
+        rec = {
+            "op": op,
+            "rel_path": rel,
+            "sha256": _sha256_bytes(content.encode("utf-8")) if content is not None else None,
+        }
+        try:
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec) + "\n")
+        except OSError:
+            pass
+
+    # -- virtual mutations (never touch root_dir) -------------------------
+    def write_virtual(self, rel_path: str, content: str | bytes) -> dict:
+        rel = self._safe_rel(rel_path)
+        text = content.decode("utf-8", errors="replace") if isinstance(content, (bytes, bytearray)) else str(content)
+        self._capture_baseline(rel)
+        self._overlay[rel] = text
+        self._tombstones.discard(rel)
+        self._log("write", rel, text)
+        return {"ok": True, "rel_path": rel, "sha256": _sha256_bytes(text.encode("utf-8")), "virtual": True}
+
+    def delete_virtual(self, rel_path: str) -> dict:
+        rel = self._safe_rel(rel_path)
+        self._capture_baseline(rel)
+        self._overlay.pop(rel, None)
+        self._tombstones.add(rel)
+        self._log("delete", rel)
+        return {"ok": True, "rel_path": rel, "tombstone": True}
+
+    # -- merged reads ------------------------------------------------------
+    def read_merged(self, rel_path: str) -> str | None:
+        rel = self._safe_rel(rel_path)
+        if rel in self._tombstones:
+            return None
+        if rel in self._overlay:
+            return self._overlay[rel]
+        real = self._real_path(rel)
+        if os.path.isfile(real):
+            with open(real, encoding="utf-8", errors="replace") as f:
+                return f.read()
+        return None
+
+    # -- diff / commit / rollback ------------------------------------------
+    def diff_virtual(self) -> dict:
+        created: dict[str, str] = {}
+        modified: dict[str, str] = {}
+        deleted: dict[str, str | None] = {}
+        for rel, text in sorted(self._overlay.items()):
+            digest = _sha256_bytes(text.encode("utf-8"))
+            before = self._baseline.get(rel)
+            if before is None and rel not in self._baseline:
+                real = self._real_path(rel)
+                before = _sha256_file(real) if os.path.isfile(real) else None
+            if before is None:
+                created[rel] = digest
+            elif before != digest:
+                modified[rel] = digest
+        for rel in sorted(self._tombstones):
+            deleted[rel] = self._baseline.get(rel)
+        return {
+            "ok": True,
+            "created": created,
+            "modified": modified,
+            "deleted": deleted,
+            "counts": {"created": len(created), "modified": len(modified), "deleted": len(deleted)},
+        }
+
+    def commit(self) -> dict:
+        diff = self.diff_virtual()
+        # Pre-validate every target inside root before mutating anything.
+        targets: list[tuple[str, str]] = []
+        for rel in list(diff["created"]) + list(diff["modified"]):
+            self._safe_rel(rel)
+            targets.append((rel, self._overlay[rel]))
+        for rel in diff["deleted"]:
+            self._safe_rel(rel)
+        committed: list[str] = []
+        for rel, text in targets:
+            real = self._real_path(rel)
+            parent = os.path.dirname(real)
+            os.makedirs(parent, exist_ok=True)
+            tmp = os.path.join(parent, f".virtual_commit_{uuid.uuid4().hex[:8]}.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, real)
+            committed.append(rel)
+        deleted_applied: list[str] = []
+        for rel in sorted(diff["deleted"]):
+            real = self._real_path(rel)
+            try:
+                os.unlink(real)
+                deleted_applied.append(rel)
+            except FileNotFoundError:
+                deleted_applied.append(rel)
+        self._overlay.clear()
+        self._tombstones.clear()
+        self._baseline.clear()
+        self._log("commit", "", None)
+        return {
+            "ok": True, "committed": committed, "deleted": deleted_applied,
+            "counts": {"committed": len(committed), "deleted": len(deleted_applied)},
+            "diff": diff,
+        }
+
+    def rollback(self) -> dict:
+        discarded = sorted(set(self._overlay) | set(self._tombstones))
+        untouched = True
+        for rel, before in self._baseline.items():
+            real = self._real_path(rel)
+            now = None
+            if os.path.isfile(real):
+                try:
+                    now = _sha256_file(real)
+                except OSError:
+                    now = None
+            if now != before:
+                untouched = False
+        self._overlay.clear()
+        self._tombstones.clear()
+        self._baseline.clear()
+        self._log("rollback", "", None)
+        return {"ok": True, "rolled_back": discarded, "discarded_count": len(discarded), "root_untouched": untouched}
+
+    def cleanup(self) -> None:
+        with contextlib.suppress(OSError):
+            shutil.rmtree(self.scratch_dir, ignore_errors=True)
+
+    def close(self) -> None:
+        self.cleanup()
+
+    def __enter__(self) -> VirtualWriteOverlay:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.cleanup()
+
+
+def re_match_absolute(raw: str) -> bool:
+    return bool(raw.startswith("/") or (len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha()))
+
+
 def load_trajectory(run: dict | str, *, root: str | None = None) -> dict:
     if isinstance(run, dict):
         return run

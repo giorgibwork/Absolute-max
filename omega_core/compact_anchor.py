@@ -591,3 +591,156 @@ def _post_compact_locked(cid: str, *, anc_path: str, tfile: str, paths) -> str |
         anc["transcript_mtime"] = mtime
         save_anchor(cid, anc, paths)
     return None
+
+
+# ---------------------------------------------------------------------------
+# #1 LazySweep Scheduler (arXiv:2612.28038): rent-vs-recompute deferred masking
+# ---------------------------------------------------------------------------
+
+class LazySweepScheduler:
+    """Defer masking marked-dead context spans until cache-read rent >= recompute price.
+
+    Competitive ski-rental scheduling (`2(1+eta)`-competitive): each turn a dead
+    span stays in the cached prefix pays `dead_tokens * cache_read_ratio` rent;
+    a sweep invalidates the prefix and costs `retained_tokens * 1.0` recompute.
+    Eager masking pays the full recompute on every death immediately; waiting
+    until cumulative rent crosses the recompute price dominates it.
+    """
+
+    def __init__(
+        self,
+        cache_read_ratio: float = 0.10,
+        retained_tokens: int = 0,
+        *,
+        recompute_multiplier: float = 1.0,
+        current_turn: int = 0,
+    ) -> None:
+        self.cache_read_ratio = float(cache_read_ratio)
+        self.recompute_multiplier = float(recompute_multiplier)
+        self._retained_tokens = int(retained_tokens)
+        self._retained_explicit = int(retained_tokens) > 0
+        self.dead_spans: dict[str, dict[str, Any]] = {}
+        self.cache_read_rent = 0.0
+        self.cumulative_rent = 0.0
+        self.current_turn = int(current_turn)
+        self.sweep_count = 0
+        self.swept_spans: list[dict[str, Any]] = []
+        self.rent_history: list[dict[str, Any]] = []
+
+    @property
+    def retained_tokens(self) -> int:
+        if self._retained_explicit:
+            return self._retained_tokens
+        return self.dead_tokens
+
+    @retained_tokens.setter
+    def retained_tokens(self, value: int) -> None:
+        self._retained_tokens = int(value)
+        self._retained_explicit = int(value) > 0
+
+    @property
+    def dead_tokens(self) -> int:
+        return int(sum(int(s.get("tokens", 0)) for s in self.dead_spans.values()))
+
+    @property
+    def recompute_price(self) -> float:
+        return float(self.retained_tokens) * 1.0 * float(self.recompute_multiplier)
+
+    def mark_dead(self, span_id: str, tokens: int, turn: int | None = None) -> dict[str, Any]:
+        """Mark a context span dead; it remains cached until rent covers recompute."""
+        sid = str(span_id)
+        tok = max(0, int(tokens))
+        when = int(self.current_turn if turn is None else turn)
+        if when > self.current_turn:
+            self.current_turn = when
+        rec = {
+            "span_id": sid,
+            "tokens": tok,
+            "marked_turn": when,
+            "swept": False,
+        }
+        self.dead_spans[sid] = rec
+        return dict(rec)
+
+    def _accrue(self, turn: int | None = None, dead_tokens: int | None = None) -> float:
+        if turn is None:
+            self.current_turn += 1
+        else:
+            self.current_turn = int(turn)
+        dead = self.dead_tokens if dead_tokens is None else max(0, int(dead_tokens))
+        rent = float(dead) * self.cache_read_ratio
+        self.cache_read_rent += rent
+        self.cumulative_rent += rent
+        self.rent_history.append({
+            "turn": self.current_turn,
+            "dead_tokens": dead,
+            "rent": round(rent, 6),
+            "cumulative_rent": round(self.cumulative_rent, 6),
+        })
+        return rent
+
+    def on_turn(self, turn: int | None = None, *, dead_tokens: int | None = None) -> float:
+        return self._accrue(turn, dead_tokens)
+
+    def tick(self, turn: int | None = None, *, dead_tokens: int | None = None) -> float:
+        return self._accrue(turn, dead_tokens)
+
+    def record_turn(self, turn: int | None = None, *, dead_tokens: int | None = None) -> float:
+        return self._accrue(turn, dead_tokens)
+
+    def advance_turn(self, turns: int = 1, *, dead_tokens: int | None = None) -> float:
+        rent = 0.0
+        for _ in range(max(1, int(turns))):
+            rent += self._accrue(None, dead_tokens)
+        return rent
+
+    def should_sweep(self) -> bool:
+        """True ONLY when cumulative rent has earned back the recompute price."""
+        if not self.dead_spans:
+            return False
+        price = self.recompute_price
+        if price <= 0:
+            return False
+        return self.cumulative_rent >= price
+
+    def sweep(self) -> dict[str, Any]:
+        """Perform the deferred sweep; returns swept span summary."""
+        swept = list(self.dead_spans.values())
+        swept_tokens = self.dead_tokens
+        rent_paid = self.cumulative_rent
+        self.swept_spans.extend(swept)
+        self.sweep_count += 1
+        self.dead_spans.clear()
+        self.cumulative_rent = 0.0
+        return {
+            "swept": bool(swept),
+            "span_count": len(swept),
+            "swept_tokens": swept_tokens,
+            "rent_paid": round(rent_paid, 6),
+            "sweep_count": self.sweep_count,
+        }
+
+    def maybe_sweep(self) -> dict[str, Any]:
+        if self.should_sweep():
+            return self.sweep()
+        return {
+            "swept": False,
+            "span_count": 0,
+            "swept_tokens": 0,
+            "rent_paid": round(self.cumulative_rent, 6),
+            "sweep_count": self.sweep_count,
+        }
+
+    def stats(self) -> dict[str, Any]:
+        return {
+            "dead_spans": len(self.dead_spans),
+            "dead_tokens": self.dead_tokens,
+            "retained_tokens": self.retained_tokens,
+            "recompute_price": round(self.recompute_price, 4),
+            "cache_read_rent": round(self.cache_read_rent, 6),
+            "cumulative_rent": round(self.cumulative_rent, 6),
+            "cache_read_ratio": self.cache_read_ratio,
+            "should_sweep": self.should_sweep(),
+            "sweep_count": self.sweep_count,
+            "current_turn": self.current_turn,
+        }

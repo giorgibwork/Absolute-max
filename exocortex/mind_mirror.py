@@ -83,6 +83,8 @@ _STOPWORDS = {
     "don", "does", "did", "use", "using", "used", "thing", "things",
     "stuff", "want", "need", "very", "even", "video", "posts", "best",
     "real", "well", "still", "back", "through", "said", "says",
+    "actually", "every", "better", "already", "coming", "first",
+    "completely", "gif", "photos", "composer", "sun",
 }
 
 _API_KEY_PATTERNS = [
@@ -800,13 +802,8 @@ def xray_claims(events: list) -> list[dict]:
     verb) are skipped — they pollute the X-Ray with noise.
     """
     items: list[dict] = []
-    BANTER_RX = re.compile(r"(?i)(wanna spot|lArPer|holy shit|lmfao|lol |bro no|it's meh|meh\.|nof all)")
+    BANTER_RX = re.compile(r"(?i)(wanna spot|larper|holy shit|lmfao|lmao|\blol\b|\bjoke\b|bro no|it's meh|meh\.|nof all)")
     for ev in events or []:
-        text0 = str(ev.get("text") or "")
-        if BANTER_RX.search(text0) and not (
-            "github.com/" in text0 or "arxiv" in text0.lower() or "http" in text0.lower()
-        ):
-            continue
         if not isinstance(ev, dict):
             continue
         text = str(ev.get("text") or "")
@@ -836,6 +833,9 @@ def xray_claims(events: list) -> list[dict]:
         if "100x" in low and "100x" not in signals:
             signals.append("100x")
         has_primary = bool(repos or arxiv_ids)
+        # Joke/banter posts without technical claims/repos/arxiv never enter X-Ray.
+        if BANTER_RX.search(text) and not has_primary and not loose_claim:
+            continue
         if not (has_primary or orig_signals or loose_claim):
             continue
         if has_primary and len(orig_signals) <= 1:
@@ -872,15 +872,14 @@ def _event_likelihood_ratio(ev: dict) -> float:
 
 
 _TOPIC_DAMPING = 0.25
-_MAX_POS_EVENTS_PER_TOPIC = 5
-
-
 def _topic_posteriors(events: list, keyword_weights: dict) -> tuple[dict, list]:
-    """Normalized damped Bayesian topic posteriors with an explicit H_other tail.
+    """Smooth log1p-evidence topic posteriors with an explicit H_other tail.
 
-    Primary path delegates normalization to ``omega_core.bayesian_engine``
-    with damping=0.25 and a per-topic positive event cap (5) so 100+ events
-    never cause winner-take-all collapse; fallback is a damped log-sum-exp.
+    Positive evidence per topic is sum(log(LR)) over its events, dampened via
+    math.log1p(sum_pos) - math.log1p(sum_neg) and tempered (0.6) before
+    softmax normalization with H_other at zero-evidence prior mass. Frequent
+    obsessions separate sub-linearly above 1-off words without collapsing
+    to 1.00 (no hard per-topic event cap).
     """
     topics = [t for t, _w in sorted(keyword_weights.items(), key=lambda kv: kv[1], reverse=True)[:40] if t != "H_other"]
     rejected: list[str] = []
@@ -892,94 +891,33 @@ def _topic_posteriors(events: list, keyword_weights: dict) -> tuple[dict, list]:
     if not topics:
         return {"H_other": 1.0}, rejected
     topic_set = set(topics)
-    pos_counts: dict[str, int] = {t: 0 for t in topics}
-    capped_events: list[tuple[float, set[str]]] = []
+    pos_sum: dict[str, float] = {t: 0.0 for t in topics}
+    neg_sum: dict[str, float] = {t: 0.0 for t in topics}
     for ev in events:
         if not isinstance(ev, dict):
             continue
         lr = _event_likelihood_ratio(ev)
         if lr == 1.0:
             continue
-        # Topics must include the event's own words so keyword topics (raw words)
-        # and enriched entities both land in the posterior set — otherwise rare
-        # overlap starves the evidence and priors stay flat.
         ev_words = set(re.findall(r"[a-z][a-z0-9_]{2,}", str(ev.get("text") or "").lower())) - set(_STOPWORDS)
         present = (set(_event_topics(ev)) | ev_words) & topic_set
         if not present:
             continue
         if lr > 1.0:
-            active: set[str] = set()
+            _w = math.log(lr)
             for t in present:
-                if pos_counts[t] < _MAX_POS_EVENTS_PER_TOPIC:
-                    pos_counts[t] += 1
-                    active.add(t)
-            if not active:
-                continue
-            capped_events.append((lr, active))
+                pos_sum[t] += _w
         else:
-            capped_events.append((lr, present))
-    try:
-        from omega_core import bayesian_engine as _be
-
-        hypotheses = [{"id": t, "label": t, "prior": 1.0} for t in topics]
-        # Equal priors x equal per-event likelihoods collapse every topic to
-        # the same posterior (the flat 0.03 bug). Frequency-weighted evidence:
-        # likelihood per event scales with how often the topic appears across
-        # evidence events, so rare-but-dwelled topics differentiate.
-        ev_count: dict[str, int] = {t: 0 for t in topics}
-        for _lr, present in capped_events:
+            _w = -math.log(lr)
             for t in present:
-                ev_count[t] += 1
-        total_ev = max(1, len(capped_events))
-        evidence_items = []
-        for lr, present in capped_events:
-            if not present:
-                continue
-            freq_boost = 1.0 + 1.5 * (ev_count[next(iter(present))] / total_ev)
-            if lr == LR_HIGH_DWELL:
-                lik = {t: min(0.95, (0.8 if t in present else 0.25) * freq_boost) for t in topics}
-            elif lr == LR_NORMAL_DWELL:
-                lik = {t: min(0.95, (0.45 if t in present else 0.25) * freq_boost) for t in topics}
-            else:  # LR_REJECT: 0.0875 / 0.25 == 0.35
-                lik = {t: (0.0875 if t in present else 0.25) for t in topics}
-            lik["H_other"] = 0.25
-            evidence_items.append({"evidence": f"mind_event_lr{lr}", "likelihoods": lik})
-        if evidence_items:
-            update = _be.bayesian_update(
-                hypotheses, evidence_items, use_decision1=False,
-                damping=_TOPIC_DAMPING, topic="mind_mirror_taste",
-            )
-            posts = update.get("posteriors") or {}
-            if update.get("ok") and posts and "H_other" in posts:
-                ordered = sorted(posts.items(), key=lambda kv: float(kv[1]), reverse=True)
-                rounded = {str(k): round(float(v), 6) for k, v in ordered}
-                if rounded:
-                    top_key = next(iter(rounded))
-                    rounded[top_key] = round(rounded[top_key] + (1.0 - sum(rounded.values())), 6)
-                return rounded, rejected
-    except Exception as _exc:
-        _OMEGA_LOG.debug("suppressed %s at mind_mirror.py:931: %s", type(_exc).__name__, _exc)  # clean log-sum-exp fallback below
-    # Damped log-sum-exp fallback (bayesian_engine unavailable / failed).
-    # Frequency-weighted: log(lr) accrues only to topics actually present in the
-    # event, scaled by how often the topic appears across events (filler words
-    # that co-occur with real topics get negligible mass; standalone filler gets none).
-    log_w: dict[str, float] = {t: 0.0 for t in topics}
-    freq: dict[str, int] = {t: 0 for t in topics}
-    total_present = 0
-    for lr, present in capped_events:
-        for t in present:
-            freq[t] += 1
-        total_present += len(present)
-    for lr, present in capped_events:
-        for t in present:
-            co = freq[t] / max(1, total_present)
-            log_w[t] += _TOPIC_DAMPING * math.log(lr) * (0.5 + 0.5 * co)
-    # prior floor: topics with zero evidence keep a small base
+                neg_sum[t] += _w
+    log_w: dict[str, float] = {}
     for t in topics:
-        log_w[t] += math.log(0.01)
+        evidence = math.log1p(pos_sum[t]) - math.log1p(neg_sum[t])
+        log_w[t] = 0.6 * evidence
     peak = max(log_w.values()) if log_w else 0.0
     weights = {t: math.exp(v - peak) for t, v in log_w.items()}
-    weights["H_other"] = max(0.15, 1.0 - sum(w for t, w in weights.items() if t != "H_other") * 0.5)
+    weights["H_other"] = math.exp(0.0 - peak)
     total = sum(weights.values()) or 1.0
     ordered = sorted(weights.items(), key=lambda kv: kv[1], reverse=True)
     rounded = {str(k): round(float(v) / total, 6) for k, v in ordered}
@@ -1278,10 +1216,20 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
 
     def _assemble(n_repos: int, n_recent: int, n_money: int, n_entities: int = 3, n_xray: int = 5) -> str:
         focus_line = ", ".join(top_keywords[:10]) if top_keywords else "no strong signals yet — keep scrolling with intent"
-        interests_line = (
-            ", ".join(f"{t} {round(float(p), 3):g}" for t, p in topic_posteriors.items() if t != "H_other" and float(p) > 0)
-            or "no strong signals yet"
-        )[:240]
+        _interest_entries = [
+            f"{t} {round(float(p), 3):g}"
+            for t, p in topic_posteriors.items()
+            if t != "H_other" and float(p) > 0
+        ]
+        interests_line = "no strong signals yet"
+        _joined = ""
+        for _entry in _interest_entries:
+            _candidate = _entry if not _joined else f"{_joined}, {_entry}"
+            if len(_candidate) > 240:
+                break
+            _joined = _candidate
+        if _joined:
+            interests_line = _joined
         obs_line = ", ".join(obsessions) if obsessions else "none yet"
         rej_line = ", ".join(rejected_topics[:5]) if rejected_topics else "none yet"
         spotted = list(repos[:n_repos]) + [e for e in entities_spotted[:n_entities] if e not in repos[:n_repos]]

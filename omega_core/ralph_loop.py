@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from omega_core import fast_json
+from omega_core.session_monitor import LivelockMonitor
 
 HOME = Path.home()
 RALPH_DIR = HOME / ".antigem" / "omega" / "ralph"
@@ -112,6 +113,7 @@ def run_ralph_loop(
         }
 
     _atomic_write_json(state_path, state)
+    livelock_mon = LivelockMonitor(working_set_tokens=0)
     deadline = float(state["started_at"]) + (float(state["max_hours"]) * 3600.0)
     compiled_re = re.compile(state["done_regex"]) if state.get("done_regex") else None
 
@@ -207,6 +209,18 @@ def run_ralph_loop(
         if int(state["consecutive_failures"]) >= int(state["max_consecutive_failures"]):
             state["status"] = "CIRCUIT_OPEN"
             state["reason"] = f"consecutive_failures_x{state['consecutive_failures']}"
+            _atomic_write_json(state_path, state)
+            break
+        # Self-induced livelock breaker (arXiv:2612.29384): halt before spinning
+        _ll = livelock_mon.record_tool(
+            "run_command",
+            {"cmd": list(state.get("cmd") or []), "cwd": state.get("cwd", "")},
+            combined,
+            turn=step_num,
+        )
+        if _ll.get("livelock"):
+            state["status"] = "LIVELOCK_ABORT"
+            state["reason"] = f"{_ll.get('kind')}:{_ll.get('recommendation', '')}"
             _atomic_write_json(state_path, state)
             break
 

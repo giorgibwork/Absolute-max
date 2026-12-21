@@ -802,7 +802,7 @@ def daemon_status() -> dict[str, Any]:
             if hdr:
                 (n,) = struct.unpack("!I", hdr)
                 resp = _recv_exact(c, n)
-                if resp and b'"ok": true' in resp:
+                if resp and (b'"ok":true' in resp or b'"ok": true' in resp):
                     alive = True
         except Exception:
             alive = False

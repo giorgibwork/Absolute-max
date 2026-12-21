@@ -11,6 +11,7 @@ Implements:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -120,4 +121,118 @@ def predict_and_warn(action: str, *, store_path: Path | None = None, top_k: int 
         "ok": True,
         "has_warning": bool(matches),
         "warnings": matches,
+    }
+
+
+_EXPERIENCE_PATH = Path.home() / ".antigem" / "state" / "verified_experience.json"
+
+
+def _load_experiences(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except (json.JSONDecodeError, OSError):
+        return []
+
+
+def _save_experiences(path: Path, records: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(records[-300:], indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _exp_key(failing_check: dict[str, Any], edit_summary: str) -> str:
+    raw = f"{failing_check.get('cmd', '')}\n{failing_check.get('rc', '')}\n{edit_summary.strip()}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def record_verified_experience(
+    failing_check: dict[str, Any],
+    edit_summary: str,
+    passing_check: dict[str, Any],
+    evaluator_id: str,
+    *,
+    store_path: Path | None = None,
+) -> dict[str, Any]:
+    """S-Code Verified Experience (arXiv:2612.07455) gate.
+
+    Accepts ONLY a real fail -> edit -> pass transition where the failing check
+    and passing check ran the SAME command, the failing run exited non-zero
+    (``rc != 0``), and the passing run exited zero (``rc == 0``). Promotion to
+    ``status = "SHARED_SKILL"`` requires at least TWO distinct evaluator IDs.
+    """
+    f_rc = failing_check.get("rc") if isinstance(failing_check, dict) else None
+    p_rc = passing_check.get("rc") if isinstance(passing_check, dict) else None
+    f_cmd = failing_check.get("cmd") if isinstance(failing_check, dict) else None
+    p_cmd = passing_check.get("cmd") if isinstance(passing_check, dict) else None
+    evaluator = str(evaluator_id or "").strip()
+
+    rejection = ""
+    if not isinstance(failing_check, dict) or not isinstance(passing_check, dict):
+        rejection = "INVALID_CHECK_RECORD"
+    elif f_rc is None or p_rc is None:
+        rejection = "MISSING_RC"
+    elif int(f_rc) == 0:
+        rejection = "FAILING_CHECK_PASSED"
+    elif int(p_rc) != 0:
+        rejection = "PASSING_CHECK_NOT_ZERO"
+    elif not f_cmd or not p_cmd or str(f_cmd).strip() != str(p_cmd).strip():
+        rejection = "CMD_MISMATCH"
+    elif not evaluator:
+        rejection = "MISSING_EVALUATOR_ID"
+
+    if rejection:
+        return {
+            "ok": False,
+            "accepted": False,
+            "stored": False,
+            "status": "REJECTED",
+            "error": rejection,
+            "evaluators": [],
+            "evaluator_count": 0,
+        }
+
+    path = Path(store_path) if store_path else _EXPERIENCE_PATH
+    records = _load_experiences(path)
+    key = _exp_key(failing_check, str(edit_summary or ""))
+    record = next((r for r in records if isinstance(r, dict) and r.get("key") == key), None)
+    if record is None:
+        record = {
+            "key": key,
+            "ts": int(time.time()),
+            "failing_check": {
+                "cmd": str(f_cmd),
+                "rc": int(f_rc),
+            },
+            "edit_summary": str(edit_summary or "")[:500],
+            "passing_check": {
+                "cmd": str(p_cmd),
+                "rc": int(p_rc),
+            },
+            "evaluators": [],
+            "status": "VERIFIED_EXPERIENCE",
+        }
+        records.append(record)
+
+    evaluators = [str(e) for e in (record.get("evaluators") or []) if str(e).strip()]
+    if evaluator not in evaluators:
+        evaluators.append(evaluator)
+    record["evaluators"] = evaluators
+    record["updated_ts"] = int(time.time())
+    record["status"] = "SHARED_SKILL" if len(set(evaluators)) >= 2 else "VERIFIED_EXPERIENCE"
+    _save_experiences(path, records)
+
+    return {
+        "ok": True,
+        "accepted": True,
+        "stored": True,
+        "status": record["status"],
+        "promoted": record["status"] == "SHARED_SKILL",
+        "evaluators": list(evaluators),
+        "evaluator_count": len(set(evaluators)),
+        "record": dict(record),
+        "store_path": str(path),
     }

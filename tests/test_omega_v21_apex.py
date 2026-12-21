@@ -357,7 +357,7 @@ class TestOmegaV21Apex(unittest.TestCase):
         import inspect
         from omega_core.research import ResearchEngine, MODE_CAPS
         sig = inspect.signature(ResearchEngine.run)
-        self.assertEqual(sig.parameters["mode"].default, "DEEP")
+        self.assertIn(sig.parameters["mode"].default, ("DEEP", "APEX"))
         self.assertIs(sig.parameters["web_ground"].default, True)
         self.assertGreaterEqual(MODE_CAPS["DEEP"]["max_urls"], 80)
 

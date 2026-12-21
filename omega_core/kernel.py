@@ -43,11 +43,11 @@ from .ticket import Ticket, check_tool_class_allowed
 HARD_DENY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
-            r"(?:^|[;&|]\s*|['\"(])(?:/(?:usr/)?bin/)?rm\s+"
+            r"(?:^|[;&|]\s*|['\"(]|\b(?:adb\s+shell|rish\s+-c|axsh\s+-c)\s+['\"]?)(?:/(?:usr/)?bin/)?rm\s+"
             r"(?:-[a-zA-Z]{0,12}(?:r[a-zA-Z]{0,12}f|f[a-zA-Z]{0,12}r)[a-zA-Z]{0,12}|--recursive\s+--force|-r\s+-f|-f\s+-r)\s+"
-            r"(?:/|~|\$HOME|\$\{HOME\}|/\*)(?:\s|$|[;&|'\"])"
+            r"(?:/data(?:/|\s|$|[;&|'\"])|(?:/|~|\$HOME|\$\{HOME\}|/\*)(?:\s|$|[;&|'\"]))"
         ),
-        "Blocked catastrophic recursive delete on root or home directory.",
+        "Blocked catastrophic recursive delete on root, /data, or home directory.",
     ),
     (
         re.compile(r"open\([^)]*['\"]w['\"][^)]*\)\.write\(\s*open\("),
@@ -88,7 +88,8 @@ SPEND_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 PRIVILEGE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
-            r"(?:^|[;&|]\s*|['\"(]\s*)(?:/(?:usr/)?bin/)?(?:su|sudo|magisk|ksud|fastboot|setenforce)\b|"
+            r"(?:^|[;&|]\s*|['\"(]\s*|\b(?:adb\s+shell|rish\s+-c|axsh\s+-c)\s+['\"]?)(?:/(?:usr/)?bin/)?(?:su|sudo|magisk|ksud|fastboot|setenforce)\b|"
+            r"\badb\s+(?:root|remount|disable-verity)\b|"
             r"`\s*(?:su|sudo|magisk|fastboot|setenforce)\s+[^`]+`"
         ),
         "Root / bootloader / SELinux privilege escalation requires explicit human approval.",
@@ -678,3 +679,109 @@ def evaluate_tool_call(
             ring_required=R2_WORKSPACE,
         )
     return GateDecision("allow", "READ", "Permitted tool call.", R0_READONLY)
+
+
+# ---------------------------------------------------------------------------
+# #8 ActiveSec 2D Taint Lattice (arXiv:2611.13960)
+# ---------------------------------------------------------------------------
+L_TRUST_UNTRUSTED = 0
+L_TRUST_WORKSPACE = 1
+L_TRUST_VERIFIED = 2
+L_SENS_PUBLIC = 0
+L_SENS_INTERNAL = 1
+L_SENS_SECRET = 2
+
+_TRUST_MAP = {
+    "UNTRUSTED": 0, "0": 0, 0: 0,
+    "WORKSPACE": 1, "1": 1, 1: 1,
+    "VERIFIED": 2, "2": 2, 2: 2,
+}
+_SENS_MAP = {
+    "PUBLIC": 0, "0": 0, 0: 0,
+    "INTERNAL": 1, "1": 1, 1: 1,
+    "SECRET": 2, "2": 2, 2: 2,
+}
+_SINK_RING_MAP = {
+    "R0": R0_READONLY, "R0_READONLY": R0_READONLY, "READONLY": R0_READONLY, "READ": R0_READONLY,
+    "R1": R1_SANDBOX, "R1_SANDBOX": R1_SANDBOX, "SANDBOX": R1_SANDBOX,
+    "R2": R2_WORKSPACE, "R2_WORKSPACE": R2_WORKSPACE, "WORKSPACE": R2_WORKSPACE,
+    "R3": R3_EXTERNAL_APPROVED, "R3_EXTERNAL_APPROVED": R3_EXTERNAL_APPROVED,
+    "EXTERNAL": R3_EXTERNAL_APPROVED, "EXTERNAL_APPROVED": R3_EXTERNAL_APPROVED,
+    "NET": R3_EXTERNAL_APPROVED, "NETWORK": R3_EXTERNAL_APPROVED,
+    "SHELL": R2_WORKSPACE, "SHELL_COMMAND": R2_WORKSPACE, "COMMAND": R2_WORKSPACE,
+    "UNTRUSTED": R3_EXTERNAL_APPROVED, "UNTRUSTED_SINK": R3_EXTERNAL_APPROVED,
+}
+
+
+def evaluate_taint_flow(source_trust: Any, data_sensitivity: Any, sink_ring: Any) -> dict[str, Any]:
+    """Deterministic 2D taint lattice verdict (ActiveSec-style), <0.1ms.
+
+    L_trust  = {UNTRUSTED=0 < WORKSPACE=1 < VERIFIED=2}
+    L_sens   = {PUBLIC=0 < INTERNAL=1 < SECRET=2}
+
+    Blocks fail-closed when:
+      - UNTRUSTED data flows into an R2/R3 shell/network/external sink, or
+      - SECRET data flows into an external/untrusted (R3/net) sink.
+    """
+    if isinstance(source_trust, str):
+        t_key = source_trust.strip().upper()
+        t_lvl = _TRUST_MAP.get(t_key)
+        t_name = t_key
+    else:
+        t_lvl = _TRUST_MAP.get(source_trust)
+        t_name = {0: "UNTRUSTED", 1: "WORKSPACE", 2: "VERIFIED"}.get(t_lvl, str(source_trust))
+    if isinstance(data_sensitivity, str):
+        s_key = data_sensitivity.strip().upper()
+        s_lvl = _SENS_MAP.get(s_key)
+        s_name = s_key
+    else:
+        s_lvl = _SENS_MAP.get(data_sensitivity)
+        s_name = {0: "PUBLIC", 1: "INTERNAL", 2: "SECRET"}.get(s_lvl, str(data_sensitivity))
+    if isinstance(sink_ring, str):
+        r_key = sink_ring.strip().upper()
+        r_lvl = _SINK_RING_MAP.get(r_key)
+        r_name = RING_NAMES.get(r_lvl, r_key) if r_lvl is not None else r_key
+    else:
+        r_lvl = sink_ring if isinstance(sink_ring, int) and 0 <= sink_ring <= 3 else None
+        r_name = RING_NAMES.get(r_lvl, str(sink_ring))
+
+    if t_lvl is None or s_lvl is None or r_lvl is None:
+        return {
+            "ok": True,
+            "allowed": False,
+            "allow": False,
+            "blocked": True,
+            "decision": "block",
+            "reason": f"TAINT_LATTICE_INVALID_INPUT: trust={source_trust!r} sens={data_sensitivity!r} sink={sink_ring!r}",
+            "source_trust": t_name,
+            "data_sensitivity": s_name,
+            "sink_ring": r_name,
+            "trust_level": t_lvl,
+            "sensitivity_level": s_lvl,
+            "sink_ring_level": r_lvl,
+        }
+
+    blocked = False
+    reason = "TAINT_FLOW_ALLOWED"
+    if t_lvl == L_TRUST_UNTRUSTED and r_lvl >= R2_WORKSPACE:
+        blocked = True
+        reason = f"UNTRUSTED_SINK_BLOCK: untrusted source -> {r_name} shell/external sink"
+    elif s_lvl >= L_SENS_SECRET and (r_lvl >= R3_EXTERNAL_APPROVED or str(sink_ring).strip().upper() in ("NET", "NETWORK", "EXTERNAL", "UNTRUSTED", "UNTRUSTED_SINK")):
+        blocked = True
+        reason = f"SECRET_EXTERNAL_BLOCK: secret data -> external/untrusted sink {r_name}"
+
+    return {
+        "ok": True,
+        "allowed": not blocked,
+        "allow": not blocked,
+        "blocked": blocked,
+        "decision": "block" if blocked else "allow",
+        "verdict": "BLOCK" if blocked else "ALLOW",
+        "reason": reason,
+        "source_trust": t_name,
+        "data_sensitivity": s_name,
+        "sink_ring": r_name,
+        "trust_level": t_lvl,
+        "sensitivity_level": s_lvl,
+        "sink_ring_level": r_lvl,
+    }

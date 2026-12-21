@@ -33,6 +33,8 @@ _OMEGA_LOG = logging.getLogger(__name__)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _io_safety  # noqa: E402
 
+MAX_DEAL_AGE_DAYS = 30
+
 EXCLUDED_PATTERNS = [
     re.compile(r"(?i)\bbounty\b"),
     re.compile(r"(?i)\bbug\s+bounty\b"),
@@ -48,13 +50,37 @@ EXCLUDED_PATTERNS = [
     re.compile(r"(?i)\[\s*(?:for\s*hire|offer|offering)\s*\]"),
     re.compile(r"(?i)^\s*(?:for\s*hire|offering)\s*[:\-]"),
     re.compile(r"(?i)\b(?:available\s+for\s+(?:hire|work)|offering\s+my\s+services|hire\s+me\b)"),
+    re.compile(r"(?i)\bfor\s+hire\b(?!\s+to\s+(?:build|fix|help))"),
+    re.compile(r"(?i)\b(?:practical\s+lessons\s+from|lessons\s+learned\s+from)\b"),
+    re.compile(r"(?i)^\s*show\s+hn\s*:"),
+    re.compile(r"(?i)^\s*ask\s+hn:\s*who\s+is\s+hiring\?"),
+    re.compile(r"(?i)\b(?:makes\s+infrastructure\s+easy|rise\s+of\s+the\s+veblenian)\b"),
 ]
 
 _SELLER_PATTERNS = (
     re.compile(r"(?i)\[\s*(?:for\s*hire|offer|offering)\s*\]"),
     re.compile(r"(?i)^\s*(?:for\s*hire|offering)\s*[:\-]"),
     re.compile(r"(?i)\b(?:available\s+for\s+(?:hire|work)|offering\s+my\s+services|hire\s+me\b)"),
+    re.compile(r"(?i)\bfor\s+hire\b(?!\s+to\s+(?:build|fix|help))"),
 )
+
+_BUYER_SIGNAL_RX = re.compile(
+    r"(?i)(?:\bbudget\b|seeking\s+freelancer|paid\s+project|hiring.*freelanc|\$[0-9]{2,})"
+)
+
+
+def _essay_without_buyer_signal(text: str, created_ts: float, now_ts: float) -> bool:
+    """Essays/old threads with no freelance/contract buyer signal are noise."""
+    if _BUYER_SIGNAL_RX.search(text or ""):
+        return False
+    try:
+        created_f = float(created_ts or 0.0)
+        now_f = float(now_ts or 0.0)
+    except (TypeError, ValueError):
+        created_f, now_f = 0.0, 0.0
+    age_s = (now_f - created_f) if created_f > 0 else 0.0
+    return age_s > 7 * 86400 or len(text or "") > 600
+
 
 _LANE_KEYWORDS = [
     ("SCRAPING", ("scraping", "scraper", "crawl", "data extraction", "extract data", "lead list", "scrape")),
@@ -245,11 +271,18 @@ def score_opportunity(title: str, body: str, source: str, created_ts: float, now
     budget_hint = _extract_budget_hint(text)
     lane = _detect_lane(low)
 
-    if any(p.search(text) for p in EXCLUDED_PATTERNS):
+    _hard_reason = ""
+    if (now - created) > MAX_DEAL_AGE_DAYS * 86400:
+        _hard_reason = "stale_gt_30d"
+    elif any(p.search(text) for p in EXCLUDED_PATTERNS):
+        _hard_reason = "excluded_pattern"
+    elif _essay_without_buyer_signal(text, created, now):
+        _hard_reason = "no_buyer_signal"
+    if _hard_reason:
         return {
             "score": 0, "excluded": True, "budget_hint": budget_hint, "lane": lane,
             "title": title or "", "body": body or "", "source": source or "",
-            "created_ts": created, "url": "", "reasons": ["excluded_pattern"],
+            "created_ts": created, "url": "", "reasons": [_hard_reason],
             "id": _deal_id(source or "", title or "", ""),
             "p_close": 0.0, "payout_est_usd": 0.0,
             "build_minutes_est": int(_LANE_BUILD_MINUTES.get(lane, 120)),
@@ -1291,18 +1324,27 @@ def build_feral_proof(deal_id: str, *, custom_title: str = "", custom_body: str 
 
 
 def purge_seller_spam(path: str | None = None) -> dict:
-    """Remove excluded/seller rows from the deals file; survivors get auto_sent=False."""
+    """Remove excluded/seller, stale, and buyer-signal-less essay rows; survivors get auto_sent=False."""
     target = _expand_path(path) if path else deals_path()
     data = _read_json(target, [], expected_type=(list, dict))
     if isinstance(data, dict):
         data = data.get("deals") or []
     rows = [d for d in data if isinstance(d, dict)] if isinstance(data, list) else []
     before_n = len(rows)
+    now = time.time()
     survivors: list[dict] = []
     for row in rows:
         title = str(row.get("title") or "")
         body = str(row.get("body") or "")
         if any(p.search(title) or p.search(body) for p in EXCLUDED_PATTERNS):
+            continue
+        try:
+            created_ts = float(row.get("created_ts") or 0)
+        except (TypeError, ValueError):
+            created_ts = 0.0
+        if created_ts > 0 and (now - created_ts) > MAX_DEAL_AGE_DAYS * 86400:
+            continue
+        if _essay_without_buyer_signal(f"{title} {body}", created_ts, now):
             continue
         clean = dict(row)
         clean["auto_sent"] = False

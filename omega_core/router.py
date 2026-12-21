@@ -593,6 +593,48 @@ def _match_installed_skills(
     return [card for _, _, card in scored[:cap]]
 
 
+def swan_prefetch_hint_block(
+    current_tool: str,
+    current_path: str,
+    *,
+    cache_path: Any = None,
+    start_line: int | None = None,
+    end_line: int | None = None,
+) -> str:
+    """SWAN (arXiv:2612.00940) hint block; "" when no cache/recommendation (0 bloat)."""
+    tool = str(current_tool or "").strip()
+    path = str(current_path or "").strip()
+    if not tool or not path:
+        return ""
+    try:
+        from pathlib import Path as _Path
+
+        from omega_core.tool_chain_router import WideReadPool, _DEFAULT_CACHE
+
+        _cache = _Path(cache_path) if cache_path else _DEFAULT_CACHE
+        if not _cache.is_file():
+            return ""
+        _hint = WideReadPool().prefetch_hint(
+            tool, path, start_line=start_line, end_line=end_line, cache_path=_cache
+        )
+    except Exception as _exc:
+        _omega_swallow("router_swan_prefetch", _exc, hot=True)
+        return ""
+    _recs = _hint.get("recommended_tools") or []
+    if not _recs:
+        return ""
+    _win = _hint.get("wide_window") or {}
+    return (
+        f"<swan_prefetch tool={tool!r} path={path!r} "
+        f"next={','.join(str(r) for r in _recs)} "
+        f"wide={_win.get('start_line')}-{_win.get('end_line')} />"
+    )
+
+
+# SWAN prefetch alias (router-level entry point).
+prefetch_hint_block = swan_prefetch_hint_block
+
+
 def jit_hydrate_memories(
     user_input: str,
     paths: OmegaPaths,
@@ -685,6 +727,24 @@ def jit_hydrate_memories(
         return any(len(nw) >= 4 and re.search(rf"\b{re.escape(nw)}\b", low_t) for nw in neg_words)
 
     hits = [h for h in hits if h["key"] not in ex_keys and not _hits_negated(f"{h['key']} {h.get('text', '')}")][:3]
+    # MUG (arXiv:2612.09200): drop redundant/echo JIT hits before injection;
+    # at poison_rate_est >= 0.49 untrusted movement-only snippets are dropped.
+    if hits:
+        try:
+            from omega_core.belief_calibrator import marginal_utility_gate
+
+            _poison_est = 0.0
+            _raw_poison = os.environ.get("OMEGA_POISON_RATE_EST", "")
+            if _raw_poison:
+                try:
+                    _poison_est = float(_raw_poison)
+                except ValueError:
+                    _poison_est = 0.0
+            _mug = marginal_utility_gate(clean_input, hits, poison_rate_est=_poison_est, max_keep=3)
+            _kept_idx = set(_mug.get("kept_indices") or [])
+            hits = [h for _i, h in enumerate(hits) if _i in _kept_idx]
+        except Exception as _exc:
+            _omega_swallow("router_jit_mug", _exc, hot=True)
     skills = [s for s in skills if s["skill_id"] not in ex_skills][:2]
     # Automatic Scar-Tissue Trap Radar (MemoHarness episodic_bank -> prevents repeating solved bugs!)
     scars: list[dict] = []
@@ -948,6 +1008,16 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                     tools_just_injected = True
             except Exception as _exc:
                 _omega_swallow("router_tools", _exc, hot=True)
+
+        # SWAN prefetch (arXiv:2612.00940): only when the hook payload names a
+        # current tool+path AND the tool-chain cache yields >=1 recommendation.
+        if is_new_user_msg:
+            _swan_tool = str(payload.get("currentTool") or payload.get("toolName") or payload.get("tool") or "")
+            _swan_path = str(payload.get("currentPath") or payload.get("path") or payload.get("filePath") or "")
+            if _swan_tool and _swan_path:
+                _swan_block = swan_prefetch_hint_block(_swan_tool, _swan_path)
+                if _swan_block:
+                    lane_b.append((_swan_block, False, "swan_prefetch", None))
 
         # Lane B: Vibe shield (only detect frustration on new user messages; pass recent_user_turns)
         try:

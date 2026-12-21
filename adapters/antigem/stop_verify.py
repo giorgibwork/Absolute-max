@@ -336,7 +336,15 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                 try:
                     from omega_core.cognitive_kernel import audit_stop_cognition
                     _cog = audit_stop_cognition(conv_id, req, draft, code_edited=code_edited, paths=p)
-                    if _cog.get("block"):
+                    _is_clar = False
+                    try:
+                        from omega_core.reasoning_gate import _is_clarification_or_plan_turn as _is_clar_fn
+                        _is_clar = _is_clar_fn(req, draft, code_edited=code_edited)
+                    except Exception as _exc:
+                        _omega_swallow("stop_verify_clar_check", _exc, hot=True)
+                    _cog_codes = [str(d.get("code", "")).upper() for d in ((_cog.get("audit") or {}).get("defects") or [])]
+                    _clar_only_confirm = _is_clar and bool(_cog_codes) and all(c == "CONFIRMATION_WASTE" for c in _cog_codes)
+                    if _cog.get("block") and not _clar_only_confirm:
                         try:
                             from omega_core.self_model import record_error
                             for _d in (_cog.get("audit") or {}).get("defects", [])[:2]:

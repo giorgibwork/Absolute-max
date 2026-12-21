@@ -1789,3 +1789,240 @@ def get_monitor_status(conv_id: str = "default", paths: OmegaPaths | None = None
         "last_block": st.get("last_block"),
         "last_steer": st.get("last_steer"),
     }
+
+
+# ---------------------------------------------------------------------------
+# #2 Self-Induced Livelock Breaker (arXiv:2612.29384)
+# ---------------------------------------------------------------------------
+
+class LivelockMonitor:
+    """Detect self-induced compaction/re-read livelocks before they burn tokens.
+
+    Tracks ``(tool, normalized_args_sig, output_sha[:12])`` events,
+    ``compact_events``, and ``working_set_tokens``. Flags:
+      (a) read -> compact -> re-read cycle with zero new write progress;
+      (b) compaction threshold < working_set_tokens * 1.25;
+      (c) >= 3 turns producing zero unseen (tool, args) or output hash.
+    """
+
+    READ_TOOLS = frozenset({"read_file", "view_file", "get_file", "read", "cat"})
+    WRITE_TOOL_NAMES = frozenset(WRITE_TOOLS)
+
+    def __init__(
+        self,
+        *,
+        working_set_tokens: int = 0,
+        compaction_threshold: int | None = None,
+        compaction_threshold_tokens: int | None = None,
+        max_unseen_turns: int = 3,
+    ) -> None:
+        self.working_set_tokens = int(working_set_tokens or 0)
+        thr = compaction_threshold if compaction_threshold is not None else compaction_threshold_tokens
+        self.compaction_threshold: int | None = int(thr) if thr is not None else None
+        self.max_unseen_turns = max(1, int(max_unseen_turns))
+        self.events: list[tuple[str, str, str]] = []
+        self.tool_events = self.events
+        self.compact_events: list[dict[str, Any]] = []
+        self.seen_pairs: set[tuple[str, str]] = set()
+        self.seen_outputs: set[str] = set()
+        self.repeat_counts: dict[tuple[str, str, str], int] = {}
+        self.max_triple_repeat = 0
+        self.no_novelty_streak = 0
+        self.zero_novelty_turns = 0
+        self.compaction_seq = 0
+        self.writes_since_compaction = 0
+        self.total_writes = 0
+        self.file_reads: dict[str, dict[str, Any]] = {}
+        self.flags: list[str] = []
+
+    def _norm_args(self, args: Any) -> str:
+        if isinstance(args, str):
+            return re.sub(r"\s+", " ", args.strip())
+        try:
+            return json.dumps(args if args is not None else {}, sort_keys=True, ensure_ascii=False, default=str, separators=(",", ":"))
+        except Exception as _exc:
+            _omega_swallow("livelock_norm_args", _exc, hot=True)
+            return str(args)
+
+    def _args_sig(self, args: Any) -> str:
+        return hashlib.sha256(self._norm_args(args).encode("utf-8")).hexdigest()[:16]
+
+    @staticmethod
+    def _extract_path(args: Any) -> str:
+        if isinstance(args, str):
+            return args.strip()
+        if not isinstance(args, dict):
+            return ""
+        for key in ("Path", "path", "TargetFile", "file_path", "filePath", "AbsolutePath", "file", "target"):
+            val = args.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        return ""
+
+    def _add_flag(self, kind: str) -> None:
+        if kind not in self.flags:
+            self.flags.append(kind)
+
+    def record_tool(
+        self,
+        tool: str,
+        args: Any = None,
+        output: Any = "",
+        turn: int | None = None,
+    ) -> dict[str, Any]:
+        tool_n = str(tool or "").strip().lower()
+        sig = self._args_sig(args)
+        out_txt = output if isinstance(output, str) else str(output)
+        out_sha = hashlib.sha256(out_txt.encode("utf-8", errors="replace")).hexdigest()[:12]
+        triple = (tool_n, sig, out_sha)
+        self.events.append(triple)
+        self.repeat_counts[triple] = int(self.repeat_counts.get(triple, 0)) + 1
+        if self.repeat_counts[triple] > self.max_triple_repeat:
+            self.max_triple_repeat = self.repeat_counts[triple]
+        if self.max_triple_repeat >= 3:
+            self._add_flag("zero_unseen_novelty_3_turns")
+
+        # Write-progress tracking
+        is_write = tool_n in self.WRITE_TOOL_NAMES or any(
+            k in tool_n for k in ("write", "edit", "replace", "patch")
+        )
+        if is_write:
+            self.writes_since_compaction += 1
+            self.total_writes += 1
+
+        # Read -> compact -> re-read cycle detection (zero new write progress)
+        is_read = tool_n in self.READ_TOOLS or "read" in tool_n or tool_n == "view_file"
+        path = self._extract_path(args)
+        if is_read and path:
+            prev = self.file_reads.get(path)
+            if prev is not None:
+                if self.compaction_seq > int(prev.get("compaction_seq", 0)) and self.writes_since_compaction == 0:
+                    self._add_flag("read_compact_reread_cycle")
+            self.file_reads[path] = {
+                "count": int((prev or {}).get("count", 0)) + 1,
+                "last_turn": turn,
+                "compaction_seq": self.compaction_seq,
+            }
+
+        # Novelty tracking: unseen (tool,args) OR unseen output hash resets streak
+        pair = (tool_n, sig)
+        unseen_pair = pair not in self.seen_pairs
+        unseen_output = out_sha not in self.seen_outputs
+        self.seen_pairs.add(pair)
+        self.seen_outputs.add(out_sha)
+        if unseen_pair or unseen_output:
+            self.no_novelty_streak = 0
+        else:
+            self.no_novelty_streak += 1
+            self.zero_novelty_turns += 1
+            if self.no_novelty_streak >= self.max_unseen_turns:
+                self._add_flag("zero_unseen_novelty_3_turns")
+        return self.evaluate()
+
+    def record(self, tool: str, args: Any = None, output: Any = "", turn: int | None = None) -> dict[str, Any]:
+        return self.record_tool(tool, args, output, turn=turn)
+
+    def record_tool_call(
+        self,
+        tool: str,
+        args: Any = None,
+        output: Any = "",
+        turn: int | None = None,
+    ) -> dict[str, Any]:
+        return self.record_tool(tool, args, output, turn=turn)
+
+    def observe(self, tool: str, args: Any = None, output: Any = "", turn: int | None = None) -> dict[str, Any]:
+        return self.record_tool(tool, args, output, turn=turn)
+
+    def record_step(self, tool: str, args: Any = None, output: Any = "", turn: int | None = None) -> dict[str, Any]:
+        return self.record_tool(tool, args, output, turn=turn)
+
+    def on_tool_call(self, tool: str, args: Any = None, output: Any = "", turn: int | None = None) -> dict[str, Any]:
+        return self.record_tool(tool, args, output, turn=turn)
+
+    def on_compaction(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return self.record_compaction(*args, **kwargs)
+
+    def record_read(self, path: str, output: Any = "", turn: int | None = None) -> dict[str, Any]:
+        return self.record_tool("read_file", {"path": path}, output, turn=turn)
+
+    def record_write(self, path: str = "", output: Any = "", turn: int | None = None) -> dict[str, Any]:
+        return self.record_tool("write_file", {"path": path}, output, turn=turn)
+
+    def record_compaction(
+        self,
+        turn: int | None = None,
+        *,
+        threshold: int | None = None,
+        working_set_tokens: int | None = None,
+        summary: str = "",
+    ) -> dict[str, Any]:
+        if threshold is not None:
+            self.compaction_threshold = int(threshold)
+        if working_set_tokens is not None:
+            self.working_set_tokens = int(working_set_tokens)
+        self.compaction_seq += 1
+        self.writes_since_compaction = 0
+        self.compact_events.append({
+            "turn": turn,
+            "threshold": self.compaction_threshold,
+            "working_set_tokens": self.working_set_tokens,
+            "seq": self.compaction_seq,
+            "summary": str(summary)[:160],
+        })
+        return self.evaluate()
+
+    def _threshold_below_working_set(self) -> bool:
+        return (
+            self.compaction_threshold is not None
+            and self.working_set_tokens > 0
+            and float(self.compaction_threshold) < float(self.working_set_tokens) * 1.25
+        )
+
+    def evaluate(self) -> dict[str, Any]:
+        if self._threshold_below_working_set():
+            self._add_flag("compaction_threshold_too_small")
+        if self.max_triple_repeat >= 3 or self.no_novelty_streak >= self.max_unseen_turns:
+            self._add_flag("zero_unseen_novelty_3_turns")
+
+        kind = ""
+        recommendation = ""
+        if "read_compact_reread_cycle" in self.flags:
+            kind = "read_compact_reread_cycle"
+            recommendation = (
+                "Stop re-reading the same file after compaction: restore from the saved anchor/working set "
+                "or raise the compaction threshold; do not read it again with zero new write progress."
+            )
+        elif "compaction_threshold_too_small" in self.flags:
+            kind = "compaction_threshold_too_small"
+            recommendation = (
+                "Raise the compaction threshold above working_set_tokens * 1.25 so compaction does not "
+                "evict the exact working set the agent just loaded."
+            )
+        elif "zero_unseen_novelty_3_turns" in self.flags:
+            kind = "zero_unseen_novelty_3_turns"
+            recommendation = (
+                "Break the loop: halt with LIVELOCK_ABORT, inspect the root cause, and change strategy "
+                "instead of repeating identical tool calls with no unseen args or output."
+            )
+        return {
+            "livelock": bool(kind),
+            "kind": kind,
+            "recommendation": recommendation,
+            "flags": list(self.flags),
+            "event_count": len(self.events),
+            "compact_event_count": len(self.compact_events),
+            "working_set_tokens": self.working_set_tokens,
+            "compaction_threshold": self.compaction_threshold,
+            "no_novelty_turns": self.zero_novelty_turns,
+            "no_novelty_streak": self.no_novelty_streak,
+        }
+
+    def check(self) -> dict[str, Any]:
+        return self.evaluate()
+
+    def status(self) -> dict[str, Any]:
+        return self.evaluate()
+
+    def result(self) -> dict[str, Any]:
+        return self.evaluate()

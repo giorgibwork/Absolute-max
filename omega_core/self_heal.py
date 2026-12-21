@@ -217,10 +217,20 @@ def record_friction(
     """Append one compact, secret-redacted friction event (<0.5ms, flock-safe, bounded)."""
     p = paths or get_paths()
     cid = re.sub(r"[^a-zA-Z0-9_-]", "", str(conv_id or "default"))[:48] or "default"
-    # Skip synthetic conv='default' test probes against live ~/.antigem (keep isolated test sandboxes working)
-    if cid == "default" and os.path.realpath(p.omega_home) == os.path.realpath(os.path.join(HOME, ".antigem")):
-        return {"ts": int(time.time()), "conv": cid, "kind": str(kind), "skipped": "default_live"}
-    fpath = friction_log_path(p)
+    _is_test_conv = bool(re.match(r"^(?:e2e_|txgate_|test_|replay_|sec_check|eval_)", cid))
+    _is_live_home = os.path.realpath(p.omega_home) == os.path.realpath(os.path.join(HOME, ".antigem"))
+    _isolated_home = os.environ.get("OMEGA_HOME") or ""
+    # Synthetic test probes under OMEGA_HOME route strictly into OMEGA_HOME/state; otherwise honor explicit paths.
+    if _is_test_conv and _isolated_home:
+        _iso_state_dir = os.path.join(os.path.abspath(os.path.expanduser(_isolated_home)), "state")
+        os.makedirs(_iso_state_dir, exist_ok=True)
+        fpath = os.path.join(_iso_state_dir, "friction.jsonl")
+    elif paths is not None:
+        fpath = friction_log_path(p)
+    elif _is_live_home and (_is_test_conv or cid == "default"):
+        return {"ts": int(time.time()), "conv": cid, "kind": str(kind), "skipped": "synthetic_live"}
+    else:
+        fpath = friction_log_path(p)
     rec = {
         "ts": int(time.time()),
         "conv": cid,
@@ -249,6 +259,40 @@ def record_friction(
         locked_file_op(fpath + ".lock", _append)
     except Exception as _exc:
         _omega_swallow("self_heal", _exc)
+    # Real (non-test) friction also mirrors to errors.jsonl for the 24h health gate.
+    _is_real_friction = (not _is_test_conv) and (paths is not None or not os.environ.get("OMEGA_HOME"))
+    _kind_str = str(kind)
+    if _is_real_friction and (
+        _kind_str in ("hook_block", "tool_error")
+        or (_kind_str == "hook_slow" and float(rec["elapsed_ms"]) >= 500)
+    ):
+        _err_path = os.path.join(p.state_dir, "errors.jsonl")
+        _err_rec = {
+            "ts": rec["ts"],
+            "kind": _kind_str,
+            "tool": rec["tool"],
+            "decision": rec["decision"],
+            "action_class": rec["action_class"],
+            "elapsed_ms": rec["elapsed_ms"],
+            "reason": rec["reason"],
+        }
+
+        def _append_err() -> None:
+            with open(_err_path, "a", encoding="utf-8") as _ef:
+                _ef.write(json.dumps(_err_rec, ensure_ascii=False) + "\n")
+            if os.path.getsize(_err_path) > 131072:
+                with open(_err_path, encoding="utf-8", errors="replace") as _ef:
+                    _elines = _ef.readlines()
+                if len(_elines) > 250:
+                    _etmp = f"{_err_path}.{os.getpid()}.tmp"
+                    with open(_etmp, "w", encoding="utf-8") as _ef:
+                        _ef.writelines(_elines[-250:])
+                    os.replace(_etmp, _err_path)
+
+        try:
+            locked_file_op(_err_path + ".lock", _append_err)
+        except Exception as _exc:
+            _omega_swallow("self_heal_errors_jsonl", _exc)
     return rec
 
 

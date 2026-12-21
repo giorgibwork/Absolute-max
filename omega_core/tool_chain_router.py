@@ -95,6 +95,125 @@ def varentropy_route(candidate_probs: Sequence[float]) -> dict[str, Any]:
     }
 
 
+class WideReadPool:
+    """SWAN (arXiv:2612.00940) speculative wide-read cache with provable containment.
+
+    ``put_wide`` caches a span wider than the lines actually read (e.g.
+    ``start-60..end+60``); ``get_contained`` serves an exact narrow slice
+    ONLY when a cached wider span fully contains the request, else ``None``.
+    Line numbers follow the caller's convention: line index 0 is the cached
+    span's ``start_line`` and the slice length is ``end-start+1``.
+    """
+
+    def __init__(self, max_entries: int = 32) -> None:
+        self.max_entries = max(1, int(max_entries))
+        self._spans: dict[str, dict[str, Any]] = {}
+
+    def put_wide(
+        self,
+        path: str,
+        start_line: int,
+        end_line: int,
+        lines: Sequence[str] | str,
+    ) -> dict[str, Any]:
+        key = str(path)
+        start = int(start_line)
+        end = int(end_line)
+        if end < start:
+            start, end = end, start
+        span_lines = lines.splitlines() if isinstance(lines, str) else [str(ln) for ln in lines]
+        self._spans.pop(key, None)
+        self._spans[key] = {"start_line": start, "end_line": end, "lines": span_lines}
+        while len(self._spans) > self.max_entries:
+            oldest = next(iter(self._spans))
+            del self._spans[oldest]
+        return {
+            "ok": True, "path": key, "wide_span": (start, end),
+            "start_line": start, "end_line": end, "line_count": len(span_lines),
+            "entries": len(self._spans),
+        }
+
+    def get_contained(self, path: str, start_line: int, end_line: int) -> dict[str, Any] | None:
+        """Return the exact narrow slice iff a cached span fully contains it."""
+        entry = self._spans.get(str(path))
+        if entry is None:
+            return None
+        req_start, req_end = int(start_line), int(end_line)
+        if req_end < req_start:
+            req_start, req_end = req_end, req_start
+        span_start, span_end = int(entry["start_line"]), int(entry["end_line"])
+        if req_start < span_start or req_end > span_end:
+            return None
+        all_lines: list[str] = entry["lines"]
+        offset = req_start - span_start
+        width = req_end - req_start + 1
+        narrow = list(all_lines[offset:offset + width])
+        if len(narrow) != width or offset < 0 or offset + width > len(all_lines):
+            return None
+        # LRU touch.
+        self._spans.pop(str(path), None)
+        self._spans[str(path)] = entry
+        return {
+            "hit": True,
+            "path": str(path),
+            "start_line": req_start,
+            "end_line": req_end,
+            "wide_span": (span_start, span_end),
+            "lines": narrow,
+            "text": "\n".join(narrow),
+        }
+
+    def prefetch_hint(
+        self,
+        current_tool: str,
+        current_path: str,
+        *,
+        start_line: int | None = None,
+        end_line: int | None = None,
+        cache_path: Path | None = None,
+        top_k: int = 3,
+    ) -> dict[str, Any]:
+        """Bigram recommendations + a wide (±60) line-window prefetch bound."""
+        rec = recommend_next_tools(str(current_tool), cache_path=cache_path, top_k=top_k)
+        recommendations = list(rec.get("recommendations") or [])
+        lo = int(start_line) if start_line is not None else 1
+        hi = int(end_line) if end_line is not None else lo
+        wide_start = max(1, lo - 60)
+        wide_end = hi + 60
+        return {
+            "ok": True,
+            "current_tool": str(current_tool),
+            "current_path": str(current_path),
+            "recommendations": recommendations,
+            "recommended_tools": [str(r.get("tool")) for r in recommendations if r.get("tool")],
+            "wide_window": {
+                "path": str(current_path),
+                "start_line": wide_start,
+                "end_line": wide_end,
+            },
+            "wide_span_hint": (wide_start, wide_end),
+            "cached_hit": self.get_contained(str(current_path), lo, hi) is not None,
+        }
+
+
+def prefetch_hint(
+    current_tool: str,
+    current_path: str,
+    *,
+    start_line: int | None = None,
+    end_line: int | None = None,
+    cache_path: Path | None = None,
+    top_k: int = 3,
+    pool: WideReadPool | None = None,
+) -> dict[str, Any]:
+    """Module-level SWAN hint: bigram next-tools + wide line-window bounds."""
+    return (pool or WideReadPool()).prefetch_hint(
+        current_tool, current_path,
+        start_line=start_line, end_line=end_line,
+        cache_path=cache_path, top_k=top_k,
+    )
+
+
 def islands_select(
     population: Sequence[dict[str, Any]],
     *,

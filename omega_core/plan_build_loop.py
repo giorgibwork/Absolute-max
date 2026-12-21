@@ -36,6 +36,8 @@ __all__ = [
     "BuildPlan",
     "DEFAULT_CODERS",
     "FAILOVER_CODER_POOL",
+    "batch_review_gate",
+    "classify_plan_irreversibility",
     "codegraph_context_slice",
     "current_feral_workdir",
     "diagnose_failure",
@@ -1205,6 +1207,86 @@ def _execute_feral_race(
             shutil.rmtree(wd, ignore_errors=True)
 
 
+def batch_review_gate(
+    plan: BuildPlan,
+    *,
+    actions: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """HybridSpec-CUA batch gate (arXiv:2612.00870).
+
+    Reversible multi-step work batches to the $0 weak coder pool
+    (``DEFAULT_CODERS``: Muse Ember / DeepSeek). Any irreversible step —
+    explicit ``actions``, the verify command, or a shell-like spec line
+    (``git push``, ``rm -rf``, transfer/pay/publish/deploy/chmod/install…) —
+    halts BEFORE execution with ``NEEDS_BOUNDARY_REVIEW`` for the strong
+    planner / a human.
+    """
+    try:
+        from omega_core.active_efe import classify_irreversibility
+    except Exception as _exc:  # pragma: no cover - import guard
+        from omega_core.errors import swallow
+
+        swallow("plan_build_loop.irreversibility_import", _exc, hot=True)
+        return {"ok": True, "status": "BATCH_OK", "reason": "classifier_unavailable", "irreversible_steps": []}
+
+    irreversible_steps: list[dict[str, Any]] = []
+
+    def _check(source: str, action: dict[str, Any]) -> None:
+        verdict = classify_irreversibility(action)
+        if verdict.get("irreversible"):
+            irreversible_steps.append({
+                "source": source,
+                "action": action,
+                "risk_reasons": list(verdict.get("risk_reasons") or []),
+            })
+
+    for idx, act in enumerate(actions or []):
+        if isinstance(act, dict):
+            _check(f"actions[{idx}]", act)
+        else:
+            _check(f"actions[{idx}]", {"tool": "shell", "command": str(act)})
+    if plan.verify_cmd:
+        _check("verify_cmd", {"tool": "shell", "command": str(plan.verify_cmd)})
+    for lineno, line in enumerate(str(plan.spec or "").splitlines(), start=1):
+        stripped = line.strip().lstrip("-*0123456789. ").strip()
+        if not stripped:
+            continue
+        # Only shell-shaped spec lines gate here; prose words like a file
+        # named publish_notes.md inside an edit instruction stay reversible
+        # because the classifier's read/edit path handling applies.
+        _check(f"spec_line:{lineno}", {"tool": "shell", "command": stripped})
+
+    if irreversible_steps:
+        return {
+            "ok": False,
+            "status": "NEEDS_BOUNDARY_REVIEW",
+            "reason": "irreversible_step_requires_planner_review",
+            "reviewer_required": True,
+            "speculative_ok": False,
+            "coder_tier": "strong_planner_or_human",
+            "irreversible_steps": irreversible_steps,
+        }
+    return {
+        "ok": True,
+        "status": "BATCH_OK",
+        "reason": "all_steps_reversible",
+        "reviewer_required": False,
+        "speculative_ok": True,
+        "coder_tier": "weak_$0_batch",
+        "batch_coders": list(DEFAULT_CODERS),
+        "irreversible_steps": [],
+    }
+
+
+def classify_plan_irreversibility(
+    plan: BuildPlan,
+    *,
+    actions: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Alias for :func:`batch_review_gate` (plan-level irreversibility verdict)."""
+    return batch_review_gate(plan, actions=actions)
+
+
 def execute_plan_build_loop(
     plan: BuildPlan,
     *,
@@ -1221,6 +1303,7 @@ def execute_plan_build_loop(
     critic_timeout_s: int = 120,
     backoff_fn=None,
     feral_race: bool = False,
+    actions: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run coder rounds (alternating the pool) until verify exits 0.
 
@@ -1234,6 +1317,21 @@ def execute_plan_build_loop(
     """
     user_coder = coder_fn is not None
     user_verify = verify_fn is not None
+    _batch_gate = batch_review_gate(plan, actions=actions)
+    if not _batch_gate.get("ok"):
+        return {
+            "ok": False,
+            "status": "NEEDS_BOUNDARY_REVIEW",
+            "rounds": 0,
+            "coder_used": None,
+            "verify_rc": None,
+            "reason": _batch_gate.get("reason"),
+            "batch_review_gate": _batch_gate,
+            "irreversible_steps": _batch_gate.get("irreversible_steps") or [],
+            "history": [],
+            "trajectory_snapshots": [],
+            "round_snapshots": [],
+        }
     if feral_race:
         return _execute_feral_race(
             plan, cwd=cwd, coder_fn=coder_fn, verify_fn=verify_fn,
@@ -1351,6 +1449,7 @@ def execute_plan_build_loop(
                 "verify_rc": 0,
                 "verify_output": str(verify_out)[-2000:],
                 "history": history,
+                "batch_review_gate": _batch_gate,
                 "file_hashes": snapshot["file_hashes"],
                 "trajectory_snapshots": snapshots,
                 "round_snapshots": snapshots,
@@ -1407,6 +1506,7 @@ def execute_plan_build_loop(
         "coder_used": last_coder,
         "verify_rc": last_rc,
         "last_diagnosis": last_diag,
+        "batch_review_gate": _batch_gate,
         "history": history,
         "trajectory_snapshots": snapshots,
         "round_snapshots": snapshots,
