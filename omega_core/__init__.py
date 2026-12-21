@@ -16,6 +16,25 @@ VERSION = "21.1.0"
 __version__ = VERSION
 
 _VENV_SITE_PACKAGES_MOUNTED = False
+_PTH_EXECUTABLE_RX = re.compile(r"^import\b", re.IGNORECASE)
+
+
+def pth_directory_entries(pth_path: str) -> list[str]:
+    """Return existing directory entries from a .pth file without executing it."""
+    base = os.path.dirname(os.path.abspath(pth_path))
+    entries: list[str] = []
+    with open(pth_path, encoding="utf-8", errors="ignore") as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or _PTH_EXECUTABLE_RX.match(line):
+                continue
+            candidate = os.path.expanduser(line)
+            if not os.path.isabs(candidate):
+                candidate = os.path.join(base, candidate)
+            candidate = os.path.abspath(candidate)
+            if os.path.isdir(candidate) and candidate not in entries:
+                entries.append(candidate)
+    return entries
 
 
 def _venv_swallow(tag: str, exc: BaseException) -> None:
@@ -50,13 +69,9 @@ def ensure_venv_site_packages() -> bool:
             for pth_path in sorted(
                 entry.path for entry in os.scandir(site_packages) if entry.name.endswith(".pth") and entry.is_file()
             ):
-                with open(pth_path, encoding="utf-8", errors="ignore") as handle:
-                    for raw_line in handle:
-                        line = raw_line.strip()
-                        if not line or line.startswith("#") or line.startswith("import "):
-                            continue
-                        if os.path.isdir(line) and line not in sys.path:
-                            sys.path.append(line)
+                for entry in pth_directory_entries(pth_path):
+                    if entry not in sys.path:
+                        sys.path.append(entry)
         except Exception as _exc:
             _venv_swallow("venv_pth_scan", _exc)
         _VENV_SITE_PACKAGES_MOUNTED = True

@@ -117,6 +117,20 @@ class FailClosedRegressionTests(unittest.TestCase):
                 omega_core._VENV_SITE_PACKAGES_MOUNTED = old_flag
             self.assertFalse(marker.exists())
 
+    def test_venv_pth_allows_plain_existing_directory_entries(self) -> None:
+        import sys
+        import omega_core
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = base / "repo"
+            site = repo / ".venv" / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+            editable = site / "editable_scrapling"
+            editable.mkdir(parents=True)
+            pth = site / "editable.pth"
+            pth.write_text("editable_scrapling\nmissing_directory\n", encoding="utf-8")
+            self.assertEqual(omega_core.pth_directory_entries(str(pth)), [str(editable)])
+
     def test_goal_cognition_audit_exception_fails_closed(self) -> None:
         from omega_core import goal_drive
 
@@ -139,9 +153,11 @@ class FailClosedRegressionTests(unittest.TestCase):
         self.assertEqual(result["status"], "unavailable")
         self.assertFalse(result["ok"])
 
-    def test_browser_keeps_sandbox_and_loopback_debugging(self) -> None:
+    def test_browser_platform_sandbox_and_loopback_debugging(self) -> None:
         source = (Path(__file__).resolve().parents[1] / "ego_android/ego_browser.mjs").read_text()
-        self.assertNotIn('"--no-sandbox"', source)
+        self.assertIn('os.platform() === "android"', source)
+        self.assertIn('...(IS_ANDROID ? ["--no-sandbox"] : [])', source)
+        self.assertIn('const CDP_HOST = "127.0.0.1"', source)
         self.assertIn("--remote-debugging-address=127.0.0.1", source)
 
     def test_safe_read_and_workspace_write_still_work(self) -> None:

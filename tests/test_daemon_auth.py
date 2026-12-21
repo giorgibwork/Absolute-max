@@ -10,6 +10,9 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
+
+from omega_core.daemon_auth import auth_headers, load_token, token_file_path
 
 REPO = Path(__file__).resolve().parents[1]
 BINARY = Path(os.environ.get("OMEGA_DAEMON_BIN", REPO / "native/omega-daemon/target/debug/omega-daemon"))
@@ -39,6 +42,21 @@ def _request(port: int, path: str, *, token: str | None = None, payload: dict | 
             return error.code, {"raw": body}
 
 
+class DaemonTokenFileTests(unittest.TestCase):
+    def test_token_file_is_read_for_local_callers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            token_file = Path(td) / "omega_daemon_token"
+            token_file.write_text("file-token\n", encoding="utf-8")
+            with patch.dict(os.environ, {"OMEGA_DAEMON_TOKEN_FILE": str(token_file)}, clear=False):
+                os.environ.pop("OMEGA_DAEMON_TOKEN", None)
+                self.assertEqual(token_file_path(), token_file)
+                self.assertEqual(auth_headers(), {"Authorization": "Bearer file-token"})
+
+    def test_environment_token_takes_precedence(self) -> None:
+        with patch.dict(os.environ, {"OMEGA_DAEMON_TOKEN": "env-token"}, clear=False):
+            self.assertEqual(auth_headers(), {"Authorization": "Bearer env-token"})
+
+
 @unittest.skipUnless(BINARY.is_file() and os.access(BINARY, os.X_OK), "omega-daemon binary not built")
 class DaemonAuthTests(unittest.TestCase):
     @classmethod
@@ -46,16 +64,20 @@ class DaemonAuthTests(unittest.TestCase):
         cls.temp = tempfile.TemporaryDirectory()
         home = Path(cls.temp.name)
         cls.port = _free_port()
+        cls.token_file = home / ".antigem" / "state" / "omega_daemon_token"
+        cls.token_file.parent.mkdir(parents=True)
+        cls.token_file.write_text("test-token", encoding="utf-8")
         env = dict(os.environ)
         env.update(
             HOME=str(home),
             OMEGA_HOME=str(home / ".antigem/omega"),
             OMEGA_WORKSPACE=str(REPO),
             OMEGA_DB_PATH=str(home / "test.db"),
-            OMEGA_DAEMON_TOKEN="test-token",
+            OMEGA_DAEMON_TOKEN_FILE=str(cls.token_file),
             OMEGA_DAEMON_PORT=str(cls.port),
             OMEGA_AUTO_RESTART="0",
         )
+        env.pop("OMEGA_DAEMON_TOKEN", None)
         cls.process = subprocess.Popen(
             [str(BINARY)],
             env=env,
@@ -89,6 +111,12 @@ class DaemonAuthTests(unittest.TestCase):
 
     def test_authenticated_api_call_is_allowed(self) -> None:
         status, _ = _request(self.port, "/api/status", token="test-token")
+        self.assertEqual(status, 200)
+
+    def test_token_file_helper_authenticates(self) -> None:
+        with patch.dict(os.environ, {"OMEGA_DAEMON_TOKEN_FILE": str(self.token_file)}, clear=False):
+            os.environ.pop("OMEGA_DAEMON_TOKEN", None)
+            status, _ = _request(self.port, "/api/status", token=load_token())
         self.assertEqual(status, 200)
 
     def test_safe_terminal_command_runs(self) -> None:

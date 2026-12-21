@@ -140,6 +140,7 @@ def sync_goal(
     """
     import urllib.request
 
+    from omega_core.daemon_auth import auth_headers
     from omega_core.first_principles import audit_first_principles, compile_pinned_constraints
 
     p = paths or get_paths()
@@ -170,7 +171,8 @@ def sync_goal(
     services_total = 0
     if check_daemon:
         try:
-            with urllib.request.urlopen("http://127.0.0.1:4444/api/health", timeout=4) as resp:
+            request = urllib.request.Request("http://127.0.0.1:4444/api/health", headers=auth_headers())
+            with urllib.request.urlopen(request, timeout=4) as resp:
                 h = json.loads(resp.read().decode("utf-8", errors="replace"))
             svcs = h.get("services") or []
             services_total = len(svcs)
