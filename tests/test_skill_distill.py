@@ -6,7 +6,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from omega_core.skill_distill import distill_experience, distill_markdown_file, get_prompt_rules
+from omega_core.skill_distill import (
+    VALID_RULE_KINDS,
+    _parse_rules_json,
+    _sample_markdown_chunks,
+    distill_experience,
+    distill_markdown_file,
+    get_prompt_rules,
+)
 
 
 class TestSkillDistill(unittest.TestCase):
@@ -90,6 +97,26 @@ class TestSkillDistill(unittest.TestCase):
             )
             self.assertTrue(res["ok"])
             self.assertEqual(res["new_rules_added"], 2)
+
+
+    def test_parse_multi_json_and_full_file_sampling(self) -> None:
+        raw = (
+            '{"rules": [{"kind": "WINNING_PATTERN", "trigger": "k1", "rule": "Rule one from first JSON object."}]}\n'
+            '{"rules": [{"kind": "ANTI_PATTERN", "trigger": "k2", "rule": "Rule two from second JSON object."}]}'
+        )
+        parsed = _parse_rules_json(raw)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0]["trigger"], "k1")
+        self.assertEqual(parsed[1]["trigger"], "k2")
+        self.assertIn("THINKING_MODEL", VALID_RULE_KINDS)
+        self.assertIn("REASONING_PRINCIPLE", VALID_RULE_KINDS)
+        self.assertIn("ARCHITECTURE_PRINCIPLE", VALID_RULE_KINDS)
+
+        big = ("START_" + "a" * 50000 + "_MID_" + "b" * 50000 + "_END")
+        chunks = _sample_markdown_chunks(big, chunk_size=1000, max_chunks=6)
+        self.assertEqual(len(chunks), 6)
+        self.assertTrue(chunks[0].startswith("START_"))
+        self.assertTrue(chunks[-1].endswith("_END"))
 
 
 if __name__ == "__main__":

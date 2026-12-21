@@ -1096,6 +1096,46 @@ def cmd_code_run(args) -> None:
     else:
         raise SystemExit(2)
 
+
+def cmd_goal(args) -> None:
+    from omega_core import goal_drive
+
+    rest = list(getattr(args, "rest", []) or [])
+    gp = argparse.ArgumentParser(prog="omega goal", description="Goal-drive acceptance contract gate")
+    gp.add_argument("--drive", default="", help="Arm goal drive with objective text")
+    gp.add_argument("--until", default="", help="Shell acceptance check command that must exit 0")
+    gp.add_argument("--conv", default="", help="Optional conversation ID")
+    gp.add_argument("--max-attempts", type=int, default=8, help="Maximum check attempts")
+    gp.add_argument("--extra", action="append", default=[], help="Additional acceptance check command")
+    gp.add_argument("--check", action="store_true", help="Run active acceptance check now (force)")
+    gp.add_argument("--drive-stop", action="store_true", help="Disarm/cancel active goal drive")
+    gp.add_argument("--status", action="store_true", help="Show current goal drive state")
+    parsed = gp.parse_args(rest)
+
+    if parsed.drive_stop:
+        _jprint(goal_drive.clear_drive())
+        return
+    if parsed.drive:
+        if not parsed.until:
+            _jprint({"ok": False, "error": "--until <shell command> is required with --drive"})
+            raise SystemExit(2)
+        _jprint(goal_drive.set_drive(
+            parsed.drive,
+            parsed.until,
+            max_attempts=parsed.max_attempts,
+            conv_id=parsed.conv,
+            extra_checks=parsed.extra,
+        ))
+        return
+    if parsed.check:
+        res = goal_drive.check(force=True)
+        _jprint(res)
+        if res.get("active") and not res.get("met"):
+            raise SystemExit(1)
+        return
+    _jprint(goal_drive.load())
+
+
 def cmd_distill(args) -> None:
     from omega_core.skill_distill import main_distill
 
@@ -1169,6 +1209,7 @@ _PASSTHROUGH_DISPATCH = {
     "outer-loop": cmd_outer_loop,
     "ralph": cmd_ralph,
     "distill": cmd_distill,
+    "goal": cmd_goal,
 }
 
 

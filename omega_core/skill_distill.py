@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +32,14 @@ ERRORS_JSONL = HOME / ".antigem" / "state" / "errors.jsonl"
 SKILLS_DB_PATH = OMEGA_DIR / "distilled_skills.json"
 OBSIDIAN_INDEX_PATH = Path("/sdcard/Documents/OmegaVault/Distilled-Skills-Index.md")
 DEFAULT_MAX_RULES = 40
+VALID_RULE_KINDS = (
+    "THINKING_MODEL",
+    "REASONING_PRINCIPLE",
+    "ARCHITECTURE_PRINCIPLE",
+    "WINNING_PATTERN",
+    "ANTI_PATTERN",
+    "WORKFLOW_RULE",
+)
 
 
 def _sig(kind: str, trigger: str) -> str:
@@ -334,6 +344,51 @@ def _extract_rules_heuristic_md(text: str, source: str) -> list[dict[str, str]]:
     return found
 
 
+
+def _parse_rules_json(raw_txt: str) -> list[dict[str, Any]]:
+    """Extract rule dicts from one or more JSON objects in LLM output (handles multi-JSON/fenced replies)."""
+    cleaned = re.sub(r"```(?:json)?", "", raw_txt or "", flags=re.IGNORECASE).strip()
+    dec = json.JSONDecoder()
+    items: list[dict[str, Any]] = []
+    pos = 0
+    n = len(cleaned)
+    while pos < n:
+        idx = cleaned.find("{", pos)
+        if idx == -1:
+            break
+        try:
+            obj, end = dec.raw_decode(cleaned, idx)
+            pos = end
+        except Exception:
+            pos = idx + 1
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("rules"), list):
+            for it in obj["rules"]:
+                if isinstance(it, dict):
+                    items.append(it)
+    return items
+
+
+def _sample_markdown_chunks(raw_text: str, *, chunk_size: int = 10000, max_chunks: int = 10) -> list[str]:
+    """Slice a markdown file into evenly spaced chunks spanning the full file (always including start and end)."""
+    total = len(raw_text)
+    if total <= chunk_size:
+        return [raw_text]
+    if total <= chunk_size * max_chunks:
+        return [raw_text[i : i + chunk_size] for i in range(0, total, chunk_size)]
+    count = max(2, int(max_chunks))
+    max_start = total - chunk_size
+    starts = [int(round(i * max_start / (count - 1))) for i in range(count)]
+    # deduplicate preserving order
+    seen: set[int] = set()
+    chunks: list[str] = []
+    for st in starts:
+        if st not in seen:
+            seen.add(st)
+            chunks.append(raw_text[st : st + chunk_size])
+    return chunks
+
+
 def distill_markdown_file(
     md_path: str | Path,
     *,
@@ -342,6 +397,7 @@ def distill_markdown_file(
     max_rules: int = DEFAULT_MAX_RULES,
     use_llm: bool = True,
     model: str = "helium",
+    max_chunks: int = 10,
 ) -> dict[str, Any]:
     """Distill reusable wins, gotchas, and workflow rules from a full Markdown chat/doc file."""
     fp = Path(md_path).expanduser().resolve()
@@ -355,13 +411,11 @@ def distill_markdown_file(
     db = _load_db(db_path)
     src_tag = f"md:{fp.name}:{hashlib.sha256(raw_text.encode('utf-8')).hexdigest()[:8]}"
 
-    # Chunk large transcripts into <= 8000-char slices (cap at 6 slices so even huge chats stay fast)
-    chunk_size = 8000
-    chunks = [raw_text[i : i + chunk_size] for i in range(0, min(len(raw_text), chunk_size * 6), chunk_size)]
+    chunks = _sample_markdown_chunks(raw_text, chunk_size=10000, max_chunks=max_chunks)
     extracted: list[dict[str, str]] = []
     llm_used = False
-
     model_used = ""
+
     if use_llm:
         from omega_core.harness import call_provider
         from omega_core.llm_pool import call_free_llm
@@ -381,50 +435,93 @@ def distill_markdown_file(
                     spec,
                     [{"role": "user", "content": p_text}],
                     max_tokens=2048,
-                    timeout_s=35.0,
+                    timeout_s=45.0,
                 )
                 if res.get("ok") and res.get("text"):
                     return str(res["text"]), spec
-            res = call_free_llm(p_text, max_tokens=2048, timeout_s=25.0, json_mode=True)
+            res = call_free_llm(p_text, max_tokens=2048, timeout_s=30.0, json_mode=True)
             if res.get("ok") and res.get("text"):
                 return str(res["text"]), str(res.get("model") or res.get("provider") or "llm_pool")
             return "", ""
 
-        for idx, ch in enumerate(chunks, 1):
+        def _process_chunk(args_pair: tuple[int, str]) -> tuple[int, str, list[dict[str, str]]]:
+            idx, ch = args_pair
             prompt = (
-                "Extract ONLY high-signal, reusable engineering rules, verified fixes, "
-                "or gotchas from this chat transcript chunk. Ignore chitchat, greetings, "
-                "and one-off status updates. Return STRICT JSON: "
-                '{"rules": [{"kind": "WINNING_PATTERN"|"ANTI_PATTERN"|"WORKFLOW_RULE", '
-                '"trigger": "short_snake_key", "rule": "1-sentence actionable rule"}]}. '
-                "Return at most 4 rules for this chunk.\n\n"
+                "Extract ONLY high-signal, reusable lessons from this transcript chunk. "
+                "PRIORITIZE broad thinking ways, reasoning frameworks, decision principles, "
+                "and system-design philosophies over tiny one-off code tweaks — include a tactical "
+                "fix only if it prevents a major recurring failure. Ignore chitchat, greetings, "
+                "secrets/tokens, and one-off status updates. Return ONE STRICT JSON object: "
+                '{"rules": [{"kind": "THINKING_MODEL"|"REASONING_PRINCIPLE"|"ARCHITECTURE_PRINCIPLE"|'
+                '"WINNING_PATTERN"|"ANTI_PATTERN"|"WORKFLOW_RULE", '
+                '"trigger": "short_snake_key", "rule": "1-sentence actionable principle or rule"}]}. '
+                "Return at most 3 rules for this chunk.\n\n"
                 f"Chunk {idx}/{len(chunks)}:\n{ch}"
             )
             raw_txt, used_m = _ask_distill(prompt)
             if not raw_txt:
-                continue
-            model_used = used_m
-            try:
-                txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt.strip(), flags=re.IGNORECASE)
-                start = txt.find("{")
-                end = txt.rfind("}")
-                parsed = fast_json.loads(txt[start : end + 1] if start != -1 and end > start else txt)
-                for item in (parsed.get("rules") or [])[:4]:
+                return idx, used_m, []
+            parsed_items = _parse_rules_json(raw_txt)
+            chunk_rules: list[dict[str, str]] = []
+            for item in parsed_items[:3]:
+                rule_txt = str(item.get("rule") or "").strip()
+                trig = str(item.get("trigger") or "chat_lesson").strip()
+                kind = str(item.get("kind") or "WORKFLOW_RULE").upper()
+                if kind not in VALID_RULE_KINDS:
+                    kind = "WORKFLOW_RULE"
+                if len(rule_txt) >= 15:
+                    chunk_rules.append({
+                        "kind": kind,
+                        "source": f"{src_tag}:c{idx}",
+                        "trigger": trig[:120],
+                        "rule": rule_txt[:260],
+                    })
+            return idx, used_m, chunk_rules
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for _idx, used_m, chunk_rules in pool.map(_process_chunk, list(enumerate(chunks, 1))):
+                if used_m:
+                    model_used = used_m
+                if chunk_rules:
+                    extracted.extend(chunk_rules)
+                    llm_used = True
+
+        # Stage 2: Cross-chunk broad synthesis pass for overarching thinking ways & reasoning models
+        if extracted:
+            digest = "\n".join(
+                f"- [{it['kind']}] {it['trigger']}: {it['rule']}" for it in extracted[:30]
+            )
+            synth_prompt = (
+                "Look across ALL of these extracted lessons from the full document and zoom out. "
+                "Synthesize the 4 BIGGEST, broadest overarching thinking ways, reasoning frameworks, "
+                "decision principles, or architecture philosophies that govern how the user thinks "
+                "and builds. Skip narrow tool flags or one-off bug fixes. Return ONE STRICT JSON object: "
+                '{"rules": [{"kind": "THINKING_MODEL"|"REASONING_PRINCIPLE"|"ARCHITECTURE_PRINCIPLE", '
+                '"trigger": "short_snake_key", "rule": "1-2 sentence broad principle"}]}.\n\n'
+                f"Extracted lessons:\n{digest}"
+            )
+            synth_txt, synth_m = _ask_distill(synth_prompt)
+            if synth_m:
+                model_used = synth_m
+            if synth_txt:
+                broad_items = _parse_rules_json(synth_txt)
+                broad_rules: list[dict[str, str]] = []
+                for item in broad_items[:5]:
                     rule_txt = str(item.get("rule") or "").strip()
-                    trig = str(item.get("trigger") or "chat_lesson").strip()
-                    kind = str(item.get("kind") or "WORKFLOW_RULE").upper()
-                    if kind not in ("WINNING_PATTERN", "ANTI_PATTERN", "WORKFLOW_RULE"):
-                        kind = "WORKFLOW_RULE"
+                    trig = str(item.get("trigger") or "broad_principle").strip()
+                    kind = str(item.get("kind") or "THINKING_MODEL").upper()
+                    if kind not in VALID_RULE_KINDS:
+                        kind = "THINKING_MODEL"
                     if len(rule_txt) >= 15:
-                        extracted.append({
+                        broad_rules.append({
                             "kind": kind,
-                            "source": f"{src_tag}:c{idx}",
+                            "source": f"{src_tag}:synthesis",
                             "trigger": trig[:120],
                             "rule": rule_txt[:260],
                         })
-                        llm_used = True
-            except Exception:
-                continue
+                # Place synthesized broad principles first so they are prioritized
+                if broad_rules:
+                    extracted = broad_rules + extracted
 
     if not extracted:
         extracted = _extract_rules_heuristic_md(raw_text, src_tag)
@@ -471,6 +568,232 @@ def distill_markdown_file(
     }
 
 
+def _compact_transcript_chapters(raw_text: str, *, max_chapter_chars: int = 60000) -> list[tuple[str, str]]:
+    """Strip noisy code/base64 dumps while keeping 100% of turns, grouped into argv-safe chapters."""
+    turns = list(re.finditer(r"^## Turn (\d+)\s*[—-]\s*(.+)$", raw_text, re.MULTILINE))
+    if not turns:
+        # Fallback for non-turn markdown docs
+        ch_list: list[tuple[str, str]] = []
+        for idx, start in enumerate(range(0, len(raw_text), max_chapter_chars), 1):
+            ch_list.append((f"Part {idx}", raw_text[start : start + max_chapter_chars]))
+        return ch_list
+
+    def _compact_turn(body: str) -> str:
+        def _repl_code(m: re.Match[str]) -> str:
+            blk = m.group(0)
+            return blk if len(blk) <= 320 else "\n[code/log omitted]\n"
+
+        s = re.sub(r"```[\s\S]*?```", _repl_code, body)
+        s = re.sub(r"[A-Za-z0-9+/=_-]{120,}", "[blob]", s)
+        s = re.sub(r"http://googleusercontent\.com/action_card_content/\S+", "[action_card]", s)
+        s = re.sub(r"\n{3,}", "\n\n", s)
+        if len(s) > 1600:
+            s = s[:1000] + "\n...\n" + s[-500:]
+        return s.strip()
+
+    chapters: list[tuple[str, str]] = []
+    cur: list[str] = []
+    cur_len = 0
+    first_t = ""
+    last_t = ""
+    for i, m in enumerate(turns):
+        tnum = m.group(1)
+        tdate = m.group(2).strip().split()[0]
+        start = m.end()
+        end = turns[i + 1].start() if i + 1 < len(turns) else len(raw_text)
+        entry = f"## Turn {tnum} ({tdate})\n{_compact_turn(raw_text[start:end])}"
+        if cur and cur_len + len(entry) > max_chapter_chars:
+            chapters.append((f"Turns {first_t}-{last_t}", "\n\n".join(cur)))
+            cur = [entry]
+            cur_len = len(entry)
+            first_t = tnum
+            last_t = tnum
+        else:
+            if not cur:
+                first_t = tnum
+            cur.append(entry)
+            cur_len += len(entry)
+            last_t = tnum
+    if cur:
+        chapters.append((f"Turns {first_t}-{last_t}", "\n\n".join(cur)))
+    return chapters
+
+
+def distill_markdown_deep(
+    md_path: str | Path,
+    *,
+    model: str = "helium",
+    max_workers: int = 3,
+    out_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Full-coverage 3-stage Tree Map-Reduce deep distillation using Helium/Hydrogen (no weak fallback)."""
+    from omega_core.harness import call_provider
+
+    fp = Path(md_path).expanduser().resolve()
+    if not fp.exists():
+        return {"ok": False, "error": f"file_not_found:{fp}"}
+    raw_text = fp.read_text(encoding="utf-8", errors="replace")
+    if not raw_text.strip():
+        return {"ok": False, "error": "empty_file"}
+
+    slug = re.sub(r"[^a-z0-9]+", "-", fp.stem.lower()).strip("-")[:48] or "chat"
+    work_dir = OMEGA_DIR / "deep_distill" / slug
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    chapters = _compact_transcript_chapters(raw_text, max_chapter_chars=58000)
+    model_map = {
+        "helium": "agy/gemini-helium-high",
+        "hydrogen": "agy/gemini-4-hydrogen-high",
+        "neon": "agy/gemini-4-neon-high",
+    }
+    preferred = model_map.get(model.lower(), model)
+    cascade = [preferred] + [
+        m for m in ("agy/gemini-helium-high", "agy/gemini-4-hydrogen-high") if m != preferred
+    ]
+
+    def _ask_deep(p_text: str, timeout_s: float = 110.0, max_tokens: int = 6144) -> tuple[str, str]:
+        for spec in cascade:
+            res = call_provider(
+                spec,
+                [{"role": "user", "content": p_text}],
+                max_tokens=max_tokens,
+                timeout_s=timeout_s,
+            )
+            if res.get("ok") and res.get("text"):
+                return str(res["text"]).strip(), spec
+        return "", ""
+
+    def _map_chapter(pair: tuple[int, tuple[str, str]]) -> tuple[int, str, str, str]:
+        idx, (label, ch_text) = pair
+        prompt = (
+            f"Deep forensic extraction — Chapter {idx}/{len(chapters)} ({label}). "
+            "BAN generic advice or software slogans (e.g. 'use tests', 'check logs', 'separate concerns'). "
+            "Extract ONLY concrete, non-obvious, high-resolution insights unique to this exact conversation "
+            "(strictly zero secrets, API keys, tokens, or private URLs). Cite exact Turn numbers where possible:\n"
+            "1. **Specific Cognitive & Reasoning Moves:** Exact mental models, premise-attacks, decision algorithms, "
+            "or ways the user spotted subtle flaws/lies that the AI missed.\n"
+            "2. **Named Mechanisms & Architectural Breakthroughs:** Exact designs, math/game-theory/Bayesian engines, "
+            "memory/cache tricks, or cross-domain patterns invented or adopted here.\n"
+            "3. **Sharp Turning Points & Contradictions:** Where the user reversed an earlier belief, caught the AI "
+            "faking competence, or changed direction — and the exact trigger.\n"
+            "4. **Non-Obvious Failure Signatures:** Exact root causes of sneaky bugs or wasted effort (not generic tips).\n\n"
+            f"--- CHAPTER {idx}/{len(chapters)} ({label}) ---\n{ch_text}"
+        )
+        txt, used_m = _ask_deep(prompt, timeout_s=95.0, max_tokens=4096)
+        return idx, label, used_m, txt
+
+    chapter_notes: list[tuple[int, str, str]] = []
+    models_seen: list[str] = []
+    with ThreadPoolExecutor(max_workers=max(1, int(max_workers))) as pool:
+        for idx, label, used_m, txt in pool.map(_map_chapter, list(enumerate(chapters, 1))):
+            if used_m and used_m not in models_seen:
+                models_seen.append(used_m)
+            if txt:
+                chapter_notes.append((idx, label, txt))
+
+    if not chapter_notes:
+        return {"ok": False, "error": "all_chapters_failed", "chapters_total": len(chapters)}
+
+    # Save raw chapter notes so they are never lost
+    (work_dir / "chapters.md").write_text(
+        "\n\n".join(f"## Chapter {i} ({lbl})\n{txt}" for i, lbl, txt in chapter_notes) + "\n",
+        encoding="utf-8",
+    )
+
+    # Stage 2: Mid-Reduce into 4 Era syntheses (keeps each prompt <= ~22k chars so Helium never times out)
+    era_size = max(1, (len(chapter_notes) + 3) // 4)
+    era_groups = [chapter_notes[i : i + era_size] for i in range(0, len(chapter_notes), era_size)]
+
+    def _reduce_era(pair: tuple[int, list[tuple[int, str, str]]]) -> tuple[int, str, str, str]:
+        e_idx, grp = pair
+        lbl = f"Era {e_idx}/{len(era_groups)} ({grp[0][1]} -> {grp[-1][1]})"
+        body = "\n\n".join(f"### Ch {i} ({ch_lbl})\n{t[:4200]}" for i, ch_lbl, t in grp)
+        prompt = (
+            f"You are synthesizing {lbl} from forensic chapter notes. "
+            "PASS THE GENERICITY KILL-TEST: if a bullet could apply to any random developer's project, DELETE IT. "
+            "Keep ONLY deep, specific, non-obvious thinking patterns, named cognitive/reasoning mechanisms, "
+            "exact turning points (with Turn numbers), psychological/taste laws, and sharp contradictions/blind spots. "
+            "Zero secrets/tokens. Write dense, high-signal Markdown (~800-1200 words).\n\n"
+            f"{body}"
+        )
+        txt, used_m = _ask_deep(prompt, timeout_s=110.0, max_tokens=4096)
+        return e_idx, lbl, used_m, txt
+
+    era_notes: list[tuple[int, str, str]] = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for e_idx, lbl, used_m, txt in pool.map(_reduce_era, list(enumerate(era_groups, 1))):
+            if used_m and used_m not in models_seen:
+                models_seen.append(used_m)
+            if txt:
+                era_notes.append((e_idx, lbl, txt))
+
+    (work_dir / "eras.md").write_text(
+        "\n\n".join(f"## {lbl}\n{txt}" for _, lbl, txt in era_notes) + "\n",
+        encoding="utf-8",
+    )
+
+    # Stage 3: Master Reduce on Helium (4 concise Eras -> deep, un-flattened Master Distillation)
+    era_combined = "\n\n".join(f"### {lbl}\n{txt}" for _, lbl, txt in era_notes)
+    reduce_prompt = (
+        f"You are producing the FINAL DEEP MASTER DISTILLATION of all {len(chapter_notes)}/{len(chapters)} "
+        f"chapters of '{fp.name}' from these {len(era_notes)} era syntheses. "
+        "STRICT GENERICITY KILL-TEST: Ban shallow textbook slogans ('use tests', 'check logs', 'separate planning "
+        "from execution'). Every single point must be concrete, deeply analytical, and specific to THIS operator's "
+        "actual mind, reasoning style, systems, and evolution — citing specific Turn numbers, named frameworks, "
+        "and real turning points. Strictly zero secrets, tokens, or API keys. Write a thorough, deep document "
+        "(~1800-2800 words) with these exact sections:\n"
+        "## 1. Deep Cognitive Operating System (How This Specific Mind Thinks, Attacks Premises & Spots Lies)\n"
+        "## 2. Reasoning & Decision Engines (Specific Frameworks, Math/Game-Theory/Epistemic Protocols Used)\n"
+        "## 3. Architectural Laws Earned the Hard Way (Concrete Patterns, Trade-offs & Why Naive Versions Failed)\n"
+        "## 4. Operator Taste, Psychological Triggers & Non-Negotiables (What Causes Instant Rejection vs Deep Conviction)\n"
+        "## 5. True Evolution Arc Across All 4 Eras (How Beliefs Reversed, What Died, What Compounded)\n"
+        "## 6. Sneaky Failure Modes & AI Manipulation Traps Caught Live (Exact Ways AI Fooled or Slowed Down the Operator)\n"
+        "## 7. Unresolved Tensions, Blind Spots & Highest-Leverage Next Moves (Brutally Honest Pattern Analysis)\n\n"
+        f"{era_combined}"
+    )
+    master_md, reduce_m = _ask_deep(reduce_prompt, timeout_s=240.0, max_tokens=8192)
+    if reduce_m and reduce_m not in models_seen:
+        models_seen.append(reduce_m)
+    if not master_md:
+        master_md = era_combined
+
+    target_dir = out_dir or (HOME / ".antigem" / "memory" / "global")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    out_file = target_dir / f"helium-deep-distillation-{slug}.md"
+    header = (
+        "---\n"
+        f"description: Deep 3-stage Helium distillation of {fp.name} ({len(chapter_notes)}/{len(chapters)} chapters, {len(era_notes)} eras)\n"
+        "mode: passive\n"
+        "scope: global\n"
+        f"updated: {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}\n"
+        f"agent: {reduce_m or preferred}\n"
+        "---\n\n"
+    )
+    out_file.write_text(header + master_md + "\n", encoding="utf-8")
+
+    obs_copy = Path("/sdcard/Documents/OmegaVault") / f"Helium-Deep-Distillation-{slug}.md"
+    obs_ok = False
+    try:
+        obs_copy.parent.mkdir(parents=True, exist_ok=True)
+        obs_copy.write_text(master_md + "\n", encoding="utf-8")
+        obs_ok = True
+    except Exception:
+        obs_ok = False
+
+    return {
+        "ok": True,
+        "file": str(fp),
+        "chapters_total": len(chapters),
+        "chapters_distilled": len(chapter_notes),
+        "eras_synthesized": len(era_notes),
+        "models_used": models_seen,
+        "reduce_model": reduce_m,
+        "output_path": str(out_file),
+        "output_chars": len(master_md),
+        "work_dir": str(work_dir),
+        "obsidian_copy": str(obs_copy) if obs_ok else "",
+    }
+
 def get_prompt_rules(*, limit: int = 6, db_path: Path = SKILLS_DB_PATH) -> list[str]:
     """Return top compact distilled rules for injection into outer-loop prompts."""
     db = _load_db(db_path)
@@ -495,13 +818,23 @@ def main_distill(argv: list[str] | None = None) -> int:
     p_file.add_argument("--model", default="helium", help="Preferred model: helium (default) or hydrogen")
     p_file.add_argument("--no-llm", action="store_true", help="Use fast offline heuristic extraction only")
     p_file.add_argument("--max-rules", type=int, default=DEFAULT_MAX_RULES)
+    p_file.add_argument("--max-chunks", type=int, default=10, help="Evenly spaced chunks across file (default 10)")
+
+    p_deep = sub.add_parser("deep", help="Full-coverage Map-Reduce deep distillation of a huge .md chat")
+    p_deep.add_argument("path", help="Path to .md file")
+    p_deep.add_argument("--model", default="helium", help="Preferred model: helium (default) or hydrogen")
+    p_deep.add_argument("--workers", type=int, default=3, help="Parallel chapter workers (default 3)")
 
     p_list = sub.add_parser("list", help="List active distilled skills/rules")
     p_list.add_argument("--limit", type=int, default=15)
 
     args = parser.parse_args(argv or ["run"])
+    if args.action == "deep":
+        out = distill_markdown_deep(args.path, model=args.model, max_workers=args.workers)
+        print(fast_json.dumps(out, indent=2))
+        return 0
     if args.action == "file":
-        out = distill_markdown_file(args.path, max_rules=args.max_rules, use_llm=not args.no_llm, model=args.model)
+        out = distill_markdown_file(args.path, max_rules=args.max_rules, use_llm=not args.no_llm, model=args.model, max_chunks=args.max_chunks)
         print(fast_json.dumps(out, indent=2))
         return 0
     if args.action == "list":
