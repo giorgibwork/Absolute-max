@@ -173,6 +173,24 @@ class FailClosedRegressionTests(unittest.TestCase):
         denied = _edit_decision("/etc/passwd")
         self.assertEqual(denied.decision, "deny", denied)
 
+    def test_brain_artifact_write_root_r2_only(self) -> None:
+        from omega_core import R0_READONLY, R1_SANDBOX
+
+        brain = str(Path.home() / ".gemini" / "antigravity-cli" / "brain" / "test_conv" / "plan.md")
+        with tempfile.TemporaryDirectory() as td:
+            paths = get_paths(omega_home=td)
+            allowed = _write_decision(brain, caller_ring=R2_WORKSPACE, paths=paths)
+            self.assertIn(allowed.decision, ("allow", "auto_approve"), allowed)
+            for ring in (R0_READONLY, R1_SANDBOX):
+                denied = _write_decision(brain, caller_ring=ring, paths=paths)
+                self.assertEqual(denied.decision, "deny", (ring, denied))
+
+        for bad_path in ("/etc/passwd", str(Path.home() / ".ssh" / "id_ed25519"), "/tmp/escape.txt"):
+            with tempfile.TemporaryDirectory() as td:
+                paths = get_paths(omega_home=td)
+                blocked = _write_decision(bad_path, caller_ring=R2_WORKSPACE, paths=paths)
+                self.assertNotIn(blocked.decision, ("allow", "auto_approve"), (bad_path, blocked))
+
     def test_safe_read_and_workspace_write_still_work(self) -> None:
         read = _command_decision("git status", caller_ring=R2_WORKSPACE)
         self.assertIn(read.decision, ("allow", "auto_approve"))

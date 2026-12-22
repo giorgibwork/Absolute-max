@@ -1136,6 +1136,11 @@ def _build_power_kit_parser() -> argparse.ArgumentParser:
     praw.add_argument("--limit", type=int, default=15)
     praw.set_defaults(func=cmd_raw)
 
+    pcap = sub.add_parser("capabilities", help="Live OMEGA capability registry (CLI/MCP/daemons/hooks/DBs/packages)")
+    pcap.add_argument("--json", action="store_true", help="Emit the registry as JSON (default output)")
+    pcap.add_argument("--no-probe", action="store_true", help="Skip live daemon probes (fast, offline-safe)")
+    pcap.set_defaults(func=cmd_capabilities)
+
     return pk
 
 
@@ -1334,6 +1339,13 @@ def cmd_raw(args) -> None:
         _jprint(raw_describe_sessions(limit=limit, conv_id=conv))
 
 
+def cmd_capabilities(args) -> None:
+    """Live capability registry: real CLI/MCP/daemon/hook/DB probe, never stale memory."""
+    from omega_core.capability_registry import build_capability_registry
+
+    _jprint(build_capability_registry(probe_live=not bool(getattr(args, "no_probe", False))))
+
+
 def cmd_harness_eval(args) -> None:
     """Locked-judge harness eval (manifest SHA-256 + replay + ablation/mutation/cold)."""
     from omega_core.harness_eval import run_harness_eval
@@ -1348,7 +1360,7 @@ def cmd_harness_eval(args) -> None:
         raise SystemExit(1)
 
 
-_POWER_KIT_CMDS = frozenset({"translate", "lang", "yt", "doc2md", "critic", "harness-eval", "codegraph-mcp", "raw"}) | _EXTRA_CMDS
+_POWER_KIT_CMDS = frozenset({"translate", "lang", "yt", "doc2md", "critic", "harness-eval", "codegraph-mcp", "raw", "capabilities"}) | _EXTRA_CMDS
 
 
 def main(argv: list[str] | None = None) -> None:

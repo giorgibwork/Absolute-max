@@ -10,6 +10,7 @@ Wraps Google's official `google-colab-cli` with:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -40,10 +41,8 @@ def profile_data_dir(profile: str) -> Path:
     clean = _clean_profile(profile)
     d = COLAB_PROFILES_DIR / clean / "data"
     d.mkdir(parents=True, exist_ok=True)
-    try:
+    with contextlib.suppress(OSError):
         os.chmod(d, 0o700)
-    except OSError:
-        pass
     return d
 
 

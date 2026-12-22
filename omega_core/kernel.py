@@ -330,6 +330,8 @@ def _allowed_write_roots(paths: OmegaPaths, caller_ring: int) -> list[str]:
     vault = "/sdcard/Documents/OmegaVault"
     if os.path.isdir(vault):
         roots.append(vault)
+    if caller_ring >= R2_WORKSPACE:
+        roots.append(os.path.expanduser("~/.gemini/antigravity-cli/brain"))
     return roots
 
 

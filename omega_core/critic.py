@@ -281,7 +281,11 @@ def format_audit_footer(result: dict[str, Any]) -> str:
     structural = [str(x) for x in (result.get("structural_impossibilities") or [])]
     blind_text = "; ".join(blind) if blind else "none detected"
     structural_text = "; ".join(structural) if structural else "none stated"
-    return f"Blind Spots: {blind_text}\nStructural Limits (structural impossibilities): {structural_text}"
+    footer = f"Blind Spots: {blind_text}\nStructural Limits (structural impossibilities): {structural_text}"
+    pushback = [str(x) for x in (result.get("pushback_risks") or [])]
+    if pushback:
+        footer += f"\nPushback Risks: {'; '.join(pushback[:3])}"
+    return footer
 
 
 def build_cognitive_prism(user_request: str, *, branch: str = "") -> str:
@@ -839,6 +843,17 @@ def critique_response(
         code_edited=code_edited,
         tests_passed=tests_passed,
     )
+    # Pushback anticipator: surface Giorgi's verified corrections on every path.
+    try:
+        from .pushback_anticipator import audit_pushback_risk
+
+        _pb = audit_pushback_risk(user_request, draft_response, paths=paths)
+        det["pushback_risks"] = [str(w.get("code", "")) + ": " + str(w.get("detail", "")) for w in (_pb.get("warnings") or [])[:3]]
+    except Exception as _pb_exc:  # audit must never break the critic itself
+        from .errors import swallow as _sw_pb
+
+        _sw_pb("critic_pushback", _pb_exc, hot=True)
+        det["pushback_risks"] = []
     # Close the self-model loop: every REVISE teaches the next turn what to avoid.
     if det.get("verdict") == "REVISE":
         try:
@@ -875,6 +890,7 @@ def critique_response(
                 "structural_impossibilities": list(dict.fromkeys(list(det.get("structural_impossibilities") or []) + list(st.get("structural_impossibilities") or []))),
                 "critique": str(st.get("critique") or det["critique"]),
                 "deterministic_verdict": det["verdict"],
+                "pushback_risks": list(det.get("pushback_risks") or []),
                 "llm_critic_status": "ok:gemini_rest",
                 "elapsed_ms": round(float(det["elapsed_ms"]) + float(rest_fast.get("latency_ms", 0.0)), 1),
             }
@@ -901,6 +917,7 @@ def critique_response(
                 "structural_impossibilities": list(dict.fromkeys(list(det.get("structural_impossibilities") or []) + list(st.get("structural_impossibilities") or []))),
                 "critique": str(st.get("critique") or det["critique"]),
                 "deterministic_verdict": det["verdict"],
+                "pushback_risks": list(det.get("pushback_risks") or []),
                 "llm_critic_status": "ok:gemini_cli",
                 "elapsed_ms": round(float(det["elapsed_ms"]) + float(gcli.get("latency_ms", 0.0)), 1),
             }
@@ -947,6 +964,7 @@ def critique_response(
                     "structural_impossibilities": list(dict.fromkeys(list(det.get("structural_impossibilities") or []) + list(structured.get("structural_impossibilities") or []))),
                     "critique": str(structured.get("critique") or det["critique"]),
                     "deterministic_verdict": det["verdict"],
+                    "pushback_risks": list(det.get("pushback_risks") or []),
                     "llm_critic_status": "ok:agy_headless",
                     "usage": res.get("usage") or {},
                     "elapsed_ms": round(float(det["elapsed_ms"]) + float(res.get("latency_ms", 0.0)), 1),
@@ -975,6 +993,7 @@ def critique_response(
             "structural_impossibilities": list(dict.fromkeys(list(det.get("structural_impossibilities") or []) + list(st.get("structural_impossibilities") or []))),
             "critique": str(st.get("critique") or det["critique"]),
             "deterministic_verdict": det["verdict"],
+            "pushback_risks": list(det.get("pushback_risks") or []),
             "llm_critic_status": "ok:gemini_rest",
             "elapsed_ms": round(float(det["elapsed_ms"]) + float(rest_res.get("latency_ms", 0.0)), 1),
         }

@@ -151,6 +151,7 @@ _ANCHOR_MARKERS = (
     "<self_heal_alert",
     "<omega_1000x_bar>",
     "<omega_prism",
+    "<omega_anticipate",
 )
 
 
@@ -1020,6 +1021,27 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 if _swan_block:
                     lane_b.append((_swan_block, False, "swan_prefetch", None))
 
+        # Lane B: Pushback anticipation (tight domain-scoped; deduped by content hash
+        # in st so the KV prefix stays untouched on repeat turns).
+        if not is_trivial and user_input:
+            try:
+                from .pushback_anticipator import build_pre_turn_anticipation
+
+                _ant_block = build_pre_turn_anticipation(user_input, paths=p)
+                if _ant_block:
+                    _ant_hash = hashlib.sha1(_ant_block.encode("utf-8", errors="ignore")).hexdigest()[:12]
+                    if _ant_hash not in (st.get("anticipate_hashes") or []):
+
+                        def _commit_anticipate(_kept: str, _h: str = _ant_hash) -> None:
+                            _lst = list(st.get("anticipate_hashes") or [])
+                            if _h not in _lst:
+                                _lst.append(_h)
+                            st["anticipate_hashes"] = _lst[-16:]
+
+                        lane_b.append((_ant_block, False, "xml_atomic", _commit_anticipate))
+            except Exception as _exc:
+                _omega_swallow("router_anticipate", _exc, hot=True)
+
         # Lane B: Vibe shield (only detect frustration on new user messages; pass recent_user_turns)
         try:
             _vibe_mod = _load_exocortex_sibling("vibe_shield")
@@ -1462,6 +1484,10 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
         return {"injectSteps": [{"systemMessage": {"systemMessage": "\n".join(filtered)}}]}
 
     return locked_file_op(st_path + ".lock", _run_locked)
+
+
+# Host-hook alias: AntiGem's PreInvocation hook name for the same router entry.
+route_pre_invocation = route_invocation
 
 
 thinking_allocator = None  # optional test override; _allocate_thinking is primary

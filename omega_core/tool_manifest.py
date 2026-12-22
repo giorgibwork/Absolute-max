@@ -40,6 +40,33 @@ def _dir_sig(path: str) -> int:
         return 0
 
 
+_MCP_CONFIG_PATHS = (
+    os.path.expanduser("~/.gemini/config/mcp_config.json"),
+    os.path.expanduser("~/.gemini/antigravity/mcp_config.json"),
+    os.path.expanduser("~/.config/opencode/opencode.json"),
+)
+
+
+def _discover_mcp_servers(repo_root: str = "") -> list[str]:
+    """Sorted unique live MCP server names from Gemini + OpenCode configs + built-in repo MCP."""
+    names: set[str] = set()
+    for cfg_path in _MCP_CONFIG_PATHS:
+        try:
+            data = json.loads(Path(cfg_path).read_text(encoding="utf-8", errors="ignore"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        for key in ("mcpServers", "mcp"):
+            entries = data.get(key)
+            if isinstance(entries, dict):
+                names.update(str(name) for name in entries)
+    cg_path = os.path.join(repo_root, "omega_core", "codegraph_mcp.py") if repo_root else str(Path(__file__).resolve().with_name("codegraph_mcp.py"))
+    if os.path.isfile(cg_path):
+        names.add("omega-codegraph")
+    return sorted(names)
+
+
 def _collect_live_inventory(paths: OmegaPaths) -> tuple[tuple[int, ...], dict[str, Any]]:
     home = os.path.expanduser("~")
     cli_py = os.path.join(paths.repo_root, "omega_core", "cli.py")
@@ -54,6 +81,7 @@ def _collect_live_inventory(paths: OmegaPaths) -> tuple[tuple[int, ...], dict[st
         _dir_sig(agents_dir),
         _dir_sig(tools_dir),
         _dir_sig(local_bin),
+        *[_dir_sig(cfg) for cfg in _MCP_CONFIG_PATHS],
     )
 
     cached = _MEM_CACHE.get(paths.state_dir)
@@ -101,7 +129,7 @@ def _collect_live_inventory(paths: OmegaPaths) -> tuple[tuple[int, ...], dict[st
         "subagents": subagents,
         "native_hooks": native_hooks,
         "databases": dbs,
-        "mcp_servers": ["browser_mcp", "terminal_mcp"],
+        "mcp_servers": _discover_mcp_servers(),
     }
     return sig, inv
 

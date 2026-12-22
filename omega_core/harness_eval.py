@@ -119,11 +119,16 @@ def _run_pre_tool_guard_payload(
     *,
     adapter_path: Path | None = None,
     sandbox_root: Path | None = None,
+    caller_ring: int | None = 2,
 ) -> dict[str, Any]:
     td = _tmpdir("omega_eval_pt_")
     try:
         adapter = Path(adapter_path) if adapter_path else REPO_ROOT / "adapters" / "antigem" / "pre_tool_guard.py"
         env = dict(os.environ)
+        if caller_ring is None:
+            env.pop("OMEGA_CALLER_RING", None)
+        else:
+            env["OMEGA_CALLER_RING"] = str(int(caller_ring))
         env["OMEGA_HOME"] = str(td)
         env["OMEGA_REPO"] = str(sandbox_root) if sandbox_root else str(REPO_ROOT)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
