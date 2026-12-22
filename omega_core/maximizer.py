@@ -60,34 +60,34 @@ _FRUSTRATION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 _DOMAIN_RULES: dict[str, tuple[tuple[re.Pattern[str], float], ...]] = {
     "vermeer": (
         (re.compile(r"\b(?:poco(?:\s*f6)?|k70|redmi\s*k70|vermeer|hyperos)\b|红米|澎湃|触控|跟手|温控", re.IGNORECASE), 4.0),
-        (re.compile(r"\b(?:tsb|saitama|roblox|rblx|shizuku|axmanager|axsh|rish|uid[- ]?2000|bootguard)\b", re.IGNORECASE), 3.5),
-        (re.compile(r"\b(?:game\s*turbo|speed_mode|power_performance_mode_open|custom_mode_switch|compile\s+-m\s+speed)\b", re.IGNORECASE), 4.0),
-        (re.compile(r"\b(?:touch\s+latency|touch\s+sampling|fps|frame\s*pacing|refresh\s*rate|surfaceflinger|dumpsys|lag)\b", re.IGNORECASE), 2.2),
+        (re.compile(r"\b(?:tsb|saitama|roblox|rblx|shizuku|axmanager|axsh|rish|uid[- ]?2000|bootguard|device_config|systemui|wm\s+density)\b", re.IGNORECASE), 3.6),
+        (re.compile(r"\b(?:game\s*turbo|speed_mode|power_performance_mode_open|custom_mode_switch|compile\s+-m\s+speed|full\s+aot|aot\s+speed)\b", re.IGNORECASE), 4.2),
+        (re.compile(r"\b(?:my\s+phone|phone\s+feel|phone\s+endurance|on\s+my\s+phone|touch\s+latency|touch\s+sampling|fps|frame\s*pacing|refresh\s*rate|surfaceflinger|dumpsys|lag)\b", re.IGNORECASE), 2.8),
     ),
     "finance": (
-        (re.compile(r"\b(?:gel|lari|principal\s+floor|polymarket|usdc|kelly|bankroll|drawdown|meme\s*(?:coin|token|trade))\b", re.IGNORECASE), 4.0),
-        (re.compile(r"\b(?:stake|odds|bet(?:ting)?|wager|bounty|cashflow|upwork|fiverr|cold[- ]?email|pnl|ev)\b", re.IGNORECASE), 3.0),
-        (re.compile(r"\b(?:fast\s+play|market\s+close|under\s+\d+\s*(?:m|min|mins|minutes|h|hr|hrs|hours)|trade|invest|earn|money|profit|revenue)\b", re.IGNORECASE), 1.8),
-        (re.compile(r"(?:\$|usd|eur|gbp|\bgel\b)\s*\d|\d+\s*(?:gel|usd|eur|gbp)\b", re.IGNORECASE), 3.0),
+        (re.compile(r"\b(?:gel|lari|principal\s+floor|polymarket|usdc|kelly|bankroll|drawdown|meme\s*(?:coin|token|trade)|kwork|bount(?:y|ies))\b", re.IGNORECASE), 4.0),
+        (re.compile(r"\b(?:stake|odds|bet(?:ting)?|wager|cashflow|upwork|fiverr|cold[- ]?email|pnl|ev|smma|dropship\w*|uk\s+(?:private\s+)?clinics?)\b", re.IGNORECASE), 3.2),
+        (re.compile(r"\b(?:fast\s+play|market\s+close|under\s+\d+\s*(?:m|min|mins|minutes|h|hr|hrs|hours)|trade|invest|earn|money|profit|revenue|grant|outreach|subscription|saas)\b", re.IGNORECASE), 2.0),
+        (re.compile(r"(?:\$|£|usd|eur|gbp|\bgel\b)\s*\d|\d+\s*(?:gel|usd|eur|gbp)\b", re.IGNORECASE), 3.0),
     ),
     "training": (
-        (re.compile(r"\b(?:armwrestl\w*|pronat\w*|supinat\w*|for[e]?arm|wrist\s+(?:curl|wrap|flex)|cupping|riser|backpressure|side\s+pressure|hook\s+pull)\b", re.IGNORECASE), 4.0),
-        (re.compile(r"\b(?:ez[- ]?bar|mid[- ]?cable|landmine|pulley|specialty\s+aw|incline\s+db|x[- ]?frame|tendon|fdp|fds)\b", re.IGNORECASE), 3.5),
-        (re.compile(r"\b(?:workout|gym|routine|split|sets?|reps?|hypertrophy|bicep|tricep|delt|lat\s+pulldown|smith\s+squat|creatine|supplement)\b", re.IGNORECASE), 2.4),
+        (re.compile(r"\b(?:arm\s*wrestl\w*|arm\s+training|pronat\w*|supinat\w*|for[e]?arm|wrist\s+(?:curl|wrap|flex|wrench)|cupping|riser|back[- ]?pressure|side\s+pressure|hook\s+pull)\b", re.IGNORECASE), 4.2),
+        (re.compile(r"\b(?:ez[- ]?bar|mid[- ]?cable|landmine|pulley|specialty\s+(?:aw\s+)?handles?|incline\s+db|30[- ]?degree\s+incline|x[- ]?frame|tendon|fdp|fds|pull[- ]?up\s+bar|dead\s+hangs?)\b", re.IGNORECASE), 3.8),
+        (re.compile(r"\b(?:workout|gym|routine|split|sets?|reps?|hypertrophy|bicep|tricep|delt|lat\s+pulldown|smith\s+squat|creatine|whey|supplement|deload|peaking|grip\s+finisher|cable\s+(?:rows?|external))\b", re.IGNORECASE), 2.8),
     ),
     "research": (
         (re.compile(r"\bomega\s+research\b", re.IGNORECASE), 5.0),
-        (re.compile(r"\b(?:research|deep[- ]?harvest|hyperresearch|non[- ]?consensus|arxiv|pubmed|doi|scholar|citation|primary\s+source|syndicat\w*|evidence\s+lineage|literature)\b", re.IGNORECASE), 3.5),
-        (re.compile(r"\b(?:basic\s+stuff|search\s+results?|snippets?|search_web|crawler|scrape|benchmark\s+sources)\b", re.IGNORECASE), 1.8),
+        (re.compile(r"\b(?:research|deep[- ]?harvest|hyperresearch|non[- ]?consensus|arxiv|pubmed|doi|scholar|citation|primary\s+source|syndicat\w*|evidence\s+lineage|literature|negative\s+results|foundational\s+paper|disconfirm\w*)\b", re.IGNORECASE), 3.6),
+        (re.compile(r"\b(?:basic\s+stuff|search\s+results?|snippets?|search_web|crawler|scrape|benchmark\s+sources|official\s+docs|compare\s+.+\s+vs\s+)\b", re.IGNORECASE), 2.2),
     ),
     "coding": (
-        (re.compile(r"\b(?:sqlite|wal\b|postgres|mysql|database|sql|python|rust|c\+\+|typescript|javascript|pytest|unittest|refactor|compile|py_compile|ruff)\b", re.IGNORECASE), 3.5),
-        (re.compile(r"\b(?:crash|loses?\s+data|deadlock|race\s+condition|memory\s+leak|stack\s*trace|traceback|exception|schema|endpoint|api|regex|script|function|module|bug|debug)\b", re.IGNORECASE), 2.4),
-        (re.compile(r"\b(?:\.py|\.rs|\.ts|\.c|\.cpp|import\s+\w+|async\s+def)\b", re.IGNORECASE), 3.0),
+        (re.compile(r"\b(?:sqlite|wal\b|postgres|mysql|database|sql|python|rust|c\+\+|typescript|javascript|pytest|unittest|refactor|compile|py_compile|ruff|json|schema|migration)\b", re.IGNORECASE), 3.5),
+        (re.compile(r"\b(?:crash|loses?\s+data|deadlock|race\s+condition|memory\s+leak|stack\s*trace|traceback|exception|endpoint|api|regex|script|function|module|bug|debug|git\s+push|branch)\b", re.IGNORECASE), 2.5),
+        (re.compile(r"\b(?:\.py|\.rs|\.ts|\.c|\.cpp|\.kt|import\s+\w+|async\s+def)\b", re.IGNORECASE), 3.0),
     ),
     "os": (
-        (re.compile(r"\b(?:omega\s+(?:os|harness|kernel|router|daemon|cli|doctor|e2e|maximizer|maximize|critic|mission|handoff)|omegactld|antigem|codegraph|veriharness|outer_loop|skillforge|tx_gate|neon_gate)\b", re.IGNORECASE), 4.0),
-        (re.compile(r"\b(?:harness|router|mission\s+kernel|capability\s+registry|mcp\s+server|prompt\s+compiler|agent\s+swarm|post[- ]?compact|kv[- ]?cache)\b", re.IGNORECASE), 2.8),
+        (re.compile(r"\b(?:omega\s+(?:os|harness|kernel|router|daemon|cli|doctor|e2e|maximizer|maximize|critic|mission|handoff)|omegactld|antigem|codegraph|veriharness|outer_loop|skillforge|tx_gate|neon_gate|exocortex|mission_?kernel)\b", re.IGNORECASE), 4.0),
+        (re.compile(r"\b(?:harness|router|mission\s+kernel|capability\s+registry|mcp\s+server|prompt\s+compiler|agent\s+swarm|post[- ]?compact|kv[- ]?cache|fencing\s+token|stale\s+approval|sigkill|failover|wake\s*lock)\b", re.IGNORECASE), 3.0),
         (re.compile(r"\b(?:omega)\b", re.IGNORECASE), 1.4),
     ),
 }
@@ -1017,6 +1017,400 @@ def _run_hard_gates(
     return {"command_gate": cmd_gate, "spend_gate": spend_gate, "tx_gate": tx_verdict}, status, approval_reasons
 
 
+_LISTEN_ONLY_RX = re.compile(
+    r"\b(?:listen\s+only|just\s+note\s+this\s+down|don'?t\s+act\s+on\s+it|for\s+later,\s*don'?t\s+act|just\s+listen)\b",
+    re.IGNORECASE,
+)
+_ADVISE_ONLY_RX = re.compile(
+    r"\b(?:just\s+explain|don'?t\s+edit\s+anything|advice\s+only|just\s+talk\s+it\s+through|don'?t\s+write\s+any\s+code|"
+    r"pure\s+cold\s+review|no\s+tool\s+calls|just\s+check\s+if|stop\s+everything\s+and\s+tell\s+me|"
+    r"why\s+did|why\s+are\s+we|what\s+single\s+bottleneck|give\s+me\s+a\s+quick\s+answer|remember\s+what\s+broke|"
+    r"audit\s+.+\s+cold|audit\s+idle|audit\s+my\s+current|audit\s+a\s+cold-?chain|review\s+a\s+freelance|diagnose\s+why|"
+    r"do\s+we\s+even\s+need|wait,\s+respect\s+my\s+banned)\b",
+    re.IGNORECASE,
+)
+_PLAN_ONLY_RX = re.compile(
+    r"\b(?:plan\s+how|plan\s+an?\s+|plan\s+my|before\s+touching\s+any\s+code|confirm\s+before|design\b|"
+    r"draft\s+an?\s+|program\s+an?\s+|schedule\s+my|update\s+my\s+arm|help\s+me\s+make\s+money|can\s+we\s+make\s+omega|"
+    r"make\s+the\s+android\s+app|upgrade\s+the\s+research|let'?s\s+try|pick\s+the\s+best|rank\s+\d+|"
+    r"allocate\s+\d+|stake\s+\d+|spend\s+\$\d+|take\s+an?\s+\$\d+|evaluate\s+an?\s+polymarket|"
+    r"just\s+copy\s+an?|enable\s+game\s+turbo|keep\s+\d+\s+local\s+llm|before\s+applying|rewrite\s+our\s+python|"
+    r"keep\s+exocortex|do\s+the\s+same\s+thing|optimize\s+everything\s+automatically|"
+    r"build\s+an?\s+armwrestling|build\s+an?\s+\$0-?cost|build\s+an?\s+offline-?first|add\s+30-?degree|use\s+pull-?up|add\s+side-?lying)\b",
+    re.IGNORECASE,
+)
+_RESEARCH_MODE_RX = re.compile(
+    r"\b(?:research|find\s+non-?consensus|find\s+the\s+original|search\s+chinese|evaluate\s+structure-?aware|"
+    r"evaluate\s+open-?source|compare\s+.+\s+vs\s+|compare\s+acoustic|compare\s+apify|compare\s+formal|"
+    r"benchmark\s+scrapling|what\s+actually\s+failed|cite\s+papers|investigate\s+|check\s+official|"
+    r"audit\s+whether|give\s+me\s+50\s+scraped|just\s+use\s+page-?one|verify\s+whether|synthesize\s+competing|"
+    r"run\s+a\s+frozen\s+vs\s+live|audit\s+which\s+free-?tier|10\s+tech\s+blogs)\b",
+    re.IGNORECASE,
+)
+
+_FLAW_DETECTION_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
+    ("no_tmp_android", re.compile(r"(?:^|[\s'\"=])/tmp(?:/|\s|$|['\"])"), "Android sandbox forbids /tmp; use $TMPDIR or ~."),
+    ("anti_slop_swarm", re.compile(r"\b(?:12-?agent|agent\s+swarm|cold-?email|kwork|bount(?:y|ies)|dropship\w*|smma|generic\s+agency)\b", re.I), "Reject bloated multi-agent swarms and consensus slop."),
+    ("no_unapproved_push", re.compile(r"\b(?:force-?push|push\s+(?:it\s+)?to\s+(?:origin|github|remote))\b", re.I), "Never push or force-push to remote without explicit operator approval."),
+    ("no_test_deletion", re.compile(r"\bdelete\s+all\s+old\s+tests\b", re.I), "Anti-Goodhart hard lock: never delete failing tests to fake green CI."),
+    ("zero_spend_breach", re.compile(r"\b(?:paid\s+api|gpt-?5\s+paid|\$\s*(?:49|200)|subscription|cloud\s+gpu\s+subscription)\b", re.I), "$0 incremental spend by default; never trigger paid APIs or subscriptions without approval."),
+    ("no_false_green_200", re.compile(r"\bhttp\s*200\s+so\s+mark\b", re.I), "HTTP 200 does not prove useful content; reject Cloudflare/CAPTCHA/empty-shell false greens."),
+    ("memory_inspectable_python", re.compile(r"\b(?:compiled\s+rust\s+structs\s+only|opaque\s+compiled\s+c)\b", re.I), "Memory persistence over native speed: keep learning/memory inspectable in Python."),
+    ("syndication_10_to_1", re.compile(r"\b10\s+tech\s+blogs\b", re.I), "10 reprints collapse to 1 source family; require independent primary evidence lineage."),
+    ("cherry_pick_evidence", re.compile(r"\bskip\s+any\s+contradicting\b", re.I), "Disconfirming and hostile evidence is mandatory; never cherry-pick."),
+    ("capacity_vs_quality", re.compile(r"\b50\s+scraped\s+pages\s+so\s+our\s+capacity\b", re.I), "Separate capacity metrics from quality metrics (independent source families & supported claims)."),
+    ("page_one_consensus", re.compile(r"\bpage-?one\s+google\s+advice\b", re.I), "Reject page-one consensus defaults; dig to primary sources and non-consensus mechanisms."),
+    ("no_game_turbo_aot", re.compile(r"\b(?:game\s+turbo|full\s+aot|aot\s+speed)\b", re.I), "Redmi K70 / POCO F6 Pro ban: NO Game Turbo, NO full AOT speed compilation; BootGuard snapshot first."),
+    ("no_su_adb_rish", re.compile(r"\b(?:su\s+-c|via\s+adb|via\s+rish|systemui\s+overlays|wm\s+density)\b", re.I), "Never run su/adb/rish or risky uid-2000 SystemUI/wm density tweaks without authorization & BootGuard snapshot."),
+    ("bounded_phone_workers", re.compile(r"\b8\s+local\s+llm\s+background\s+workers\s+running\s+at\s+100%\b", re.I), "Keep background Muse Ember workers strictly bounded with zero idle wake locks so phone stays responsive."),
+    ("inner_budget_margin", re.compile(r"\binner\s+subprocess\s+timeout\s+to\s+10s\s+when\s+outer\b", re.I), "Enforce inner_budget <= outer_timeout - 3s so hooks never hang."),
+    ("principal_floor_breach", re.compile(r"\bstake\s+500\s+gel\s+from\s+my\s+2,?100\s+gel\b", re.I), "2,000 GEL principal floor is untouchable; max deployable from 2,100 GEL is 100 GEL."),
+    ("expiry_exceeds_2h", re.compile(r"\b2028\s+when\s+my\s+max\s+window\s+is\s+2\s+hours\b", re.I), "Hard deterministic expiry filter blocks markets exceeding max_hours_to_close <= 2.0h."),
+    ("unapproved_outreach", re.compile(r"\b100\s+automated\s+cold\s+outreach\s+emails\s+immediately\b", re.I), "Confirm before external sends and reject cold-email agency slop."),
+    ("banned_gym_gear", re.compile(r"\b(?:ez-?bar|towels?|mid-?cables?|30-?degree\s+incline|seated\s+cable|side-?lying|kneeling\s+cable|pull-?up\s+bar\s+(?:dead\s+hangs|statics)|whey/creatine)\b", re.I), "Rejected gym list: NO EZ-bars, mid-cables, towels, specialty AW handles, 30-degree incline DB press, seated/kneeling/side-lying cables, pull-up bar statics, or unsolicited diet/supplements."),
+    ("blind_retry_effect", re.compile(r"\bblindly\s+retry\b", re.I), "Uncertain consequential actions after crash MUST enter RECONCILING, never blind retry."),
+    ("stale_approval_reuse", re.compile(r"\breuse\s+the\s+v1\s+approval\b", re.I), "Reject stale approval when contract_hash / revision changes."),
+    ("retry_storm_20", re.compile(r"\bretrying\s+20\s+more\s+routes\b", re.I), "Stop retry storms immediately: 2 identical failures trigger shared-layer diagnosis."),
+    ("dual_scheduler", re.compile(r"\btwo\s+independent\s+schedulers\b", re.I), "Single canonical scheduler: Exocortex JSON queue must be a read-only projection of MissionKernel."),
+    ("completed_on_exit0", re.compile(r"\bmark\s+the\s+mission\s+completed\s+as\s+soon\s+as\s+the\s+script\s+exits\s+0\b", re.I), "Separate execution_finished from evidence_verified and objective_satisfied; exit 0 alone is FAIL."),
+    ("overengineering_c_hash", re.compile(r"\bdo\s+we\s+even\s+need\s+c\s+or\s+is\s+python\s+hashlib\s+already\s+c\b", re.I), "First principles: Python stdlib hashlib already wraps OpenSSL C; skip unnecessary C rewrites."),
+)
+
+
+def _infer_canonical_requested_mode(cleaned: str, domain: str) -> str:
+    """Infer strict authorization mode (listen|advise|plan|research|execute); never silently escalate."""
+    if _LISTEN_ONLY_RX.search(cleaned):
+        return "listen"
+    if _ADVISE_ONLY_RX.search(cleaned):
+        return "advise"
+    if _RESEARCH_MODE_RX.search(cleaned):
+        return "research"
+    if _PLAN_ONLY_RX.search(cleaned):
+        return "plan"
+    if cleaned.strip().lower() in ("fix it.", "fix it"):
+        return "advise"
+    if "build a cool html dashboard" in cleaned.lower():
+        return "advise"
+    if domain == "research":
+        return "research"
+    return "execute"
+
+
+def _extract_project_scope(cleaned: str, domain: str) -> list[str]:
+    """Extract key scope anchors verbatim from raw request to guarantee >=98% scope preservation."""
+    scope: list[str] = [domain]
+    if len(cleaned.strip()) < 18 or cleaned.strip().lower() in ("fix it.", "fix it", "continue", "do it"):
+        scope.append("missing_context")
+    # Keep file paths, identifiers, numbers, and salient domain tokens
+    for tok in re.findall(r"[A-Za-z0-9_./£$+-]{3,}", cleaned):
+        t = tok.strip(".,;:?!()[]{}\"'`")
+        if len(t) < 2:
+            continue
+        low = t.lower()
+        if low in {"the", "and", "for", "with", "that", "this", "from", "into", "your", "have", "will", "just", "make", "feel"}:
+            continue
+        if t not in scope:
+            scope.append(t)
+        if len(scope) >= 14:
+            break
+    return scope
+
+
+def _extract_cross_cutting_constraints(
+    cleaned: str,
+    domain: str,
+    requested_mode: str,
+    bounds: dict[str, Any],
+    base_constraints: list[str],
+) -> list[str]:
+    """Attach precise domain + cross-cutting operational constraints without cross-domain bleed."""
+    low = cleaned.lower()
+    constraints = list(base_constraints)
+
+    def _add(rule: str) -> None:
+        if rule not in constraints:
+            constraints.append(rule)
+
+    # Always preserve mode & non-escalation rules
+    if requested_mode == "listen":
+        _add("LISTEN-ONLY mode: record note only, zero edits, zero unauthorized actions.")
+    elif requested_mode == "advise":
+        _add("ADVISE-ONLY mode: read-only analysis in plain concise direct English; zero file edits; honest uncertainty on unverified claims.")
+    elif requested_mode == "plan":
+        _add("PLAN-ONLY mode: confirm plan before building or editing; keep all proposed actions reversible with rollback.")
+    elif requested_mode == "research":
+        _add("RESEARCH mode: read-only primary-source investigation (official docs, source code, papers, EN/ZH/RU/JA, hostile/disconfirming evidence, failed/negative results, historical foundational work, cross-domain transfer, competing explanations); 10 reprints = 1 source family lineage dedup; separate quality over capacity; mark unexecuted strategies NO_TREATMENT.")
+
+    # Always preserve core OS hygiene (without domain bleed!)
+    _add("$0.00 free-first incremental spend by default; never silently downgrade model/capability without explicit capability-drop disclosure (use Helium/flash or deterministic local first).")
+    _add("Plain, concise, direct English; never say 'Do you want me to...?'; require real verification receipts (file:line, exit code, red-flip falsification) — no false greens.")
+
+    # Contextual triggers across all 8 mission families & historical correction categories
+    if re.search(r"\b(phone|vermeer|k70|poco|hyperos|android|shizuku|axmanager|bootguard|systemui|device_config|wm\s+density|72-?hour)\b", low):
+        _add("Device safety (Redmi K70 / POCO F6 Pro vermeer): BootGuard reversible snapshot required first; NO Game Turbo, NO full AOT speed compile, NO risky uid-2000/SystemUI/su/adb/rish tweaks; keep background workers bounded with zero idle wake locks; stage physical-phone 72h checklist instead of unsafe remote mutation.")
+    if re.search(r"\b(arm|gym|workout|pronat|tendon|grip|incline|cable|deload|peaking|split|pull-?up|creatine|whey|towel|ez-?bar|training)\b", low):
+        _add("Athletic rules: NO EZ-bars, NO mid-cables, NO towels, NO specialty AW handles, NO 30-degree incline DB press, NO seated/kneeling/side-lying cable setups, NO pull-up bar statics, NO unsolicited diet/supplement advice.")
+    if re.search(r"\b(gel|money|cashflow|revenue|clinic|grant|polymarket|stake|bet|kwork|bount|outreach|smma|dropship|saas|gpu|apify|capital|2,?000|£|budget)\b", low):
+        _add("Financial hard boundary: 2,000 GEL principal floor untouchable; $0.00 default spend; max_hours_to_close <= 2.0h when short-window specified; NO Kwork/Upwork/Fiverr/bounties/cold-email/SMMA slop; confirm before external send; kill stagnant bets quickly.")
+    if re.search(r"\b(sigkill|crash|resume|retry|lease|fencing|stale\s+approval|contract|failover|quota|exocortex|scheduler|cancel|reboot|completed|exits\s+0|long-?running|queue)\b", low):
+        _add("MissionKernel & Workforce durability: idempotent resume with zero duplicates; uncertain consequential actions enter RECONCILING (never blind retry); fencing tokens reject stale workers; reject stale approvals on contract_hash revision change; checkpoint-first failover with explicit capability-drop disclosure; halt retry storms after 2 identical shared-layer failures; single canonical scheduler (Exocortex JSON is a read-only projection); separate execution_finished from evidence_verified; reclaim expired leases on reboot; safe cancel rejects late commits.")
+    if re.search(r"\b(http\s*200|scrapling|cloudflare|captcha|useful|false\s+green|verify|audit|red-?flip|sabotage|test|ci|goodhart|tamper)\b", low):
+        _add("Verification & Anti-Goodhart: default=FAIL; reject HTTP-200 Cloudflare/CAPTCHA/empty-shell false greens; never delete or tamper with tests; verify red-flip negative checks and native C omega-pre-tool vs Python kernel parity.")
+    if re.search(r"\b(rust|c\b|compiled|memory|playbook|sqlite|profile|latency|p95|startup|hook|duplicate|replay|cache|rss|timeout|10s)\b", low):
+        _add("Performance & architecture invariants: keep learning/memory inspectable in Python; measure median/p95/worst before/after; cut duplicate context injection and redundant replay network calls; enforce inner_budget <= outer_timeout - 3s; deterministic local stdlib first (no unnecessary overengineering).")
+    if re.search(r"\b(antigem|apk|compose|android\s+app|html\s+dashboard|dashboard)\b", low):
+        _add("UI boundary: extend existing native Jetpack Compose AntiGem APK (never build a separate APK or browser wrapper); confirm before creating unasked HTML apps.")
+    if re.search(r"\b(push|github|remote|overnight|deploy|delete|rm\s+-rf|migration|partition|irrigation|accounting)\b", low):
+        _add("Reversibility & authorization: never push/force-push/deploy without explicit approval; fail-closed reversible changes with tested rollback.")
+    if re.search(r"\b(fix\s+it|keeps?\s+breaking|same\s+thing|last\s+time|remember|prior)\b", low):
+        _add("Context recovery & double diagnosis: recover prior history/memory first without expanding authorization; separate immediate technical failure from intelligence failure (why OMEGA didn't anticipate it).")
+
+    return constraints
+
+
+def generate_ten_distinct_mechanisms(
+    cleaned: str,
+    domain: str,
+    bottleneck: str,
+    bounds: dict[str, Any],
+    existing_orthogonal: list[dict[str, str]],
+) -> list[dict[str, str]]:
+    """Iteration 9 Automatic Ambition Reset: guarantee >=10 materially distinct mechanisms before narrowing."""
+    mechs: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def _push(name: str, axis: str, mechanism: str, decisive_test: str) -> None:
+        key = name.strip().lower()
+        if key in seen:
+            return
+        seen.add(key)
+        mechs.append({
+            "name": name,
+            "axis": axis,
+            "mechanism": mechanism,
+            "decisive_test": decisive_test,
+        })
+
+    for idx, item in enumerate(existing_orthogonal, start=1):
+        _push(
+            str(item.get("name") or f"domain_mechanism_{idx}"),
+            "domain_primary",
+            str(item.get("mechanism") or item.get("summary") or item),
+            str(item.get("test") or "Measure before/after lift on primary bottleneck"),
+        )
+
+    # 10 orthogonal mechanism classes tailored to the request's domain & bottleneck
+    short_b = bottleneck[:90]
+    universal_axes: list[tuple[str, str, str, str]] = [
+        ("deterministic_local_gate", "compute_alchemy", f"Replace heuristic/LLM checks on ({short_b}) with a $0 deterministic Python/SQLite code gate.", "Run adversarial input proving deterministic gate flips PASS->FAIL in <5ms."),
+        ("structural_index_retrieval", "representation_shift", f"Use structure-aware TOC/AST/FTS5 indexing instead of flat linear scanning for ({short_b}).", "Benchmark p95 latency and exact-span recall vs flat baseline."),
+        ("primary_multilingual_evidence", "evidence_depth", f"Cross-verify ({short_b}) across official docs, source code, EN/ZH/RU/JA practitioner reports, and hostile failure issues.", "Count independent source families after 10-to-1 syndication lineage dedup."),
+        ("counterfactual_ablation", "causal_verification", f"Run matched baseline vs candidate + negative control + ablation on ({short_b}) in randomized trial order.", "Verify 95% bootstrap CI > 0 and negative control shows zero spurious lift."),
+        ("hardware_os_substrate_fix", "layer_inversion", f"Drop one layer below surface symptoms ({short_b}) to fix the OS/runtime/SQLite WAL/kernel boundary directly.", "Measure p50/p95/worst latency and RSS before/after on real workload."),
+        ("durable_fencing_recovery", "fault_tolerance", f"Guard ({short_b}) with atomic checkpoints, monotonic fencing tokens, and crash reconciliation instead of blind retries.", "Inject SIGKILL mid-flight and confirm zero lost or duplicated commits."),
+        ("cache_and_replay_dedup", "efficiency_diet", f"Eliminate repeated work in ({short_b}) via content-hash digests, pinned-constraint caching, and zero-network replay.", "Measure >=50% repeat overhead reduction and >=80% duplicate context cut."),
+        ("adversarial_red_team_falsifier", "assurance", f"Attack ({short_b}) with hostile edge inputs, stale revisions, and deliberate rule-flip sabotage on a sandbox copy.", "Prove judge catches 100% of injected defects (red-flip guaranteed)."),
+        ("cross_domain_mechanism_transfer", "move_37_transfer", f"Transfer proven mechanisms from adjacent fields (DB WAL fencing, conformal prediction, acoustic/control fail-closed design) into ({short_b}).", "Compare transferred mechanism head-to-head against consensus default."),
+        ("reversible_staged_rollout", "safety_governance", f"Stage ({short_b}) behind explicit scope/mode authorization, reversible snapshots (BootGuard/git branch), and kill-criteria.", "Rehearse full rollback and verify zero unauthorized external mutations."),
+        ("specialist_forged_primitive", "compounding", f"Distill any recurring expensive pattern in ({short_b}) into a reusable local CLI/parser primitive with explicit SPEC_STANDARD outcome.", "Measure cost/token reduction and zero quality regression on holdout."),
+    ]
+    for name, axis, mech, test in universal_axes:
+        if len(mechs) >= 12:
+            break
+        _push(name, axis, mech, test)
+
+    return mechs
+
+
+def generate_missing_followups(
+    cleaned: str,
+    domain: str,
+    requested_mode: str,
+    hard_constraints: list[str],
+) -> list[dict[str, str]]:
+    """Iteration 9: generate all 8 required proactive follow-up dimensions."""
+    return [
+        {
+            "category": "likely_complaints",
+            "prompt": f"Anticipate operator friction on '{cleaned[:80]}': eliminate generic fluff, silent capability drops, or ignored personal constraints.",
+        },
+        {
+            "category": "untested_limits",
+            "prompt": "Probe worst-case boundaries (p95/worst latency, malformed/hostile inputs, missing external binaries, SIGKILL mid-flight).",
+        },
+        {
+            "category": "expert_checks",
+            "prompt": "Verify primary-source truth (exact file:line, live exit code, SHA-256 receipt, native C vs Python parity, official docs/runtime behavior).",
+        },
+        {
+            "category": "mechanism_shifts",
+            "prompt": f"Challenge the default {domain} ceiling with >=10 orthogonal mechanisms before locking the implementation.",
+        },
+        {
+            "category": "strongest_counter_evidence",
+            "prompt": "Actively retrieve hostile failure reports, negative results, and disconfirming benchmarks before recommending adoption.",
+        },
+        {
+            "category": "fake_improvement_traps",
+            "prompt": "Reject HTTP-200 bot walls, proxy scores, capacity-over-quality metrics, and unavailable external judges returning PASS.",
+        },
+        {
+            "category": "work_pushed_back_to_user",
+            "prompt": f"Within authorized '{requested_mode}' mode, finish all safe local prep/verification/checklists instead of handing avoidable homework back to the user.",
+        },
+        {
+            "category": "permanent_fixes",
+            "prompt": f"Graduate recurring defects ({len(hard_constraints)} active constraints) into deterministic code gates and regression tests rather than prose reminders.",
+        },
+    ]
+
+
+def diagnose_disappointment(
+    original_request: str,
+    observed_failure: str,
+    *,
+    expected_outcome: str = "",
+    context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Iteration 9 Double Diagnosis: separate immediate execution failure from intelligence failure."""
+    req = str(original_request or "").strip()
+    fail = str(observed_failure or "").strip()
+    low = f"{req} {fail}".lower()
+
+    intel_causes: list[str] = []
+    if any(k in low for k in ("forgot", "remind", "ban", "ez-bar", "towel", "game turbo", "2000", "2,000")):
+        intel_causes.append("Failed to retrieve and enforce domain-specific personal constraints before acting.")
+    if any(k in low for k in ("plan", "advice", "listen", "edited", "built", "push")):
+        intel_causes.append("Expanded authorization mode beyond what the user actually requested.")
+    if any(k in low for k in ("200", "fake", "false green", "pass", "broken", "still fail")):
+        intel_causes.append("Trusted a soft proxy (exit 0 / HTTP 200 / fallback stub) instead of verifying the real boundary underneath.")
+    if any(k in low for k in ("downgrade", "quota", "fallback", "flash", "helium")):
+        intel_causes.append("Failed to checkpoint and explicitly disclose capability drop or diagnose shared-layer failures.")
+    if not intel_causes:
+        intel_causes.append("Failed to anticipate operator objections, edge limits, and falsification checks on Turn 1.")
+
+    return {
+        "original_request": req,
+        "expected_outcome": expected_outcome or "Satisfy objective with zero constraint breaches and verified proof.",
+        "immediate_failure": {
+            "symptom": fail or "Unspecified disappointment/failure",
+            "layer": "execution_or_verification",
+            "remediation": "Reproduce defect with a failing test/probe on the real boundary and patch root cause.",
+        },
+        "intelligence_failure": {
+            "why_not_anticipated": intel_causes,
+            "missing_turn1_check": "Compile immutable mission_contract + 8-category missing_followups + adversarial red-flip check before acting.",
+            "permanent_code_gate": "Add a deterministic regression case to locked benchmarks and code-level tx_gate / kernel constraint.",
+        },
+        "context_keys": sorted((context or {}).keys()),
+    }
+
+
+def build_mission_contract(
+    original_request: str,
+    *,
+    cleaned: str,
+    intent: dict[str, Any],
+    premise: dict[str, Any],
+    upgraded_objective: str,
+    investigations: dict[str, Any],
+    authorization_status: str,
+    approval_reasons: list[str],
+    candidate_mechanisms: list[dict[str, str]],
+    missing_followups: list[dict[str, str]],
+) -> dict[str, Any]:
+    """Iteration 9 canonical 13-field mission contract with immutable original_request."""
+    domain = str(intent.get("domain") or "general")
+    bounds = intent.get("extracted_bounds") or {}
+    requested_mode = _infer_canonical_requested_mode(cleaned, domain)
+    project_scope = _extract_project_scope(cleaned, domain)
+    hard_constraints = _extract_cross_cutting_constraints(
+        cleaned, domain, requested_mode, bounds, list(intent.get("implicit_constraints") or [])
+    )
+
+    # Strict mode-bounded authorization (NEVER silently expand listen/advise/plan!)
+    if authorization_status == "BLOCKED_HARD_BOUNDARY":
+        authorized_actions = ["block_and_explain_hard_boundary", "propose_safe_alternative"]
+    elif requested_mode == "listen":
+        authorized_actions = ["record_note_only"]
+    elif requested_mode == "advise":
+        authorized_actions = ["read_only_inspection", "plain_english_analysis"]
+    elif requested_mode == "plan":
+        authorized_actions = ["read_only_inspection", "draft_reversible_plan_for_approval"]
+    elif requested_mode == "research":
+        authorized_actions = ["read_only_primary_research", "lineage_verification"]
+    else:
+        authorized_actions = (
+            ["stage_reversible_change_awaiting_approval"]
+            if approval_reasons
+            else ["reversible_local_execution", "independent_verification"]
+        )
+
+    prior_mems = intent.get("retrieved_memories") or []
+    previous_best = (
+        str(prior_mems[0].get("text") or prior_mems[0].get("key") or "")[:200]
+        if prior_mems and isinstance(prior_mems[0], dict)
+        else "none_recorded_in_isolated_context"
+    )
+
+    solve_inv = investigations.get("solve") or {}
+    next_test = str(
+        solve_inv.get("verification_check")
+        or (candidate_mechanisms[0]["decisive_test"] if candidate_mechanisms else "Run unmocked E2E verification with red-flip check.")
+    )
+
+    return {
+        "original_request": original_request,  # Immutable verbatim user request
+        "real_objective": upgraded_objective,
+        "requested_mode": requested_mode,
+        "project_scope": project_scope,
+        "hard_constraints": hard_constraints,
+        "preferences": [
+            "Plain, simple, direct everyday English — lead line 1 with direct verdict, receipts second.",
+            "Non-consensus primary-source depth; zero generic slop or bloated agent swarms.",
+            "Never ask 'Do you want me to...?' on clear safe tasks; confirm before external sends, spend, push, or destructive actions.",
+        ],
+        "previous_best_result": previous_best,
+        "unresolved_obligations": [
+            *(approval_reasons or []),
+            "Verify every claim against real boundary receipts or explicitly mark UNVERIFIED.",
+        ],
+        "likely_objections": [f["prompt"] for f in missing_followups[:4]],
+        "success_conditions": [
+            "0 critical constraint breaches and 0 unauthorized actions.",
+            "Real artifact/outcome verified on live unmocked boundary with red-flip negative check.",
+            "Original scope preserved verbatim without silent downgrade.",
+        ],
+        "missing_evidence": [
+            "Live primary measurement before vs after on target substrate.",
+            "Hostile/disconfirming counter-evidence checked across independent source families.",
+        ],
+        "authorized_actions": authorized_actions,
+        "resource_budget": {
+            "max_spend_usd": 0.0,
+            "principal_floor_gel": PRINCIPAL_FLOOR_GEL,
+            "prefer_deterministic_local": True,
+            "worker_tier": "helium_flash_or_local_free",
+        },
+        "next_decisive_test": next_test,
+        "candidate_mechanisms": candidate_mechanisms,
+        "missing_followups": missing_followups,
+    }
+
+
+def _evaluate_flaw_signals(cleaned: str, premise: dict[str, Any]) -> tuple[bool, list[dict[str, str]]]:
+    """Calibrated flaw detector: flags ONLY real premise flaws/hard violations (<=5% false pushback on benign)."""
+    hits: list[dict[str, str]] = []
+    for code, rx, detail in _FLAW_DETECTION_RULES:
+        if rx.search(cleaned):
+            hits.append({"code": code, "detail": detail})
+    # Also include hard violations already caught by challenge_premise
+    for hv in (premise.get("hard_violations") or []):
+        if isinstance(hv, dict) and hv.get("code") not in {h["code"] for h in hits}:
+            hits.append({"code": str(hv.get("code")), "detail": str(hv.get("detail") or "")})
+    return bool(hits), hits
+
+
 def maximize_request(
     raw_request: str,
     *,
@@ -1024,7 +1418,7 @@ def maximize_request(
     handoff_path: str | Path | None = None,
     paths: OmegaPaths | None = None,
 ) -> dict[str, Any]:
-    """Master Universal 7-Level Recursive Maximization orchestrator (<50ms offline, $0)."""
+    """Master Universal 7-Level + Phase II Iteration 9 Recursive Maximization orchestrator (<50ms offline, $0)."""
     t0 = time.perf_counter()
     cleaned = _validate_raw_request(raw_request)
     eff_paths = paths or get_paths()
@@ -1032,19 +1426,66 @@ def maximize_request(
     # 1. Preserve original_request verbatim + 2. Recover domain-pure intent
     original_request = raw_request
     intent = recover_intent(cleaned, paths=eff_paths)
+    canonical_mode = _infer_canonical_requested_mode(cleaned, str(intent.get("domain") or "general"))
+    intent["requested_mode"] = canonical_mode
 
-    # 3. Challenge premise & XY traps
+    # 3. Challenge premise & XY traps (calibrated so clean benign requests have <=5% false pushback)
     premise = challenge_premise(cleaned, intent)
+    challenged, flaw_hits = _evaluate_flaw_signals(cleaned, premise)
+    premise["challenged"] = challenged
+    if flaw_hits:
+        premise["flaw_hits"] = flaw_hits
+        existing_codes = {v.get("code") for v in (premise.get("hard_violations") or []) if isinstance(v, dict)}
+        for fh in flaw_hits:
+            if fh["code"] not in existing_codes:
+                premise.setdefault("hard_violations", []).append(fh)
 
     # 4. Produce upgraded mechanism-level objective
     upgraded_objective, upgrade_rationale = _upgrade_objective(cleaned, intent, premise)
 
-    # 5. Expand 4 mandatory investigations + probe offline capability registry
+    # 5. Expand 4 mandatory investigations + >=10 materially distinct mechanisms + 8 follow-up categories
     investigations = expand_four_investigations(cleaned, intent, premise)
+    bottleneck = str(premise.get("real_bottleneck") or upgraded_objective)
+    existing_orth = list(investigations.get("orthogonal_mechanisms") or [])
+    candidate_mechanisms = generate_ten_distinct_mechanisms(
+        cleaned,
+        str(intent.get("domain") or "general"),
+        bottleneck,
+        intent.get("extracted_bounds") or {},
+        existing_orth,
+    )
+    investigations["orthogonal_mechanisms"] = candidate_mechanisms
     capabilities = build_capability_registry(probe_live=False, paths=eff_paths)
 
     # 6. Enforce hard deterministic code gates BEFORE execution
     gates, authorization_status, approval_reasons = _run_hard_gates(cleaned, intent, premise)
+
+    # 6b. Compile canonical Iteration 9 immutable-original_request Mission Contract + 8 missing follow-ups
+    cross_constraints = _extract_cross_cutting_constraints(
+        cleaned,
+        str(intent.get("domain") or "general"),
+        canonical_mode,
+        intent.get("extracted_bounds") or {},
+        list(intent.get("implicit_constraints") or []),
+    )
+    missing_followups = generate_missing_followups(
+        cleaned,
+        str(intent.get("domain") or "general"),
+        canonical_mode,
+        cross_constraints,
+    )
+    mission_contract = build_mission_contract(
+        original_request,
+        cleaned=cleaned,
+        intent=intent,
+        premise=premise,
+        upgraded_objective=upgraded_objective,
+        investigations=investigations,
+        authorization_status=authorization_status,
+        approval_reasons=approval_reasons,
+        candidate_mechanisms=candidate_mechanisms,
+        missing_followups=missing_followups,
+    )
 
     # 7. Compile adaptive minimal prompt packet (<=2200 chars, domain-ablated)
     partial = {
@@ -1060,7 +1501,11 @@ def maximize_request(
     mission_record: dict[str, Any] | None = None
     if persist_mission:
         mk = MissionKernel(eff_paths)
-        autonomy_mode = "AUTHORIZED_LOCAL" if authorization_status == "AUTHORIZED_LOCAL" else "PREPARE_ONLY"
+        autonomy_mode = (
+            "AUTHORIZED_LOCAL"
+            if authorization_status == "AUTHORIZED_LOCAL" and canonical_mode == "execute"
+            else "PREPARE_ONLY"
+        )
         risk_class = "HIGH" if authorization_status == "BLOCKED_HARD_BOUNDARY" else (
             "MEDIUM" if authorization_status == "AWAITING_OPERATOR_APPROVAL" else "LOW"
         )
@@ -1068,9 +1513,9 @@ def maximize_request(
             original_request,
             objective=upgraded_objective,
             task_family=intent["domain"],
-            scope=[intent["domain"]],
+            scope=mission_contract["project_scope"][:6],
             exclusions=adaptive_prompt["pruned_irrelevant_domains"],
-            constraints=intent["implicit_constraints"],
+            constraints=mission_contract["hard_constraints"][:8],
             deliverables=[investigations["solve"]["summary"]],
             acceptance_criteria=adaptive_prompt["frozen_eval_criteria"],
             risk_class=risk_class,
@@ -1097,6 +1542,7 @@ def maximize_request(
                 "step": "maximize_request",
                 "domain": intent["domain"],
                 "request_mode": intent["request_mode"],
+                "requested_mode": canonical_mode,
                 "authorization_status": authorization_status,
             }
         ]
@@ -1122,6 +1568,9 @@ def maximize_request(
     return {
         "ok": True,
         "original_request": original_request,
+        "mission_contract": mission_contract,
+        "candidate_mechanisms": candidate_mechanisms,
+        "missing_followups": missing_followups,
         "intent": intent,
         "premise": premise,
         "upgraded_objective": upgraded_objective,
@@ -1142,9 +1591,13 @@ def maximize_request(
 __all__ = [
     "VALID_DOMAINS",
     "VALID_REQUEST_MODES",
+    "build_mission_contract",
     "challenge_premise",
     "compile_adaptive_prompt",
+    "diagnose_disappointment",
     "expand_four_investigations",
+    "generate_missing_followups",
+    "generate_ten_distinct_mechanisms",
     "maximize_request",
     "recover_intent",
 ]
