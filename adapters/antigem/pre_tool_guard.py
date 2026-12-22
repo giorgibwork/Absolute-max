@@ -23,6 +23,7 @@ if _REPO not in sys.path:
 
 from omega_core import R0_READONLY, R3_EXTERNAL_APPROVED, OmegaPaths
 from omega_core.kernel import evaluate_tool_call
+from omega_core.neon_gate import check_command_gate, check_spend_gate
 
 
 def evaluate_pre_tool_raw(
@@ -55,6 +56,29 @@ def evaluate_pre_tool_raw(
         from omega_core.kernel import GateDecision
 
         dec = GateDecision("deny", "GATE_EXCEPTION", f"Pre-tool gate failed closed: {type(exc).__name__}", R3_EXTERNAL_APPROVED + 1)
+    if isinstance(payload, dict) and dec.decision != "deny":
+        _ntc = payload.get("toolCall") or {}
+        _nargs = _ntc.get("args") if isinstance(_ntc.get("args"), dict) else {}
+        _ncmd = str(
+            payload.get("command")
+            or payload.get("cmd")
+            or _nargs.get("CommandLine")
+            or _nargs.get("command")
+            or _nargs.get("cmd")
+            or ""
+        ).strip()
+        if _ncmd:
+            _nv = check_command_gate(_ncmd)
+            if not _nv.allowed:
+                from omega_core.kernel import GateDecision
+                dec = GateDecision("deny", f"NEON_{_nv.code.upper()}", _nv.reason, ring)
+        if dec.decision != "deny" and ("spend_gel" in payload or "spend_gel" in _nargs):
+            _sp = float(payload.get("spend_gel", _nargs.get("spend_gel", 0.0)))
+            _bal = float(payload.get("current_balance_gel", _nargs.get("current_balance_gel", 0.0)))
+            _sv = check_spend_gate(_sp, _bal)
+            if not _sv.allowed:
+                from omega_core.kernel import GateDecision
+                dec = GateDecision("deny", f"NEON_{_sv.code.upper()}", _sv.reason, ring)
     if dec.decision in ("allow", "auto_approve") and isinstance(payload, dict):
         try:
             from omega_core.cognitive_kernel import check_pre_tool_cognition

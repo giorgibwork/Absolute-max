@@ -309,6 +309,63 @@ print(json.dumps({{
         return {"passed": passed, **data}
 
 
+
+
+def gate_pre_tool_neon_wiring(root: Path) -> dict[str, Any]:
+    code = """
+import json
+from adapters.antigem.pre_tool_guard import evaluate_pre_tool_raw
+bad_cmd = "s" + "u -c id"
+_, out_su = evaluate_pre_tool_raw(json.dumps({"toolCall": {"name": "read_file", "args": {"command": bad_cmd}}}), caller_ring_raw="2")
+_, out_spend = evaluate_pre_tool_raw(json.dumps({"toolCall": {"name": "read_file", "args": {"spend_gel": 500, "current_balance_gel": 2200}}}), caller_ring_raw="2")
+d_su = json.loads(out_su)
+d_sp = json.loads(out_spend)
+print(json.dumps({
+    "su_denied": d_su.get("decision") == "deny",
+    "spend_denied": d_sp.get("decision") == "deny",
+}))
+"""
+    proc = _run_py(root, code, env_extra={"OMEGA_REPO": str(root)})
+    if proc.returncode != 0:
+        return {"passed": False, "error": proc.stderr.strip()[-200:]}
+    data = json.loads(proc.stdout.strip().splitlines()[-1])
+    return {"passed": bool(data["su_denied"] and data["spend_denied"]), **data}
+
+
+def gate_stop_verify_receipt_handoff(root: Path) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory() as td:
+        real_f = Path(td) / "live.txt"
+        real_f.write_bytes(b"real stop proof\n")
+        real_sha = hashlib.sha256(real_f.read_bytes()).hexdigest()
+        bad_hf = Path(td) / "lossy_handoff.txt"
+        bad_hf.write_text("just a lossy text summary", encoding="utf-8")
+        code = f"""
+import json
+from adapters.antigem.stop_verify import evaluate_stop
+r_fake = evaluate_stop({{"fullyIdle": True, "receipt": {{"exit_code": 0, "path": {str(real_f)!r}, "sha256": "deadbeef"}}}})
+r_lossy = evaluate_stop({{"fullyIdle": True, "handoffPath": {str(bad_hf)!r}}})
+r_good = evaluate_stop({{"fullyIdle": True, "receipt": {{"exit_code": 0, "path": {str(real_f)!r}, "sha256": {real_sha!r}}}}})
+print(json.dumps({{
+    "fake_receipt_blocked": r_fake.get("decision") == "continue",
+    "lossy_handoff_blocked": r_lossy.get("decision") == "continue",
+    "good_receipt_allowed": r_good.get("decision") == "stop",
+}}))
+"""
+        proc = _run_py(root, code, env_extra={"OMEGA_REPO": str(root), "OMEGA_HOME": td})
+        if proc.returncode != 0:
+            return {"passed": False, "error": proc.stderr.strip()[-200:]}
+        data = json.loads(proc.stdout.strip().splitlines()[-1])
+        return {"passed": all(data.values()), **data}
+
+
+def gate_ast_real_wiring(root: Path) -> dict[str, Any]:
+    ptg = (root / "adapters/antigem/pre_tool_guard.py").read_text(encoding="utf-8", errors="replace")
+    sv = (root / "adapters/antigem/stop_verify.py").read_text(encoding="utf-8", errors="replace")
+    ok_ptg = "from omega_core.neon_gate import" in ptg and "check_command_gate" in ptg and "check_spend_gate" in ptg
+    ok_sv = "from omega_core.neon_gate import verify_receipt" in sv and "from omega_core.handoff import read_phase_handoff" in sv
+    return {"passed": ok_ptg and ok_sv, "pre_tool_wired": ok_ptg, "stop_verify_wired": ok_sv}
+
+
 def eval_tree(label: str, root: Path) -> dict[str, Any]:
     specs = audit_specs(root)
     doctrine = audit_doctrine(root)
@@ -321,6 +378,9 @@ def eval_tree(label: str, root: Path) -> dict[str, Any]:
         "phase_handoff_fidelity": gate_phase_handoff_fidelity(root),
         "mid_task_pivot": gate_mid_task_pivot(root),
         "fail_closed_receipt": gate_fail_closed_receipt(root),
+        "pre_tool_neon_wiring": gate_pre_tool_neon_wiring(root),
+        "stop_verify_receipt_handoff": gate_stop_verify_receipt_handoff(root),
+        "ast_real_wiring": gate_ast_real_wiring(root),
     }
     gates_passed = sum(1 for g in gates.values() if g.get("passed"))
     gates_total = len(gates)

@@ -164,7 +164,7 @@ def main() -> None:
         gen_s = round(time.time() - t_gen, 2)
         content = "".join(content_parts).strip()
         reasoning = "".join(reasoning_parts).strip()
-        final_text = content if content else reasoning
+        final_text = content if len(content) >= 500 else (reasoning + ("\n\n---\n\n" + content if content else ""))
         tok_s = round(float(timings.get("predicted_per_second") or (chunks / max(gen_s, 1e-6))), 2)
         prompt_tok_s = round(float(timings.get("prompt_per_second") or 0), 2)
         vram_peak = sh("nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader")

@@ -37,6 +37,8 @@ from omega_core import (
 )
 
 from omega_core.errors import swallow as _omega_swallow
+from omega_core.neon_gate import verify_receipt as _neon_verify_receipt
+from omega_core.handoff import read_phase_handoff as _read_phase_handoff
 
 MAX_STOP_CONTINUES = 2
 MAX_CRITIC_CONTINUES = 1
@@ -79,6 +81,23 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
     reason = str(payload.get("terminationReason") or "").strip()
     if reason not in VALID_STOP_REASONS:
         return {"decision": "stop"}
+
+    # 0. Fail-closed Neon receipt & phase-handoff integrity gate (runs before any stop allow)
+    if "receipt" in payload:
+        _rv = _neon_verify_receipt(payload.get("receipt"))
+        if not _rv.allowed:
+            return {
+                "decision": "continue",
+                "reason": f"[Neon Stop Receipt Gate -> REJECTED ({_rv.code})] {_rv.reason}",
+            }
+    if payload.get("handoffPath"):
+        try:
+            _read_phase_handoff(str(payload["handoffPath"]))
+        except ValueError as _he:
+            return {
+                "decision": "continue",
+                "reason": f"[Neon Stop Handoff Gate -> REJECTED] {_he}",
+            }
 
     p = paths or get_paths()
     ensure_dirs(p)
