@@ -120,7 +120,7 @@ def _run_suite_workforce() -> dict[str, Any]:
         "status": "PASS" if ok else "FAIL",
         "roles_recovered": wf.get("roles_tested") or [],
         "shared_layer_halt": (wf.get("shared_layer_halt_test") or {}).get("shared_layer_halt"),
-        "paid_route_blocked": all(r.get("paid_route_blocked") for r in (wf.get("role_interruptions") or {}).values()),
+        "paid_route_blocked": all(r.get("paid_route_blocked") for r in (wf.get("role_interruptions") or [])),
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
     }
 

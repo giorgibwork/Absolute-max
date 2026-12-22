@@ -124,7 +124,7 @@ class TestPhase2ApexOS(unittest.TestCase):
         wf = simulate_four_role_interruptions()
         self.assertTrue(wf["ok"], wf)
         self.assertEqual(len(wf["roles_tested"]), 4)
-        self.assertTrue(all(r.get("paid_route_blocked") for r in wf["role_interruptions"].values()))
+        self.assertTrue(all(r.get("paid_route_blocked") for r in wf["role_interruptions"]))
         self.assertTrue(wf["shared_layer_halt_test"]["shared_layer_halt"])
         self.assertEqual(wf["shared_layer_halt_test"]["attempts_before_halt"], 2)
 
