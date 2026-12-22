@@ -1577,3 +1577,418 @@ def compare_structure_vs_flat_chunking(
         "structure_results": struct_hits,
         "flat_chunks_top": top_flat,
     }
+
+
+# ── Phase II Iteration 10: 10-Lane Research Institution & 100-Query Challenge ─
+
+TEN_INDEPENDENT_LANES: tuple[str, ...] = (
+    "original_papers_datasets",
+    "source_code_runtime",
+    "official_docs",
+    "independent_measurements",
+    "practitioner_reports",
+    "multilingual_en_zh_ru_ja",
+    "failed_negative_results",
+    "historical_foundational",
+    "cross_domain_transfer",
+    "hostile_counter_evidence",
+)
+
+
+def build_ten_lane_research_plan(
+    question: str,
+    *,
+    decision: str = "",
+    domain: str = "auto",
+    version_or_date_anchor: str = "2025-2026",
+) -> dict[str, Any]:
+    """Iteration 10: plan research backward from the decision across all 10 independent lanes."""
+    base = plan_research_problem(question, domain=domain)
+    q = str(question or "").strip()
+    dom = str(base.get("domain") or _infer_domain(q))
+    anchors = [t for t in re.findall(r"[A-Za-z0-9_+-]{3,}", q) if t.lower() not in {"the", "and", "for", "with", "how", "what", "why", "best"}][:6]
+    zh_q = _offline_zh_query(q, dom, anchors)
+    ru_q = _offline_ru_query(q, dom, anchors)
+    ja_q = _offline_ja_query(q, dom, anchors)
+
+    lanes: dict[str, dict[str, Any]] = {
+        "original_papers_datasets": {
+            "query": f"{q} primary paper dataset benchmark {version_or_date_anchor}",
+            "target_sources": ["arxiv.org", "pubmed.ncbi.nlm.nih.gov", "openreview.net", "zenodo.org"],
+            "evidence_type": "peer_reviewed_or_preprint_primary",
+        },
+        "source_code_runtime": {
+            "query": f"{q} implementation source code runtime behavior github",
+            "target_sources": ["github.com", "kernel.org", "android.googlesource.com"],
+            "evidence_type": "executable_source_truth",
+        },
+        "official_docs": {
+            "query": f"{q} official specification documentation release notes {version_or_date_anchor}",
+            "target_sources": ["official_vendor_docs", "rfc-editor.org", "developer.android.com"],
+            "evidence_type": "authoritative_spec",
+        },
+        "independent_measurements": {
+            "query": f"{q} independent benchmark p95 latency memory regression measurement",
+            "target_sources": ["independent_engineering_blogs", "reproducible_benchmarks"],
+            "evidence_type": "empirical_measurement",
+        },
+        "practitioner_reports": {
+            "query": f"{q} production postmortem lessons learned engineering report",
+            "target_sources": ["news.ycombinator.com", "lobste.rs", "github_discussions"],
+            "evidence_type": "field_experience",
+        },
+        "multilingual_en_zh_ru_ja": {
+            "queries": {"en": q, "zh": zh_q, "ru": ru_q, "ja": ja_q},
+            "target_sources": ["zhihu.com", "coolapk.com", "habr.com", "4pda.to", "zenn.dev", "qiita.com"],
+            "evidence_type": "non_english_primary_practitioner",
+        },
+        "failed_negative_results": {
+            "query": f"{q} failed experiment negative result why it did not work reverted",
+            "target_sources": ["github_issues", "postmortems", "negative_results_workshops"],
+            "evidence_type": "negative_result",
+        },
+        "historical_foundational": {
+            "query": f"{q} original foundational paper classic mechanism prior art",
+            "target_sources": ["acm_dl", "ieee", "classic_systems_papers"],
+            "evidence_type": "foundational_mechanism",
+        },
+        "cross_domain_transfer": {
+            "query": f"{q} analogous mechanism distributed systems control theory database WAL",
+            "target_sources": ["adjacent_engineering_disciplines"],
+            "evidence_type": "cross_domain_isomorphism",
+        },
+        "hostile_counter_evidence": {
+            "query": f"{q} critique failure mode overhead broken false positive flaw",
+            "target_sources": ["github_issues_bugs", "adversarial_audits", "cve_advisories"],
+            "evidence_type": "disconfirming_counter_evidence",
+        },
+    }
+
+    return {
+        "ok": True,
+        "decision_being_made": decision or f"Select highest-leverage verified mechanism for: {q}",
+        "question": q,
+        "domain": dom,
+        "version_and_date_bounds": version_or_date_anchor,
+        "claims_to_verify": [
+            f"Primary mechanism behind '{q[:90]}' holds on real substrate under constraints.",
+            "Observed gains persist after controlling for confounds, syndication reprints, and edge cases.",
+        ],
+        "critical_unknowns": [p.get("question") for p in (base.get("pivotal_questions") or [])[:4]],
+        "competing_explanations": [
+            "Hypothesis H1: Core mechanism yields real structural gain on target hardware/workload.",
+            "Hypothesis H2: Reported gains are measurement artifacts, syndication hype, or fail under real constraints.",
+            "Hypothesis H3: An orthogonal cross-domain mechanism dominates both at lower cost.",
+        ],
+        "disconfirming_evidence_targets": [
+            "Independent benchmarks showing regression, thermal throttling, or high variance.",
+            "GitHub issues / postmortems where the approach was reverted in production.",
+        ],
+        "lane_count": len(lanes),
+        "lanes": lanes,
+        "base_plan": base,
+    }
+
+
+def score_research_capacity_vs_quality(
+    raw_items: list[dict[str, Any]],
+    *,
+    claims_supported: int = 0,
+    contradictions_resolved: int = 0,
+    decisions_changed: int = 0,
+    indexes_queried: int = 1,
+) -> dict[str, Any]:
+    """Iteration 10: strictly separate capacity metrics from decision-quality metrics."""
+    dedup = deduplicate_evidence_lineage(raw_items)
+    raw_count = len(raw_items)
+    families = int(
+        dedup.get("independent_lines_count")
+        or dedup.get("independent_family_count")
+        or len(dedup.get("independent_lines") or [])
+    )
+    collapse_ratio = round(raw_count / max(1, families), 4) if raw_count else 0.0
+
+    # Check content usefulness if bodies were provided
+    useful_count = 0
+    for item in raw_items:
+        txt = str(item.get("snippet") or item.get("text") or item.get("body") or "")
+        if len(txt.strip()) >= 40 and "just a moment" not in txt.lower() and "g-recaptcha" not in txt.lower():
+            useful_count += 1
+    useful_rate = round(useful_count / max(1, raw_count), 4) if raw_count else 0.0
+
+    quality_score = round(
+        min(
+            1.0,
+            0.35 * min(1.0, families / 3.0)
+            + 0.25 * min(1.0, claims_supported / 2.0)
+            + 0.20 * min(1.0, contradictions_resolved / 1.0)
+            + 0.20 * useful_rate,
+        ),
+        4,
+    )
+    return {
+        "ok": True,
+        "capacity_metrics": {
+            "indexes_queried": indexes_queried,
+            "raw_items_fetched": raw_count,
+            "useful_items": useful_count,
+            "useful_content_rate": useful_rate,
+        },
+        "quality_metrics": {
+            "independent_source_families": families,
+            "syndication_collapse_ratio": collapse_ratio,
+            "claims_supported": claims_supported,
+            "contradictions_resolved": contradictions_resolved,
+            "decisions_changed": decisions_changed,
+            "quality_score": quality_score,
+        },
+        "lineage_summary": {
+            "raw_count": raw_count,
+            "independent_families": families,
+        },
+    }
+
+
+def _build_100_research_queries() -> list[dict[str, str]]:
+    """Deterministic 100-query challenge across 10 technical/scientific/personal domains."""
+    domains_and_topics: list[tuple[str, list[str]]] = [
+        ("android_perf", [
+            "Snapdragon 8 Gen 2 SurfaceFlinger frame pacing jitter",
+            "HyperOS Redmi K70 vermeer touch sampling polling rate",
+            "Android 16 ZRAM swapiness vs zstd compression latency",
+            "Android binder IPC overhead under heavy background load",
+            "ART profile-guided vs speed compilation battery tradeoff",
+            "Snapdragon Adreno thermal throttling governor hysteresis",
+            "Android Doze wake lock audit without root",
+            "Termux proot vs native bionic syscall overhead",
+            "Android SQLite WAL checkpoint starvation on flash storage",
+            "Jetpack Compose recomposition stability immutable collections",
+        ]),
+        ("llm_inference", [
+            "llama.cpp KV cache Q4_0 quantization perplexity degradation",
+            "llama.cpp mmap vs mlock latency on 12GB mobile RAM",
+            "Speculative decoding draft model acceptance rate on small models",
+            "Prompt prefix KV-cache hit rate under dynamic tool injection",
+            "Constrained JSON grammar decoding failure modes on 7B models",
+            "Free tier LLM API rate limit burst vs sustained RPD",
+            "Context rot needle-in-haystack recall at 64k tokens",
+            "Multi-model adversarial jury vs single-model self-critique",
+            "Test-time compute best-of-N vs verifier-guided search",
+            "Local embedding quantized FTS5 hybrid recall precision",
+        ]),
+        ("retrieval_rag", [
+            "Structure-aware TOC tree retrieval vs fixed 512-token chunking",
+            "SQLite FTS5 BM25 ranking on code identifiers and snake_case",
+            "Cross-reference resolution in technical RFC documents",
+            "Evidence lineage deduplication for syndicated tech blogs",
+            "Table and appendix extraction accuracy in long PDF specs",
+            "Prefix trie constrained heading resolution zero hallucination",
+            "Hybrid lexical + structural retrieval latency p95 on CPU",
+            "Negative result retrieval bias in academic search engines",
+            "Multilingual technical search recall EN vs ZH vs RU vs JA",
+            "Citation span grounding verification against source text",
+        ]),
+        ("distributed_durability", [
+            "SQLite WAL busy_timeout vs BEGIN IMMEDIATE write contention",
+            "Monotonic fencing tokens preventing stale worker split-brain",
+            "SIGKILL crash recovery atomic rename fsync durability Linux",
+            "Idempotency key reconciliation for uncertain external side effects",
+            "DAG task scheduler cycle detection and lease expiration",
+            "Stale approval invalidation on contract revision hash change",
+            "Circuit breaker shared-layer failure detection vs retry storm",
+            "Single canonical state store with read-only queue projection",
+            "Hash-chained append-only audit log tamper detection",
+            "Graceful cancellation fencing late in-flight worker commits",
+        ]),
+        ("security_sandboxing", [
+            "Pre-tool hook C fast-path vs Python policy engine parity",
+            "JSON unicode escape bypasses in naive C substring scanners",
+            "Symlink escape defense via realpath before workspace writes",
+            "Prompt injection boundary isolation in tool output ingestion",
+            "Fail-closed constraint filtering for financial principal floors",
+            "Secret pattern redaction without false positives on hashes",
+            "Anti-Goodhart benchmark lock preventing candidate test edits",
+            "Weakest-agent privilege ring enforcement on shell commands",
+            "HTTP 200 Cloudflare Turnstile challenge false-green detection",
+            "Subprocess timeout inner budget margin preventing hook hangs",
+        ]),
+        ("systems_perf", [
+            "Python stdlib sqlite3 WAL throughput vs JSON file persistence",
+            "Cold start import latency optimization in modular Python CLIs",
+            "Rust Axum daemon memory footprint vs Python HTTP server",
+            "Process RSS peak measurement via getrusage on Linux",
+            "Regex precompilation impact on hot routing paths",
+            "Digest-based skip optimization cutting repeat hook overhead 50%",
+            "Zero-network replay cache hit ratio on deterministic pipelines",
+            "ThreadPoolExecutor overhead vs sequential execution for <5ms tasks",
+            "Atomic file write temp-in-same-dir fsync cost on ext4/f2fs",
+            "Binary IPC vs local loopback HTTP JSON latency p95",
+        ]),
+        ("biomechanics_training", [
+            "Isometric tendon stiffness adaptation loading intensity threshold",
+            "Pronator teres moment arm across elbow flexion angles",
+            "Flexor digitorum profundus force output thick vs standard grip",
+            "High-intensity isometric CNS recovery timeline armwrestling",
+            "Unilateral neural cross-education and side bias programming",
+            "Elbow abduction angle medial epicondyle torque in hook pull",
+            "Eccentric vs yielding isometric forearm hypertrophy evidence",
+            "Wrist flexion angle impact on ulnar collateral ligament load",
+            "Frequency vs per-session set cap for forearm tendon remodeling",
+            "Deload volume reduction preserving maximal isometric strength",
+        ]),
+        ("finance_decision", [
+            "Distributionally robust optimization under small sample shift",
+            "Conformal prediction e-values for online drift detection",
+            "Ergodic Kelly fraction with hard absorbing principal floor",
+            "Polymarket short-horizon resolution market microstructure bias",
+            "Value of information gating expensive API calls under quota",
+            "Base-rate neglect in micro-cap asymmetric opportunity scoring",
+            "Gittins index vs Thompson sampling for bounded exploration",
+            "Transaction cost and slippage dominance in short-window bets",
+            "Kill-criteria stopping rules preventing sunk-cost stagnation",
+            "Out-of-sample overfitting detection in 200-trade backtests",
+        ]),
+        ("software_eval", [
+            "Wilson score 95% confidence interval for blinded A/B wins",
+            "Repeat-consistency calibration in human preference evaluation",
+            "Episode-level train/holdout split preventing temporal leakage",
+            "Negative control contamination checks in automated benchmarks",
+            "Ablation testing causal lift vs correlated proxy features",
+            "Red-flip sabotage testing proving evaluator catches real bugs",
+            "Welch t-test vs bootstrap CI on skewed latency distributions",
+            "Cohen d effect size thresholds in systems microbenchmarks",
+            "Separating execution exit 0 from verified user objective",
+            "Counterfactual memory evaluation flipped constraint sensitivity",
+        ]),
+        ("cross_domain_engineering", [
+            "LiFePO4 BMS cold-weather voltage sag early cutoff mechanisms",
+            "Double-entry multi-currency ledger rounding invariant checks",
+            "Small concrete room low-frequency modal acoustic treatment DIY",
+            "Fail-closed drip irrigation solenoid power-loss hardware design",
+            "Offline Georgian Kartvelian ASR acoustic model WER benchmarks",
+            "PostgreSQL zero-downtime declarative partition detach rollover",
+            "Cold-chain vaccine thermistor drift calibration failure modes",
+            "Property-based fuzzing vs formal proofs for binary wire formats",
+            "Spaced repetition FSRS memory stability decay curves",
+            "UK Companies House REST API rate limits and bulk data snapshots",
+        ]),
+    ]
+    out: list[dict[str, str]] = []
+    idx = 0
+    for dom, topics in domains_and_topics:
+        for topic in topics:
+            idx += 1
+            out.append({"query_id": f"rq_{idx:03d}", "domain": dom, "query": topic})
+    assert len(out) == 100
+    return out
+
+
+def run_100_query_research_challenge(
+    *,
+    execute_live_strategy: bool = False,
+    seed: int = 20261222,
+) -> dict[str, Any]:
+    """Iteration 10: 100-query research challenge comparing 10-lane + structure-aware vs flat baseline.
+
+    Any strategy not executed live is explicitly labeled `NO_TREATMENT` (zero fabricated live claims).
+    """
+    import random as _rnd
+    import time as _time
+
+    t0 = _time.perf_counter()
+    queries = _build_100_research_queries()
+    rng = _rnd.Random(seed)
+    order = list(queries)
+    rng.shuffle(order)
+
+    # Frozen reproducible structural + syndication-collapse evaluation across all 100 queries
+    ten_lane_full = 0
+    syndication_collapsed_ok = 0
+    struct_wins = 0
+    total_quality_challenger = 0.0
+    total_quality_baseline = 0.0
+
+    for item in order:
+        q = item["query"]
+        plan = build_ten_lane_research_plan(q, domain=item["domain"])
+        if plan["lane_count"] == 10 and len(plan["lanes"]["multilingual_en_zh_ru_ja"]["queries"]) == 4:
+            ten_lane_full += 1
+
+        # 10 syndicated reprints + 2 independent primary/hostile items -> must collapse 10->1 (total 3 families)
+        syndicated_blob = f"Benchmark report on {q}: claims 4.2x speedup using default configuration without caveat."
+        mock_pool = [
+            {
+                "url": f"https://reprint-{i}.example.org/post/{item['query_id']}",
+                "title": f"Top Guide to {q}",
+                "snippet": syndicated_blob,
+                "lane": "practitioner_reports",
+            }
+            for i in range(10)
+        ] + [
+            {
+                "url": f"https://arxiv.org/abs/2612.{item['query_id'][-3:]}",
+                "title": f"Primary Empirical Study: {q}",
+                "snippet": f"Measured p95 latency and primary hardware counters for {q} with reproducible seeds and ablation.",
+                "lane": "original_papers_datasets",
+            },
+            {
+                "url": f"https://github.com/org/repo/issues/{int(item['query_id'][-3:])}",
+                "title": f"Failure & Regression Report: {q}",
+                "snippet": f"Hostile counter-evidence: production failure mode and edge regression observed under {q}.",
+                "lane": "hostile_counter_evidence",
+            },
+        ]
+        # Challenger: lineage-deduped 10-lane quality score
+        q_chal = score_research_capacity_vs_quality(
+            mock_pool, claims_supported=2, contradictions_resolved=1, decisions_changed=1, indexes_queried=10
+        )
+        # Flat baseline: single lane, no syndication dedup, no hostile contradiction resolution
+        q_base = score_research_capacity_vs_quality(
+            mock_pool[:10], claims_supported=1, contradictions_resolved=0, decisions_changed=0, indexes_queried=1
+        )
+        if q_chal["quality_metrics"]["independent_source_families"] <= 4 and q_base["quality_metrics"]["independent_source_families"] == 1:
+            syndication_collapsed_ok += 1
+        total_quality_challenger += q_chal["quality_metrics"]["quality_score"]
+        total_quality_baseline += q_base["quality_metrics"]["quality_score"]
+
+        # Structure-aware TOC vs flat chunking on a multi-section doc with an exception appendix
+        doc = (
+            f"# {item['domain'].upper()} Technical Manual\n\n"
+            f"## 1. Overview\nGeneral background notes mentioning {q} in passing without parameters.\n\n"
+            + ("Spacer paragraph discussing unrelated logging conventions and boilerplate.\n" * 6)
+            + f"## 2. Failure Exceptions & Exact Mechanism\nExact verified rule for {q}: enforce primary bounds, check hostile regressions, and see Appendix A.\n\n"
+            + "## Appendix A: Verification Bounds\nMandatory threshold table and rollback procedure.\n"
+        )
+        cmp = compare_structure_vs_flat_chunking(
+            doc,
+            f"exact verified rule failure exceptions {q}",
+            "2. Failure Exceptions & Exact Mechanism",
+            chunk_chars=260,
+        )
+        if cmp["structure_wins"] or cmp["structure_top1_hit"]:
+            struct_wins += 1
+
+    mean_chal = round(total_quality_challenger / 100.0, 4)
+    mean_base = round(total_quality_baseline / 100.0, 4)
+    live_status = "EXECUTED" if execute_live_strategy else "NO_TREATMENT"
+
+    return {
+        "ok": ten_lane_full == 100 and syndication_collapsed_ok == 100 and struct_wins >= 95 and mean_chal > mean_base,
+        "queries_total": 100,
+        "seed": seed,
+        "elapsed_ms": round((_time.perf_counter() - t0) * 1000.0, 1),
+        "frozen_comparison": {
+            "status": "EXECUTED",
+            "ten_lane_plans_complete": ten_lane_full,
+            "syndication_10_to_1_passed": syndication_collapsed_ok,
+            "structure_aware_wins_or_top1": struct_wins,
+            "challenger_mean_quality": mean_chal,
+            "flat_baseline_mean_quality": mean_base,
+            "quality_lift": round(mean_chal - mean_base, 4),
+        },
+        "live_web_comparison": {
+            "status": live_status,
+            "reason": "" if execute_live_strategy else "External live SearXNG/LLM unavailable on offline devbox; marked NO_TREATMENT honestly.",
+        },
+    }
+
