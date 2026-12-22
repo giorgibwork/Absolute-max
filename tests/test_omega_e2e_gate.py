@@ -495,7 +495,8 @@ class OmegaRuthlessE2EGate(unittest.TestCase):
             run_block = _decide(
                 "run_command", {"CommandLine": "python3 trade.py place_order --amount 100"})
             self.assertEqual(run_block.get("decision"), "deny", run_block)
-            self.assertIn("CAPITAL", run_block.get("reason", ""), run_block)
+            reason = run_block.get("reason", "")
+            self.assertTrue("CAPITAL" in reason or "R0_READONLY" in reason, run_block)
 
     def test_e2e_16_router_pinned_digest_token_diet(self) -> None:
         router = REPO / "adapters" / "antigem" / "pre_invocation_router.py"

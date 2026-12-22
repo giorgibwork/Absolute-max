@@ -398,7 +398,24 @@ static int emit_daemon_response(const Buf *resp) {
     return rc;
 }
 
+static void ensure_android_ld_library_path(void) {
+    const char *cur = getenv("LD_LIBRARY_PATH");
+    if (cur && cur[0]) return;
+    const char *prefix = getenv("PREFIX");
+    const char *base = (prefix && prefix[0]) ? prefix : "/data/user/0/ai.antigem/files/usr";
+    char libdir[1024];
+    char probe[1088];
+    int n = snprintf(libdir, sizeof(libdir), "%s/lib", base);
+    if (n <= 0 || (size_t)n >= sizeof(libdir)) return;
+    int m = snprintf(probe, sizeof(probe), "%s/libandroid-support.so", libdir);
+    if (m <= 0 || (size_t)m >= sizeof(probe)) return;
+    if (access(probe, R_OK) == 0) {
+        setenv("LD_LIBRARY_PATH", libdir, 0);
+    }
+}
+
 int main(int argc, char **argv) {
+    ensure_android_ld_library_path();
     signal(SIGPIPE, SIG_IGN);
 
     /* Determine invocation mode:
