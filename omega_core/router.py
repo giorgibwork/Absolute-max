@@ -152,6 +152,7 @@ _ANCHOR_MARKERS = (
     "<omega_1000x_bar>",
     "<omega_prism",
     "<omega_anticipate",
+    "<omega_maximize",
 )
 
 
@@ -1041,6 +1042,42 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                         lane_b.append((_ant_block, False, "xml_atomic", _commit_anticipate))
             except Exception as _exc:
                 _omega_swallow("router_anticipate", _exc, hot=True)
+
+        # Lane B: Universal 7-Level Maximizer (only fires compact directive on first-seen
+        # domain/mode when XY trap, frustration, or hard-boundary block is detected; 0 bytes on repeat turns).
+        if is_new_user_msg and not is_trivial and user_input and len(user_input.strip()) >= 12:
+            try:
+                from .maximizer import maximize_request
+
+                _mx = maximize_request(user_input, persist_mission=False, paths=p)
+                _mx_int = _mx.get("intent") or {}
+                _mx_prem = _mx.get("premise") or {}
+                _mx_auth = str(_mx.get("authorization_status") or "AUTHORIZED_LOCAL")
+                _mx_dom = str(_mx_int.get("domain") or "general")
+                _mx_mode = str(_mx_int.get("request_mode") or "")
+                _mx_trigger = bool(
+                    _mx_auth != "AUTHORIZED_LOCAL"
+                    or _mx_prem.get("xy_trap_detected")
+                    or _mx_int.get("frustration_signal")
+                )
+                if _mx_trigger:
+                    _mx_sig = f"{_mx_dom}:{_mx_mode}:{_mx_auth}"
+                    if _mx_sig not in (st.get("maximize_sigs") or []):
+                        _push = str(_mx_prem.get("pushback_line_1") or _mx.get("upgraded_objective") or "").strip()[:175]
+                        _mx_block = (
+                            f'<omega_maximize domain="{_mx_dom}" auth="{_mx_auth}">'
+                            f"{_push}</omega_maximize>"
+                        )
+
+                        def _commit_maximize(_kept: str, _s: str = _mx_sig) -> None:
+                            _lst = list(st.get("maximize_sigs") or [])
+                            if _s not in _lst:
+                                _lst.append(_s)
+                            st["maximize_sigs"] = _lst[-12:]
+
+                        lane_b.append((_mx_block, False, "xml_atomic", _commit_maximize))
+            except Exception as _exc:
+                _omega_swallow("router_maximizer", _exc, hot=True)
 
         # Lane B: Vibe shield (only detect frustration on new user messages; pass recent_user_turns)
         try:

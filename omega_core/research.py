@@ -746,11 +746,27 @@ def _scrapling_get(url: str, timeout: int = 7, max_bytes: int = 262144) -> tuple
         _prefix = os.environ.get("PREFIX") or "/data/user/0/ai.antigem/files/usr"
         _lib_dir = os.path.join(_prefix, "lib")
         _needs_ld = os.path.isfile(os.path.join(_lib_dir, "libandroid-support.so")) and _lib_dir not in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep)
-        if "libandroid-support" not in str(_imp_exc) and not _needs_ld:
-            _omega_swallow("research_http_scrapling", _imp_exc, hot=True)
-            return 0, ""
-        return _scrapling_worker_fetch(url, t_sec, cap)
+        if "libandroid-support" in str(_imp_exc) or _needs_ld:
+            w_status, w_text = _scrapling_worker_fetch(url, t_sec, cap)
+            if w_status > 0:
+                return w_status, w_text
+        try:
+            from .scrapling_daemon import stealth_http_get
+            fb_status, fb_text, _ = stealth_http_get(url, timeout_s=t_sec, max_bytes=cap)
+            if fb_status > 0:
+                return fb_status, fb_text
+        except Exception as _fb_exc:
+            _omega_swallow("research_http_scrapling_fallback", _fb_exc, hot=True)
+        _omega_swallow("research_http_scrapling", _imp_exc, hot=True)
+        return 0, ""
     except Exception as _exc:
+        try:
+            from .scrapling_daemon import stealth_http_get
+            fb_status, fb_text, _ = stealth_http_get(url, timeout_s=t_sec, max_bytes=cap)
+            if fb_status > 0:
+                return fb_status, fb_text
+        except Exception as _fb_exc:
+            _omega_swallow("research_http_scrapling_fallback", _fb_exc, hot=True)
         _omega_swallow("research_http_scrapling", _exc, hot=True)
         return 0, ""
 
@@ -2521,8 +2537,12 @@ def _get_index_precision(src_name: str) -> float:
                         con = sqlite3.connect(f"file:{edb}?mode=ro", uri=True, timeout=10.0)
                         try:
                             con.execute("PRAGMA busy_timeout=10000")
-                            for row in con.execute("SELECT source, precision FROM index_precision").fetchall():
-                                loaded[str(row[0])] = float(row[1])
+                            has_tbl = con.execute(
+                                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='index_precision'"
+                            ).fetchone()
+                            if has_tbl:
+                                for row in con.execute("SELECT source, precision FROM index_precision").fetchall():
+                                    loaded[str(row[0])] = float(row[1])
                         finally:
                             con.close()
                 except Exception as _exc:
@@ -3841,6 +3861,25 @@ def deep_research_bayesian(
     bayesian = _bayesian_posterior(q, hyps, supporting, contradicting, paths=p)
     from omega_core.tx_gate import audit_research_lanes
     lane_audit = audit_research_lanes(discovered)
+    research_plan: dict[str, Any] = {}
+    lineage_summary: dict[str, Any] = {
+        "total_documents": len(discovered),
+        "independent_lines_count": len(discovered),
+        "syndicated_duplicates_collapsed": 0,
+    }
+    try:
+        from omega_core.research_institution import deduplicate_evidence_lineage, plan_research_problem
+
+        research_plan = plan_research_problem(q)
+        if discovered:
+            _lin = deduplicate_evidence_lineage(discovered)
+            lineage_summary = {
+                "total_documents": int(_lin.get("total_documents", len(discovered))),
+                "independent_lines_count": int(_lin.get("independent_lines_count", len(discovered))),
+                "syndicated_duplicates_collapsed": int(_lin.get("syndicated_duplicates_collapsed", 0)),
+            }
+    except Exception as _exc:
+        _omega_swallow("deep_research_institution", _exc, hot=True)
     return {
         "ok": True,
         "question": q,
@@ -3852,6 +3891,8 @@ def deep_research_bayesian(
         "full_bodies": full_bodies,
         "bayesian": bayesian,
         "decision1": decision1,
+        "research_plan": research_plan,
+        "lineage_summary": lineage_summary,
         "lane_audit": {
             "ok": lane_audit["ok"],
             "status": lane_audit["status"],
@@ -3864,3 +3905,25 @@ def deep_research_bayesian(
         "timed_out": bool(_deadline is not None and time.monotonic() > _deadline),
         "ms": round((time.monotonic() - t0) * 1000.0, 1),
     }
+
+
+def retrieve_structured_document(
+    source: str,
+    query: str,
+    *,
+    top_k: int = 3,
+    follow_cross_refs: bool = True,
+) -> dict[str, Any]:
+    """Retrieve exact trie-verified sections from a structured document path or text via StructureAwareRetriever."""
+    from omega_core.research_institution import StructureAwareRetriever
+
+    expanded = os.path.expanduser(source)
+    if os.path.isfile(expanded):
+        with open(expanded, encoding="utf-8", errors="replace") as fh:
+            doc_text = fh.read()
+        source_id = os.path.basename(expanded)
+    else:
+        doc_text = source
+        source_id = "inline_document"
+    retriever = StructureAwareRetriever(doc_text, source_id=source_id)
+    return retriever.retrieve(query, top_k=top_k, follow_cross_refs=follow_cross_refs)

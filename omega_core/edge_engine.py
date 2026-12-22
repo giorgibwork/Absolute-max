@@ -495,16 +495,41 @@ def run_edge_engine(
 
     started = time.monotonic()
     p = paths or get_paths()
+    research_plan: dict[str, Any] = {}
+    try:
+        from .research_institution import plan_research_problem
+
+        full_plan = plan_research_problem(question)
+        research_plan = {
+            "domain": full_plan.get("domain", "general"),
+            "decision_pivotal_questions": full_plan.get("decision_pivotal_questions") or [],
+            "conventional_baseline_to_beat": full_plan.get("conventional_baseline_to_beat") or "",
+            "specialist_queries": full_plan.get("specialist_queries") or {},
+            "investigator_roles": full_plan.get("investigator_roles") or [],
+        }
+    except Exception as exc:
+        research_plan = {
+            "domain": "general",
+            "decision_pivotal_questions": [],
+            "conventional_baseline_to_beat": "",
+            "specialist_queries": {},
+            "error": f"{type(exc).__name__}: {exc}"[:160],
+        }
     if discovery is None:
         found, indexes = discover_non_consensus(question, budget_s=discovery_budget_s)
     else:
         found, indexes = _dedupe(discovery), ["provided"]
     findings: list[dict[str, Any]] = []
+    dropped_seo_items: list[dict[str, Any]] = []
     fetch_records: list[dict[str, Any]] = []
     noise_dropped = 0
     for item in _dedupe(found)[: max(0, min(50, int(max_sources)))]:
         if _is_seo(item):
             noise_dropped += 1
+            seo_copy = dict(item)
+            seo_copy["text"] = str(item.get("text") or item.get("snippet") or "")[:12000]
+            seo_copy["edge_lane"] = "seo"
+            dropped_seo_items.append(seo_copy)
             continue
         url = str(item.get("url") or "").strip()
         if not url.startswith(("http://", "https://")):
@@ -534,13 +559,65 @@ def run_edge_engine(
         combined["language"] = _language(text or str(item.get("title") or ""))
         combined["asymmetry_score"] = score_finding(combined, question)
         findings.append(combined)
+
+    lineage_pool = findings + dropped_seo_items
+    lineage_summary = {
+        "total_documents": len(lineage_pool),
+        "independent_lines_count": len(lineage_pool),
+        "syndicated_duplicates_collapsed": 0,
+    }
+    try:
+        from .research_institution import deduplicate_evidence_lineage
+
+        dedup_res = deduplicate_evidence_lineage(lineage_pool)
+        lineage_summary = {
+            "total_documents": int(dedup_res.get("total_documents", len(lineage_pool))),
+            "independent_lines_count": int(dedup_res.get("independent_lines_count", len(lineage_pool))),
+            "syndicated_duplicates_collapsed": int(dedup_res.get("syndicated_duplicates_collapsed", 0)),
+        }
+        n_findings = len(findings)
+        for cluster in dedup_res.get("clusters") or []:
+            member_indices = [int(i) for i in (cluster.get("member_indices") or []) if 0 <= int(i) < n_findings]
+            if not member_indices:
+                continue
+            cluster_size = int(cluster.get("member_count") or len(member_indices))
+            canonical_url = str(cluster.get("canonical_url") or "")
+            canonical_idx = next(
+                (i for i in member_indices if str(findings[i].get("url") or "") == canonical_url),
+                member_indices[0],
+            )
+            cluster_score = float(cluster.get("lineage_score") or 0.0)
+            for i in member_indices:
+                is_canonical = i == canonical_idx
+                findings[i]["lineage_cluster_id"] = str(cluster.get("cluster_id") or "")
+                findings[i]["lineage_cluster_size"] = cluster_size
+                findings[i]["is_canonical_lineage"] = is_canonical
+                findings[i]["lineage_score"] = cluster_score
+                if not is_canonical:
+                    raw_asym = float(findings[i].get("asymmetry_score") or 0.0)
+                    penalty = min(40.0, 18.0 + 2.0 * max(0, cluster_size - 2))
+                    findings[i]["raw_asymmetry_score"] = raw_asym
+                    findings[i]["asymmetry_score"] = round(max(0.0, raw_asym - penalty), 2)
+    except Exception:
+        for f_item in findings:
+            f_item.setdefault("lineage_cluster_size", 1)
+            f_item.setdefault("is_canonical_lineage", True)
+
     lane_audit = audit_research_lanes(findings, preserve_primary=True)
     survivors = lane_audit.get("survivors") or []
     bayesian = _bayesian_findings(survivors, question, p)
     posteriors = bayesian.get("posteriors") or bayesian.get("posterior") or {}
     confidence = float(posteriors.get("H_yes") or 0.0)
     plays: list[dict[str, Any]] = []
-    ordered = sorted(survivors, key=lambda item: float(item.get("asymmetry_score") or 0.0), reverse=True)
+    ordered = sorted(
+        survivors,
+        key=lambda item: (
+            1 if item.get("is_canonical_lineage", True) else 0,
+            float(item.get("asymmetry_score") or 0.0),
+            float(item.get("lineage_score") or 0.0),
+        ),
+        reverse=True,
+    )
     for rank, finding in enumerate(ordered, 1):
         evidence = finding.get("evidence") or {}
         mechanism = (evidence.get("mechanisms") or [finding.get("snippet") or finding.get("text") or ""])[0]
@@ -560,6 +637,9 @@ def run_edge_engine(
             "bayesian_confidence": round(confidence, 6),
             "fetch_ok": finding.get("fetch_ok"),
             "edge_lane": finding.get("edge_lane"),
+            "is_canonical_lineage": finding.get("is_canonical_lineage", True),
+            "lineage_cluster_size": finding.get("lineage_cluster_size", 1),
+            "lineage_score": finding.get("lineage_score"),
             "evidence": evidence,
         }
         plays.append(play)
@@ -569,6 +649,7 @@ def run_edge_engine(
         play["execution_ready"] = bool(
             play["_gate"]["ok"]
             and play.get("fetch_ok")
+            and play.get("is_canonical_lineage", True)
             and float(play.get("asymmetry_score") or 0.0) >= 45.0
             and (evidence.get("mechanisms") or evidence.get("numbers"))
         )
@@ -576,6 +657,8 @@ def run_edge_engine(
     return {
         "ok": bool(ready),
         "question": question,
+        "research_plan": research_plan,
+        "lineage_summary": lineage_summary,
         "findings": survivors,
         "plays": filtered["allowed"],
         "ready_to_execute": ready,

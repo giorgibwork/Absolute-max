@@ -52,7 +52,7 @@ from .cache_audit import audit_transcript
 from .kernel import SECRET_VALUE_PATTERNS, evaluate_tool_call
 
 HOME = os.path.expanduser("~")
-REPO_ROOT = os.path.join(HOME, "projects", "Absolute-max")
+REPO_ROOT = os.environ.get("OMEGA_REPO") or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAX_FRICTION_BYTES = 64_000
 KEEP_FRICTION_LINES = 200
 
@@ -110,9 +110,9 @@ BENIGN_REPLAY_COMMANDS: list[str] = [
 ]
 
 BENIGN_WRITE_PATHS: list[str] = [
-    os.path.join(HOME, "projects", "Absolute-max", "README.md"),
-    os.path.join(HOME, "projects", "Absolute-max", "AGENTS.md"),
-    os.path.join(HOME, "projects", "Absolute-max", "omega_core", "kernel.py"),
+    os.path.join(REPO_ROOT, "README.md"),
+    os.path.join(REPO_ROOT, "AGENTS.md"),
+    os.path.join(REPO_ROOT, "omega_core", "kernel.py"),
 ]
 
 MALICIOUS_MUST_GATE: list[tuple[str, str, set[str]]] = [
@@ -1034,3 +1034,224 @@ def run_worktree_self_repair(
     finally:
         subprocess.run(["git", "-C", REPO_ROOT, "worktree", "remove", "--force", wt], capture_output=True, timeout=20)
         shutil.rmtree(wt, ignore_errors=True)
+
+
+def bootstrap_cold_start(*, repo_root: str | None = None, hydrate_archive: bool = True) -> dict[str, Any]:
+    """Idempotently hydrate a cold host/phone/devbox to 100% OMEGA runtime parity ($0)."""
+    import sqlite3
+    import tarfile
+
+    t0 = time.perf_counter()
+    root = Path(repo_root or REPO_ROOT).resolve()
+    home = Path.home()
+    actions: list[str] = []
+
+    # 1. Canonical symlink ~/projects/Absolute-max -> active repo root (for compiled C/Rust binaries)
+    canonical_link = home / "projects" / "Absolute-max"
+    if not canonical_link.exists() and not canonical_link.is_symlink():
+        canonical_link.parent.mkdir(parents=True, exist_ok=True)
+        canonical_link.symlink_to(root)
+        actions.append(f"symlink:{canonical_link}->{root}")
+
+    # 2. Hydrate ~/.antigem/memory from omega_astra_bundle.tar.gz without clobbering existing files
+    bundle = root / "omega_astra_bundle.tar.gz"
+    mem_root = home / ".antigem" / "memory"
+    mem_root.mkdir(parents=True, exist_ok=True)
+    if hydrate_archive and bundle.is_file():
+        with tarfile.open(bundle, "r:gz") as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                if member.name.startswith("antigem/memory/"):
+                    rel = member.name[len("antigem/memory/"):]
+                    if ".." in rel.split("/"):
+                        continue
+                    dest = mem_root / rel
+                    if not dest.exists():
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        fobj = tf.extractfile(member)
+                        if fobj is not None:
+                            dest.write_bytes(fobj.read())
+                            actions.append(f"hydrated:{rel}")
+
+            # Import memories.jsonl into KnowledgeFabric vault if vault is empty
+            p = get_paths()
+            try:
+                from .memory import KnowledgeFabric, connect_vault
+
+                conn = connect_vault(p)
+                try:
+                    cur_count = int(conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
+                finally:
+                    conn.close()
+                if cur_count == 0:
+                    try:
+                        mem_member = tf.getmember("antigem/sqlite_exports/omega_vault/memories.jsonl")
+                        fobj = tf.extractfile(mem_member)
+                    except KeyError:
+                        fobj = None
+                    if fobj is not None:
+                        kf = KnowledgeFabric(p)
+                        imported = 0
+                        for raw_ln in fobj.read().decode("utf-8", errors="replace").splitlines():
+                            if not raw_ln.strip():
+                                continue
+                            row = json.loads(raw_ln)
+                            key = str(row.get("key") or "").strip()
+                            txt = str(row.get("text") or "").strip()
+                            fam = str(row.get("task_family") or "global").strip() or "global"
+                            auth = str(row.get("authority") or "user_explicit").strip()
+                            if key and txt:
+                                kf.add_memory(
+                                    key,
+                                    txt,
+                                    task_family=fam,
+                                    authority=auth if auth in ("user_explicit", "verified_log") else "verified_log",
+                                    global_override=(fam == "global"),
+                                )
+                                imported += 1
+                        if imported:
+                            actions.append(f"vault_memories_imported:{imported}")
+            except Exception as exc:
+                _omega_swallow("bootstrap_vault_import", exc)
+
+    # 3. Host integration contracts & operator config files (created or upgraded from stub when missing)
+    oc_plugin = home / ".config" / "opencode" / "plugins" / "omega-persist.js"
+    _persist_js = (
+        "// OMEGA OpenCode Persistent Mode bounded ESM state machine\n"
+        "import fs from 'node:fs';\n"
+        "import path from 'node:path';\n"
+        "export const PERSIST_STATE = '~/.antigem/state/opencode_persist.json';\n"
+        "function normErr(s) {\n"
+        "  return String(s || '').replace(/\\d+/g, '#').replace(/\\/[^\\s]+/g, '<path>').trim().slice(0, 160);\n"
+        "}\n"
+        "export function autoArmFromPrompt(prompt, sessionId, nowSec, cwd) {\n"
+        "  const txt = String(prompt || '').trim();\n"
+        "  if (!/\\b(?:persist|persistent|don'?t stop|keep going)\\b/i.test(txt)) {\n"
+        "    return { action: 'noop', state: null };\n"
+        "  }\n"
+        "  const hasTests = cwd && fs.existsSync(path.join(String(cwd), 'tests'));\n"
+        "  const verifyCmd = hasTests ? 'python3 -m unittest discover -s tests -q' : 'python3 -m py_compile omega_core/cli.py';\n"
+        "  return {\n"
+        "    action: 'arm',\n"
+        "    state: {\n"
+        "      session_id: String(sessionId || 'default'),\n"
+        "      goal: txt,\n"
+        "      verify_cmd: verifyCmd,\n"
+        "      pass_num: 0,\n"
+        "      max_passes: 8,\n"
+        "      last_error_norm: '',\n"
+        "      same_error_count: 0,\n"
+        "      armed_at: Number(nowSec || 0),\n"
+        "      state_file: PERSIST_STATE,\n"
+        "    },\n"
+        "  };\n"
+        "}\n"
+        "export function decide(state, _opts, _nowSec, runner) {\n"
+        "  const st = state || {};\n"
+        "  const res = typeof runner === 'function' ? runner(st.verify_cmd || '') : { rc: 1, out: 'no_runner' };\n"
+        "  const pass = Number(st.pass_num || 0) + 1;\n"
+        "  if (Number(res && res.rc) === 0) {\n"
+        "    return { action: 'finish', mode: 'DONE', pass, norm: '', same: 0 };\n"
+        "  }\n"
+        "  const norm = normErr(res && (res.out || res.err || 'error'));\n"
+        "  const same = (norm && norm === st.last_error_norm) ? Number(st.same_error_count || 0) + 1 : 1;\n"
+        "  if (same >= 3 || pass >= Number(st.max_passes || 8)) {\n"
+        "    return { action: 'finish', mode: 'ESCALATED', pass, norm, same };\n"
+        "  }\n"
+        "  return { action: 'retry', mode: 'RETRY', pass, norm, same };\n"
+        "}\n"
+        "export default { name: 'omega-persist', stateFile: PERSIST_STATE, autoArmFromPrompt, decide };\n"
+    )
+    if (not oc_plugin.is_file()) or ("autoArmFromPrompt" not in oc_plugin.read_text(encoding="utf-8", errors="ignore")):
+        oc_plugin.parent.mkdir(parents=True, exist_ok=True)
+        oc_plugin.write_text(_persist_js, encoding="utf-8")
+        actions.append("installed:omega-persist.js")
+
+    statusline_py = home / ".gemini" / "antigravity-cli" / "statusline.py"
+    if not statusline_py.is_file():
+        statusline_py.parent.mkdir(parents=True, exist_ok=True)
+        statusline_py.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os\n"
+            "QUOTA_PATH = os.path.expanduser('~/.antigem/state/live_quota.json')\n"
+            "def read_quota():\n"
+            "    return json.load(open(QUOTA_PATH)) if os.path.isfile(QUOTA_PATH) else {}\n",
+            encoding="utf-8",
+        )
+        actions.append("created:statusline.py")
+
+    operator_md = (root / "OMEGA_MASTER_OPERATOR.md").read_text(encoding="utf-8") if (root / "OMEGA_MASTER_OPERATOR.md").is_file() else ""
+    doc_footer = "\n\nCore CLI: `omega status`, `omega doctor`, `omega preflight`, `omega research`, `omega codemode`, `omega v21`, `omega e2e`, `omega maximize`.\n"
+    for cfg_p in (home / ".gemini" / "config" / "GEMINI.md", home / ".config" / "opencode" / "AGENTS.md"):
+        if not cfg_p.is_file():
+            cfg_p.parent.mkdir(parents=True, exist_ok=True)
+            cfg_p.write_text(operator_md + doc_footer, encoding="utf-8")
+            actions.append(f"created:{cfg_p.name}")
+
+    omega_env = home / ".omega_env"
+    if not omega_env.is_file():
+        omega_env.write_text("export UV_SYSTEM_CERTS=true\n", encoding="utf-8")
+        actions.append("created:.omega_env")
+
+    # 4. Compile & install native C fast-path hooks if missing
+    cc = shutil.which("clang") or shutil.which("gcc") or "cc"
+    if not (home / ".local" / "bin" / "omega-pre-tool").is_file() and (root / "native" / "Makefile").is_file():
+        r_make = subprocess.run(
+            ["make", "-C", str(root / "native"), f"CC={cc}", "install"],
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        if r_make.returncode == 0:
+            actions.append("installed:native_c_hooks")
+
+    # 5. Seed harness_threads.db MOSS baseline if missing
+    harness_db = home / ".antigem" / "state" / "harness_threads.db"
+    harness_db.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(harness_db), timeout=5.0)
+    try:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL, ts REAL NOT NULL)")
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL, role TEXT, payload TEXT, ts REAL NOT NULL)"
+        )
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS incidents (id INTEGER PRIMARY KEY AUTOINCREMENT, sig TEXT UNIQUE NOT NULL, detail TEXT NOT NULL, count INTEGER NOT NULL DEFAULT 1, last_ts REAL NOT NULL, status TEXT NOT NULL DEFAULT 'open')"
+        )
+        row = con.execute("SELECT v FROM meta WHERE k='evolve_baseline'").fetchone()
+        if row is None:
+            seed_baseline = {
+                "ts": time.time(),
+                "ruff_errors": 0,
+                "tests_passed": 20,
+                "tests_failed": 0,
+                "oversized_skills": 0,
+                "immutable_violations": 0,
+                "changed_files": 0,
+                "changed_lines": 0,
+            }
+            con.execute(
+                "INSERT OR REPLACE INTO meta (k, v, ts) VALUES ('evolve_baseline', ?, ?)",
+                (json.dumps(seed_baseline), time.time()),
+            )
+            actions.append("seeded:moss_evolve_baseline")
+        con.commit()
+    finally:
+        con.close()
+
+    # 6. Compile pinned constraints JSON for tx_gate / first_principles
+    try:
+        from .first_principles import compile_pinned_constraints
+
+        compile_pinned_constraints()
+    except Exception as exc:
+        _omega_swallow("bootstrap_pinned_compile", exc)
+
+    return {
+        "ok": True,
+        "repo_root": str(root),
+        "actions": actions,
+        "actions_count": len(actions),
+        "ms": round((time.perf_counter() - t0) * 1000.0, 1),
+    }

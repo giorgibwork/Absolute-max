@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-_REPO = os.path.expanduser("~/projects/Absolute-max")
+_REPO = os.environ.get("OMEGA_REPO") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 

@@ -14,7 +14,7 @@ import os
 import re
 import sys
 
-_REPO = os.path.expanduser("~/projects/Absolute-max")
+_REPO = os.environ.get("OMEGA_REPO") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 _EXP_RX = re.compile(r"<antigem-expansion\b[^>]*>[\s\S]*?</antigem-expansion>", re.IGNORECASE)

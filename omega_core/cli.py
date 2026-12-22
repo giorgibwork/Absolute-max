@@ -210,7 +210,13 @@ def cmd_cache_audit(args) -> None:
 
 
 def cmd_self_heal(args) -> None:
+    if getattr(args, "bootstrap", False):
+        from omega_core.self_heal import bootstrap_cold_start
+
+        _jprint(bootstrap_cold_start())
+        return
     from omega_core.self_heal import check_cold_start_parity
+
     _jprint(check_cold_start_parity())
 
 
@@ -878,7 +884,8 @@ def build_parser() -> argparse.ArgumentParser:
     pca.add_argument("path", nargs="?", default=None)
     pca.set_defaults(func=cmd_cache_audit)
 
-    psh = sub.add_parser("self-heal", help="Verify cold-start parity")
+    psh = sub.add_parser("self-heal", help="Verify cold-start parity or bootstrap cold host")
+    psh.add_argument("--bootstrap", action="store_true", help="Idempotently hydrate memory/hooks/MOSS baseline on cold host")
     psh.set_defaults(func=cmd_self_heal)
 
     pv = sub.add_parser("v21", help="Verification, research-eval, xy-eval & decision engines")
@@ -1139,7 +1146,36 @@ def _build_power_kit_parser() -> argparse.ArgumentParser:
     pcap = sub.add_parser("capabilities", help="Live OMEGA capability registry (CLI/MCP/daemons/hooks/DBs/packages)")
     pcap.add_argument("--json", action="store_true", help="Emit the registry as JSON (default output)")
     pcap.add_argument("--no-probe", action="store_true", help="Skip live daemon probes (fast, offline-safe)")
+    pcap.add_argument("--ledger", action="store_true", help="Include 4-level causal capability ledger (Existence/Integration/Causality/Excellence)")
     pcap.set_defaults(func=cmd_capabilities)
+
+    pmax = sub.add_parser("maximize", help="Universal 7-Level Recursive Maximization Engine & locked Benchmarks A-E")
+    pmax.add_argument("request", nargs="*", help="Raw 1-sentence request to maximize")
+    pmax.add_argument("--persist", action="store_true", help="Persist upgraded mission contract in MissionKernel SQLite")
+    pmax.add_argument("--handoff", default="", help="Optional path to write hash-verified v2 phase handoff JSON")
+    pmax.add_argument("--bench", action="store_true", help="Run locked Benchmarks A-E with causal ablation")
+    pmax.set_defaults(func=cmd_maximize)
+
+    pdr = sub.add_parser("doc-retrieve", help="Structure-aware hierarchical TOC/TitleTrie document section retriever")
+    pdr.add_argument("source", help="Path to structured Markdown/Python/spec file")
+    pdr.add_argument("query", nargs="+", help="Question or target section query")
+    pdr.add_argument("--top-k", type=int, default=3)
+    pdr.set_defaults(func=cmd_doc_retrieve)
+
+    pmis = sub.add_parser("mission", help="Authoritative MissionKernel SQLite mission controller")
+    pmis.add_argument("action", nargs="?", default="list", choices=["list", "create", "show"])
+    pmis.add_argument("text", nargs="*", help="Request text (for create) or mission_id (for show)")
+    pmis.add_argument("--family", default="general")
+    pmis.set_defaults(func=cmd_mission)
+
+    pho = sub.add_parser("handoff", help="Hash-verified v2 phase handoff manifest controller")
+    pho.add_argument("action", choices=["read", "write", "pivot"])
+    pho.add_argument("path", help="Path to handoff JSON file")
+    pho.add_argument("--goal", default="")
+    pho.add_argument("--phase", default="p1")
+    pho.add_argument("--next-check", default="omega e2e")
+    pho.add_argument("--pending-json", default="[]")
+    pho.set_defaults(func=cmd_handoff)
 
     return pk
 
@@ -1343,7 +1379,107 @@ def cmd_capabilities(args) -> None:
     """Live capability registry: real CLI/MCP/daemon/hook/DB probe, never stale memory."""
     from omega_core.capability_registry import build_capability_registry
 
-    _jprint(build_capability_registry(probe_live=not bool(getattr(args, "no_probe", False))))
+    _jprint(
+        build_capability_registry(
+            probe_live=not bool(getattr(args, "no_probe", False)),
+            audit_ledger=bool(getattr(args, "ledger", False)),
+        )
+    )
+
+
+def cmd_maximize(args) -> None:
+    """Run Universal 7-Level Maximization Engine or locked Benchmarks A-E."""
+    if getattr(args, "bench", False):
+        from omega_core.apex_benchmarks import run_full_apex_benchmarks
+
+        out = run_full_apex_benchmarks(include_ablation=True)
+        _jprint(out)
+        if not out.get("ok"):
+            raise SystemExit(1)
+        return
+    req = " ".join(getattr(args, "request", []) or []).strip()
+    if not req:
+        _jprint({"ok": False, "error": "Provide a request sentence or pass --bench"})
+        raise SystemExit(2)
+    from omega_core.maximizer import maximize_request
+
+    handoff_p = (getattr(args, "handoff", "") or "").strip() or None
+    out = maximize_request(
+        req,
+        persist_mission=bool(getattr(args, "persist", False)),
+        handoff_path=handoff_p,
+        paths=get_paths(),
+    )
+    _jprint(out)
+    if not out.get("ok"):
+        raise SystemExit(1)
+
+
+def cmd_doc_retrieve(args) -> None:
+    """Structure-aware TOC/TitleTrie retrieval over structured Markdown/Python/spec files."""
+    from omega_core.research import retrieve_structured_document
+
+    query = " ".join(getattr(args, "query", []) or []).strip()
+    out = retrieve_structured_document(
+        str(args.source),
+        query,
+        top_k=max(1, int(getattr(args, "top_k", 3) or 3)),
+    )
+    _jprint(out)
+
+
+def cmd_mission(args) -> None:
+    """Direct MissionKernel SQLite mission controller."""
+    from omega_core.mission import MissionKernel
+
+    mk = MissionKernel(get_paths())
+    act = str(getattr(args, "action", "list") or "list")
+    text = " ".join(getattr(args, "text", []) or []).strip()
+    if act == "create":
+        if not text:
+            _jprint({"ok": False, "error": "mission create requires request text"})
+            raise SystemExit(2)
+        _jprint({"ok": True, "mission": mk.compile_intent(text, task_family=str(getattr(args, "family", "general") or "general"))})
+    elif act == "show":
+        if not text:
+            _jprint({"ok": False, "error": "mission show requires mission_id"})
+            raise SystemExit(2)
+        _jprint({"ok": True, "mission": mk.get_mission(text)})
+    else:
+        _jprint({"ok": True, "missions": mk.list_missions(limit=20)})
+
+
+def cmd_handoff(args) -> None:
+    """Direct hash-verified v2 phase handoff manifest controller."""
+    from omega_core import constitution
+    from omega_core.handoff import apply_mid_task_pivot, read_phase_handoff, write_phase_handoff
+
+    act = str(args.action)
+    target = str(args.path)
+    if act == "read":
+        _jprint({"ok": True, "handoff": read_phase_handoff(target)})
+        return
+    pending = json.loads(str(getattr(args, "pending_json", "[]") or "[]"))
+    if act == "pivot":
+        _jprint({"ok": True, "handoff": apply_mid_task_pivot(target, updated_pending=pending, new_phase=getattr(args, "phase", None) or None)})
+        return
+    goal = str(getattr(args, "goal", "") or "").strip()
+    if not goal:
+        _jprint({"ok": False, "error": "handoff write requires --goal"})
+        raise SystemExit(2)
+    _jprint({
+        "ok": True,
+        "handoff": write_phase_handoff(
+            target,
+            goal=goal,
+            phase=str(getattr(args, "phase", "p1") or "p1"),
+            owned_files=[],
+            completed=[],
+            pending=pending,
+            constraints_digest=constitution.digest(get_paths()),
+            next_check=str(getattr(args, "next_check", "omega e2e") or "omega e2e"),
+        ),
+    })
 
 
 def cmd_harness_eval(args) -> None:
@@ -1360,7 +1496,11 @@ def cmd_harness_eval(args) -> None:
         raise SystemExit(1)
 
 
-_POWER_KIT_CMDS = frozenset({"translate", "lang", "yt", "doc2md", "critic", "harness-eval", "codegraph-mcp", "raw", "capabilities"}) | _EXTRA_CMDS
+_POWER_KIT_CMDS = frozenset({
+    "translate", "lang", "yt", "doc2md", "critic", "harness-eval",
+    "codegraph-mcp", "raw", "capabilities", "maximize", "doc-retrieve",
+    "mission", "handoff",
+}) | _EXTRA_CMDS
 
 
 def main(argv: list[str] | None = None) -> None:

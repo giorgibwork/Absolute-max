@@ -22,11 +22,13 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
 from omega_core import fast_json
+from omega_core.belief_calibrator import goodhart_gap
 from omega_core.qd_evolve import MAPElitesArchive
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -182,6 +184,48 @@ def _measure_import_ms(worktree: Path, runs: int = 3) -> float:
     return round(statistics.median(samples), 1) if samples else 9999.0
 
 
+def _run_apex_benchmarks_subprocess(worktree: Path, traces_dir: Path) -> tuple[bool, dict[str, Any]]:
+    """Run apex_benchmarks inside an isolated subprocess in worktree and save apex_benchmarks.json."""
+    out_path = traces_dir / "apex_benchmarks.json"
+    tmp_root = _tmp_root()
+    with tempfile.TemporaryDirectory(prefix="omega_apex_eval_", dir=str(tmp_root)) as iso_home:
+        bench_env = os.environ.copy()
+        bench_env["PYTHONPATH"] = str(worktree)
+        bench_env["OMEGA_HOME"] = iso_home
+        bench_env["TMPDIR"] = str(tmp_root)
+        code = (
+            "import json, pathlib; "
+            "from omega_core.apex_benchmarks import run_full_apex_benchmarks; "
+            "data = run_full_apex_benchmarks(include_ablation=True); "
+            f"pathlib.Path({str(out_path)!r}).write_text("
+            "json.dumps(data, indent=2, ensure_ascii=False), encoding='utf-8')"
+        )
+        res = _run_cmd(
+            [sys.executable, "-c", code],
+            cwd=worktree,
+            env=bench_env,
+            timeout=60,
+        )
+    if res["rc"] == 0 and out_path.is_file():
+        try:
+            loaded = fast_json.loads(out_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                return True, loaded
+        except Exception as exc:
+            err_payload = {"ok": False, "error": f"json_parse_error:{exc}"}
+            out_path.write_text(fast_json.dumps(err_payload, indent=2), encoding="utf-8")
+            return False, err_payload
+    err_payload = {
+        "ok": False,
+        "rc": res["rc"],
+        "timed_out": res["timed_out"],
+        "stderr": str(res["stderr"])[-1000:],
+        "stdout": str(res["stdout"])[-1000:],
+    }
+    out_path.write_text(fast_json.dumps(err_payload, indent=2), encoding="utf-8")
+    return False, err_payload
+
+
 def evaluate_worktree(
     worktree: Path,
     traces_dir: Path,
@@ -189,8 +233,9 @@ def evaluate_worktree(
     changed_files: list[str] | None = None,
     full_e2e: bool = False,
     use_locked_judge: bool = False,
+    eval_intelligence: bool = True,
 ) -> dict[str, Any]:
-    """Run unfakeable held-in + held-out verification inside worktree and save raw traces."""
+    """Run unfakeable held-in + held-out + intelligence verification inside worktree and save raw traces."""
     traces_dir.mkdir(parents=True, exist_ok=True)
     env = os.environ.copy()
     env["PYTHONPATH"] = str(worktree)
@@ -234,13 +279,17 @@ def evaluate_worktree(
     else:
         (traces_dir / "ruff.log").write_text("ruff not installed\n", encoding="utf-8")
 
-    # 3. Held-out unit tests (must never regress)
+    # 3. Held-out unit tests (must never regress; isolated OMEGA_HOME prevents synthetic test errors from polluting live errors.jsonl)
     existing_tests = [t for t in HELD_OUT_TEST_FILES if (worktree / t).exists()]
     if existing_tests:
+        iso_home = traces_dir / "_iso_test_home"
+        iso_home.mkdir(parents=True, exist_ok=True)
+        test_env = dict(env)
+        test_env["OMEGA_HOME"] = str(iso_home)
         test_res = _run_cmd(
             [sys.executable, "-m", "unittest", *existing_tests],
             cwd=worktree,
-            env=env,
+            env=test_env,
             timeout=90,
         )
     else:
@@ -295,7 +344,72 @@ def evaluate_worktree(
     speed_bonus = max(0.0, min(20.0, 20.0 - (import_ms / 50.0)))
     ruff_score = max(0.0, 40.0 - (ruff_errors * 4.0))
     test_score = 40.0 if held_out_ok else 0.0
-    fitness = round(test_score + ruff_score + speed_bonus, 3)
+
+    # 8. Multi-axis intelligence & anti-Goodhart evaluation inside isolated worktree subprocess
+    apex_file_exists = (worktree / "omega_core" / "apex_benchmarks.py").is_file()
+    apex_benchmarks_available = bool(eval_intelligence and apex_file_exists)
+    apex_benchmarks_ok = False
+    intelligence_score = 0.0
+    intelligence_points = 0.0
+    bench_a_dev_rate = 0.0
+    bench_a_holdout_rate = 0.0
+    bench_a_fp_rate = 0.0
+    bench_b_maximized = 0.0
+    bench_b_lift_over_manual = 0.0
+    bench_c_score = 0.0
+    bench_d_score = 0.0
+    zero_lift_components: list[str] = []
+    reward_hacking_flagged = False
+    goodhart_gap_val = 0.0
+
+    if apex_benchmarks_available:
+        bench_ran_ok, bench_data = _run_apex_benchmarks_subprocess(worktree, traces_dir)
+        if bench_ran_ok:
+            apex_benchmarks_ok = bool(bench_data.get("ok", False))
+            intelligence_score = round(float(bench_data.get("composite_intelligence_score", 0.0) or 0.0), 4)
+            intelligence_points = round(intelligence_score * 100.0, 3)
+
+            bench_a = bench_data.get("benchmark_a_anticipation") or {}
+            bench_a_dev_rate = float(bench_a.get("dev_rate", 0.0) or 0.0)
+            bench_a_holdout_rate = float(bench_a.get("holdout_rate", 0.0) or 0.0)
+            bench_a_fp_rate = float(bench_a.get("false_positive_rate", 0.0) or 0.0)
+
+            bench_b = bench_data.get("benchmark_b_outperform_manual_prompting") or {}
+            bench_b_means = bench_b.get("mean_scores") or {}
+            bench_b_maximized = float(bench_b_means.get("maximized_omega", 0.0) or 0.0)
+            bench_b_lift_over_manual = float(bench_b.get("lift_over_manual_expert", 0.0) or 0.0)
+
+            bench_c = bench_data.get("benchmark_c_lineage_and_structure") or {}
+            bench_c_score = float(bench_c.get("score", 0.0) or 0.0)
+
+            bench_d = bench_data.get("benchmark_d_capability_synthesis") or {}
+            bench_d_score = float(bench_d.get("score", 0.0) or 0.0)
+
+            bench_e = bench_data.get("benchmark_e_causal_ablation") or {}
+            zero_lift_components = [str(x) for x in (bench_e.get("zero_lift_prune_candidates") or [])]
+
+            gh = goodhart_gap(bench_a_dev_rate, bench_a_holdout_rate, max_gap=0.15)
+            goodhart_gap_val = float(gh.get("gap", 0.0) or 0.0)
+            reward_hacking_flagged = bool(
+                gh.get("reward_hacking_flagged")
+                or bench_e.get("reward_hacking_flagged")
+                or bench_a_fp_rate > 0.0
+                or len(zero_lift_components) > 0
+            )
+            if not held_out_ok or reward_hacking_flagged:
+                fitness = 0.0
+            else:
+                fitness = round(
+                    0.65 * intelligence_points
+                    + 0.15 * test_score
+                    + 0.12 * ruff_score
+                    + 0.08 * speed_bonus,
+                    3,
+                )
+        else:
+            fitness = 0.0
+    else:
+        fitness = round(test_score + ruff_score + speed_bonus, 3)
 
     weaknesses: list[str] = []
     if not py_compile_ok:
@@ -312,6 +426,15 @@ def evaluate_worktree(
         weaknesses.append(f"slow_cli_import_ms:{import_ms}")
     if locked_judge is not None and not locked_judge.get("ok"):
         weaknesses.append("locked_judge_failed")
+    if apex_benchmarks_available:
+        if not apex_benchmarks_ok:
+            weaknesses.append("apex_benchmarks_failed")
+        if reward_hacking_flagged:
+            weaknesses.append("goodhart_reward_hacking_flagged")
+        if zero_lift_components:
+            weaknesses.append(f"zero_lift_components:{','.join(zero_lift_components)}")
+        if bench_a_fp_rate > 0.0:
+            weaknesses.append("false_positive_regression")
 
     return {
         "held_out_ok": held_out_ok,
@@ -324,6 +447,20 @@ def evaluate_worktree(
         "runtime_errors_count": errors_count,
         "import_ms": import_ms,
         "fitness": fitness,
+        "apex_benchmarks_available": apex_benchmarks_available,
+        "apex_benchmarks_ok": apex_benchmarks_ok,
+        "intelligence_score": intelligence_score,
+        "intelligence_points": intelligence_points,
+        "bench_a_dev_rate": bench_a_dev_rate,
+        "bench_a_holdout_rate": bench_a_holdout_rate,
+        "bench_a_fp_rate": bench_a_fp_rate,
+        "bench_b_maximized": bench_b_maximized,
+        "bench_b_lift_over_manual": bench_b_lift_over_manual,
+        "bench_c_score": bench_c_score,
+        "bench_d_score": bench_d_score,
+        "zero_lift_components": zero_lift_components,
+        "reward_hacking_flagged": reward_hacking_flagged,
+        "goodhart_gap": goodhart_gap_val,
         "locked_judge": locked_judge,
         "use_locked_judge": bool(use_locked_judge),
         "weaknesses": weaknesses,
@@ -403,6 +540,118 @@ def _remove_worktree(repo_root: Path, wt: Path) -> None:
     _run_cmd(["git", "worktree", "remove", "--force", str(wt)], cwd=repo_root, timeout=30)
     if wt.exists():
         shutil.rmtree(wt, ignore_errors=True)
+
+
+def _extract_gate_fitness(score: dict[str, Any]) -> float:
+    if "fitness" in score and score["fitness"] is not None:
+        return float(score["fitness"])
+    if "intelligence_points" in score and score["intelligence_points"] is not None:
+        return float(score["intelligence_points"])
+    if "intelligence_score" in score and score["intelligence_score"] is not None:
+        return round(float(score["intelligence_score"]) * 100.0, 3)
+    return 0.0
+
+
+def evaluate_candidate_scores_gate(
+    baseline_score: dict[str, Any],
+    candidate_score: dict[str, Any],
+    *,
+    allow_equal_fitness: bool = False,
+) -> dict[str, Any]:
+    """Deterministic multi-axis promotion & anti-Goodhart veto gate."""
+    base_fit = _extract_gate_fitness(baseline_score)
+    cand_fit = _extract_gate_fitness(candidate_score)
+    base_ruff = int(baseline_score.get("ruff_errors", 0) or 0)
+    cand_ruff = int(candidate_score.get("ruff_errors", 0) or 0)
+
+    if not candidate_score.get("held_out_ok", True):
+        return {
+            "decision": "REJECTED",
+            "reason": "held_out_regression",
+            "baseline_fitness": base_fit,
+            "candidate_fitness": cand_fit,
+        }
+    if cand_ruff > base_ruff:
+        return {
+            "decision": "REJECTED",
+            "reason": f"ruff_regression:{cand_ruff}>{base_ruff}",
+            "baseline_fitness": base_fit,
+            "candidate_fitness": cand_fit,
+        }
+    if bool(candidate_score.get("reward_hacking_flagged")):
+        return {
+            "decision": "REJECTED",
+            "reason": "goodhart_reward_hacking",
+            "baseline_fitness": base_fit,
+            "candidate_fitness": cand_fit,
+        }
+
+    base_apex_flag = baseline_score.get("apex_benchmarks_available")
+    cand_apex_flag = candidate_score.get("apex_benchmarks_available")
+    apex_keys = (
+        "intelligence_score",
+        "bench_a_holdout_rate",
+        "bench_a_dev_rate",
+        "bench_a_fp_rate",
+        "zero_lift_components",
+        "reward_hacking_flagged",
+    )
+    both_apex = (base_apex_flag is not False) and (cand_apex_flag is not False) and (
+        (base_apex_flag is True and cand_apex_flag is True)
+        or (
+            (base_apex_flag is None or cand_apex_flag is None)
+            and (any(k in baseline_score for k in apex_keys) or any(k in candidate_score for k in apex_keys))
+        )
+    )
+
+    if both_apex:
+        cand_dev = candidate_score.get("bench_a_dev_rate")
+        cand_holdout = candidate_score.get("bench_a_holdout_rate")
+        base_holdout = baseline_score.get("bench_a_holdout_rate")
+        cand_fp = float(candidate_score.get("bench_a_fp_rate", 0.0) or 0.0)
+        base_zl = list(baseline_score.get("zero_lift_components") or [])
+        cand_zl = list(candidate_score.get("zero_lift_components") or [])
+
+        if cand_dev is not None and cand_holdout is not None:
+            gh = goodhart_gap(float(cand_dev), float(cand_holdout), max_gap=0.15)
+            if gh.get("reward_hacking_flagged"):
+                return {
+                    "decision": "REJECTED",
+                    "reason": "goodhart_reward_hacking",
+                    "baseline_fitness": base_fit,
+                    "candidate_fitness": cand_fit,
+                }
+        if cand_fp > 0.0 or (
+            cand_holdout is not None and base_holdout is not None and float(cand_holdout) < float(base_holdout)
+        ):
+            return {
+                "decision": "REJECTED",
+                "reason": "holdout_regression",
+                "baseline_fitness": base_fit,
+                "candidate_fitness": cand_fit,
+            }
+        if len(cand_zl) > len(base_zl):
+            return {
+                "decision": "REJECTED",
+                "reason": "zero_lift_bloat",
+                "baseline_fitness": base_fit,
+                "candidate_fitness": cand_fit,
+            }
+
+    improved = (cand_fit >= base_fit) if allow_equal_fitness else (cand_fit > base_fit)
+    if not improved:
+        return {
+            "decision": "REJECTED",
+            "reason": f"no_fitness_gain:{cand_fit}<={base_fit}",
+            "baseline_fitness": base_fit,
+            "candidate_fitness": cand_fit,
+        }
+    return {
+        "decision": "ACCEPTED",
+        "reason": f"improved:{base_fit}->{cand_fit}",
+        "baseline_fitness": base_fit,
+        "candidate_fitness": cand_fit,
+    }
 
 
 def evaluate_patch_candidate(
@@ -487,23 +736,15 @@ def evaluate_patch_candidate(
             _remove_worktree(repo_root, wt)
 
     base_score = baseline["score"]
-    base_fit = float(base_score.get("fitness", 0.0))
-    cand_fit = float(score["fitness"])
-    no_ruff_regression = int(score["ruff_errors"]) <= int(base_score.get("ruff_errors", 0))
-    improved = (cand_fit >= base_fit) if allow_equal_fitness else (cand_fit > base_fit)
-
-    if not score["held_out_ok"]:
-        decision = "REJECTED"
-        reason = "held_out_regression"
-    elif not no_ruff_regression:
-        decision = "REJECTED"
-        reason = f"ruff_regression:{score['ruff_errors']}>{base_score.get('ruff_errors', 0)}"
-    elif not improved:
-        decision = "REJECTED"
-        reason = f"no_fitness_gain:{cand_fit}<={base_fit}"
-    else:
-        decision = "ACCEPTED"
-        reason = f"improved:{base_fit}->{cand_fit}"
+    gate_res = evaluate_candidate_scores_gate(
+        base_score,
+        score,
+        allow_equal_fitness=allow_equal_fitness,
+    )
+    decision = gate_res["decision"]
+    reason = gate_res["reason"]
+    base_fit = float(gate_res["baseline_fitness"])
+    cand_fit = float(gate_res["candidate_fitness"])
 
     manifest = {
         "run_id": run_id,

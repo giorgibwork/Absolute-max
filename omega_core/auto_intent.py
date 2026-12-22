@@ -37,12 +37,25 @@ TRAINING_RX = re.compile(
 )
 
 
+NON_REPO_DOMAIN_RX = re.compile(
+    r"\b(?:poco|vermeer|k70|hyperos|tsb|roblox|fps|touch|armwrestl\w*|pronat\w*|forearm|gym|workout|polymarket|gel|lari|visa|ielts)\b",
+    re.IGNORECASE,
+)
+REPO_SIGNAL_RX = re.compile(
+    r"\b(?:omega|omega_core|exocortex|adapter|hook|repo|module|py|pytest|unittest|ruff|cli|daemon|handoff|router|gate)\b|\.[a-z]{1,4}\b",
+    re.IGNORECASE,
+)
+
+
 def classify_intent(prompt: str) -> str:
     """Classify user prompt into 'bug_audit', 'deep_build', or 'none'."""
     text = (prompt or "").strip()
     words = text.split()
     if len(words) < 3:
         return "none"
+    # Do not run repo-wide Python ruff/AST bug_sweep when 'fix' targets phone/TSB/gym/finance!
+    if NON_REPO_DOMAIN_RX.search(text) and not REPO_SIGNAL_RX.search(text):
+        return "deep_build" if len(words) >= 4 or BUG_AUDIT_RX.search(text) else "none"
     if BUG_AUDIT_RX.search(text):
         return "bug_audit"
     if len(words) >= 4 and DEEP_BUILD_RX.search(text):

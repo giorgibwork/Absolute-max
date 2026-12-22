@@ -13,12 +13,29 @@ import logging
 import os
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from scrapling.fetchers import Fetcher as _SF  # type: ignore
+import shutil
+import subprocess
+import urllib.error
+import urllib.request
+
+try:
+    from scrapling.fetchers import Fetcher as _SF  # type: ignore
+except ImportError:
+    _SF = None
+
+try:
+    from curl_cffi import requests as _CURL_CFFI  # type: ignore
+except ImportError:
+    _CURL_CFFI = None
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("OMEGA_SCRAPLING_PORT", "4445"))
 _START_TS = time.time()
 _REQ_COUNT = 0
+_CHROME_UA = (
+    "Mozilla/5.0 (Linux; Android 15; 23113RKC6C) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+)
 
 logging.getLogger("scrapling").setLevel(logging.WARNING)
 with contextlib.suppress(Exception):
@@ -26,6 +43,83 @@ with contextlib.suppress(Exception):
 
     _slog.setLevel(logging.WARNING)
 
+
+def stealth_http_get(url: str, timeout_s: int = 7, max_bytes: int = 262144) -> tuple[int, str, str]:
+    """Multi-tier stealth GET: scrapling -> curl_cffi -> curl HTTP/2 -> urllib."""
+    if _SF is not None:
+        try:
+            r = _SF.get(url, impersonate="chrome", timeout=timeout_s, follow_redirects=True, stealthy_headers=True)
+            status = int(getattr(r, "status", 0) or 0)
+            b = getattr(r, "body", b"") or b""
+            text = b.decode("utf-8", errors="replace") if isinstance(b, (bytes, bytearray)) else str(b)
+            if status > 0:
+                return status, text[:max_bytes], "scrapling"
+        except Exception:
+            pass
+    if _CURL_CFFI is not None:
+        try:
+            r = _CURL_CFFI.get(url, impersonate="chrome131", timeout=timeout_s, allow_redirects=True)
+            status = int(getattr(r, "status_code", 0) or 0)
+            if status > 0:
+                return status, (r.text or "")[:max_bytes], "curl_cffi"
+        except Exception:
+            pass
+    curl_bin = shutil.which("curl")
+    if curl_bin:
+        try:
+            marker = "\n__OMEGA_HTTP_STATUS__:"
+            proc = subprocess.run(
+                [
+                    curl_bin,
+                    "-sSL",
+                    "--compressed",
+                    "--max-time",
+                    str(timeout_s),
+                    "-A",
+                    _CHROME_UA,
+                    "-H",
+                    "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "-H",
+                    "Accept-Language: en-US,en;q=0.9",
+                    "-w",
+                    f"{marker}%{{http_code}}",
+                    url,
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=timeout_s + 2,
+            )
+            raw_out = proc.stdout or b""
+            marker_b = marker.encode("ascii")
+            idx = raw_out.rfind(marker_b)
+            if idx != -1:
+                body_b = raw_out[:idx][:max_bytes]
+                code_s = raw_out[idx + len(marker_b):].decode("ascii", errors="ignore").strip()
+                status = int(code_s) if code_s.isdigit() else 0
+                if status > 0:
+                    return status, body_b.decode("utf-8", errors="replace"), "curl_cli"
+        except Exception:
+            pass
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": _CHROME_UA,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:  # noqa: S310
+            status = int(getattr(resp, "status", 200) or 200)
+            body = resp.read(max_bytes).decode("utf-8", errors="replace")
+            return status, body, "urllib_chrome"
+    except urllib.error.HTTPError as exc:
+        body = ""
+        with contextlib.suppress(Exception):
+            body = exc.read(max_bytes).decode("utf-8", errors="replace")
+        return int(exc.code), body, "urllib_chrome"
+    except Exception:
+        return 0, "", "failed"
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -64,11 +158,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"status": 0, "text": "", "error": "invalid_url"})
                 return
             _REQ_COUNT += 1
-            r = _SF.get(url, impersonate="chrome", timeout=t_sec, follow_redirects=True, stealthy_headers=True)
-            status = int(getattr(r, "status", 0) or 0)
-            b = getattr(r, "body", b"") or b""
-            text = b.decode("utf-8", errors="replace") if isinstance(b, (bytes, bytearray)) else str(b)
-            self._send_json(200, {"status": status, "text": text[:cap]})
+            status, text, engine = stealth_http_get(url, timeout_s=t_sec, max_bytes=cap)
+            self._send_json(200, {"status": status, "text": text[:cap], "engine": engine})
         except Exception as exc:
             self._send_json(200, {"status": 0, "text": "", "error": type(exc).__name__})
 

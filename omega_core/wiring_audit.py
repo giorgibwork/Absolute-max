@@ -509,6 +509,42 @@ _CONTRACTS: list[dict[str, Any]] = [
             ("omega_core/cli.py", ["compile_pinned_constraints", "audit_first_principles", "check_candidate"]),
         ],
     },
+    {
+        "artifact": "maximizer.maximize_request",
+        "producer": "omega_core/maximizer.py",
+        "producer_tokens": ["maximize_request", "compile_adaptive_prompt"],
+        "callers": [
+            ("omega_core/router.py", ["maximize_request"]),
+            ("omega_core/cli.py", ["maximize_request"]),
+        ],
+    },
+    {
+        "artifact": "research_institution.deduplicate_evidence_lineage",
+        "producer": "omega_core/research_institution.py",
+        "producer_tokens": ["deduplicate_evidence_lineage", "plan_research_problem"],
+        "callers": [
+            ("omega_core/edge_engine.py", ["deduplicate_evidence_lineage", "plan_research_problem"]),
+            ("omega_core/research.py", ["deduplicate_evidence_lineage", "plan_research_problem"]),
+        ],
+    },
+    {
+        "artifact": "research_institution.StructureAwareRetriever",
+        "producer": "omega_core/research_institution.py",
+        "producer_tokens": ["StructureAwareRetriever", "TitleTrie"],
+        "callers": [
+            ("omega_core/research.py", ["StructureAwareRetriever"]),
+            ("omega_core/cli.py", ["retrieve_structured_document", "StructureAwareRetriever"]),
+        ],
+    },
+    {
+        "artifact": "apex_benchmarks.run_full_apex_benchmarks",
+        "producer": "omega_core/apex_benchmarks.py",
+        "producer_tokens": ["run_full_apex_benchmarks", "run_benchmark_a", "run_benchmark_b"],
+        "callers": [
+            ("omega_core/outer_loop.py", ["run_full_apex_benchmarks"]),
+            ("omega_core/cli.py", ["run_full_apex_benchmarks"]),
+        ],
+    },
 ]
 
 

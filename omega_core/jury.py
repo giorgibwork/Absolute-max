@@ -38,7 +38,7 @@ def _invoke_opencode_free(prompt: str, timeout_s: int = 45, model: str = "kilo/k
             capture_output=True,
             text=True,
             timeout=timeout_s,
-            cwd=os.path.expanduser("~/projects/Absolute-max"),
+            cwd=os.environ.get("OMEGA_REPO") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         )
         raw = _ANSI_RE.sub("", (proc.stdout or "")).strip()
         lines = [ln for ln in raw.splitlines() if not ln.strip().startswith("> build")]

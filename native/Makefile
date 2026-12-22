@@ -43,7 +43,10 @@ install: all
 	install -m 755 omega-post-tool $(HOOKS_DIR)/omega-post-tool
 	install -m 755 omega-pre-invoke $(HOOKS_DIR)/omega-pre-invoke
 	install -m 755 omega-stop-verify $(HOOKS_DIR)/omega-stop-verify
-	printf '#!%s/projects/Absolute-max/.venv/bin/python3\nimport os, sys\nsys.path.insert(0, os.path.expanduser("~/projects/Absolute-max"))\nfrom omega_core.cli import main\nmain()\n' "$(HOME)" > $(BIN_DIR)/omega-py
+	REPO_DIR="$$(cd .. && pwd)"; \
+	PY_BIN="$$REPO_DIR/.venv/bin/python3"; \
+	if [ ! -x "$$PY_BIN" ]; then PY_BIN="$$(command -v python3 || echo /usr/bin/python3)"; fi; \
+	printf '#!%s\nimport os, sys\nrepo = os.environ.get("OMEGA_REPO") or %s\nif repo not in sys.path:\n    sys.path.insert(0, repo)\nfrom omega_core.cli import main\nmain()\n' "$$PY_BIN" "\"$$REPO_DIR\"" > $(BIN_DIR)/omega-py
 	chmod 755 $(BIN_DIR)/omega-py
 	./omega-fast --help >/dev/null 2>&1 && ln -sf omega-fast $(BIN_DIR)/omega || ln -sf omega-py $(BIN_DIR)/omega
 
