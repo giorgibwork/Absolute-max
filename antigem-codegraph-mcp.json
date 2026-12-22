@@ -3,9 +3,7 @@
     "omega-codegraph": {
       "command": "/data/user/0/ai.antigem/files/usr/bin/python3",
       "args": [
-        "/data/user/0/ai.antigem/files/home/projects/Absolute-max/omega_core/codegraph_mcp.py",
-        "--db-home",
-        "/data/user/0/ai.antigem/files/home/.antigem/omega"
+        "/data/user/0/ai.antigem/files/home/projects/Absolute-max/omega_core/codegraph_mcp.py"
       ]
     }
   }
