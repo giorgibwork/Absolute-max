@@ -789,34 +789,163 @@ class _GatewayServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
 
+_SUPPORTED_PROTOCOL_VERSIONS = (
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+)
+_REQUEST_LOG_PATH = Path.home() / ".antigem" / "logs" / "remote_mcp_requests.jsonl"
+
+
+def _log_mcp_event(
+    http_method: str,
+    status: int,
+    *,
+    mcp_method: str = "",
+    proto: str = "",
+    tool: str = "",
+    ua: str = "",
+    error: str = "",
+) -> None:
+    """Append one secret-free JSONL line for live remote MCP debugging."""
+    try:
+        _REQUEST_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "ts": round(time.time(), 3),
+            "http": http_method,
+            "status": status,
+            "method": mcp_method,
+            "proto": proto,
+            "tool": tool,
+            "ua": ua[:80],
+            "err": error[:120],
+        }
+        with _REQUEST_LOG_PATH.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        _omega_swallow("remote_mcp_request_log", exc, hot=True)
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, *args: Any) -> None:
         return
 
-    def _send_empty(self, code: int) -> None:
+    def _normalized_path(self) -> str:
+        raw = str(self.path or "").split("?", 1)[0]
+        return raw.rstrip("/") or "/"
+
+    def _endpoint_matches(self) -> bool:
+        endpoint = str(getattr(self.server, "mcp_endpoint", "")).rstrip("/")
+        return bool(endpoint) and self._normalized_path() == endpoint
+
+    def _send_cors_headers(self, *, session_id: str = "", proto: str = "") -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "POST, GET, OPTIONS, DELETE")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            "Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Last-Event-ID",
+        )
+        self.send_header("Access-Control-Expose-Headers", "Mcp-Session-Id, MCP-Protocol-Version")
+        if session_id:
+            self.send_header("Mcp-Session-Id", session_id)
+        if proto:
+            self.send_header("MCP-Protocol-Version", proto)
+
+    def _send_empty(self, code: int, *, allow: str = "", session_id: str = "") -> None:
         self.send_response(code)
+        self._send_cors_headers(session_id=session_id)
+        if allow:
+            self.send_header("Allow", allow)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _send_jsonrpc(self, mid: Any, res: dict[str, Any]) -> None:
-        payload = _json_text({"jsonrpc": "2.0", "id": mid, "result": res}).encode("utf-8")
+    def _wants_sse_only(self) -> bool:
+        accept = str(self.headers.get("Accept") or "").lower()
+        return "text/event-stream" in accept and "application/json" not in accept
+
+    def _send_rpc_payload(self, obj: Any, *, session_id: str = "", proto: str = "") -> None:
+        raw_json = _json_text(obj)
+        if self._wants_sse_only():
+            payload = f"event: message\ndata: {raw_json}\n\n".encode()
+            ctype = "text/event-stream; charset=utf-8"
+        else:
+            payload = raw_json.encode("utf-8")
+            ctype = "application/json"
         self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+        self._send_cors_headers(session_id=session_id, proto=proto)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
 
+    def _dispatch_one(self, msg: Any, ua: str) -> tuple[dict[str, Any] | None, str, str]:
+        if not isinstance(msg, dict):
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid_request"}}, "", ""
+        mid = msg.get("id")
+        method = str(msg.get("method") or "")
+        params = msg.get("params") or {}
+        if not isinstance(params, dict):
+            params = {}
+        if method.startswith("notifications/"):
+            _log_mcp_event("POST", 202, mcp_method=method, ua=ua)
+            return None, "", ""
+        if method == "initialize":
+            req_proto = str(params.get("protocolVersion") or "")
+            proto = req_proto if req_proto in _SUPPORTED_PROTOCOL_VERSIONS else "2024-11-05"
+            sid = str(self.headers.get("Mcp-Session-Id") or "").strip() or secrets.token_hex(16)
+            res: dict[str, Any] = {
+                "protocolVersion": proto,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "antigem-mcp", "version": "4.0-omega-super-gateway"},
+            }
+            _log_mcp_event("POST", 200, mcp_method=method, proto=proto, ua=ua)
+            return {"jsonrpc": "2.0", "id": mid, "result": res}, sid, proto
+        if method == "ping":
+            _log_mcp_event("POST", 200, mcp_method=method, ua=ua)
+            return {"jsonrpc": "2.0", "id": mid, "result": {}}, "", ""
+        if method == "tools/list":
+            _log_mcp_event("POST", 200, mcp_method=method, ua=ua)
+            return {"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}}, "", ""
+        if method == "tools/call":
+            tool_name = str(params.get("name") or "")
+            tool_args = params.get("arguments") or {}
+            try:
+                out = handle_tool(tool_name, tool_args if isinstance(tool_args, dict) else {})
+                res = {"content": [{"type": "text", "text": str(out)}]}
+                _log_mcp_event("POST", 200, mcp_method=method, tool=tool_name, ua=ua)
+            except Exception as exc:
+                res = {"content": [{"type": "text", "text": f"ERROR: {exc}"}], "isError": True}
+                _log_mcp_event("POST", 200, mcp_method=method, tool=tool_name, ua=ua, error=str(exc))
+            return {"jsonrpc": "2.0", "id": mid, "result": res}, "", ""
+        _log_mcp_event("POST", 200, mcp_method=method, ua=ua)
+        return {"jsonrpc": "2.0", "id": mid, "result": {}}, "", ""
+
+    def do_OPTIONS(self) -> None:
+        self._send_empty(204)
+
+    def do_DELETE(self) -> None:
+        if not self._endpoint_matches():
+            self._send_empty(404)
+            return
+        _log_mcp_event("DELETE", 204, ua=str(self.headers.get("User-Agent") or ""))
+        self._send_empty(204)
+
     def do_HEAD(self) -> None:
-        self._send_empty(405)
+        self._send_empty(405, allow="POST, OPTIONS, DELETE")
 
     def do_GET(self) -> None:
-        self._send_empty(405)
+        ua = str(self.headers.get("User-Agent") or "")
+        _log_mcp_event("GET", 405, ua=ua)
+        self._send_empty(405, allow="POST, OPTIONS, DELETE")
 
     def do_POST(self) -> None:
-        endpoint = str(getattr(self.server, "mcp_endpoint", ""))
-        if self.path != endpoint:
+        ua = str(self.headers.get("User-Agent") or "")
+        if not self._endpoint_matches():
+            _log_mcp_event("POST", 404, ua=ua)
             self._send_empty(404)
             return
         try:
@@ -828,44 +957,31 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             msg = json.loads(body.decode("utf-8") or "{}")
         except (UnicodeDecodeError, ValueError) as exc:
             _omega_swallow("remote_mcp_bad_json", exc, hot=True)
-            payload = _json_text({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse_error"}}).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
+            _log_mcp_event("POST", 200, ua=ua, error="parse_error")
+            self._send_rpc_payload({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse_error"}})
             return
-        if not isinstance(msg, dict):
-            msg = {}
-        mid = msg.get("id")
-        method = str(msg.get("method") or "")
-        params = msg.get("params") or {}
-        if not isinstance(params, dict):
-            params = {}
-        if method.startswith("notifications/"):
-            self._send_empty(202)
+        if isinstance(msg, list):
+            responses: list[dict[str, Any]] = []
+            sid = ""
+            proto = ""
+            for item in msg:
+                resp, item_sid, item_proto = self._dispatch_one(item, ua)
+                if item_sid:
+                    sid = item_sid
+                if item_proto:
+                    proto = item_proto
+                if resp is not None:
+                    responses.append(resp)
+            if not responses:
+                self._send_empty(202, session_id=sid)
+                return
+            self._send_rpc_payload(responses, session_id=sid, proto=proto)
             return
-        if method == "initialize":
-            res: dict[str, Any] = {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "antigem-mcp", "version": "4.0-omega-super-gateway"},
-            }
-        elif method == "ping":
-            res = {}
-        elif method == "tools/list":
-            res = {"tools": TOOLS}
-        elif method == "tools/call":
-            tool_name = str(params.get("name") or "")
-            tool_args = params.get("arguments") or {}
-            try:
-                out = handle_tool(tool_name, tool_args if isinstance(tool_args, dict) else {})
-                res = {"content": [{"type": "text", "text": str(out)}]}
-            except Exception as exc:
-                res = {"content": [{"type": "text", "text": f"ERROR: {exc}"}], "isError": True}
-        else:
-            res = {}
-        self._send_jsonrpc(mid, res)
+        resp, sid, proto = self._dispatch_one(msg, ua)
+        if resp is None:
+            self._send_empty(202, session_id=sid)
+            return
+        self._send_rpc_payload(resp, session_id=sid, proto=proto)
 
 
 def create_server(host: str = "127.0.0.1", port: int = 8765, secret: str | None = None) -> http.server.ThreadingHTTPServer:
