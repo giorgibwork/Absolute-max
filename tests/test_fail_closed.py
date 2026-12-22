@@ -160,6 +160,19 @@ class FailClosedRegressionTests(unittest.TestCase):
         self.assertIn('const CDP_HOST = "127.0.0.1"', source)
         self.assertIn("--remote-debugging-address=127.0.0.1", source)
 
+    def test_edit_file_workspace_allowed_outside_denied(self) -> None:
+        def _edit_decision(path: str):
+            return evaluate_tool_call(
+                {"conversationId": "fail_closed_test", "toolCall": {"name": "edit_file", "args": {"Path": path, "Target": "some code snippet", "Replacement": "new code"}}},
+                caller_ring=R2_WORKSPACE,
+            )
+
+        repo_file = str(Path(__file__).resolve().parents[1] / "README.md")
+        allowed = _edit_decision(repo_file)
+        self.assertIn(allowed.decision, ("allow", "auto_approve"), allowed)
+        denied = _edit_decision("/etc/passwd")
+        self.assertEqual(denied.decision, "deny", denied)
+
     def test_safe_read_and_workspace_write_still_work(self) -> None:
         read = _command_decision("git status", caller_ring=R2_WORKSPACE)
         self.assertIn(read.decision, ("allow", "auto_approve"))

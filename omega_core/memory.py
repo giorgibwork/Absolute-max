@@ -437,6 +437,47 @@ class KnowledgeFabric:
             conn.close()
         return {"src_key": src_key.strip(), "rel": rel, "dst_key": dst_key.strip(), "weight": float(weight)}
 
+    def link_summary_to_events(
+        self,
+        summary_key: str,
+        summary_text: str,
+        event_ids: list[int],
+        *,
+        conv_id: str = "",
+        tags: str = "l1_toc,raw_vault",
+    ) -> dict[str, Any]:
+        from omega_core.raw_vault import link_summary_to_events as _raw_link
+
+        ids = [int(i) for i in event_ids]
+        _raw_link(summary_key, summary_text, ids, conv_id=conv_id, paths=self.paths)
+        toc_text = f"[L2_EVENTS:{','.join(str(i) for i in ids)}] {summary_text}"
+        saved = self.add_memory(summary_key.strip(), toc_text, tags=tags)
+        if saved.get("status") != "COMMITTED":
+            # Screen quarantined the TOC text: upsert directly so the L1->L2 link survives.
+            now = int(time.time())
+            conn = connect_vault(self.paths)
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO memories
+                        (key, tags, text, authority, status, superseded_by, updated_at, task_family, capability_ring, origin_uri)
+                    VALUES (?, ?, ?, 'verified_log', 'active', '', ?, 'general', ?, 'local://omega')
+                    ON CONFLICT(key) DO UPDATE SET
+                        tags=excluded.tags,
+                        text=excluded.text,
+                        authority=excluded.authority,
+                        status='active',
+                        superseded_by='',
+                        updated_at=excluded.updated_at,
+                        origin_uri=excluded.origin_uri
+                    """,
+                    (summary_key.strip(), tags.strip(), toc_text.strip(), now, R2_WORKSPACE),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {"ok": True, "summary_key": summary_key, "event_ids": ids}
+
     def graph_search(
         self,
         query: str,

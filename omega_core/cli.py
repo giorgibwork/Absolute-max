@@ -1127,6 +1127,15 @@ def _build_power_kit_parser() -> argparse.ArgumentParser:
     pcm.add_argument("--db-home", default=None, dest="db_home", help="Omega home directory for codegraph.db")
     pcm.set_defaults(func=cmd_codegraph_mcp)
 
+    praw = sub.add_parser("raw", help="Lossless raw event vault: sessions/search/sql/read/dojo")
+    praw.add_argument("action", nargs="?", default="sessions", choices=["sessions", "search", "sql", "read", "dojo"])
+    praw.add_argument("--query", default="")
+    praw.add_argument("--sql", default="")
+    praw.add_argument("--id", type=int, default=0)
+    praw.add_argument("--conv", default="")
+    praw.add_argument("--limit", type=int, default=15)
+    praw.set_defaults(func=cmd_raw)
+
     return pk
 
 
@@ -1244,6 +1253,9 @@ def cmd_policy(args) -> None:
     )
 
     rest = list(getattr(args, "rest", []) or [])
+    if rest and rest[0] in ("-h", "--help"):
+        print("usage: omega policy [status | set <rule> off|observe|auto | log [N] | eval <rule> [inferred|explicit]]")
+        return
     action = rest[0] if rest else "status"
     if action == "status":
         _jprint(load_policy())
@@ -1297,6 +1309,31 @@ def cmd_codegraph_mcp(args) -> None:
     raise SystemExit(codegraph_mcp_main(mcp_argv))
 
 
+def cmd_raw(args) -> None:
+    """Lossless raw event vault CLI dispatch (sessions/search/sql/read/dojo)."""
+    from omega_core.raw_vault import (
+        dojo_weakness_report,
+        raw_describe_sessions,
+        raw_fts_search,
+        raw_read_event,
+        raw_sql_query,
+    )
+
+    action = str(getattr(args, "action", "sessions") or "sessions")
+    limit = int(getattr(args, "limit", 15) or 15)
+    conv = str(getattr(args, "conv", "") or "")
+    if action == "search":
+        _jprint(raw_fts_search(str(getattr(args, "query", "") or ""), limit=limit, conv_id=conv))
+    elif action == "sql":
+        _jprint(raw_sql_query(str(getattr(args, "sql", "") or "")))
+    elif action == "read":
+        _jprint(raw_read_event(int(getattr(args, "id", 0) or 0)))
+    elif action == "dojo":
+        _jprint({"ok": True, "rankings": dojo_weakness_report(limit=limit)})
+    else:
+        _jprint(raw_describe_sessions(limit=limit, conv_id=conv))
+
+
 def cmd_harness_eval(args) -> None:
     """Locked-judge harness eval (manifest SHA-256 + replay + ablation/mutation/cold)."""
     from omega_core.harness_eval import run_harness_eval
@@ -1311,7 +1348,7 @@ def cmd_harness_eval(args) -> None:
         raise SystemExit(1)
 
 
-_POWER_KIT_CMDS = frozenset({"translate", "lang", "yt", "doc2md", "critic", "harness-eval", "codegraph-mcp"}) | _EXTRA_CMDS
+_POWER_KIT_CMDS = frozenset({"translate", "lang", "yt", "doc2md", "critic", "harness-eval", "codegraph-mcp", "raw"}) | _EXTRA_CMDS
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -1324,7 +1361,11 @@ def main(argv: list[str] | None = None) -> None:
         pk_args = _build_power_kit_parser().parse_args(raw[1:])
         pk_args.func(pk_args)
         return
-    if raw and raw[0] in _PASSTHROUGH_DISPATCH and (len(raw) == 1 or raw[1] not in ("-h", "--help") or raw[0] == "build"):
+    if raw and raw[0] in _PASSTHROUGH_DISPATCH and (
+        raw[0] in ("build", "distill", "goal", "ralph", "outer-loop", "bg", "policy")
+        or len(raw) == 1
+        or raw[1] not in ("-h", "--help")
+    ):
         ns = argparse.Namespace(cmd=raw[0], rest=raw[1:])
         _PASSTHROUGH_DISPATCH[raw[0]](ns)
         return

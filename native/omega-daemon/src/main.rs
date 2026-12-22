@@ -603,7 +603,103 @@ async fn collect_and_heal(watched: &mut [WatchedService], enabled_flags: &[bool]
     out
 }
 
+fn parse_env_file_vars(contents: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for raw_line in contents.lines() {
+        let mut line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("export ") {
+            line = rest.trim();
+        }
+        let Some(eq) = line.find('=') else {
+            continue;
+        };
+        let key = line[..eq].trim().to_string();
+        if key.is_empty() {
+            continue;
+        }
+        let mut val = line[eq + 1..].trim().to_string();
+        if val.len() >= 2 {
+            let bytes = val.as_bytes();
+            let first = bytes[0];
+            let last = bytes[bytes.len() - 1];
+            if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+                val = val[1..val.len() - 1].to_string();
+            }
+        }
+        out.push((key, val));
+    }
+    out
+}
+
+fn load_external_credentials(home: &Path) {
+    const KEYS: [&str; 5] = [
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "APIFY_TOKEN",
+        "OPENROUTER_API_KEY",
+        "NVIDIA_API_KEY",
+    ];
+    let env_path = home.join(".omega_env");
+    if let Ok(contents) = std::fs::read_to_string(&env_path) {
+        for (key, val) in parse_env_file_vars(&contents) {
+            if !KEYS.contains(&key.as_str()) || val.is_empty() {
+                continue;
+            }
+            let already = env::var(&key).map(|v| !v.trim().is_empty()).unwrap_or(false);
+            if !already {
+                env::set_var(&key, val);
+            }
+        }
+    }
+    let db_path = home.join(".local/share/opencode/opencode.db");
+    if !db_path.exists() {
+        return;
+    }
+    let conn = match Connection::open_with_flags(
+        &db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let mut stmt = match conn.prepare(
+        "SELECT lower(integration_id), value FROM credential WHERE active = 1 AND length(value) > 10",
+    ) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0).unwrap_or_default(),
+            row.get::<_, String>(1).unwrap_or_default(),
+        ))
+    });
+    let rows = match rows {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    for row in rows.flatten() {
+        let (integration, value) = row;
+        let env_key = match integration.trim() {
+            "nvidia" => Some("NVIDIA_API_KEY"),
+            "openrouter" => Some("OPENROUTER_API_KEY"),
+            "gemini" | "google" => Some("GEMINI_API_KEY"),
+            _ => None,
+        };
+        if let Some(k) = env_key {
+            let already = env::var(k).map(|v| !v.trim().is_empty()).unwrap_or(false);
+            if !already && !value.trim().is_empty() {
+                env::set_var(k, value);
+            }
+        }
+    }
+}
+
 fn detect_providers(services: &[ServiceStatus]) -> Value {
+    load_external_credentials(&home_dir());
     let has_env = |k: &str| env::var(k).map(|v| !v.is_empty()).unwrap_or(false);
     let llm_up = services
         .iter()
@@ -1260,6 +1356,7 @@ async fn api_sse(
 
 #[tokio::main]
 async fn main() {
+    load_external_credentials(&home_dir());
     let host = env::var("OMEGA_DAEMON_HOST").unwrap_or_else(|_| DEFAULT_HOST.to_string());
     let port: u16 = env::var("OMEGA_DAEMON_PORT")
         .ok()
@@ -1392,6 +1489,22 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_omega_env_exports_and_quotes() {
+        let vars = parse_env_file_vars(
+            "# comment\nexport GEMINI_API_KEY=\"abc123\"\nGOOGLE_API_KEY='xyz789'\nAPIFY_TOKEN=plain-token\n\n# another\nOPENROUTER_API_KEY=\" spaced \"\n",
+        );
+        assert_eq!(
+            vars,
+            vec![
+                ("GEMINI_API_KEY".to_string(), "abc123".to_string()),
+                ("GOOGLE_API_KEY".to_string(), "xyz789".to_string()),
+                ("APIFY_TOKEN".to_string(), "plain-token".to_string()),
+                ("OPENROUTER_API_KEY".to_string(), " spaced ".to_string()),
+            ]
+        );
+    }
 
     #[test]
     fn shell_guard_blocks_forbidden_commands() {

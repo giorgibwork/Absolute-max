@@ -35,7 +35,10 @@ def _tools_list() -> list[dict[str, Any]]:
             "description": "Index a directory into the local SQLite CodeGraph (Python + TS/JS/Kotlin/Rust).",
             "inputSchema": {
                 "type": "object",
-                "properties": {"root_dir": {"type": "string"}},
+                "properties": {
+                    "root_dir": {"type": "string"},
+                    "roots": {"type": "array", "items": {"type": "string"}},
+                },
                 "required": ["root_dir"],
             },
         },
@@ -99,6 +102,93 @@ def _tools_list() -> list[dict[str, Any]]:
                 "required": ["src_symbol", "dst_symbol"],
             },
         },
+        {
+            "name": "codegraph_read_symbol",
+            "description": "Read the exact source slice for a symbol.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "symbol_name": {"type": "string"},
+                    "file_path": {"type": "string"},
+                    "context_lines": {"type": "integer", "default": 0},
+                },
+                "required": ["symbol_name"],
+            },
+        },
+        {
+            "name": "codegraph_relations",
+            "description": "Query imports/inherits/references/calls relations for a symbol.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "symbol_name": {"type": "string"},
+                    "rel_kind": {"type": "string"},
+                    "direction": {"type": "string", "default": "incoming"},
+                    "limit": {"type": "integer", "default": 50},
+                },
+                "required": ["symbol_name"],
+            },
+        },
+        {
+            "name": "codegraph_impacted_tests",
+            "description": "Find test files/symbols transitively impacted by a symbol.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "symbol_name": {"type": "string"},
+                    "max_hops": {"type": "integer", "default": 4},
+                    "limit": {"type": "integer", "default": 40},
+                },
+                "required": ["symbol_name"],
+            },
+        },
+        {
+            "name": "raw_describe_sessions",
+            "description": "List raw-vault sessions aggregated by conversation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "default": 20},
+                    "conv_id": {"type": "string"},
+                },
+            },
+        },
+        {
+            "name": "raw_fts_search",
+            "description": "Full-text search the lossless raw event vault.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "limit": {"type": "integer", "default": 15},
+                    "conv_id": {"type": "string"},
+                    "tool_name": {"type": "string"},
+                },
+                "required": ["query"],
+            },
+        },
+        {
+            "name": "raw_sql_query",
+            "description": "Run a fail-closed read-only SELECT/WITH query on the raw vault.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "sql": {"type": "string"},
+                    "params": {"type": "array"},
+                    "max_rows": {"type": "integer", "default": 100},
+                },
+                "required": ["sql"],
+            },
+        },
+        {
+            "name": "raw_read_event",
+            "description": "Read one lossless raw vault event by id.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"event_id": {"type": "integer"}},
+                "required": ["event_id"],
+            },
+        },
     ]
 
 
@@ -119,9 +209,15 @@ def _call_tool(name: str, args: dict[str, Any], graph: CodeGraph) -> dict[str, A
     try:
         if name == "codegraph_index":
             root_dir = _arg(args, "root_dir", "root", "path", "directory")
-            if not root_dir:
+            roots_arg = args.get("roots")
+            roots_list = [str(r) for r in roots_arg] if isinstance(roots_arg, list) else []
+            if roots_list:
+                all_roots = ([str(root_dir)] if root_dir else []) + roots_list
+                result = graph.index_directories(all_roots)
+            elif root_dir:
+                result = graph.index_directory(str(root_dir))
+            else:
                 raise ValueError("root_dir is required")
-            result: Any = graph.index_directory(str(root_dir))
         elif name == "codegraph_find_symbol":
             query = _arg(args, "query", "name", "symbol", "symbol_name")
             if not query:
@@ -160,6 +256,78 @@ def _call_tool(name: str, args: dict[str, Any], graph: CodeGraph) -> dict[str, A
                 str(dst_symbol),
                 max_hops=_int_arg(args, "max_hops", 8),
             )
+        elif name == "codegraph_read_symbol":
+            symbol_name = _arg(args, "symbol_name", "symbol", "name", "query")
+            if not symbol_name:
+                raise ValueError("symbol_name is required")
+            fp_arg = _arg(args, "file_path", "file", "path", "filepath")
+            result = graph.read_symbol(
+                str(symbol_name),
+                file_path=str(fp_arg) if fp_arg else None,
+                context_lines=_int_arg(args, "context_lines", 0),
+            )
+        elif name == "codegraph_relations":
+            symbol_name = _arg(args, "symbol_name", "symbol", "name")
+            if not symbol_name:
+                raise ValueError("symbol_name is required")
+            rel_kind = _arg(args, "rel_kind", "kind")
+            result = graph.relations(
+                str(symbol_name),
+                rel_kind=str(rel_kind) if rel_kind else None,
+                direction=str(_arg(args, "direction") or "incoming"),
+                limit=_int_arg(args, "limit", 50),
+            )
+        elif name == "codegraph_impacted_tests":
+            symbol_name = _arg(args, "symbol_name", "symbol", "name")
+            if not symbol_name:
+                raise ValueError("symbol_name is required")
+            result = graph.impacted_tests(
+                str(symbol_name),
+                max_hops=_int_arg(args, "max_hops", 4),
+                limit=_int_arg(args, "limit", 40),
+            )
+        elif name == "raw_describe_sessions":
+            from omega_core.raw_vault import raw_describe_sessions
+
+            result = raw_describe_sessions(
+                limit=_int_arg(args, "limit", 20),
+                conv_id=str(_arg(args, "conv_id") or ""),
+                paths=graph.paths,
+            )
+        elif name == "raw_fts_search":
+            query = _arg(args, "query", "q", "text")
+            if not query:
+                raise ValueError("query is required")
+            from omega_core.raw_vault import raw_fts_search
+
+            result = raw_fts_search(
+                str(query),
+                limit=_int_arg(args, "limit", 15),
+                conv_id=str(_arg(args, "conv_id") or ""),
+                tool_name=str(_arg(args, "tool_name") or ""),
+                paths=graph.paths,
+            )
+        elif name == "raw_sql_query":
+            sql = _arg(args, "sql", "query")
+            if not sql:
+                raise ValueError("sql is required")
+            from omega_core.raw_vault import raw_sql_query
+
+            params_arg = args.get("params")
+            params_list = list(params_arg) if isinstance(params_arg, (list, tuple)) else None
+            result = raw_sql_query(
+                str(sql),
+                params=params_list,
+                max_rows=_int_arg(args, "max_rows", 100),
+                paths=graph.paths,
+            )
+        elif name == "raw_read_event":
+            event_id = _arg(args, "event_id", "id")
+            if event_id is None:
+                raise ValueError("event_id is required")
+            from omega_core.raw_vault import raw_read_event
+
+            result = raw_read_event(int(event_id), paths=graph.paths)
         else:
             return {
                 "content": [{"type": "text", "text": json.dumps({"error": f"unknown_tool:{name}"})}],

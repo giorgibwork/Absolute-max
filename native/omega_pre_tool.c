@@ -17,6 +17,7 @@
 #include <limits.h>
 #include <signal.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -278,6 +279,38 @@ static bool is_safe_fast_tool(const char *tool, long caller_ring) {
     return false;
 }
 
+/* Active action constraints or tx fields must delegate to Python tx_gate parity. */
+static bool has_active_constraints_or_tx_fields(const char *buf, const char *tool) {
+    const char *env_file = getenv("OMEGA_ACTION_CONSTRAINTS_FILE");
+    if (env_file && env_file[0]) return true;
+    static const char *tx_keys[] = {
+        "\"constraints\"", "\"hours_to_close\"", "\"close_time\"", "\"expiry\"",
+        "\"stake\"", "\"cost_usd\"", "\"capital\"", "\"remaining_capital\"", "\"market\"",
+        NULL
+    };
+    if (buf) {
+        for (int i = 0; tx_keys[i]; i++) {
+            if (strstr(buf, tx_keys[i])) return true;
+        }
+    }
+    (void)tool;
+    {
+        const char *ohome = getenv("OMEGA_HOME");
+        const char *home = getenv("HOME");
+        char cpath[768];
+        struct stat st;
+        if (ohome && ohome[0]) {
+            snprintf(cpath, sizeof(cpath), "%s/state/action_constraints.json", ohome);
+        } else if (home && home[0]) {
+            snprintf(cpath, sizeof(cpath), "%s/.antigem/state/action_constraints.json", home);
+        } else {
+            cpath[0] = '\0';
+        }
+        if (cpath[0] && stat(cpath, &st) == 0 && st.st_size > 2) return true;
+    }
+    return false;
+}
+
 /* Delegate full payload to python3 -S pre_tool_guard.py (fail-closed) */
 static int delegate_to_python(const char *buf, size_t len) {
     int pipefd[2];
@@ -302,7 +335,9 @@ static int delegate_to_python(const char *buf, size_t len) {
         /* Mark delegation so an adapter that re-execs this binary cannot recurse */
         setenv(HOOK_DELEGATED_ENV, "1", 1);
         const char *home = getenv("HOME");
-        if (home && !getenv("OMEGA_HOME")) {
+        const char *acf = getenv("OMEGA_ACTION_CONSTRAINTS_FILE");
+        const char *gscript = getenv("OMEGA_GUARD_SCRIPT");
+        if (home && !getenv("OMEGA_HOME") && !(acf && acf[0]) && !(gscript && gscript[0])) {
             char fast_bin[512];
             snprintf(fast_bin, sizeof(fast_bin), "%s/.local/bin/omega-fast", home);
             if (access(fast_bin, X_OK) == 0) {
@@ -413,6 +448,7 @@ int main(void) {
     long caller_ring = 0;
     if (ring_env && ring_env[0]) caller_ring = strtol(ring_env, NULL, 10);
     if (extract_tool_name(buf, tool, sizeof(tool)) &&
+        !has_active_constraints_or_tx_fields(buf, tool) &&
         !has_sensitive_or_injection(buf) &&
         (is_safe_fast_tool(tool, caller_ring) ||
          (caller_ring >= 2 && (strcmp(tool, "edit_file") == 0 || strcmp(tool, "write_file") == 0 || strcmp(tool, "write_to_file") == 0) && is_safe_workspace_write(buf)))) {

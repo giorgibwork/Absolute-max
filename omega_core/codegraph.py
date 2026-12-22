@@ -8,6 +8,7 @@ only the exact 30 lines needed instead of whole files.
 from __future__ import annotations
 
 import ast
+import builtins
 import hashlib
 import os
 import re
@@ -39,6 +40,174 @@ _CALL_KEYWORDS = {
     "fun", "class", "interface", "impl", "struct", "enum", "trait", "match",
     "union", "namespace", "type", "object", "val", "var",
 }
+_PY_BUILTINS = set(dir(builtins)) | {"self", "cls", "True", "False", "None"}
+
+
+def _ensure_symbol_relations(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS symbol_relations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            file_path TEXT NOT NULL,
+            src_symbol TEXT NOT NULL,
+            rel_kind TEXT NOT NULL,
+            dst_name TEXT NOT NULL,
+            lineno INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rel_dst ON symbol_relations(dst_name);
+        CREATE INDEX IF NOT EXISTS idx_rel_src ON symbol_relations(src_symbol);
+        CREATE INDEX IF NOT EXISTS idx_rel_file ON symbol_relations(file_path);
+        """
+    )
+
+
+def _extract_python_relations(
+    fp: str, tree: ast.AST, edges: list[tuple]
+) -> list[tuple]:
+    """Extract imports/inherits/references/calls relation rows from a Python AST."""
+    rels: list[tuple] = []
+    seen: set[tuple[str, str, str, int]] = set()
+
+    def add(src: str, kind: str, dst: str, lineno: int) -> None:
+        if not src or not dst:
+            return
+        key = (src, kind, dst, int(lineno))
+        if key in seen:
+            return
+        seen.add(key)
+        rels.append((fp, src, kind, dst, int(lineno)))
+
+    def visit(node: ast.AST, scope: str) -> None:
+        if isinstance(node, ast.ClassDef):
+            qn = f"{scope}.{node.name}" if scope and scope != "<module>" else node.name
+            for deco in node.decorator_list:
+                visit(deco, scope)
+            for base in node.bases:
+                if isinstance(base, ast.Name):
+                    dst = base.id
+                elif isinstance(base, ast.Attribute):
+                    dst = base.attr
+                else:
+                    dst = ""
+                    visit(base, scope)
+                if dst:
+                    add(qn, "inherits", dst, getattr(base, "lineno", node.lineno))
+            for kw in node.keywords:
+                visit(kw, scope)
+            for stmt in node.body:
+                visit(stmt, qn)
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            qn = f"{scope}.{node.name}" if scope and scope != "<module>" else node.name
+            for deco in node.decorator_list:
+                visit(deco, scope)
+            for default in list(node.args.defaults) + [d for d in node.args.kw_defaults if d is not None]:
+                visit(default, scope)
+            for stmt in node.body:
+                visit(stmt, qn)
+            return
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                add(scope, "imports", alias.name, node.lineno)
+                short = alias.name.rsplit(".", 1)[-1]
+                if short != alias.name:
+                    add(scope, "imports", short, node.lineno)
+            return
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != "*":
+                    add(scope, "imports", alias.name, node.lineno)
+            if node.module:
+                add(scope, "imports", node.module.rsplit(".", 1)[-1], node.lineno)
+            return
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            if node.id not in _PY_BUILTINS:
+                add(scope, "references", node.id, getattr(node, "lineno", 1))
+            return
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope)
+
+    visit(tree, "<module>")
+    for _efp, caller, callee, lineno in edges:
+        add(str(caller), "calls", str(callee), int(lineno))
+    return rels
+
+
+def _extract_nonpython_relations(
+    fp: str, src: str, ext: str, edges: list[tuple]
+) -> list[tuple]:
+    """Extract imports/inherits/calls relation rows from TS/JS/Kotlin/Rust source."""
+    rels: list[tuple] = []
+    seen: set[tuple[str, str, str, int]] = set()
+
+    def add(src_sym: str, kind: str, dst: str, lineno: int) -> None:
+        if not src_sym or not dst:
+            return
+        key = (src_sym, kind, dst, int(lineno))
+        if key in seen:
+            return
+        seen.add(key)
+        rels.append((fp, src_sym, kind, dst, int(lineno)))
+
+    is_rust = ext == ".rs"
+    is_kotlin = ext == ".kt"
+    for idx, line in enumerate(src.splitlines()):
+        lineno = idx + 1
+        stripped = line.strip()
+        if not stripped or stripped.startswith("//"):
+            continue
+        if is_rust:
+            m = re.search(r"\buse\s+([A-Za-z_][\w:]*)\s*(?:as\s+[A-Za-z_]\w*)?\s*;", line)
+            if m:
+                full = m.group(1)
+                add("<module>", "imports", full.rsplit("::", 1)[-1], lineno)
+                add("<module>", "imports", full, lineno)
+            m = re.search(r"\bimpl\s+(?:<[^>]*>\s+)?([A-Za-z_][\w]*)\s+for\s+([A-Za-z_][\w]*)", line)
+            if m:
+                add(m.group(2), "inherits", m.group(1), lineno)
+        elif is_kotlin:
+            m = re.search(r"\bimport\s+([A-Za-z_][\w.]*)", line)
+            if m:
+                full = m.group(1)
+                add("<module>", "imports", full.rsplit(".", 1)[-1], lineno)
+                add("<module>", "imports", full, lineno)
+            m = re.search(
+                r"\b(?:class|interface|object)\s+([A-Za-z_][\w]*)[^:{]*:\s*([A-Za-z_][\w.]*(?:\s*\([^)]*\))?(?:\s*,\s*[A-Za-z_][\w.]*(?:\s*\([^)]*\))?)*)",
+                line,
+            )
+            if m:
+                for dst in re.findall(r"([A-Za-z_][\w.]*)", m.group(2)):
+                    add(m.group(1), "inherits", dst.rsplit(".", 1)[-1], lineno)
+        else:
+            m = re.search(r"\bimport\s+(?:type\s+)?\{([^}]*)\}", line)
+            if m:
+                for part in m.group(1).split(","):
+                    name = part.strip().split(" as ")[0].strip()
+                    if name:
+                        add("<module>", "imports", name, lineno)
+            m = re.search(r"\bimport\s+([A-Za-z_$][\w$]*)\s*(?:,|from\b)", line)
+            if m and "{" not in line.split(m.group(1))[0][-2:]:
+                add("<module>", "imports", m.group(1), lineno)
+            m = re.search(r"\bimport\s+['\"]([^'\"]+)['\"]", line)
+            if m:
+                add("<module>", "imports", m.group(1).rsplit("/", 1)[-1], lineno)
+            m = re.search(
+                r"\b(?:class|interface)\s+([A-Za-z_$][\w$]*)[^{]*?\bextends\s+([A-Za-z_$][\w$.]*(?:\s*,\s*[A-Za-z_$][\w$.]*)*)",
+                line,
+            )
+            if m:
+                for dst in re.findall(r"[A-Za-z_$][\w$.]*", m.group(2)):
+                    add(m.group(1), "inherits", dst.rsplit(".", 1)[-1], lineno)
+            m = re.search(
+                r"\b(?:class|interface)\s+([A-Za-z_$][\w$]*)[^{]*?\bimplements\s+([A-Za-z_$][\w$.]*(?:\s*,\s*[A-Za-z_$][\w$.]*)*)",
+                line,
+            )
+            if m:
+                for dst in re.findall(r"[A-Za-z_$][\w$.]*", m.group(2)):
+                    add(m.group(1), "inherits", dst.rsplit(".", 1)[-1], lineno)
+    for _efp, caller, callee, lineno in edges:
+        add(str(caller), "calls", str(callee), int(lineno))
+    return rels
 
 
 def _parse_nonpython_source(fp: str, src: str, ext: str) -> tuple[list[tuple], list[tuple]]:
@@ -215,8 +384,13 @@ def _connect(paths: OmegaPaths, *, read_only: bool = False, cross_thread: bool =
             if "size" not in cols:
                 conn.execute("ALTER TABLE files ADD COLUMN size INTEGER")
             conn.commit()
-        except sqlite3.Error:
-            pass
+        except sqlite3.Error as _exc:
+            _omega_swallow("codegraph_migrate", _exc, hot=True)
+        try:
+            _ensure_symbol_relations(conn)
+            conn.commit()
+        except sqlite3.Error as _exc:
+            _omega_swallow("codegraph_ensure_relations", _exc, hot=True)
         tune_sqlite(conn, read_only=read_only)
         return conn
     tune_sqlite(conn, read_only=False)
@@ -269,6 +443,18 @@ def _connect(paths: OmegaPaths, *, read_only: bool = False, cross_thread: bool =
         );
         CREATE INDEX IF NOT EXISTS idx_edge_callee ON call_edges(callee_name);
         CREATE INDEX IF NOT EXISTS idx_edge_caller ON call_edges(caller_symbol);
+
+        CREATE TABLE IF NOT EXISTS symbol_relations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            file_path TEXT NOT NULL,
+            src_symbol TEXT NOT NULL,
+            rel_kind TEXT NOT NULL,
+            dst_name TEXT NOT NULL,
+            lineno INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_rel_dst ON symbol_relations(dst_name);
+        CREATE INDEX IF NOT EXISTS idx_rel_src ON symbol_relations(src_symbol);
+        CREATE INDEX IF NOT EXISTS idx_rel_file ON symbol_relations(file_path);
         """
     )
     mark_schema_bit(conn, SCHEMA_BIT_CODEGRAPH)
@@ -337,6 +523,7 @@ class CodeGraph:
         errors = 0
         symbols_added = 0
         edges_added = 0
+        relations_added = 0
         now = int(time.time())
 
         try:
@@ -378,6 +565,7 @@ class CodeGraph:
                     # Drop stale rows BEFORE parse so a SyntaxError cannot leave ghost symbols.
                     conn.execute("DELETE FROM symbols WHERE file_path = ?", (fp,))
                     conn.execute("DELETE FROM call_edges WHERE caller_file = ?", (fp,))
+                    conn.execute("DELETE FROM symbol_relations WHERE file_path = ?", (fp,))
                     conn.execute("DELETE FROM files WHERE path = ?", (fp,))
                     if ext == ".py":
                         try:
@@ -386,8 +574,10 @@ class CodeGraph:
                             errors += 1
                             continue
                         syms, edges = self._parse_tree(fp, tree)
+                        rels = _extract_python_relations(fp, tree, edges)
                     else:
                         syms, edges = _parse_nonpython_source(fp, src, ext)
+                        rels = _extract_nonpython_relations(fp, src, ext, edges)
                     conn.executemany(
                         """
                         INSERT INTO symbols (file_path, name, qualname, kind, start_line, end_line, signature, docstring)
@@ -399,6 +589,10 @@ class CodeGraph:
                         "INSERT INTO call_edges (caller_file, caller_symbol, callee_name, lineno) VALUES (?, ?, ?, ?)",
                         edges,
                     )
+                    conn.executemany(
+                        "INSERT INTO symbol_relations (file_path, src_symbol, rel_kind, dst_name, lineno) VALUES (?, ?, ?, ?, ?)",
+                        rels,
+                    )
                     conn.execute(
                         "INSERT OR REPLACE INTO files (path, sha256, lines, indexed_at, mtime, size) VALUES (?, ?, ?, ?, ?, ?)",
                         (fp, sha, len(src.splitlines()), now, st.st_mtime, st.st_size),
@@ -406,6 +600,7 @@ class CodeGraph:
                     indexed += 1
                     symbols_added += len(syms)
                     edges_added += len(edges)
+                    relations_added += len(rels)
             # Prune deleted/renamed files under abs_root so stale ghost symbols never linger
             prefix = abs_root.rstrip(os.sep) + os.sep
             pruned_files = 0
@@ -413,11 +608,13 @@ class CodeGraph:
                 if (old_path.startswith(prefix) or old_path == abs_root) and old_path not in seen_on_disk:
                     conn.execute("DELETE FROM symbols WHERE file_path = ?", (old_path,))
                     conn.execute("DELETE FROM call_edges WHERE caller_file = ?", (old_path,))
+                    conn.execute("DELETE FROM symbol_relations WHERE file_path = ?", (old_path,))
                     conn.execute("DELETE FROM files WHERE path = ?", (old_path,))
                     pruned_files += 1
             conn.commit()
             tot_syms = conn.execute("SELECT COUNT(*) FROM symbols").fetchone()[0]
             tot_edges = conn.execute("SELECT COUNT(*) FROM call_edges").fetchone()[0]
+            tot_rels = conn.execute("SELECT COUNT(*) FROM symbol_relations").fetchone()[0]
         finally:
             conn.close()
 
@@ -429,8 +626,10 @@ class CodeGraph:
             "errors": errors,
             "symbols_added": symbols_added,
             "edges_added": edges_added,
+            "relations_added": relations_added,
             "total_symbols": tot_syms,
             "total_edges": tot_edges,
+            "total_relations": tot_rels,
             "elapsed_ms": round((time.monotonic() - t0) * 1000.0, 2),
         }
 
@@ -471,6 +670,298 @@ class CodeGraph:
 
         visit_body(getattr(tree, "body", []))
         return syms, edges
+
+    def index_directories(self, roots: list[str]) -> dict[str, Any]:
+        """Index each root into the shared DB and return aggregate counts."""
+        root_list = [roots] if isinstance(roots, str) else list(roots or [])
+        results: list[dict[str, Any]] = []
+        agg = {"files_indexed": 0, "errors": 0, "symbols_added": 0, "edges_added": 0, "relations_added": 0}
+        for root in root_list:
+            try:
+                res = self.index_directory(str(root))
+            except Exception as exc:
+                _omega_swallow("codegraph_index_directories", exc, hot=True)
+                res = {
+                    "root": str(root), "files_indexed": 0, "errors": 1,
+                    "symbols_added": 0, "edges_added": 0, "relations_added": 0, "error": str(exc),
+                }
+            results.append(res)
+            for key in agg:
+                agg[key] += int(res.get(key, 0) or 0)
+        last = results[-1] if results else {}
+        return {
+            "ok": agg["errors"] == 0,
+            "roots": [str(r) for r in root_list],
+            "results": results,
+            **agg,
+            "total_symbols": int(last.get("total_symbols", 0) or 0),
+            "total_edges": int(last.get("total_edges", 0) or 0),
+            "total_relations": int(last.get("total_relations", 0) or 0),
+        }
+
+    def read_symbol(
+        self, symbol_name: str, *, file_path: str | None = None, context_lines: int = 0
+    ) -> dict[str, Any]:
+        """Return the exact source slice for a symbol (optional surrounding context)."""
+        target = (symbol_name or "").strip()
+        if not target:
+            return {"ok": False, "error": "symbol_not_found"}
+        ctx = max(0, int(context_lines))
+        row: dict[str, Any] | None = None
+        conn = self._read_conn()
+        with self._ro_lock:
+            if file_path:
+                ap = os.path.abspath(os.path.expanduser(file_path))
+                rows = conn.execute(
+                    """
+                    SELECT file_path, name, qualname, kind, start_line, end_line, signature, docstring
+                    FROM symbols
+                    WHERE (name = ? OR qualname = ?) AND file_path = ?
+                    ORDER BY CASE WHEN name = ? THEN 0 ELSE 1 END, start_line ASC
+                    LIMIT 1
+                    """,
+                    (target, target, ap, target),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT file_path, name, qualname, kind, start_line, end_line, signature, docstring
+                    FROM symbols
+                    WHERE name = ? OR qualname = ?
+                    ORDER BY CASE WHEN name = ? THEN 0 ELSE 1 END, start_line ASC
+                    LIMIT 1
+                    """,
+                    (target, target, target),
+                ).fetchall()
+        if rows:
+            row = dict(rows[0])
+        else:
+            hits = self.find_symbol(target, limit=1)
+            if hits and (not file_path or os.path.abspath(os.path.expanduser(file_path)) == hits[0].get("file_path")):
+                row = hits[0]
+        if row is None:
+            return {"ok": False, "error": "symbol_not_found"}
+        fp = str(row["file_path"])
+        try:
+            with open(fp, encoding="utf-8", errors="replace") as f:
+                lines = f.read().splitlines()
+        except OSError as exc:
+            _omega_swallow("codegraph_read_symbol", exc, hot=True)
+            return {"ok": False, "error": f"file_read_error: {exc}"}
+        start_line = int(row["start_line"])
+        end_line = int(row["end_line"])
+        lo = max(1, start_line - ctx)
+        hi = end_line + ctx
+        return {
+            "ok": True,
+            "symbol": row["name"],
+            "qualname": row["qualname"],
+            "kind": row["kind"],
+            "file_path": fp,
+            "start_line": start_line,
+            "end_line": end_line,
+            "signature": row["signature"],
+            "source": "\n".join(lines[lo - 1 : hi]),
+        }
+
+    def relations(
+        self, symbol_name: str, *, rel_kind: str | None = None, direction: str = "incoming", limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """Query symbol_relations by dst (incoming), src (outgoing), or both."""
+        target = (symbol_name or "").strip()
+        if not target:
+            return []
+        short = target.rsplit(".", 1)[-1]
+        cap = max(1, min(500, int(limit)))
+        direction_norm = (direction or "incoming").strip().lower()
+        if direction_norm == "outgoing":
+            clauses = ["src_symbol IN (?, ?)"]
+            params: list[Any] = [target, short]
+        elif direction_norm == "both":
+            clauses = ["(dst_name IN (?, ?) OR src_symbol IN (?, ?))"]
+            params = [target, short, target, short]
+        else:
+            clauses = ["dst_name IN (?, ?)"]
+            params = [target, short]
+        if rel_kind:
+            clauses.append("rel_kind = ?")
+            params.append(rel_kind)
+        params.append(cap)
+        conn = self._read_conn()
+        try:
+            with self._ro_lock:
+                rows = conn.execute(
+                    f"""
+                    SELECT id, file_path, src_symbol, rel_kind, dst_name, lineno
+                    FROM symbol_relations
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY file_path ASC, lineno ASC, src_symbol ASC
+                    LIMIT ?
+                    """,
+                    params,
+                ).fetchall()
+        except sqlite3.Error as exc:
+            _omega_swallow("codegraph_relations", exc, hot=True)
+            return []
+        return [dict(r) for r in rows]
+
+    def impacted_tests(
+        self, symbol_name: str, *, max_hops: int = 4, limit: int = 40
+    ) -> dict[str, Any]:
+        """File-qualified transitive upstream test impact over call_edges + symbol_relations."""
+        from collections import deque
+
+        target = (symbol_name or "").strip()
+        if not target:
+            return {"ok": False, "error": "empty_symbol", "symbol": target, "test_files": [], "test_symbols": []}
+        hops_cap = max(1, min(8, int(max_hops)))
+        cap = max(1, int(limit))
+        target_short = target.rsplit(".", 1)[-1]
+        hub_names = {
+            "main", "__init__", "setUp", "tearDown", "setUpClass", "tearDownClass",
+            "close", "run", "get", "set", "load", "save", "open", "read", "write",
+        }
+
+        def is_test_file(fp: str) -> bool:
+            base = os.path.basename(fp)
+            norm = fp.replace("\\", "/")
+            return (
+                base.startswith("test_")
+                or base.endswith(("_test.py", ".test.ts", ".spec.ts", ".test.js", ".spec.js"))
+                or "/tests/" in norm
+            )
+
+        conn = self._read_conn()
+        with self._ro_lock:
+            sym_rows = conn.execute("SELECT name, qualname, kind, file_path FROM symbols").fetchall()
+            edge_rows = conn.execute("SELECT caller_file, caller_symbol, callee_name FROM call_edges").fetchall()
+            try:
+                rel_rows = conn.execute("SELECT file_path, src_symbol, rel_kind, dst_name FROM symbol_relations").fetchall()
+            except sqlite3.Error as exc:
+                _omega_swallow("codegraph_impacted_tests_rels", exc, hot=True)
+                rel_rows = []
+
+        # Map symbol nodes as (file_path, qualname) so `main` in file A never collides with `main` in file B.
+        qn_to_nodes: dict[str, set[tuple[str, str]]] = {}
+        short_to_nodes: dict[str, set[tuple[str, str]]] = {}
+        file_qns: dict[str, set[str]] = {}
+        file_imports: dict[str, set[str]] = {}
+        for r in sym_rows:
+            fp = str(r["file_path"])
+            qn = str(r["qualname"])
+            nm = str(r["name"])
+            node = (fp, qn)
+            qn_to_nodes.setdefault(qn, set()).add(node)
+            short_to_nodes.setdefault(nm, set()).add(node)
+            file_qns.setdefault(fp, set()).add(qn)
+
+        for r in rel_rows:
+            if str(r["rel_kind"]) == "imports":
+                fp = str(r["file_path"])
+                dst = str(r["dst_name"])
+                file_imports.setdefault(fp, set()).add(dst)
+                file_imports[fp].add(dst.rsplit(".", 1)[-1])
+
+        def resolve_callees(caller_fp: str, dst_raw: str) -> set[tuple[str, str]]:
+            dst_short = dst_raw.rsplit(".", 1)[-1]
+            cands: set[tuple[str, str]] = set()
+            # 1) Same-file match always wins first
+            for qn in file_qns.get(caller_fp, ()):
+                if qn in (dst_raw, dst_short) or qn.endswith("." + dst_short):
+                    cands.add((caller_fp, qn))
+            # 2) Cross-file match: skip generic hub names unless explicitly qualified or uniquely defined
+            all_matches = set(qn_to_nodes.get(dst_raw, ())) | set(short_to_nodes.get(dst_short, ()))
+            if dst_short in hub_names and "." not in dst_raw and len(all_matches) > 1:
+                return cands
+            imp = file_imports.get(caller_fp, set())
+            if imp and len(all_matches) > 1:
+                filtered = {
+                    (fp, qn)
+                    for (fp, qn) in all_matches
+                    if fp == caller_fp
+                    or dst_short in imp
+                    or qn.split(".", 1)[0] in imp
+                    or os.path.splitext(os.path.basename(fp))[0] in imp
+                }
+                if filtered:
+                    return cands | filtered
+            return cands | all_matches
+
+        rev: dict[tuple[str, str], set[tuple[str, str]]] = {}
+        for e in edge_rows:
+            cfp = str(e["caller_file"])
+            csym = str(e["caller_symbol"])
+            src_node = (cfp, csym)
+            for dst_node in resolve_callees(cfp, str(e["callee_name"])):
+                if dst_node != src_node:
+                    rev.setdefault(dst_node, set()).add(src_node)
+        for r in rel_rows:
+            rfp = str(r["file_path"])
+            rsym = str(r["src_symbol"])
+            src_node = (rfp, rsym)
+            for dst_node in resolve_callees(rfp, str(r["dst_name"])):
+                if dst_node != src_node:
+                    rev.setdefault(dst_node, set()).add(src_node)
+
+        seeds: set[tuple[str, str]] = set(qn_to_nodes.get(target, ())) | set(short_to_nodes.get(target_short, ()))
+        if not seeds:
+            return {"ok": True, "symbol": target, "test_files": [], "test_symbols": []}
+
+        visited: dict[tuple[str, str], int] = {s: 0 for s in seeds}
+        queue: deque[tuple[tuple[str, str], int]] = deque((s, 0) for s in sorted(seeds))
+
+        while queue:
+            (fp, qn), hop = queue.popleft()
+            # Containment within the same file: method <-> enclosing class; in test files, <module> -> test_* defs
+            same_file_containment: set[tuple[str, str]] = set()
+            if qn == "<module>":
+                if is_test_file(fp):
+                    for tqn in file_qns.get(fp, ()):
+                        if tqn.rsplit(".", 1)[-1].startswith("test_"):
+                            same_file_containment.add((fp, tqn))
+            else:
+                if "." in qn:
+                    parent_qn = qn.rsplit(".", 1)[0]
+                    if parent_qn in file_qns.get(fp, ()):
+                        same_file_containment.add((fp, parent_qn))
+                prefix = qn + "."
+                for child_qn in file_qns.get(fp, ()):
+                    if child_qn.startswith(prefix) and "." not in child_qn[len(prefix):]:
+                        same_file_containment.add((fp, child_qn))
+
+            for nb in sorted(same_file_containment):
+                if nb not in visited:
+                    visited[nb] = hop
+                    queue.append((nb, hop))
+
+            if hop >= hops_cap:
+                continue
+            for caller_node in sorted(rev.get((fp, qn), ())):
+                if caller_node not in visited:
+                    visited[caller_node] = hop + 1
+                    queue.append((caller_node, hop + 1))
+
+        test_files: set[str] = set()
+        test_sym_map: dict[tuple[str, str], int] = {}
+        for (fp, qn), hop in visited.items():
+            if not is_test_file(fp):
+                continue
+            test_files.add(fp)
+            if qn != "<module>" and qn.rsplit(".", 1)[-1].startswith("test_"):
+                key = (qn, fp)
+                if key not in test_sym_map or hop < test_sym_map[key]:
+                    test_sym_map[key] = hop
+
+        test_symbols = [
+            {"symbol": qn, "file": fp, "hop": hop}
+            for (qn, fp), hop in sorted(test_sym_map.items(), key=lambda kv: (kv[1], kv[0][0]))
+        ]
+        return {
+            "ok": True,
+            "symbol": target,
+            "test_files": sorted(test_files),
+            "test_symbols": test_symbols[:cap],
+        }
 
     def find_symbol(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
         """BM25 symbol search returning exact file:start-end line slices."""

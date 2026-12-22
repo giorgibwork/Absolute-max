@@ -150,6 +150,7 @@ _ANCHOR_MARKERS = (
     "<quota_floor_guard",
     "<self_heal_alert",
     "<omega_1000x_bar>",
+    "<omega_prism",
 )
 
 
@@ -1181,6 +1182,16 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 _omega_swallow("router_scope_ledger", _exc, hot=True)
 
             _verbose = os.environ.get("OMEGA_VERBOSE_ROUTER", "1") != "0"
+            if (_verbose and not is_trivial and len(user_input.strip()) >= 40) or os.environ.get("OMEGA_FORCE_PRISM") == "1":
+                try:
+                    from .critic import build_cognitive_prism
+                    from .decisions import route_harness_branch
+                    _br = route_harness_branch(user_input, use_api=False, paths=p)
+                    _prism = build_cognitive_prism(user_input, branch=str(_br.get("branch") or ""))
+                    if _prism:
+                        lane_b.append((_prism, True, "cognitive_prism", None))
+                except Exception as _exc:
+                    _omega_swallow("router_cognitive_prism", _exc, hot=True)
             if _verbose and not is_trivial:
                 seen_intents = set(st.get("injected_intents") or [])
                 routes = [r for r in classify_user_intent(user_input) if r["intent"] not in seen_intents][:2]

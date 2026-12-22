@@ -14,6 +14,8 @@ Implements the three-stage self-improving outer loop grounded in Meta-Harness
 from __future__ import annotations
 
 import argparse
+import ast
+import hashlib
 import os
 import re
 import shutil
@@ -616,18 +618,228 @@ def build_relay_prompt(
     *,
     current_score: float,
     stretch_target: float | None = None,
+    symbol_name: str | None = None,
+    repo_root: Path | None = None,
+    impacted_tests: list[str] | None = None,
 ) -> str:
-    """Clean-artifact relay prompt: target + scores + verbatim best code only."""
+    """Clean-artifact relay prompt: target + scores + verbatim (or CodeGraph-sliced) code only."""
     stretch_line = f"stretch_target: {stretch_target}\n" if stretch_target is not None else ""
+    _impacted = impacted_tests
+    if _impacted is None and repo_root is not None and symbol_name:
+        try:
+            from omega_core.codegraph import CodeGraph
+            _cg = CodeGraph()
+            try:
+                _res = _cg.impacted_tests(symbol_name)
+                _impacted = list(_res.get("test_files") or []) if isinstance(_res, dict) else []
+            finally:
+                _close = getattr(_cg, "close", None)
+                if callable(_close):
+                    _close()
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("outer_loop_relay_codegraph", _exc, hot=True)
+            _impacted = []
+    _impacted_line = f"Impacted tests: {', '.join(_impacted)}\n" if _impacted else ""
+    _code = best_code or ""
+    _content: str | None = None
+    if symbol_name or len(_code) > 6000:
+        _content = _slice_code_for_relay(_code, symbol_name)
+    if _content is None:
+        _content = _code[:6000]
     return (
         "You are a code optimizer. Propose ONE minimal edit that improves the file below.\n"
         f"Target file: {target_rel}\n"
         f"current_score: {current_score}\n"
         f"{stretch_line}"
+        f"{_impacted_line}"
         'Return STRICT JSON with keys: hypothesis (short string), old_str (exact verbatim snippet '
         "from the file, <= 25 lines), new_str (replacement snippet, <= 25 lines).\n\n"
-        f"File content:\n{(best_code or '')[:6000]}"
+        f"File content:\n{_content}"
     )
+
+
+def _def_signature_line(lines: list[str], node: ast.AST) -> str:
+    start = int(getattr(node, "lineno", 1) or 1) - 1
+    return lines[start].strip() if 0 <= start < len(lines) else ""
+
+
+def _slice_code_for_relay(code: str, symbol_name: str | None) -> str | None:
+    """AST-slice best_code for the relay prompt; None means caller falls back to [:6000]."""
+    lines = (code or "").splitlines()
+    try:
+        tree = ast.parse(code or "")
+    except SyntaxError:
+        if symbol_name:
+            _m = re.search(rf"^(?:def|class)\s+{re.escape(symbol_name)}\b.*$", code or "", re.MULTILINE)
+            if _m:
+                _start = code[: _m.start()].count("\n")
+                _end = _start + 1
+                while _end < len(lines) and (not lines[_end].strip() or lines[_end][:1].isspace()):
+                    _end += 1
+                return "\n".join(lines[_start:_end])
+            return (code or "")[:3000] + "\n...[truncated]...\n" + (code or "")[-3000:] if len(code or "") > 6000 else code
+        return None
+    _header: list[str] = []
+    for _ln in lines:
+        _s = _ln.strip()
+        if re.match(r"^(?:import\s|from\s+\S+\s+import\s|[A-Z][A-Z0-9_]*\s*=)", _s) and len(_header) < 40:
+            _header.append(_ln)
+    _defs: list[Any] = [
+        n for n in ast.walk(tree)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    ]
+    if symbol_name:
+        _target: Any = None
+        for _n in _defs:
+            if str(getattr(_n, "name", "")).rsplit(".", 1)[-1] == symbol_name:
+                _target = _n
+                break
+        if _target is None:
+            return (code or "")[:3000] + "\n...[truncated]...\n" + (code or "")[-3000:] if len(code or "") > 6000 else None
+        _ts = int(getattr(_target, "lineno", 1) or 1)
+        _te = int(getattr(_target, "end_lineno", _ts) or _ts)
+        _target_src = "\n".join(lines[_ts - 1 : _te])
+        _called: set[str] = set()
+        for _n in ast.walk(_target):
+            if isinstance(_n, ast.Call):
+                _f = _n.func
+                if isinstance(_f, ast.Name):
+                    _called.add(_f.id)
+                elif isinstance(_f, ast.Attribute):
+                    _called.add(_f.attr)
+        _sigs: list[str] = []
+        for _n in _defs:
+            _nm = str(getattr(_n, "name", ""))
+            _short = _nm.rsplit(".", 1)[-1]
+            if _short in _called and _n is not _target:
+                _sig = _def_signature_line(lines, _n)
+                if _sig and _sig not in _sigs:
+                    _sigs.append(_sig)
+            if isinstance(_n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                _calls_target = any(
+                    isinstance(_c, ast.Call)
+                    and ((isinstance(_c.func, ast.Name) and _c.func.id == symbol_name)
+                         or (isinstance(_c.func, ast.Attribute) and _c.func.attr == symbol_name))
+                    for _c in ast.walk(_n)
+                )
+                if _calls_target and _n is not _target:
+                    _sig = _def_signature_line(lines, _n)
+                    if _sig and _sig not in _sigs:
+                        _sigs.append(_sig)
+        _parts: list[str] = []
+        if _header:
+            _parts.append("\n".join(_header[:40]))
+        if _sigs:
+            _parts.append("# caller/callee signatures:\n" + "\n".join(_sigs[:20]))
+        _parts.append(_target_src)
+        return "\n\n".join(_parts)
+    if not _defs:
+        return None
+    _sized = sorted(
+        _defs,
+        key=lambda n: -(int(getattr(n, "end_lineno", 0) or 0) - int(getattr(n, "lineno", 0) or 0)),
+    )
+    _parts2: list[str] = []
+    if _header:
+        _parts2.append("\n".join(_header[:40]))
+    for _n in _sized[:3]:
+        _s2 = int(getattr(_n, "lineno", 1) or 1)
+        _e2 = int(getattr(_n, "end_lineno", _s2) or _s2)
+        _parts2.append("\n".join(lines[_s2 - 1 : _e2]))
+    _outline = [
+        f"{getattr(_n, 'name', '?')}: lines {getattr(_n, 'lineno', '?')}-{getattr(_n, 'end_lineno', '?')}"
+        for _n in _defs
+    ]
+    if _outline:
+        _parts2.append("# symbol outline:\n" + "\n".join(_outline))
+    _joined = "\n\n".join(_parts2)
+    if len(_joined) <= 6000 or not _defs:
+        return _joined or None
+    return _joined[:6000]
+
+
+def mine_dojo_weakness(*, paths: Any | None = None, repo_root: Path = REPO_ROOT) -> dict[str, Any]:
+    """Rank Hermes-Dojo weaknesses from the raw vault (fallback: errors.jsonl clusters)."""
+    rankings: list[Any] = []
+    try:
+        from omega_core.raw_vault import dojo_weakness_report
+        _rep = dojo_weakness_report(paths=paths)
+        if isinstance(_rep, dict):
+            rankings = list(_rep.get("rankings") or [])
+        elif isinstance(_rep, list):
+            rankings = list(_rep)
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("outer_loop_dojo_rank", _exc, hot=True)
+        try:
+            rankings = [{"target": str(c)} for c in _errors_jsonl_clusters()]
+        except Exception as _exc2:
+            from omega_core.errors import swallow as _sw2
+            _sw2("outer_loop_dojo_fallback", _exc2, hot=True)
+            rankings = []
+    _clean: list[dict[str, Any]] = []
+    for _entry in rankings:
+        if not isinstance(_entry, dict):
+            continue
+        _tgt = str(_entry.get("target") or "").strip()
+        if not _tgt.endswith(".py"):
+            continue
+        if os.path.isabs(_tgt) and not (Path(repo_root) / _tgt).is_file():
+            continue
+        _clean.append({**_entry, "target": _tgt})
+    _top = ""
+    for _entry in _clean:
+        _tgt = str(_entry.get("target") or "")
+        if any(pat in _tgt.replace("\\", "/") for pat in PROTECTED_PATTERNS):
+            continue
+        _top = _tgt
+        break
+    return {"ok": True, "top_target": _top, "rankings": _clean}
+
+
+def stage_candidate_with_manifest(
+    run_id: str,
+    diff_text: str,
+    eval_result: dict[str, Any],
+    *,
+    predicted_delta: float = 0.01,
+    horizon_hours: float = 24.0,
+    state_dir: Path = STATE_DIR,
+) -> dict[str, Any]:
+    """Stage-mode 24h decision manifest: patch + manifest on disk, live repo untouched."""
+    _safe = re.sub(r"[^A-Za-z0-9_-]+", "_", str(run_id or "run")).strip("._-") or "run"
+    _dir = Path(state_dir) / "staged"
+    _dir.mkdir(parents=True, exist_ok=True)
+    _patch_path = _dir / f"{_safe}.patch"
+    _manifest_path = _dir / f"{_safe}_decision_manifest.json"
+    _sha = hashlib.sha256(str(diff_text or "").encode("utf-8")).hexdigest()
+    _now = time.time()
+    _manifest: dict[str, Any] = {
+        "run_id": _safe,
+        "mode": "stage",
+        "sha256": _sha,
+        "predicted_delta": float(predicted_delta),
+        "horizon_hours": float(horizon_hours),
+        "created_ts": _now,
+        "expires_ts": _now + float(horizon_hours) * 3600.0,
+        "auto_revert_if_unmet": True,
+        "promote_cmd": f"omega outer-loop promote {_safe}",
+        "eval": eval_result,
+    }
+    _tmp_patch = _patch_path.with_suffix(_patch_path.suffix + f".tmp{os.getpid()}")
+    _tmp_patch.write_text(str(diff_text or ""), encoding="utf-8")
+    os.replace(_tmp_patch, _patch_path)
+    _tmp_mf = _manifest_path.with_suffix(".json.tmp" + str(os.getpid()))
+    _tmp_mf.write_text(fast_json.dumps(_manifest, indent=2), encoding="utf-8")
+    os.replace(_tmp_mf, _manifest_path)
+    return {
+        "ok": True,
+        "run_id": _safe,
+        "mode": "stage",
+        "patch_path": str(_patch_path),
+        "manifest_path": str(_manifest_path),
+    }
 
 
 def run_llm_outer_loop(
@@ -642,6 +854,7 @@ def run_llm_outer_loop(
     relay_mode: bool = True,
     plateau_patience: int = 2,
     stretch_target: float | None = None,
+    stage_mode: bool = True,
 ) -> dict[str, Any]:
     """Full Meta-Harness / Self-Harness loop using $0 llm_pool proposer + worktree validation."""
     from omega_core.llm_pool import call_free_llm
@@ -757,6 +970,25 @@ def run_llm_outer_loop(
             cand_fitness_f = float(cand_fitness) if cand_fitness is not None else None
         except (TypeError, ValueError):
             cand_fitness_f = None
+        if stage_mode and ev.get("decision") == "ACCEPTED":
+            try:
+                _base_f = float((baseline.get("score") or {}).get("fitness", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                _base_f = 0.0
+            _pred = float(cand_fitness_f - _base_f) if cand_fitness_f is not None and cand_fitness_f > _base_f else 0.01
+            try:
+                _sdir = Path(candidates_dir).parent if candidates_dir else STATE_DIR
+                ev["staged"] = stage_candidate_with_manifest(
+                    str(ev.get("run_id") or f"{norm_target}_iter{idx + 1}"),
+                    diff_text,
+                    ev,
+                    predicted_delta=_pred,
+                    state_dir=_sdir,
+                )
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+                _sw("outer_loop_stage_manifest", _exc, hot=True)
+                ev["staged"] = {"ok": False, "error": f"{type(_exc).__name__}: {_exc}"}
         if ev.get("decision") == "ACCEPTED" and cand_fitness_f is not None and cand_fitness_f > best_fitness:
             best_fitness = cand_fitness_f
             stagnant_rounds = 0
@@ -982,6 +1214,7 @@ def main_outer_loop(argv: list[str] | None = None) -> int:
     p_prom = sub.add_parser("promote", help="Apply an ACCEPTED candidate patch to the repo")
     p_prom.add_argument("run_id", help="Run ID (e.g. run_001)")
 
+    sub.add_parser("dojo", help="Rank Hermes-Dojo weaknesses from raw vault failures")
     sub.add_parser("status", help="Show candidate history and MAP-Elites archive")
 
     args = parser.parse_args(argv or ["status"])
@@ -1004,6 +1237,8 @@ def main_outer_loop(argv: list[str] | None = None) -> int:
         )
     elif args.action == "promote":
         out = promote_run(args.run_id)
+    elif args.action == "dojo":
+        out = mine_dojo_weakness()
     else:
         out = get_status()
 

@@ -66,7 +66,15 @@ def get_error_summary_24h() -> dict[str, Any]:
                     try:
                         row = json.loads(line)
                         if int(row.get("ts", 0)) >= cutoff:
-                            counts[str(row.get("tag", "unknown"))] += 1
+                            if "tag" in row and row.get("tag"):
+                                counts[str(row["tag"])] += 1
+                            elif "kind" in row:
+                                kind = str(row.get("kind") or "")
+                                if kind in ("hook_block", "user_abort"):
+                                    continue
+                                counts[f"{kind}:{row.get('tool') or 'general'}"] += 1
+                            else:
+                                counts["unknown"] += 1
                     except Exception:
                         continue
         except Exception:

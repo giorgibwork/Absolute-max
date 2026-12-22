@@ -179,9 +179,29 @@ READ_ONLY_CMD_RX = re.compile(
     r"sed\s+-n|awk\s+['\"]?\{print|wc|file|stat|pwd|echo)\b"
 )
 WORKSPACE_CMD_RX = re.compile(
-    r"^(?:git\s+(?:add|commit)|python3?\s+-m\s+(?:unittest|compileall|pytest)|"
-    r"make|cargo\s+test|node\s+--check|bash\s+-n|ruff\s+check)\b"
+    r"^(?:git\s+(?:add|commit|apply|checkout|stash|rm|mv|reset|restore|cherry-pick)\b|"
+    r"python3?\s+-m\s+(?:unittest|compileall|pytest|omega_core\.cli)\b|"
+    r"(?:~/.local/bin/)?(?:omega|omega-code|opencode)\b|"
+    r"gh\s+(?:run|pr\s+(?:list|view|checks)|workflow\s+list)\b|"
+    r"make\b|cargo\s+(?:test|build|check)\b|node\s+--check\b|bash\s+-n\b|ruff\s+check\b)"
 )
+
+_PATH_ARG_KEYS = frozenset({
+    "path",
+    "file",
+    "file_path",
+    "filepath",
+    "target_file",
+    "targetfile",
+    "target_path",
+    "targetpath",
+    "absolute_path",
+    "absolutepath",
+    "destination",
+    "dest_path",
+    "destpath",
+    "notebook_path",
+})
 
 
 @dataclass
@@ -292,7 +312,10 @@ def _collect_path_values(obj: Any, out: list[str], *, depth: int = 0) -> None:
     if isinstance(obj, dict):
         for key, value in obj.items():
             key_lc = str(key).lower()
-            if isinstance(value, str) and any(token in key_lc for token in ("path", "file", "target", "destination")):
+            if isinstance(value, str) and (
+                key_lc in _PATH_ARG_KEYS
+                or key_lc.endswith(("_path", "path", "_file", "file"))
+            ):
                 out.append(value)
             _collect_path_values(value, out, depth=depth + 1)
     elif isinstance(obj, (list, tuple)):
@@ -432,10 +455,10 @@ def classify_command(cmd: str) -> tuple[str, int, str]:
     for rx, reason in EXTERNAL_MUTATION_PATTERNS:
         if rx.search(cmd):
             return "EXTERNAL_MUTATION", R3_EXTERNAL_APPROVED, reason
+    if READ_ONLY_CMD_RX.match(cmd) and not MUTATING_CMD_RX.search(cmd):
+        return "READ", R0_READONLY, "Allowlisted read-only command."
     if MUTATING_CMD_RX.search(cmd) or WORKSPACE_CMD_RX.match(cmd):
         return "WORKSPACE_MUTATION", R2_WORKSPACE, "Workspace write/mutation command."
-    if READ_ONLY_CMD_RX.match(cmd):
-        return "READ", R0_READONLY, "Allowlisted read-only command."
     return "UNKNOWN_COMMAND", R3_EXTERNAL_APPROVED + 1, "Unrecognized shell command; fail closed."
 
 
@@ -523,7 +546,7 @@ def _evaluate_tool_call_unchecked(
         or args.get("AbsolutePath")
         or args.get("filePath")
         or args.get("file")
-        or args.get("target")
+        or args.get("target_path")
         or args.get("destination")
         or args.get("notebook_path")
         or args.get("file_path")
@@ -714,10 +737,15 @@ def _evaluate_tool_call_unchecked(
         "read_file", "read", "view_file", "get_file", "cat",
         "list", "list_dir", "search", "search_web", "grep", "status", "ping",
         "ask_question", "send_message", "list_resources", "read_resource",
+        "call_mcp_tool",
         "mcp_gemini-api_gemini-api-docs_gemini_search_docs",
         "mcp_gemini-api_gemini-api-docs_gemini_get_doc",
         "mcp_context7_context7_resolve-library-id",
         "mcp_context7_context7_query-docs",
+        "codegraph_find_symbol", "codegraph_file_outline", "codegraph_trace_callers",
+        "codegraph_blast_radius", "codegraph_call_path", "codegraph_read_symbol",
+        "codegraph_relations", "codegraph_impacted_tests",
+        "raw_describe_sessions", "raw_fts_search", "raw_sql_query", "raw_read_event",
     }
     _ORCHESTRATION_TOOLS = {
         "manage_task", "invoke_subagent", "define_subagent", "manage_subagents",

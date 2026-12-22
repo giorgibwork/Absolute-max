@@ -327,6 +327,23 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                             _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
                         _u_reason = "Unified reasoning gate: " + str(_u.get("reason", ""))[:200]
                         _ace_reflect_veto(f"unified_gate: {_u_reason}")
+                        try:
+                            from omega_core.critic import format_audit_footer as _fmt_footer
+                            _u_crit = critique_response(
+                                req,
+                                draft,
+                                timeout_s=8,
+                                tool_events=turn["tool_events"],
+                                failed_tools=turn["failed_tools"],
+                                verification_ran=bool(turn["verification_ran"] or tests_passed),
+                                code_edited=code_edited,
+                                tests_passed=tests_passed,
+                                use_llm=False,
+                                paths=p,
+                            )
+                            _u_reason = _u_reason[:300] + "\n" + _fmt_footer(_u_crit if isinstance(_u_crit, dict) else {})
+                        except Exception as _exc:
+                            _omega_swallow("stop_verify_unified_footer", _exc, hot=True)
                         return {"decision": "continue", "reason": _u_reason}
             except Exception as _exc:
                 from omega_core.errors import swallow as _sw
@@ -438,7 +455,7 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                                 "r = critique_response(req_arg or t['user_request'], t['assistant_response'], "
                                 "tool_events=t['tool_events'], failed_tools=t['failed_tools'], "
                                 "verification_ran=bool(t['verification_ran']), use_llm=True); "
-                                "r['verdict'] == 'REVISE' and atomic_json_write(ap, {'ts': int(time.time()), 'model': r.get('critic_model'), 'critique': r.get('critique',''), 'missed': r.get('missed_requirements',[])[:3], 'unverified': r.get('unverified_claims',[])[:3]})"
+                                "r['verdict'] == 'REVISE' and atomic_json_write(ap, {'ts': int(time.time()), 'model': r.get('critic_model'), 'critique': r.get('critique',''), 'missed': r.get('missed_requirements',[])[:3], 'unverified': r.get('unverified_claims',[])[:3], 'blind_spots': r.get('blind_spots', [])[:4], 'structural_impossibilities': r.get('structural_impossibilities', [])[:3]})"
                             )
                             _sp.Popen(
                                 [_py, "-c", _bg_code, tpath, (req or "")[:1200], _alert_path],
@@ -466,12 +483,15 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                         atomic_json_write(st_path, state)
                     except Exception as _exc:
                         _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
+                    try:
+                        from omega_core.critic import format_audit_footer
+                        _footer = format_audit_footer(crit)
+                    except Exception as _exc:
+                        _omega_swallow("stop_verify_footer", _exc, hot=True)
+                        _footer = "Blind Spots: none detected\nStructural Limits (structural impossibilities): none stated"
                     return {
                         "decision": "continue",
-                        "reason": (
-                            f"[OMEGA Independent Skeptical Critic ({crit.get('critic_model')}) -> REVISE] "
-                            f"{crit.get('critique', '')[:500]}"
-                        ),
+                        "reason": f"[OMEGA Independent Skeptical Critic ({crit.get('critic_model')}) -> REVISE] {crit.get('critique', '')[:420]}\n{_footer}",
                     }
 
         # 3. Compounding synthesis: mine this finished turn into the running ledger (0 tokens, <5ms).

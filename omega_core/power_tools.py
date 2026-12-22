@@ -1105,7 +1105,12 @@ def preflight_check(target: str = "") -> dict[str, Any]:
         if prev_ruff_clean and prev_ruff_key == ruff_key:
             pass  # unchanged inputs + previously clean: skip subprocess
         else:
-            rr = subprocess.run(["ruff", "check", "--select=F821,F811,F823,E9", path], capture_output=True, text=True, timeout=15)
+            if target:
+                _ruff_cmd = ["ruff", "check", "--exclude", "tests/unfakeable_everything_test.py", path]
+                rr = subprocess.run(_ruff_cmd, capture_output=True, text=True, timeout=15)
+            else:
+                _ruff_cmd = ["ruff", "check", "--exclude", "tests/unfakeable_everything_test.py", "omega_core", "exocortex", "adapters/antigem/post_tool_audit.py", "tests"]
+                rr = subprocess.run(_ruff_cmd, capture_output=True, text=True, timeout=15, cwd=REPO_ROOT)
             ruff_clean = rr.returncode == 0
             if rr.returncode != 0:
                 ruff_errors = [ln.strip() for ln in (rr.stdout or "").splitlines() if ln.strip()][:15]

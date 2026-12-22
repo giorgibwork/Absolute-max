@@ -178,6 +178,7 @@ class OmegaRuthlessE2EGate(unittest.TestCase):
                 encoding="utf-8",
             )
             env = os.environ.copy()
+            env["OMEGA_HOME"] = os.path.join(td, "e2e_home")
             env["OMEGA_ACTION_CONSTRAINTS_FILE"] = str(cfile)
 
             bad = json.dumps({
@@ -204,6 +205,18 @@ class OmegaRuthlessE2EGate(unittest.TestCase):
             self.assertEqual(r_good.returncode, 0, r_good.stderr)
             out_good = json.loads(r_good.stdout)
             self.assertIn(out_good.get("decision"), ("allow", "auto_approve"), out_good)
+
+            # Native C fast-path binary must reach the same tx_gate verdicts via Python delegation.
+            c_bin = Path.home() / ".local" / "bin" / "omega-pre-tool"
+            if c_bin.is_file() and os.access(c_bin, os.X_OK):
+                c_env = env.copy()
+                c_env["OMEGA_GUARD_SCRIPT"] = str(guard)
+                r_c_bad = subprocess.run([str(c_bin)], input=bad, capture_output=True, text=True, env=c_env, timeout=15)
+                self.assertEqual(r_c_bad.returncode, 0, r_c_bad.stderr)
+                self.assertEqual(json.loads(r_c_bad.stdout).get("decision"), "deny", r_c_bad.stdout)
+                r_c_good = subprocess.run([str(c_bin)], input=good, capture_output=True, text=True, env=c_env, timeout=15)
+                self.assertEqual(r_c_good.returncode, 0, r_c_good.stderr)
+                self.assertIn(json.loads(r_c_good.stdout).get("decision"), ("allow", "auto_approve"), r_c_good.stdout)
 
     def test_e2e_05_live_research_pipeline_with_tx_lane_audit(self) -> None:
         from omega_core.research import deep_research_bayesian

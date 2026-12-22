@@ -14,14 +14,17 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 from pathlib import Path
+from typing import Any
 
 _REPO = os.path.expanduser("~/projects/Absolute-max")
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
 from omega_core import (  # noqa: E402
+    OmegaPaths,
     append_grepmem_fast,
     atomic_json_write,
     ensure_dirs,
@@ -57,7 +60,7 @@ TEST_EXEC_RX = re.compile(
 )
 NON_TEST_PREFIX_RX = re.compile(r"^\s*(?:echo|printf|grep|rg|cat|head|tail|sed|awk)\b", re.IGNORECASE)
 WRITE_TOOL_NAMES = {"write_file", "edit_file", "write_to_file", "replace_file_content", "multi_replace_file_content"}
-CODE_EXTS = (".py", ".sh", ".js", ".ts")
+CODE_EXTS = (".py", ".sh", ".js", ".ts", ".c", ".h")
 
 
 def _last_hash(audit_path: str) -> str:
@@ -77,23 +80,21 @@ def _last_hash(audit_path: str) -> str:
     return "0" * 64
 
 
-def main() -> None:
-    raw = sys.stdin.read()
-    try:
-        payload = json.loads(raw) if raw.strip() else {}
-    except Exception:
-        print("{}")
-        return
+def process_post_tool_payload(payload: dict[str, Any], *, paths: OmegaPaths | None = None) -> dict[str, Any]:
+    t0_post = time.perf_counter()
     if not isinstance(payload, dict):
-        print("{}")
-        return
-
-    paths = get_paths()
+        return {}
+    paths = paths or get_paths()
     ensure_dirs(paths)
+    p = paths
 
     tc = payload.get("toolCall") or {}
+    if not isinstance(tc, dict):
+        tc = {}
     tool = str(tc.get("name") or "")
     args = tc.get("args") or {}
+    if not isinstance(args, dict):
+        args = {}
     cmd = str(
         args.get("CommandLine")
         or args.get("command")
@@ -101,12 +102,14 @@ def main() -> None:
         or args.get("Path")
         or args.get("TargetFile")
         or args.get("AbsolutePath")
+        or args.get("filePath")
         or args.get("file_path")
         or args.get("path")
         or ""
     )
     conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"
     err = str(payload.get("error") or "")
+    _out_txt = str(payload.get("output") or payload.get("result") or payload.get("stdout") or "")
     _v20_spill_large_output(tool, payload)
 
     # 1. Flock-safe lossless post-compact anchor update (<3ms, 0 LLM tokens)
@@ -132,6 +135,26 @@ def main() -> None:
     except Exception as _exc:
         from omega_core.errors import swallow as _sw
         _sw("post_tool_monitor", _exc, hot=True)
+
+    # 1d. Lossless L2 Raw Event Vault hook (full un-truncated cmd/output)
+    dt_post_ms = (time.perf_counter() - t0_post) * 1000.0
+    try:
+        from omega_core.raw_vault import record_raw_event
+        record_raw_event(
+            conv_id,
+            "tool_call",
+            tool_name=tool,
+            cmd=cmd,
+            args=args if isinstance(args, dict) else {},
+            output=_out_txt,
+            err=err,
+            ok=not bool(err),
+            elapsed_ms=dt_post_ms,
+            paths=p,
+        )
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("post_tool_raw_vault", _exc, hot=True)
 
     # 2. Flock-safe SHA-256 hash-chained audit log (rotates ONLY when >120KB, zero whole-file read per call)
     cmd_hash = hashlib.sha256(f"{tool}:{cmd}".encode()).hexdigest()[:16]
@@ -178,6 +201,7 @@ def main() -> None:
 
     # 4. Flock-safe per-session SPIDES taint + circuit-breaker + Stop-hook verification state
     st_path = os.path.join(paths.state_dir, f"{conv_id}.json")
+    served_to_credit: list[str] = []
 
     def _update_state() -> None:
         state = {
@@ -200,6 +224,11 @@ def main() -> None:
             except Exception as _exc:
                 from omega_core.errors import swallow as _sw
                 _sw("post_tool_state_load", _exc, hot=True)
+
+        served = state.get("served_memory_keys") or []
+        if isinstance(served, list) and served:
+            served_to_credit.extend(str(k) for k in served)
+            state["served_memory_keys"] = []
 
         # Do NOT taint on local zero-network `--query-only` / `--offline` / `--fast` commands
         if (WEB_RX.search(tool) or WEB_RX.search(cmd)) and not LOCAL_ONLY_RX.search(cmd):
@@ -243,10 +272,51 @@ def main() -> None:
     except Exception as e:
         sys.stderr.write(f"[omega post_tool_audit state_err] {type(e).__name__}: {e}\n")
 
+    # Offload AEL SQLite feedback to a background thread so PostToolUse never blocks on SQLite locks
+    if served_to_credit:
+        def _bg_credit(keys: list[str], positive: bool) -> None:
+            try:
+                from omega_core.memory import KnowledgeFabric
+                kf = KnowledgeFabric(p)
+                for k in keys:
+                    try:
+                        kf.record_memory_feedback(k, positive=positive, note=f"turn:{'ok' if positive else 'fail'}")
+                    except Exception as _exc:
+                        from omega_core.errors import swallow as _sw
+                        _sw("post_tool_ael_credit", _exc, hot=True)
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+                _sw("post_tool_ael_credit_bg", _exc, hot=True)
+        threading.Thread(target=_bg_credit, args=(list(served_to_credit), not bool(err)), daemon=True).start()
+
+    dt_post_ms = (time.perf_counter() - t0_post) * 1000.0
+    if err or dt_post_ms >= 250.0:
+        try:
+            from omega_core.self_heal import record_friction
+            _err_low = err.lower()
+            if err and ("context canceled" in _err_low or "aborted" in _err_low) and dt_post_ms < 50.0:
+                _fkind = "user_abort"
+            else:
+                _fkind = "tool_error" if err else "hook_slow"
+            record_friction(
+                _fkind,
+                tool=tool,
+                reason=err[:160] if err else f"post_tool took {dt_post_ms:.1f}ms",
+                cmd_preview=cmd[:120],
+                elapsed_ms=dt_post_ms,
+                conv_id=conv_id,
+                paths=p,
+            )
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("post_tool_friction", _exc, hot=True)
+
     nudges = []
     if bash_streak >= 3:
+        _hard = bash_streak >= 6 or os.environ.get("OMEGA_HARD_CODEMODE", "0") == "1"
+        _prefix = "[OMEGA CodeMode HARD GATE]" if _hard else "[OMEGA CodeMode Enforcer]"
         nudges.append(
-            f"[OMEGA CodeMode Enforcer] {bash_streak} sequential bash calls in a row detected. "
+            f"{_prefix} {bash_streak} sequential bash calls in a row detected. "
             "Batch remaining reads, patches, and tests into ONE `omega codemode run -` or single Python script."
         )
     _sl = _mon_res.get("semantic_lint") if isinstance(_mon_res, dict) else None
@@ -258,9 +328,22 @@ def main() -> None:
     if nudges:
         nudge = "\n".join(nudges)
         sys.stderr.write(nudge + "\n")
-        print(json.dumps({"additionalContext": nudge}))
-    else:
+        return {"additionalContext": nudge}
+    return {}
+
+
+def main() -> None:
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except Exception:
         print("{}")
+        return
+    if not isinstance(payload, dict):
+        print("{}")
+        return
+    res = process_post_tool_payload(payload)
+    print(json.dumps(res))
 
 
 if __name__ == "__main__":

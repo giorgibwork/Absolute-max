@@ -21,15 +21,19 @@ _REPO = os.environ.get("OMEGA_REPO") or os.path.expanduser("~/projects/Absolute-
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
-from omega_core import R0_READONLY, R3_EXTERNAL_APPROVED
+from omega_core import R0_READONLY, R3_EXTERNAL_APPROVED, OmegaPaths
 from omega_core.kernel import evaluate_tool_call
 
 
-def main() -> None:
-    raw = sys.stdin.read()
+def evaluate_pre_tool_raw(
+    raw_stdin: str,
+    *,
+    caller_ring_raw: str | None = None,
+    paths: OmegaPaths | None = None,
+) -> tuple[int, str]:
+    raw = raw_stdin or ""
     if not raw.strip():
-        print(json.dumps({"decision": "deny", "reason": "Fail-closed PreToolUse gate: empty hook payload."}))
-        return
+        return 0, json.dumps({"decision": "deny", "reason": "Fail-closed PreToolUse gate: empty hook payload."}, ensure_ascii=False) + "\n"
     try:
         payload = json.loads(raw)
         parse_err = False
@@ -37,7 +41,7 @@ def main() -> None:
         payload = None
         parse_err = True
 
-    raw_ring = os.environ.get("OMEGA_CALLER_RING")
+    raw_ring = caller_ring_raw
     if raw_ring is None:
         ring = R0_READONLY
     else:
@@ -46,7 +50,7 @@ def main() -> None:
         except ValueError:
             ring = R0_READONLY
     try:
-        dec = evaluate_tool_call(payload, caller_ring=ring, raw_parse_error=parse_err)
+        dec = evaluate_tool_call(payload, caller_ring=ring, raw_parse_error=parse_err, paths=paths)
     except Exception as exc:
         from omega_core.kernel import GateDecision
 
@@ -59,6 +63,7 @@ def main() -> None:
                 str(payload.get("conversationId") or "default"),
                 str(_tc.get("name") or ""),
                 _tc.get("args") or {},
+                paths=paths,
             )
             _strict_cage = os.environ.get("OMEGA_STRICT_COG_CAGE") == "1"
             if not _ok_cog and (_strict_cage or _cog_code in ("USER_VETO_BLOCK", "KV_CACHE_SHIELD", "LAZY_SEARCH_BLOCK", "LAZY_SEARCH_SPAM", "TEST_TAMPER_BLOCK", "ROLE_CONTRACT_BLOCK")):
@@ -67,15 +72,23 @@ def main() -> None:
         except Exception as _exc:
             from omega_core.errors import swallow as _sw
             _sw("pre_tool_cog", _exc, hot=True)
-    if dec.decision in ("allow", "auto_approve") and isinstance(payload, dict):
+    _tc0 = (payload.get("toolCall") or {}) if isinstance(payload, dict) else {}
+    _args0 = _tc0.get("args") if isinstance(_tc0, dict) else {}
+    _has_explicit_constraints = isinstance(
+        (payload.get("constraints") or _args0.get("constraints")) if isinstance(payload, dict) else None, dict
+    )
+    if isinstance(payload, dict) and (dec.decision in ("allow", "auto_approve") or _has_explicit_constraints):
         try:
             _tc = payload.get("toolCall") or {}
             _args = _tc.get("args") if isinstance(_tc.get("args"), dict) else {}
             _constraints = payload.get("constraints") or _args.get("constraints")
             if not isinstance(_constraints, dict):
-                _cpath = os.environ.get("OMEGA_ACTION_CONSTRAINTS_FILE") or os.path.expanduser(
-                    "~/.antigem/state/action_constraints.json"
-                )
+                _cpath = os.environ.get("OMEGA_ACTION_CONSTRAINTS_FILE")
+                if not _cpath:
+                    if paths is not None:
+                        _cpath = os.path.join(str(paths.state_dir), "action_constraints.json")
+                    else:
+                        _cpath = os.path.expanduser("~/.antigem/state/action_constraints.json")
                 if _cpath and os.path.isfile(_cpath):
                     with open(_cpath, encoding="utf-8") as _cf:
                         _loaded = json.load(_cf)
@@ -140,11 +153,18 @@ def main() -> None:
                 reason=dec.reason,
                 cmd_preview=prev,
                 conv_id=str((payload or {}).get("conversationId") or "default") if isinstance(payload, dict) else "default",
+                paths=paths,
             )
         except Exception as _exc:
             from omega_core.errors import swallow as _sw
             _sw("pre_tool_friction", _exc, hot=True)
-    print(json.dumps(dec.to_hook_json(), ensure_ascii=False))
+    return 0, json.dumps(dec.to_hook_json(), ensure_ascii=False) + "\n"
+
+
+def main() -> None:
+    raw = sys.stdin.read()
+    _, out = evaluate_pre_tool_raw(raw, caller_ring_raw=os.environ.get("OMEGA_CALLER_RING"))
+    sys.stdout.write(out)
 
 
 if __name__ == "__main__":

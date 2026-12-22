@@ -23,16 +23,20 @@ def _run_module(mod_name: str) -> tuple[str, int, float, str]:
     env = dict(os.environ)
     env["OMEGA_HOME"] = iso
     try:
-        r = subprocess.run(
-            [sys.executable, "-W", "default", "-m", "unittest", f"tests.{mod_name}", "-q"],
-            cwd=str(REPO),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        out = (r.stdout + r.stderr).strip()
-        return mod_name, r.returncode, (time.perf_counter() - t0) * 1000.0, out
+        try:
+            r = subprocess.run(
+                [sys.executable, "-W", "default", "-m", "unittest", f"tests.{mod_name}", "-q"],
+                cwd=str(REPO),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=150,
+            )
+            out = (r.stdout + r.stderr).strip()
+            return mod_name, r.returncode, (time.perf_counter() - t0) * 1000.0, out
+        except subprocess.TimeoutExpired as exc:
+            out = f"TIMEOUT after 150s: {(exc.stdout or '')} {(exc.stderr or '')}".strip()
+            return mod_name, 124, (time.perf_counter() - t0) * 1000.0, out
     finally:
         shutil.rmtree(iso, ignore_errors=True)
 

@@ -8,12 +8,15 @@ evidence digest if both live backends are unavailable.
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from typing import Any
 
 from . import OmegaPaths, get_paths
@@ -50,11 +53,71 @@ def _invoke_opencode_free(prompt: str, timeout_s: int = 45, model: str = "kilo/k
         return {"ok": False, "text": "", "error": f"opencode_error: {exc}"}
 
 
+def _load_gemini_rest_key() -> str:
+    k = os.environ.get("GEMINI_API_KEY", "").strip()
+    if k:
+        return k
+    env_p = os.path.expanduser("~/.omega_env")
+    if os.path.isfile(env_p):
+        try:
+            with open(env_p, encoding="utf-8", errors="ignore") as _f:
+                txt = _f.read()
+            m = re.search(r"^(?:export\s+)?GEMINI_API_KEY=([^\s#]+)", txt, re.M)
+            if m:
+                return m.group(1).strip().strip('"').strip(chr(39))
+        except OSError:
+            return ""
+    return ""
+
+
+def _invoke_gemini_rest_fast(prompt: str, timeout_s: int = 12) -> dict[str, Any]:
+    """Fast direct Gemini REST call ($0 key) — bypasses slow agy/opencode on quota/auth failure."""
+    key = _load_gemini_rest_key()
+    if not key:
+        return {"ok": False, "text": "", "error": "gemini_rest_no_key", "model": ""}
+    last_err = ""
+    for model in ("gemini-3.5-flash-lite", "gemini-helium"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        body = json.dumps({"contents": [{"parts": [{"text": str(prompt or "")}]}]}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=max(2, int(timeout_s))) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
+            text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
+            if text:
+                return {"ok": True, "text": text, "error": "", "model": model}
+            last_err = "gemini_rest_empty"
+        except urllib.error.HTTPError as exc:
+            try:
+                detail = exc.read().decode("utf-8", errors="ignore")[:200] if hasattr(exc, "read") else str(exc)
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+                _sw("jury_rest_http_read", _exc, hot=True)
+                detail = str(exc)[:200]
+            finally:
+                try:
+                    exc.close()
+                except Exception as _exc:
+                    from omega_core.errors import swallow as _sw
+                    _sw("jury_rest_http_close", _exc, hot=True)
+            last_err = f"gemini_rest_http_{getattr(exc, 'code', 'err')}: {detail}"
+        except Exception as exc:
+            last_err = f"gemini_rest_error: {type(exc).__name__}: {exc}"
+    return {"ok": False, "text": "", "error": last_err or "gemini_rest_failed", "model": ""}
+
+
 class AsymmetricJury:
     def __init__(self, paths: OmegaPaths | None = None, fabric: IntelligenceFabric | None = None):
         self.paths = paths or get_paths()
         self.fabric = fabric or IntelligenceFabric(self.paths)
         self.tools_dir = os.path.expanduser("~/tools")
+        self._rest_invoker = _invoke_gemini_rest_fast
 
     def deliberate(
         self,
@@ -132,10 +195,45 @@ class AsymmetricJury:
             else:
                 judge_used = judge_model
 
+        _rest_used = False
+        if _is_fatal_quota_or_auth(b_res) or _is_fatal_quota_or_auth(p_res) or _is_fatal_quota_or_auth(j_res):
+            def _rest_call(_prompt: str) -> dict[str, Any]:
+                try:
+                    _r = self._rest_invoker(_prompt, timeout_s=12)
+                    return _r if isinstance(_r, dict) else {"ok": False, "text": "", "error": "gemini_rest_bad_result"}
+                except Exception as _exc:
+                    from omega_core.errors import swallow as _sw
+                    _sw("jury_rest_invoker", _exc, hot=True)
+                    return {"ok": False, "text": "", "error": f"gemini_rest_invoker_error: {_exc}"}
+
+            _rb = _rest_call(b_prompt)
+            if _rb.get("ok") and str(_rb.get("text") or "").strip():
+                b_res = _rb
+                builder_used = str(_rb.get("model") or "gemini-3.5-flash-lite")
+            _rp = _rest_call(p_prompt)
+            if _rp.get("ok") and str(_rp.get("text") or "").strip():
+                p_res = _rp
+                prosecutor_used = str(_rp.get("model") or "gemini-3.5-flash-lite")
+            _rj_prompt = (
+                f"Today is {today}. Role: INDEPENDENT EVIDENCE JUDGE.\n"
+                f"Question: {question}\n\n"
+                f"=== BUILDER ({builder_used}) ===\n{str(b_res.get('text', ''))[:3500]}\n\n"
+                f"=== HOSTILE PROSECUTOR ({prosecutor_used}) ===\n{str(p_res.get('text', ''))[:3500]}\n\n"
+                "Reconcile strictly on evidence. Compress obvious mainstream advice to 1 line; expand ONLY verified "
+                "[ALPHA / NON-CONSENSUS] insights with exact URLs/locators. Preserve unresolved contradictions.\n"
+                "Output plain-English vertical bullets starting with `NEXT:` and these EXACT headings:\n"
+                "## Evidence\n## Contrarian / Non-Consensus Point\n## Falsification Check\n## UNVERIFIED\n"
+            )
+            _rj = _rest_call(_rj_prompt)
+            if _rj.get("ok") and str(_rj.get("text") or "").strip():
+                j_res = _rj
+                judge_used = str(_rj.get("model") or "gemini-3.5-flash-lite")
+                _rest_used = True
+
         final_md = (j_res.get("text") or "").strip()
         _errs = [e for e in (b_res.get("error"), p_res.get("error"), j_res.get("error")) if e]
         llm_ok = bool(j_res.get("ok") and p_res.get("ok") and b_res.get("ok") and final_md)
-        mode = "llm_3model_jury"
+        mode = "gemini_rest_fast_jury" if _rest_used and llm_ok else "llm_3model_jury"
 
         if not llm_ok and allow_opencode_failover and (positive_evidence or hostile_evidence):
             oc_prompt = (

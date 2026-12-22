@@ -284,6 +284,53 @@ def format_audit_footer(result: dict[str, Any]) -> str:
     return f"Blind Spots: {blind_text}\nStructural Limits (structural impossibilities): {structural_text}"
 
 
+def build_cognitive_prism(user_request: str, *, branch: str = "") -> str:
+    """Compact Super-Hermes 3-line cognitive prism for the routed harness branch."""
+    req = str(user_request or "")
+    if not branch:
+        try:
+            from omega_core.decisions import route_harness_branch
+            branch = str(route_harness_branch(req, use_api=False).get("branch") or "SURGICAL_CODE")
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("critic_prism_route", _exc, hot=True)
+            branch = "SURGICAL_CODE"
+    low = req.lower()
+    if any(k in low for k in ("concurren", "race", "daemon", "socket", "thread", "lock")):
+        temporal = "concurrent turns may race daemon/socket state; a stale write can clobber fresh state"
+        boundary = "daemon socket and shared state files are the trust boundary; untrusted payloads must fail closed"
+        falsifier = "two overlapping turns both commit conflicting state without detection"
+    elif any(k in low for k in ("sql", "sqlite", "database", "db")):
+        temporal = "summaries written after events can drift from the lossless record"
+        boundary = "SQLite WAL/raw vault is the substrate; writes must stay atomic and read-only queries fail closed"
+        falsifier = "a summary lookup returns text that no raw event supports"
+    elif any(k in low for k in ("research", "arxiv", "paper", "literature", "benchmark")):
+        temporal = "evidence ages; a stale source can outrank a fresher primary one"
+        boundary = "primary sources only; secondary chatter is not evidence substrate"
+        falsifier = "the top claim traces to no primary URL or exact locator"
+    elif any(k in low for k in ("build", "implement", "end-to-end", "pillar", "autonomous")):
+        temporal = "partial implementation can look done while later pillars remain unwired"
+        boundary = "repo files and live binaries are the boundary; stage mode must not mutate live files"
+        falsifier = "an ACCEPTED candidate mutates the live repo without a staged manifest"
+    else:
+        temporal = "the failure may already have happened before this turn started"
+        boundary = "the smallest live boundary (file, socket, or API) must be verified directly"
+        falsifier = "the claimed fix passes text checks but fails a live boundary probe"
+    if branch == "HOSTILE_AUDIT":
+        temporal += "; hostile review must assume the draft hides a failure"
+    elif branch == "APEX_RESEARCH":
+        boundary += "; rank by measured effect size, not citation count"
+    elif branch == "AUTONOMOUS_BUILD":
+        temporal += "; each pillar needs its own live proof before promotion"
+    return (
+        f'<omega_prism branch="{branch}">\n'
+        f"1. Temporal/Failure: {temporal}\n"
+        f"2. Boundary/Substrate: {boundary}\n"
+        f"3. Falsifier/Invariant: {falsifier}\n"
+        "</omega_prism>"
+    )
+
+
 def deterministic_critique(
     user_request: str,
     draft_response: str,

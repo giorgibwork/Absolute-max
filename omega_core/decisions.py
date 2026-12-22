@@ -25,6 +25,8 @@ FALLBACK_DECISION_MODEL = "models/gemini-decision-1"
 DEFAULT_MODEL = DEFAULT_DECISION_MODEL
 DECISION2_FALLBACK_STATUSES = frozenset({404, 429, 503})
 
+HARNESS_BRANCHES = ("SURGICAL_CODE", "APEX_RESEARCH", "HOSTILE_AUDIT", "AUTONOMOUS_BUILD")
+
 ANTI_NICENESS_AXES = (
     "root_cause_not_bandaid",
     "zero_hidden_failures",
@@ -749,3 +751,88 @@ def semantic_lint_diff(
         "violations": violations,
         "scores": scores,
     }
+
+
+_HOSTILE_AUDIT_RX = re.compile(
+    r"\b(?:hostile|red[- ]?team|security\s+audit|audit\b|critique|critic\b|vulnerability|verify\s+bug|review\s+pr)\b",
+    re.IGNORECASE,
+)
+_APEX_RESEARCH_RX = re.compile(
+    r"\b(?:deep\s+research|arxiv|papers?\b|literature|non[- ]?consensus\s+research|benchmark\s+comparison|primary\s+sources?|research\b)\b",
+    re.IGNORECASE,
+)
+_AUTONOMOUS_BUILD_RX = re.compile(
+    r"\b(?:implement\s+(?:all|everything)|end[- ]?to[- ]?end|all\s+\d+\s+pillars|autonomous|outer[- ]?loop|multi[- ]?file\s+build|full\s+stack\s+build)\b",
+    re.IGNORECASE,
+)
+_AUTONOMOUS_STRONG_RX = re.compile(
+    r"\b(?:implement\s+(?:all|everything)|all\s+\d+\s+pillars)\b",
+    re.IGNORECASE,
+)
+
+
+def _deterministic_branch(txt: str) -> str:
+    low = (txt or "").strip().lower()
+    if _HOSTILE_AUDIT_RX.search(low) and not _AUTONOMOUS_STRONG_RX.search(low):
+        return "HOSTILE_AUDIT"
+    if _AUTONOMOUS_BUILD_RX.search(low):
+        return "AUTONOMOUS_BUILD"
+    if _APEX_RESEARCH_RX.search(low) and not low.startswith(("implement", "fix", "patch")):
+        return "APEX_RESEARCH"
+    return "SURGICAL_CODE"
+
+
+def route_harness_branch(
+    user_input: str,
+    *,
+    use_api: bool = False,
+    timeout: float = 2.5,
+    paths: OmegaPaths | None = None,
+) -> dict[str, Any]:
+    """Route a harness turn to one of 4 branches: deterministic fast path, optional Decision-2."""
+    txt = str(user_input or "")
+    deterministic: dict[str, Any] = {"branch": _deterministic_branch(txt), "source": "deterministic"}
+    if not use_api:
+        return deterministic
+    try:
+        if not _load_gemini_key():
+            return deterministic
+    except Exception as _exc:
+        from .errors import swallow as _omega_swallow
+        _omega_swallow("decisions_branch_key", _exc, hot=True)
+        return deterministic
+    try:
+        questions = {
+            b.lower(): {
+                "type": "noul",
+                "question": f"Should this harness turn be routed to branch {b}?",
+                "instructions": f"Should this harness turn be routed to branch {b}?",
+            }
+            for b in HARNESS_BRANCHES
+        }
+        res = decide(
+            txt[:1200],
+            questions=questions,
+            timeout=max(2, int(timeout)),
+            paths=paths,
+        )
+        if isinstance(res, dict) and res.get("ok"):
+            answers = res.get("answers") or {}
+            best_branch = ""
+            best_score = -1.0
+            for b in HARNESS_BRANCHES:
+                entry = answers.get(b.lower())
+                val = _noul_value(entry)
+                if val is None and isinstance(entry, dict):
+                    raw_val = entry.get("noul")
+                    val = float(raw_val) if isinstance(raw_val, (int, float)) and not isinstance(raw_val, bool) else None
+                if val is not None and float(val) > best_score:
+                    best_score = float(val)
+                    best_branch = b
+            if best_branch:
+                return {"branch": best_branch, "source": "decision2", "scores": {b.lower(): answers.get(b.lower()) for b in HARNESS_BRANCHES}}
+    except Exception as _exc:
+        from .errors import swallow as _omega_swallow
+        _omega_swallow("decisions_branch_api", _exc, hot=True)
+        return deterministic
+    return deterministic

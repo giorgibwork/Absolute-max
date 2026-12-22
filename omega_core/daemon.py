@@ -19,7 +19,6 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import importlib.util
-import json
 import os
 from pathlib import Path
 import re
@@ -37,15 +36,10 @@ if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 from omega_core import fast_json
 from omega_core import (
-    R0_READONLY,
     R2_WORKSPACE,
     VERSION,
     OmegaPaths,
-    append_grepmem_fast,
-    atomic_json_write,
-    ensure_dirs,
     get_paths,
-    locked_file_op,
 )
 from omega_core.errors import swallow as _omega_swallow
 import contextlib
@@ -63,6 +57,33 @@ def _load_stop_mod():
         spec.loader.exec_module(module)
         globals()["_stop_mod"] = module
     return globals()["_stop_mod"]
+
+
+def _load_pre_tool_mod():
+    global _pre_tool_mod
+    if "_pre_tool_mod" not in globals():
+        pre_path = os.path.join(_REPO, "adapters", "antigem", "pre_tool_guard.py")
+        spec = importlib.util.spec_from_file_location("omega_pre_tool_guard", pre_path)
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["omega_pre_tool_guard"] = module
+        spec.loader.exec_module(module)
+        globals()["_pre_tool_mod"] = module
+    return globals()["_pre_tool_mod"]
+
+
+def _load_post_tool_mod():
+    global _post_tool_mod
+    if "_post_tool_mod" not in globals():
+        post_path = os.path.join(_REPO, "adapters", "antigem", "post_tool_audit.py")
+        spec = importlib.util.spec_from_file_location("omega_post_tool_audit", post_path)
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["omega_post_tool_audit"] = module
+        spec.loader.exec_module(module)
+        globals()["_post_tool_mod"] = module
+    return globals()["_post_tool_mod"]
+
 
 # PostToolUse compiled regexes (identical to adapters/antigem/post_tool_audit.py)
 _WEB_RX = re.compile(
@@ -134,251 +155,11 @@ def _v20_spill_large_output(tool_name: str, payload: dict[str, Any]) -> None:
 
 
 def _handle_post_tool(payload: dict[str, Any], paths: OmegaPaths) -> dict[str, Any]:
-    t0_post = time.perf_counter()
-    ensure_dirs(paths)
-    tc = payload.get("toolCall") or {}
-    tool = str(tc.get("name") or "")
-    args = tc.get("args") or {}
-    cmd = str(
-        args.get("CommandLine")
-        or args.get("command")
-        or args.get("cmd")
-        or args.get("Path")
-        or args.get("TargetFile")
-        or args.get("AbsolutePath")
-        or args.get("filePath")
-        or args.get("file_path")
-        or args.get("path")
-        or ""
-    )
-    conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"
-    err = str(payload.get("error") or "")
-    _v20_spill_large_output(tool, payload)
-
-    try:
-        from omega_core.compact_anchor import update_anchor_from_tool
-
-        update_anchor_from_tool(conv_id, tool, args, ok=not bool(err), err=err, paths=paths)
-    except Exception as e:
-        print(f"[DAEMON] anchor update failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-
-    try:
-        from omega_core.cognitive_kernel import record_post_tool_cognition
-        record_post_tool_cognition(conv_id, tool, args, ok=not bool(err), err=err, paths=paths)
-    except Exception as _exc:
-        _omega_swallow("daemon_post_cog", _exc, hot=True)
-
-    try:
-        from omega_core.session_monitor import record_tool_activity
-        _out_txt = str(payload.get("output") or payload.get("result") or payload.get("stdout") or "")
-        record_tool_activity(conv_id, tool, args, ok=not bool(err), err=err, output=_out_txt, paths=paths)
-    except Exception as _exc:
-        _omega_swallow("daemon_post_monitor", _exc, hot=True)
-
-    cmd_hash = hashlib.sha256(f"{tool}:{cmd}".encode()).hexdigest()[:16]
-    rec = {
-        "ts": int(time.time()),
-        "conv": conv_id,
-        "tool": tool,
-        "cmd_hash": cmd_hash,
-        "cmd_preview": cmd[:120],
-        "ok": not bool(err),
-        "err": err[:160],
-    }
-
-    def _append_audit() -> None:
-        rec["prev"] = _last_audit_hash(paths.audit_log)
-        rec["hash"] = hashlib.sha256(fast_json.dumps(rec, sort_keys=True).encode("utf-8")).hexdigest()
-        with open(paths.audit_log, "a", encoding="utf-8") as f:
-            f.write(fast_json.dumps(rec, ensure_ascii=False) + "\n")
-        if os.path.getsize(paths.audit_log) > 120_000:
-            with open(paths.audit_log, encoding="utf-8", errors="replace") as f:
-                lines = f.readlines()
-            keep = min(_MAX_AUDIT_LINES, 250)
-            if len(lines) > keep:
-                tmp = f"{paths.audit_log}.{os.getpid()}.tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    f.writelines(lines[-keep:])
-                os.replace(tmp, paths.audit_log)
-
-    try:
-        locked_file_op(paths.audit_log + ".lock", _append_audit)
-    except Exception as e:
-        print(f"[DAEMON] audit append failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-
-    try:
-        append_grepmem_fast(
-            paths,
-            "TOOL_CALL",
-            {"tool": tool, "cmd_preview": cmd[:120], "ok": rec["ok"], "err": rec["err"]},
-            task_family="runtime",
-        )
-    except Exception as _exc:
-        _omega_swallow("daemon", _exc, hot=True)
-
-    st_path = os.path.join(paths.state_dir, f"{conv_id}.json")
-    served_to_credit: list[str] = []
-
-    def _update_state() -> None:
-        state = {
-            "tainted_web": False,
-            "last_fail_hash": "",
-            "fail_streak": 0,
-            "bash_streak": 0,
-            "code_edited": False,
-            "tests_passed": False,
-            "stop_continues": 0,
-            "critic_continues": 0,
-            "last_critiqued_user_hash": "",
-        }
-        if os.path.exists(st_path):
-            try:
-                with open(st_path, encoding="utf-8") as sf:
-                    loaded = json.load(sf)
-                if isinstance(loaded, dict):
-                    state.update(loaded)
-            except Exception as _exc:
-                _omega_swallow("daemon", _exc, hot=True)
-
-        served = state.get("served_memory_keys") or []
-        if isinstance(served, list) and served:
-            served_to_credit.extend(str(k) for k in served)
-            state["served_memory_keys"] = []
-
-        if (_WEB_RX.search(tool) or _WEB_RX.search(cmd)) and not _LOCAL_ONLY_RX.search(cmd):
-            state["tainted_web"] = True
-        if tool in _WRITE_TOOL_NAMES and cmd.endswith(_CODE_EXTS) and not err:
-            state["code_edited"] = True
-            state["tests_passed"] = False
-            state["stop_continues"] = 0
-        if tool in ("run_command", "bash") and not err and _TEST_EXEC_RX.search(cmd) and not _NON_TEST_PREFIX_RX.match(cmd):
-            state["tests_passed"] = True
-            state["code_edited"] = False
-            state["stop_continues"] = 0
-        if err:
-            if state.get("last_fail_hash") == cmd_hash:
-                state["fail_streak"] = int(state.get("fail_streak", 0)) + 1
-            else:
-                state["last_fail_hash"] = cmd_hash
-                state["fail_streak"] = 1
-        else:
-            state["last_fail_hash"] = ""
-            state["fail_streak"] = 0
-
-        # Hybrid CodeMode streak enforcer on live hot path
-        _is_bash = tool in ("run_command", "bash")
-        _is_codemode = "codemode" in cmd.lower()
-        _is_test = bool(_TEST_EXEC_RX.search(cmd) and not _NON_TEST_PREFIX_RX.match(cmd))
-        if _is_bash and not _is_codemode and not _is_test:
-            state["bash_streak"] = int(state.get("bash_streak", 0)) + 1
-        else:
-            state["bash_streak"] = 0
-
-        atomic_json_write(st_path, state)
-        return int(state.get("bash_streak", 0))
-
-    bash_streak = 0
-    try:
-        bash_streak = int(locked_file_op(st_path + ".lock", _update_state) or 0)
-    except Exception as e:
-        print(f"[DAEMON] state update failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-
-    # Offload AEL SQLite feedback to a daemon thread so PostToolUse never blocks on SQLite locks
-    if served_to_credit:
-        def _bg_credit(keys: list[str], positive: bool) -> None:
-            try:
-                from omega_core.memory import KnowledgeFabric
-
-                kf = KnowledgeFabric(paths)
-                for k in keys:
-                    try:
-                        kf.record_memory_feedback(k, positive=positive, note=f"turn:{'ok' if positive else 'fail'}")
-                    except Exception as _exc:
-                        _omega_swallow("daemon", _exc, hot=True)
-            except Exception as _exc:
-                _omega_swallow("daemon", _exc, hot=True)
-        threading.Thread(target=_bg_credit, args=(list(served_to_credit), not bool(err)), daemon=True).start()
-    dt_post_ms = (time.perf_counter() - t0_post) * 1000.0
-    if err or dt_post_ms >= 250.0:
-        try:
-            from omega_core.self_heal import record_friction
-            record_friction(
-                "tool_error" if err else "hook_slow",
-                tool=tool,
-                reason=err[:160] if err else f"post_tool_daemon took {dt_post_ms:.1f}ms",
-                cmd_preview=cmd[:120],
-                elapsed_ms=dt_post_ms,
-                conv_id=conv_id,
-                paths=paths,
-            )
-        except Exception as _exc:
-            _omega_swallow("daemon", _exc, hot=True)
-    if bash_streak >= 3:
-        hard = bash_streak >= 6 or os.environ.get("OMEGA_HARD_CODEMODE", "0") == "1"
-        prefix = "[OMEGA CodeMode HARD GATE]" if hard else "[OMEGA CodeMode Enforcer]"
-        nudge = (
-            f"{prefix} {bash_streak} sequential bash calls in a row detected. "
-            "STOP micro-calling bash and batch all remaining reads, patches, and tests into ONE `omega codemode run -` or single Python script."
-        )
-        return {"additionalContext": nudge}
-    return {}
-
+    return _load_post_tool_mod().process_post_tool_payload(payload, paths=paths)
 
 def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: str | None) -> tuple[int, str]:
     if event == "pre_tool":
-        if not raw_stdin.strip():
-            return 0, fast_json.dumps({"decision": "deny", "reason": "Fail-closed PreToolUse gate: empty hook payload."}) + "\n"
-        try:
-            payload = fast_json.loads(raw_stdin)
-            parse_err = False
-        except Exception:
-            payload = None
-            parse_err = True
-        if caller_ring_raw is None:
-            ring = R0_READONLY
-        else:
-            try:
-                ring = int(caller_ring_raw)
-            except ValueError:
-                ring = R0_READONLY
-        from omega_core.kernel import evaluate_tool_call
-
-        dec = evaluate_tool_call(payload, caller_ring=ring, raw_parse_error=parse_err, paths=paths)
-        if dec.decision in ("allow", "auto_approve") and isinstance(payload, dict):
-            try:
-                from omega_core.cognitive_kernel import check_pre_tool_cognition
-                _tc = payload.get("toolCall") or {}
-                _ok_cog, _cog_code, _cog_reason = check_pre_tool_cognition(
-                    str(payload.get("conversationId") or "default"),
-                    str(_tc.get("name") or ""),
-                    _tc.get("args") or {},
-                    paths=paths,
-                )
-                _strict_cage = os.environ.get("OMEGA_STRICT_COG_CAGE") == "1"
-                if not _ok_cog and (_strict_cage or _cog_code in ("USER_VETO_BLOCK", "KV_CACHE_SHIELD", "LAZY_SEARCH_BLOCK", "LAZY_SEARCH_SPAM", "TEST_TAMPER_BLOCK", "ROLE_CONTRACT_BLOCK")):
-                    from omega_core.kernel import GateDecision
-                    dec = GateDecision("deny", _cog_code, _cog_reason, ring)
-            except Exception as _exc:
-                _omega_swallow("daemon_pre_cog", _exc, hot=True)
-        if dec.decision in ("deny", "ask", "force_ask"):
-            try:
-                from omega_core.self_heal import record_friction
-                tc = (payload or {}).get("toolCall") or {} if isinstance(payload, dict) else {}
-                args = tc.get("args") or {} if isinstance(tc, dict) else {}
-                prev = str(args.get("CommandLine") or args.get("Path") or args.get("TargetFile") or "")[:120]
-                record_friction(
-                    "hook_block",
-                    tool=str(tc.get("name") or ""),
-                    decision=dec.decision,
-                    action_class=dec.action_class,
-                    reason=dec.reason,
-                    cmd_preview=prev,
-                    conv_id=str((payload or {}).get("conversationId") or "default") if isinstance(payload, dict) else "default",
-                    paths=paths,
-                )
-            except Exception as _exc:
-                _omega_swallow("daemon", _exc, hot=True)
-        return 0, fast_json.dumps(dec.to_hook_json(), ensure_ascii=False) + "\n"
+        return _load_pre_tool_mod().evaluate_pre_tool_raw(raw_stdin, caller_ring_raw=caller_ring_raw, paths=paths)
 
     try:
         payload = fast_json.loads(raw_stdin) if raw_stdin.strip() else {}

@@ -519,9 +519,27 @@ def record_negative_constraint(
     return {"ok": True, "entry": entry, "total": len(items)}
 
 
+_SYNTHETIC_PROMPT_ARTIFACT_RX = re.compile(
+    r"^\s*\[USER\]|\bChapter\s+\d+\s*/\s*\d+\b|\bBatch\s+\d+\s*/\s*\d+\b|deeply\s+distilling|Deep\s+forensic\s+extraction|ruthless\s+anti-consensus\s+filter|extracting\s+ONLY\s+transferable|<SYSTEM_MESSAGE>|<antigem-expansion",
+    re.IGNORECASE,
+)
+
+
+def purge_poisoned_negative_constraints(*, paths: OmegaPaths | None = None) -> dict[str, Any]:
+    """Remove synthetic-prompt artifacts accidentally persisted as negative constraints."""
+    items = list_negative_constraints(paths=paths)
+    clean = [x for x in items if not _SYNTHETIC_PROMPT_ARTIFACT_RX.search(str(x.get("banned") or ""))]
+    removed = len(items) - len(clean)
+    if removed:
+        atomic_json_write(_neg_constraints_path(paths), clean)
+    return {"ok": True, "removed": removed, "remaining": len(clean)}
+
+
 def auto_capture_pushback(user_input: str, *, prev_topic: str = "", paths: OmegaPaths | None = None) -> dict[str, Any] | None:
     """Detect user rejection/pushback in <0.5ms and persist as a typed negative constraint."""
     txt = (user_input or "").strip()
+    if _SYNTHETIC_PROMPT_ARTIFACT_RX.search(txt) or (len(txt) > 500 and ("\n## " in txt or "\n### " in txt)):
+        return None
     if len(txt) < 12 or not _PUSHBACK_RX.search(txt):
         return None
     low = txt.lower()

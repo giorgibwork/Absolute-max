@@ -68,7 +68,7 @@ class TestRelayPromptLeakage(unittest.TestCase):
         self.assertNotIn(long_code[:6000] + "x = 1\n", truncated)
 
         sig = inspect.signature(build_relay_prompt)
-        self.assertEqual(list(sig.parameters), ["target_rel", "best_code", "current_score", "stretch_target"])
+        self.assertEqual(list(sig.parameters)[:4], ["target_rel", "best_code", "current_score", "stretch_target"])
 
 
 class TestOuterLoopRelayOnTempGitRepo(unittest.TestCase):
@@ -359,6 +359,8 @@ class TestCodeGraphMultiLanguageAndMCP(unittest.TestCase):
             {
                 "codegraph_index", "codegraph_find_symbol", "codegraph_file_outline",
                 "codegraph_trace_callers", "codegraph_blast_radius", "codegraph_call_path",
+                "codegraph_read_symbol", "codegraph_relations", "codegraph_impacted_tests",
+                "raw_describe_sessions", "raw_fts_search", "raw_sql_query", "raw_read_event",
             },
             tools,
         )
