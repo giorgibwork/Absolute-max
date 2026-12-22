@@ -40,7 +40,8 @@ MAX_CHANGED_LINES = 300
 DEFAULT_MODEL = "openrouter/prime-intellect/intellect-4:free"
 
 
-def _run(cmd: list[str], cwd: Path = WORKSPACE, timeout_s: int = 90, env: dict[str, str] | None = None) -> tuple[int, str, str]:
+def _run(cmd: list[str], cwd: Path | None = None, timeout_s: int = 90, env: dict[str, str] | None = None) -> tuple[int, str, str]:
+    cwd = cwd or WORKSPACE
     try:
         p = subprocess.run(
             cmd,
@@ -191,8 +192,71 @@ def _load_meta(key: str, default: Any = None, db_path: Path = DB_PATH) -> Any:
         con.close()
 
 
-def run_cycle(goal: str, model: str = DEFAULT_MODEL, dry_run: bool = False) -> dict[str, Any]:
+def _organism_module():
+    try:
+        from omega_core import organism
+        return organism
+    except Exception:
+        root = str(Path(__file__).resolve().parents[1])
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from omega_core import organism
+        return organism
+
+
+def _resolve_goal(goal: str | None, paths=None) -> tuple[str, dict[str, Any] | None]:
+    if goal and goal.strip():
+        return goal.strip(), None
+    try:
+        hotspots = _organism_module().failure_hotspots(paths=paths, limit=1)
+    except Exception:
+        hotspots = []
+    if not hotspots:
+        return "", None
+    hotspot = hotspots[0]
+    subsystem = str(hotspot.get("subsystem") or "organism")
+    signal = str(hotspot.get("signal_key") or "unknown")
+    target = str(hotspot.get("target") or "the implicated module")
+    impact = float(hotspot.get("impact") or 0.0)
+    resolved = (
+        f"Fix the recurring {subsystem} failure hotspot {signal} "
+        f"(impact {impact:.3f}); inspect and improve {target} with regression tests."
+    )
+    return resolved, hotspot
+
+
+def _stage_changed_paths(changed_paths: list[str], cwd: Path | None = None) -> bool:
+    if not changed_paths:
+        return False
+    rc, _, _ = _run(["git", "add", "--", *changed_paths], cwd=cwd)
+    return rc == 0
+
+
+def _record_cycle_outcome(goal: str, hotspot: dict[str, Any] | None, promoted: bool,
+                          metric: Any, paths=None) -> dict[str, Any]:
+    key = str((hotspot or {}).get("target") or goal)
+    try:
+        return _organism_module().record_subsystem_outcome(
+            "moss", key, "win" if promoted else "failure", metric=metric,
+            question=goal, paths=paths,
+        )
+    except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:240]}
+
+
+def run_cycle(goal: str | None = None, model: str = DEFAULT_MODEL, dry_run: bool = False,
+              *, organism_paths=None) -> dict[str, Any]:
     """Execute bounded 7-stage MOSS cycle on an isolated evolve/* branch."""
+    goal, hotspot = _resolve_goal(goal, organism_paths)
+    if not goal:
+        return {"ok": False, "stage": "no_hotspot",
+                "reason": "no organism failure hotspot found; supply --goal explicitly"}
+    rc_status, status_out, err_status = _run(["git", "status", "--porcelain"])
+    if rc_status != 0:
+        return {"ok": False, "stage": "preflight",
+                "reason": f"git_status_failed:{err_status or status_out}"}
+    if status_out.strip():
+        return {"ok": False, "stage": "preflight", "reason": "worktree_not_clean"}
     baseline = _load_meta("evolve_baseline")
     if not isinstance(baseline, dict):
         baseline = measure_workspace()
@@ -216,10 +280,13 @@ def run_cycle(goal: str, model: str = DEFAULT_MODEL, dry_run: bool = False) -> d
     branch = f"evolve/{slug}-{int(time.time())}"
 
     stages: list[dict[str, Any]] = []
-    # Stage 1: Locate (read-only diagnosis)
-    stages.append({"stage": "locate", "goal": goal, "baseline": baseline})
-    # Stage 2 & 3: Plan + Plan-Review
-    stages.append({"stage": "plan_review", "immutable_protected": list(IMMUTABLE_PREFIXES), "approved": True})
+    locate = {"stage": "locate", "goal": goal, "baseline": baseline}
+    plan_review = {"stage": "plan_review", "immutable_protected": list(IMMUTABLE_PREFIXES), "approved": True}
+    if hotspot:
+        locate["hotspot"] = hotspot
+        plan_review["hotspot_target"] = hotspot.get("target")
+    stages.append(locate)
+    stages.append(plan_review)
 
     if dry_run:
         candidate = measure_workspace()
@@ -230,6 +297,7 @@ def run_cycle(goal: str, model: str = DEFAULT_MODEL, dry_run: bool = False) -> d
             "branch": branch,
             "model": model,
             "stages": stages,
+            "hotspot": hotspot,
             "candidate": candidate,
             "gate": gate,
             "promoted": False,
@@ -240,27 +308,44 @@ def run_cycle(goal: str, model: str = DEFAULT_MODEL, dry_run: bool = False) -> d
     # Stage 4: Branch-isolated Implement via opencode ($0 model)
     rc_br, _, err_br = _run(["git", "checkout", "-b", branch])
     if rc_br != 0:
-        return {"ok": False, "stage": "implement", "error": f"branch_create_failed:{err_br}"}
+        outcome = _record_cycle_outcome(goal, hotspot, False, 1, organism_paths)
+        return {"ok": False, "stage": "implement", "error": f"branch_create_failed:{err_br}",
+                "organism_outcome": outcome}
 
+    hotspot_instruction = ""
+    if hotspot:
+        hotspot_instruction = (
+            f" Priority hotspot: {hotspot.get('signal_key')} -> {hotspot.get('target')} "
+            f"(failures={hotspot.get('failures', 0)}, errors={hotspot.get('error_count', 0)})."
+        )
     prompt = (
-        f"You are on isolated git branch {branch}. Goal: {goal}. "
-        f"NEVER touch {list(IMMUTABLE_PREFIXES)}. Keep edits <= {MAX_CHANGED_FILES} files "
-        f"and <= {MAX_CHANGED_LINES} lines. Make minimal, test-backed improvements only."
+        f"You are on isolated git branch {branch}. Goal: {goal}."
+        f"{hotspot_instruction} NEVER touch {list(IMMUTABLE_PREFIXES)}. "
+        f"Keep edits <= {MAX_CHANGED_FILES} files and <= {MAX_CHANGED_LINES} lines. "
+        "Make minimal, test-backed improvements only."
     )
     rc_oc, out_oc, err_oc = _run(["opencode", "run", "-m", model, prompt], timeout_s=120)
     stages.append({"stage": "implement", "rc": rc_oc, "stdout_tail": out_oc[-400:], "stderr_tail": err_oc[-300:]})
 
     # Stage 5: Code-Review (diff & immutable guard)
-    _, diff_names, _ = _run(["git", "diff", "--name-only"])
-    changed_paths = [p.strip() for p in diff_names.splitlines() if p.strip()]
+    _, diff_names, _ = _run(["git", "diff", "--name-only", "HEAD"])
+    _, untracked_names, _ = _run(["git", "ls-files", "--others", "--exclude-standard"])
+    tracked_paths = [p.strip() for p in diff_names.splitlines() if p.strip()]
+    untracked_paths = [p.strip() for p in untracked_names.splitlines() if p.strip()]
+    changed_paths = list(dict.fromkeys(tracked_paths + untracked_paths))
     violations = check_immutable_paths(changed_paths)
-    _, numstat, _ = _run(["git", "diff", "--numstat"])
+    _, numstat, _ = _run(["git", "diff", "--numstat", "HEAD"])
     changed_lines = sum(
         (int(parts[0]) if parts[0].isdigit() else 0) + (int(parts[1]) if parts[1].isdigit() else 0)
         for ln in numstat.splitlines()
         for parts in [ln.split("\t")]
         if len(parts) >= 3
     )
+    for name in untracked_paths:
+        try:
+            changed_lines += len((Path(WORKSPACE) / name).read_text(encoding="utf-8", errors="replace").splitlines())
+        except OSError:
+            continue
 
     # Stage 6 & 7: Trial + Locked-Baseline Gate
     candidate = measure_workspace()
@@ -270,16 +355,18 @@ def run_cycle(goal: str, model: str = DEFAULT_MODEL, dry_run: bool = False) -> d
     gate = evaluate_dimension_gate(baseline, candidate)
 
     promoted = False
+    staged = False
     if gate["passed"] and changed_paths:
-        _run(["git", "add", "-A"])
-        rc_cm, _, _ = _run(["git", "commit", "-m", f"evolve({slug}): {goal[:60]}"])
-        promoted = rc_cm == 0
-    else:
+        staged = _stage_changed_paths(changed_paths)
+        if staged:
+            rc_cm, _, _ = _run(["git", "commit", "-m", f"evolve({slug}): {goal[:60]}"])
+            promoted = rc_cm == 0
+    if not promoted:
         _run(["git", "reset", "--hard"])
         _run(["git", "clean", "-fd"])
 
-    # Always return working tree to original branch so main stays untouched
     _run(["git", "checkout", orig_branch or "main"])
+    outcome = _record_cycle_outcome(goal, hotspot, promoted, changed_lines, organism_paths)
 
     record = {
         "ok": True,
@@ -290,6 +377,9 @@ def run_cycle(goal: str, model: str = DEFAULT_MODEL, dry_run: bool = False) -> d
         "violations": violations,
         "gate": gate,
         "promoted": promoted,
+        "staged": staged,
+        "hotspot": hotspot,
+        "organism_outcome": outcome,
         "ts": time.time(),
     }
     history.append(record)
@@ -302,7 +392,7 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("baseline", help="Freeze dimension-by-dimension baseline")
     p_run = sub.add_parser("run", help="Run branch-isolated evolution cycle")
-    p_run.add_argument("--goal", required=True)
+    p_run.add_argument("--goal", help="Explicit goal; defaults to the top organism failure hotspot")
     p_run.add_argument("--model", default=DEFAULT_MODEL)
     p_run.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()

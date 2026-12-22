@@ -21,6 +21,7 @@ import os
 import py_compile
 import shutil
 import subprocess
+import sys
 import time
 
 DELIVERABLES_ROOT = os.environ.get(
@@ -32,6 +33,28 @@ PLACEHOLDER_MARKERS = (
     "TODO: placeholder",
     "lorem ipsum",
 )
+
+
+def _organism_module():
+    try:
+        from omega_core import organism
+        return organism
+    except Exception:
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        from omega_core import organism
+        return organism
+
+
+def _record_engine_outcome(model: str, ok: bool, paths=None) -> None:
+    try:
+        _organism_module().record_subsystem_outcome(
+            "exocortex", model, "win" if ok else "failure",
+            metric=0 if ok else 1, paths=paths,
+        )
+    except Exception:
+        return
 
 
 def _deliv_dir(mission_id: str) -> str:
@@ -53,6 +76,8 @@ def build_mission(
     domain: str = "general",
     context: str = "",
     timeout: int = 240,
+    *,
+    organism_paths=None,
 ) -> dict:
     out_dir = _deliv_dir(mission_id)
     os.makedirs(out_dir, exist_ok=True)
@@ -77,6 +102,17 @@ def build_mission(
     for _m in (primary_model, "opencode/deepseek-v4.1-flash-free", "opencode/subq-savant-1.4-free"):
         if _m and _m not in candidate_models:
             candidate_models.append(_m)
+    try:
+        engine_priors = _organism_module().priors_for(
+            "exocortex", candidate_models, paths=organism_paths
+        )
+        candidate_models = sorted(
+            candidate_models,
+            key=lambda model: float((engine_priors.get(model) or {}).get("utility") or 0.5),
+            reverse=True,
+        )
+    except Exception:
+        engine_priors = {}
 
     if opencode_bin and not offline:
         prompt = (
@@ -89,6 +125,7 @@ def build_mission(
             "NEVER write placeholder text like 'build output for ...'."
         )
         for model in candidate_models:
+            attempt_ok = False
             try:
                 proc = subprocess.run(
                     [opencode_bin, "run", "-m", model, prompt],
@@ -97,11 +134,16 @@ def build_mission(
                     text=True,
                     timeout=timeout,
                 )
-                if proc.returncode == 0 and os.path.isfile(readme_path) and os.path.getsize(readme_path) >= 160:
-                    engine = f"opencode:{model}"
-                    break
+                attempt_ok = bool(
+                    proc.returncode == 0 and os.path.isfile(readme_path)
+                    and os.path.getsize(readme_path) >= 160
+                )
             except (subprocess.TimeoutExpired, OSError):
-                continue
+                attempt_ok = False
+            _record_engine_outcome(model, attempt_ok, organism_paths)
+            if attempt_ok:
+                engine = f"opencode:{model}"
+                break
 
     if not os.path.isfile(readme_path) or os.path.getsize(readme_path) < 160:
         lines = [

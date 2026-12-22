@@ -271,6 +271,23 @@ def record_friction(
             locked_file_op(_err_path + ".lock", _append_err)
         except Exception as _exc:
             _omega_swallow("self_heal_errors_jsonl", _exc)
+    if _is_real_friction and (
+        _kind_str in {"hook_block", "tool_error", "tool_timeout", "hook_slow", "stop_block"}
+        or float(rec["elapsed_ms"]) >= 500
+    ):
+        try:
+            from .organism import record_subsystem_outcome
+
+            record_subsystem_outcome(
+                "self_heal",
+                rec["tool"] or rec["kind"],
+                "failure",
+                metric=rec["elapsed_ms"],
+                question=rec["reason"],
+                paths=p,
+            )
+        except Exception as _exc:
+            _omega_swallow("self_heal_organism_outcome", _exc, hot=True)
     return rec
 
 

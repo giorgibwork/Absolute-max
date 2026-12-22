@@ -2850,6 +2850,12 @@ class ResearchEngine:
         from . import active_efe as _active_efe, conformal_evalue as _conformal_evalue
 
         t0 = time.monotonic()
+        try:
+            from .organism import priors_for, record_subsystem_outcome, record_subsystem_outcomes
+        except Exception:
+            priors_for = None
+            record_subsystem_outcome = None
+            record_subsystem_outcomes = None
         t_first: float | None = None
         today = time.strftime("%Y-%m-%d")
         efe_routing = _active_efe.estimate_difficulty(question)
@@ -3021,6 +3027,18 @@ class ResearchEngine:
             if len(dedup_urls) >= cfg["max_urls"]:
                 break
 
+        url_priors: dict[str, dict[str, Any]] = {}
+        if priors_for is not None and dedup_urls:
+            try:
+                url_priors = priors_for("research", dedup_urls, question=question, paths=self.paths)
+                dedup_urls = sorted(
+                    dedup_urls,
+                    key=lambda url: float((url_priors.get(url) or {}).get("utility") or 0.5),
+                    reverse=True,
+                )
+            except Exception as _exc:
+                _omega_swallow("research_organism_prior", _exc, hot=True)
+
         # Section 20 Anti-Loop verification cache
         urls_to_fetch: list[str] = []
         for u in dedup_urls:
@@ -3037,6 +3055,7 @@ class ResearchEngine:
         url_lane_map = {d["url"].strip().rstrip("/"): str(d.get("lane") or "primary") for d in discovered_meta if d.get("url")}
         fetched_ok = 0
         top_passages: list[dict[str, Any]] = []
+        fetch_outcomes: list[dict[str, Any]] = []
         if not offline and urls_to_fetch:
             from .research_pro import extract_best_passages
             from .omni_fetch import stealth_fetch
@@ -3058,7 +3077,13 @@ class ResearchEngine:
                 if pages and t_first is None:
                     t_first = round((time.monotonic() - t0) * 1000.0, 1)
                 for pg in pages:
-                    if pg.get("ok") and pg.get("text") and not _is_bot_wall_text(str(pg.get("text") or ""), str(pg.get("title") or "")):
+                    page_ok = bool(pg.get("ok") and pg.get("text") and not _is_bot_wall_text(str(pg.get("text") or ""), str(pg.get("title") or "")))
+                    fetch_outcomes.append({
+                        "key": str(pg.get("url") or ""),
+                        "outcome": "win" if page_ok else "failure",
+                        "metric": pg.get("status") or 0,
+                    })
+                    if page_ok:
                         fetched_ok += 1
                         lane = url_lane_map.get(pg["url"].strip().rstrip("/"), "primary")
                         ev = self.kf.record_evidence(
@@ -3093,6 +3118,11 @@ class ResearchEngine:
                         errors.append(f"fetch:{pg.get('url','')[:60]}:{pg['error']}")
             except Exception as e:
                 errors.append(f"stealth_fetch_batch:{e}")
+        if fetch_outcomes and record_subsystem_outcomes is not None:
+            try:
+                record_subsystem_outcomes("research", fetch_outcomes[:64], question=question, paths=self.paths)
+            except Exception as _exc:
+                _omega_swallow("research_organism_outcomes", _exc, hot=True)
 
         # Step 11.5: Calibrated zero-output-token Gemini Decision 1 passage reranking
         decision_rerank: dict[str, Any] = {"used": False}
@@ -3200,8 +3230,10 @@ class ResearchEngine:
             for d in discovered_meta[:12]
         ] or [1.0]
         conformal_eprocess = _conformal_evalue.anytime_valid_eprocess(_ev_ratios, alpha=0.05)
-        return {
+        result = {
             "mode": m,
+            "organism_source_order": list(dedup_urls),
+            "organism_source_priors": url_priors,
             "efe_routing": efe_routing,
             "conformal_eprocess": conformal_eprocess,
             "date": today,
@@ -3258,6 +3290,20 @@ class ResearchEngine:
             "total_ms": total_ms,
             "errors": errors,
         }
+        if not offline and record_subsystem_outcome is not None:
+            try:
+                record_subsystem_outcome(
+                    "research",
+                    question,
+                    "win" if fetched_ok + cache_hits > 0 else "failure",
+                    metric=total_ms,
+                    question=question,
+                    paths=self.paths,
+                )
+                result["organism_prior_wired"] = True
+            except Exception as _exc:
+                _omega_swallow("research_organism_run_outcome", _exc, hot=True)
+        return result
 
 
 def deep_harvest(

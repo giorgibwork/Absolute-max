@@ -42,7 +42,7 @@ def _save(missions: list) -> None:
 
 def add(goal: str, tier: int = 0, domain: str = "general",
         budget_minutes: int = 60, deadline: str = None,
-        source: str = "chat") -> dict:
+        source: str = "chat", engine: str = None) -> dict:
     mission = {
         "id": uuid.uuid4().hex[:12],
         "goal": goal,
@@ -56,6 +56,8 @@ def add(goal: str, tier: int = 0, domain: str = "general",
         "attempts": 0,
         "evidence": [],
     }
+    if engine:
+        mission["engine"] = str(engine)
     missions = _load()
     missions.append(mission)
     _save(missions)
