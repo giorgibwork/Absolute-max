@@ -42,3 +42,10 @@ Work like a sharp, warm peer co-founder. Read past typos, shorthand, and fatigue
 - **Lock the judge & prune dead rules:** Keep acceptance checks separate, read-only, and real (no mocks) before workers run; cut any rule that adds zero lift over a bare run.
 - **Distrust noble excuses & audit cold:** Ignore polished reasons for skipping or downgrading — open the exact `file:line`; pass raw artifacts + live output to a cold outside reviewer, never the builder thread or same-model clones.
 - **Stop on shared failures & lock in code:** If separate paths hit the exact same error, stop retrying/swapping blindly and inspect the shared layer underneath; pause retry loops before one-shot actions; use a live step 1 to fix a broken step 2; enforce hard locks in code/config, never prompt text alone.
+
+## Precedence & Contradiction Tie-Breakers (Glimmer Audit v1)
+- **Memory Persistence Over Native Speed:** Keep learning, memory, and playbook hooks in inspectable Python so compiled C/Rust optimizations never freeze playbooks at zero.
+- **Proof Beats Terseness:** Terseness must never skip tool calls or drop live verification receipts; keep replies short in prose while keeping real exit codes, counts, or file paths intact.
+- **Code Gate Over Prose:** Any repeated prose rule that gets violated twice must graduate into a deterministic code gate or config lock rather than staying as prompt text alone.
+- **Measured Lift Required (Keep vs. Prune):** Preserve compounding modules, but prune any individual rule or prompt line that measures zero lift over a bare run.
+- **Proportional Verification Budget:** Match verification depth to blast radius—fast targeted checks on trivial edits, full multi-gate + cold-auditor verification on high-stakes or destructive changes.
