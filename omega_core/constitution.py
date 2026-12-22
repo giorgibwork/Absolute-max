@@ -1,6 +1,8 @@
 """Canonical reasoning constitution.
 
 One hard-constraint store, loaded by every harness. Code, not prose.
+Fail-closed: corrupted, empty, or injected constraint files can never strip
+the immutable core constraints, and callers always receive a fresh copy.
 """
 from __future__ import annotations
 
@@ -43,25 +45,36 @@ def path(paths: OmegaPaths | None = None) -> str:
 
 
 _IMMUTABLE_CONSTRAINTS: tuple[str, ...] = tuple(DEFAULT_CONSTRAINTS)
-_IMMUTABLE_CONSTRAINTS_LIST: list[str] = list(_IMMUTABLE_CONSTRAINTS)
 
 
 @lru_cache(maxsize=32)
-def _cached_load(fp: str) -> tuple[str, ...]:
+def _cached_load(fp: str, mtime_ns: int) -> tuple[str, ...]:
+    del mtime_ns  # cache-busting key on file changes
+    merged = set(_IMMUTABLE_CONSTRAINTS)
     try:
         with open(fp, encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, list):
-            return tuple(sorted({str(x) for x in data if str(x).strip()}))
+            for x in data:
+                s = str(x).strip()
+                if s:
+                    merged.add(s)
     except Exception as _exc:
         _omega_swallow("constitution", _exc)
-    return _IMMUTABLE_CONSTRAINTS
+    return tuple(sorted(merged))
+
 
 def load(paths: OmegaPaths | None = None) -> list[str]:
     if paths is None:
-        return _IMMUTABLE_CONSTRAINTS_LIST
+        return list(_IMMUTABLE_CONSTRAINTS)
     fp = path(paths)
-    return list(_cached_load(fp)) if os.path.exists(fp) else _IMMUTABLE_CONSTRAINTS_LIST
+    if os.path.exists(fp):
+        try:
+            mtime_ns = os.stat(fp).st_mtime_ns
+        except OSError:
+            mtime_ns = 0
+        return list(_cached_load(fp, mtime_ns))
+    return list(_IMMUTABLE_CONSTRAINTS)
 
 
 def seed(paths: OmegaPaths | None = None) -> int:
@@ -73,18 +86,25 @@ def seed(paths: OmegaPaths | None = None) -> int:
     return len(load(p))
 
 
-_IMMUTABLE_DIGEST: str = hashlib.sha256("\n".join(_IMMUTABLE_CONSTRAINTS).encode("utf-8")).hexdigest()[:16]
-_CACHED_DEFAULT_BLOCK = "\n".join(["<pinned_constraints>", "Rules below are hard. They survive compaction, model swaps and new chats:"] + ["- " + c[:800] for c in _IMMUTABLE_CONSTRAINTS] + ["</pinned_constraints>"])
+_IMMUTABLE_DIGEST: str = hashlib.sha256("\n".join(sorted(_IMMUTABLE_CONSTRAINTS)).encode("utf-8")).hexdigest()[:16]
+_CACHED_DEFAULT_BLOCK = "\n".join(
+    ["<pinned_constraints>", "Rules below are hard. They survive compaction, model swaps and new chats:"]
+    + ["- " + c[:800] for c in _IMMUTABLE_CONSTRAINTS]
+    + ["</pinned_constraints>"]
+)
+
 
 def digest(paths: OmegaPaths | None = None) -> str:
     if paths is None:
         return _IMMUTABLE_DIGEST
-    return hashlib.sha256("\n".join(load(paths)).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256("\n".join(sorted(load(paths))).encode("utf-8")).hexdigest()[:16]
+
 
 def block(paths: OmegaPaths | None = None, *, budget: int = 5000) -> str:
     if paths is None:
         return _CACHED_DEFAULT_BLOCK
     return _block_impl(paths, budget=budget)
+
 
 def _block_impl(paths: OmegaPaths | None = None, *, budget: int = 5000) -> str:
     lines = ["<pinned_constraints>", "Rules below are hard. They survive compaction, model swaps and new chats:"]
