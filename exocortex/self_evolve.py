@@ -1025,6 +1025,18 @@ def approve_candidate(cand_id: str, *, force: bool = False) -> dict:
         raise ValueError(
             f"cannot approve candidate {cand_id}: verdict={record.get('verdict')} status={record.get('status')}"
         )
+    if not force:
+        try:
+            from omega_core.organism import evolution_promotion_gate
+
+            shared_gate = evolution_promotion_gate(
+                {"safe": record.get("verdict") == "PASS", "regressions": len(record.get("kill_reasons") or [])},
+                changed_paths=[str(record.get("target_rel_path") or "")],
+            )
+        except Exception as exc:
+            shared_gate = {"passed": False, "regressions": [type(exc).__name__]}
+        if not shared_gate["passed"]:
+            raise ValueError("organism promotion gate: " + ",".join(shared_gate["regressions"]))
     mission_id, queue_error = _queue_mission_for(record)
     record["status"] = "APPROVED_READY_TO_INSTALL"
     record["decided_ts"] = time.time()
@@ -1251,6 +1263,26 @@ def mine_self_hotspots(limit: int = 5) -> list[dict]:
     found: list[dict] = []
 
     try:
+        from omega_core.organism import evolution_hotspots
+
+        for row in evolution_hotspots(limit=lim):
+            if not isinstance(row, dict):
+                continue
+            target = str(row.get("target") or row.get("signal_key") or "organism_hotspot")
+            found.append({
+                "target": target,
+                "source": "organism",
+                "count": int(row.get("failures") or 0) + int(row.get("error_count") or 0),
+                "score": float(row.get("impact") or 0),
+                "file": target,
+                "error_type": str(row.get("subsystem") or "organism"),
+                "detail": str(row.get("signal_key") or ""),
+                "hint": f"Resolve shared organism hotspot {target}",
+            })
+    except Exception as _exc:
+        _OMEGA_LOG.debug("suppressed organism hotspots: %s", type(_exc).__name__)
+
+    try:
         from omega_core.self_model import get_top_error_patterns
 
         rows = get_top_error_patterns(limit=max(lim, 5)) or []
@@ -1296,11 +1328,12 @@ def mine_self_hotspots(limit: int = 5) -> list[dict]:
 
     try:
         from omega_core.self_heal import load_recent_friction
+        from omega_core.organism import is_synthetic_telemetry
 
         grouped: dict[str, int] = {}
         details: dict[str, str] = {}
         for rec in load_recent_friction(limit=100) or []:
-            if not isinstance(rec, dict):
+            if not isinstance(rec, dict) or is_synthetic_telemetry(rec):
                 continue
             kind = str(rec.get("kind") or rec.get("tool") or rec.get("action_class") or "friction")
             tool = str(rec.get("tool") or "")
@@ -1365,6 +1398,8 @@ def evolve_self_patch(
     verify_cmd: str = "",
     benchmark_cmd: str = "",
     offline: bool = False,
+    organism_paths=None,
+    synthetic: bool = False,
 ) -> dict:
     """True AlphaEvolve self-mutator: sandbox a candidate patch, guillotine it.
 
@@ -1559,6 +1594,18 @@ def evolve_self_patch(
         else:
             os.environ["OMEGA_FERAL_SANDBOX"] = old_feral_env
 
+    try:
+        from omega_core.organism import evolution_promotion_gate
+
+        shared_gate = evolution_promotion_gate(
+            {"safe": not kill_reasons, "regressions": len(kill_reasons)},
+            changed_paths=[display_rel] if display_rel else [],
+        )
+        if not shared_gate["passed"] and not kill_reasons:
+            kill_reasons.append("organism_gate:" + ",".join(shared_gate["regressions"]))
+    except Exception as exc:
+        shared_gate = {"passed": False, "regressions": [f"organism_gate_unavailable:{type(exc).__name__}"]}
+        kill_reasons.append(shared_gate["regressions"][0])
     verdict = "KILL" if kill_reasons else "PASS"
     original_sha = hashlib.sha256(original_src.encode("utf-8")).hexdigest() if original_src else ""
     new_sha = hashlib.sha256(new_src.encode("utf-8")).hexdigest() if new_src else ""
@@ -1632,6 +1679,17 @@ def evolve_self_patch(
         "duration_ms": int(round((time.perf_counter() - started) * 1000)),
         "created_ts": time.time(),
     }
+    try:
+        from omega_core.organism import record_evolution_outcome
+
+        record["organism_gate"] = shared_gate
+        record["organism_outcome"] = record_evolution_outcome(
+            "self_evolve", display_rel or src_path, "win" if verdict == "PASS" else "failure",
+            metric=verify_rc if verify_rc is not None else 1,
+            question=display_rel, paths=organism_paths, synthetic=synthetic,
+        )
+    except Exception as exc:
+        record["organism_outcome"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
     rows = [r for r in _load_candidates() if r.get("id") != cand_id]
     rows.append(record)
     _save_candidates(rows)
@@ -1737,8 +1795,10 @@ def evolve_from_os_telemetry(error_log_path: str | None = None, *, distilled_out
     )
     rows_in = _read_jsonl(source_path) if os.path.exists(source_path) else []
     clusters: dict[tuple[str, str], dict] = {}
+    from omega_core.organism import is_synthetic_telemetry
+
     for row in rows_in:
-        if not isinstance(row, dict):
+        if not isinstance(row, dict) or is_synthetic_telemetry(row):
             continue
         intent = str(row.get("intent") or row.get("goal") or row.get("task") or row.get("source") or "unknown")
         error_type = str(row.get("error_type") or row.get("type") or "")

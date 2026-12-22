@@ -906,6 +906,8 @@ def record_test_run(
     output: str = "",
     ok: bool = True,
     paths: OmegaPaths | None = None,
+    model: str = "",
+    source: str = "",
 ) -> dict[str, Any] | None:
     """Update per-suite high-water peak metrics in `<conv_id>.monitor.json`."""
     cid = _safe_cid(conv_id)
@@ -935,6 +937,8 @@ def record_test_run(
             "last_ok": bool(parsed["ok"] and ok),
             "last_ts": float(now),
             "last_seq": 0,
+            "model": str(model or ""),
+            "source": str(source or ""),
             "ts": now,
         }
         peaks[suite_key] = entry
@@ -1150,6 +1154,9 @@ def check_peak_regression(
     conv_id: str,
     transcript_path: str = "",
     paths: OmegaPaths | None = None,
+    model: str = "",
+    source: str = "",
+    synthetic: bool = False,
 ) -> dict[str, Any]:
     """Return regression verdict comparing each suite's latest run against its session peak."""
     cid = _safe_cid(conv_id)
@@ -1190,6 +1197,21 @@ def check_peak_regression(
                     "detail": f"{sk}: " + ", ".join(reasons),
                 }
             )
+
+    if regressions:
+        try:
+            from .organism import is_synthetic_telemetry, record_truth_outcome
+
+            synthetic = synthetic or is_synthetic_telemetry({"conv": cid})
+            for regression in regressions:
+                entry = peaks.get(regression.get("suite_key") or "", {}) or {}
+                record_truth_outcome(
+                    model=str(model or entry.get("model") or ""),
+                    source=str(source or entry.get("source") or ""),
+                    outcome="failure", metric=1, paths=paths, synthetic=synthetic,
+                )
+        except Exception as _exc:
+            _omega_swallow("session_monitor_organism_regression", _exc, hot=True)
 
     if not regressions:
         return {"ok": True, "regressions": [], "peaks": peaks, "reason": ""}
@@ -1257,7 +1279,11 @@ def record_tool_activity(
                 _omega_swallow("session_monitor_semantic_lint", _exc, hot=True)
 
     if tool in ("run_command", "bash") and _TEST_CMD_RX.search(cmd) and not _READONLY_PREFIX_RX.match(cmd) and (output or not ok):
-        record_test_run(cid, cmd, output=output, ok=ok, paths=p)
+        record_test_run(
+            cid, cmd, output=output, ok=ok, paths=p,
+            model=str(args.get("model") or args.get("model_id") or args.get("Model") or ""),
+            source=str(args.get("source") or cmd or ""),
+        )
 
     sp = monitor_state_path(cid, p)
     now = int(time.time())

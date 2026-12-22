@@ -49,10 +49,12 @@ def _organism_module():
 
 def _record_engine_outcome(model: str, ok: bool, paths=None) -> None:
     try:
-        _organism_module().record_subsystem_outcome(
-            "exocortex", model, "win" if ok else "failure",
-            metric=0 if ok else 1, paths=paths,
+        organism = _organism_module()
+        outcome = "win" if ok else "failure"
+        organism.record_subsystem_outcome(
+            "exocortex", model, outcome, metric=0 if ok else 1, paths=paths,
         )
+        organism.record_truth_outcome(model=model, outcome=outcome, metric=0 if ok else 1, paths=paths)
     except Exception:
         return
 
@@ -103,8 +105,8 @@ def build_mission(
         if _m and _m not in candidate_models:
             candidate_models.append(_m)
     try:
-        engine_priors = _organism_module().priors_for(
-            "exocortex", candidate_models, paths=organism_paths
+        engine_priors = _organism_module().model_priors_for(
+            candidate_models, paths=organism_paths
         )
         candidate_models = sorted(
             candidate_models,

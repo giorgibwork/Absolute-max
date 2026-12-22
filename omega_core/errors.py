@@ -18,21 +18,30 @@ def _errors_log_path() -> str:
     return os.path.join(base, "state", "errors.jsonl")
 
 
-def swallow(tag: str, exc: BaseException, *, hot: bool = False, state_dir: str | None = None) -> None:
+def swallow(tag: str, exc: BaseException, *, hot: bool = False, state_dir: str | None = None,
+            synthetic: bool | None = None) -> None:
     """Count and (unless hot=True) ring-buffer a caught non-fatal exception. Never raises."""
     try:
+        if synthetic is None:
+            synthetic = bool(
+                state_dir is not None
+                or str(tag or "").lower().startswith(("test", "unit_test", "e2e", "unfakeable", "synthetic"))
+            )
         with _LOCK:
-            # Only prod writes (no explicit state_dir) feed the in-process error
-            # counter used by get_error_summary_24h. Isolated swallows to a
-            # caller-supplied state_dir must not pollute the prod silent-error total.
-            if state_dir is None:
+            if state_dir is None and not synthetic:
                 _COUNTS[tag] += 1
         if hot:
             return
-        lp = os.path.join(state_dir, "errors.jsonl") if state_dir else _errors_log_path()
+        if state_dir:
+            lp = os.path.join(state_dir, "errors.jsonl")
+        elif synthetic:
+            lp = os.path.join(os.path.dirname(_errors_log_path()), "synthetic_errors.jsonl")
+        else:
+            lp = _errors_log_path()
         os.makedirs(os.path.dirname(lp), exist_ok=True)
         rec = json.dumps(
-            {"ts": int(time.time()), "tag": tag, "type": type(exc).__name__, "msg": str(exc)[:200]},
+            {"ts": int(time.time()), "tag": tag, "type": type(exc).__name__, "msg": str(exc)[:200],
+             "synthetic": bool(synthetic), "origin": "synthetic" if synthetic else "live"},
             ensure_ascii=False,
         )
         with _LOCK:
@@ -65,7 +74,13 @@ def get_error_summary_24h() -> dict[str, Any]:
                         continue
                     try:
                         row = json.loads(line)
-                        if int(row.get("ts", 0)) >= cutoff:
+                        synthetic = bool(
+                            row.get("synthetic") or str(row.get("origin") or "").lower() == "synthetic"
+                            or str(row.get("tag") or "").lower().startswith(
+                                ("test", "unit_test", "e2e", "unfakeable", "synthetic")
+                            )
+                        )
+                        if not synthetic and int(row.get("ts", 0)) >= cutoff:
                             counts[str(row.get("tag", "unknown"))] += 1
                     except Exception:
                         continue

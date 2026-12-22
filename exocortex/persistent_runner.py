@@ -531,6 +531,32 @@ def _render_cmd_with_env(cmd: str, tmpl_vars: dict) -> tuple:
     return "".join(out), extra_env
 
 
+def _record_runner_outcome(state: dict, phase: str, ok: bool, detail: str, command: str = "",
+                           organism_paths=None, synthetic: bool = False) -> None:
+    try:
+        from omega_core.organism import record_subsystem_outcome, record_truth_outcome
+
+        mission = _find_mission(str(state.get("mission_id") or "")) if state.get("mission_id") else {}
+        goal = str(state.get("goal") or mission.get("goal") or "")
+        domain = str(state.get("domain") or mission.get("domain") or "general")
+        model = str(state.get("model") or state.get("supervisor_model") or mission.get("engine") or "")
+        outcome = "win" if ok else "failure"
+        key = f"{phase}|{command or state.get('mission_id') or 'unknown'}"
+        record_subsystem_outcome(
+            "persistent_runner", key, outcome, metric=0 if ok else 1,
+            question=goal, scope=domain, paths=organism_paths, synthetic=synthetic,
+        )
+        if model:
+            record_truth_outcome(model=model, outcome=outcome, metric=0 if ok else 1,
+                                 paths=organism_paths, synthetic=synthetic)
+        urls = re.findall(r"https?://[^\s\"'<>]+", str(detail or ""))[:8]
+        for url in urls:
+            record_truth_outcome(source=url.rstrip(".,;)"), outcome=outcome,
+                                 metric=0 if ok else 1, paths=organism_paths, synthetic=synthetic)
+    except Exception as _exc:
+        _OMEGA_LOG.debug("organism runner outcome suppressed: %s", type(_exc).__name__)
+
+
 def _run_cmd(cmd: str, state: dict, pass_num: int) -> tuple:
     """Run a configured shell command. Returns (ok, error, tail)."""
     last_error = str(state.get("last_error", "") or "")
@@ -1618,6 +1644,8 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
         supervisor_fn = _kw.get("supervisor") or _kw.get("supervisor_callable")
     if supervisor_cmd is None:
         supervisor_cmd = _kw.get("model_cmd") or _kw.get("supervisor_model_cmd")
+    organism_paths = _kw.get("organism_paths")
+    organism_synthetic = bool(_kw.get("synthetic", False))
     """Run PLAN/BUILD/VERIFY/REFINE passes until DONE, budget exhaustion,
     circuit-breaker trip, STOPPED, or a hard lock. Returns final state.
 
@@ -1788,6 +1816,7 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
         state["phase"] = "BUILD"
         save_state(state)
         ok, err, tail, cmd_repr = _do_build(state, pass_num, state.get("build_cmd"))
+        _record_runner_outcome(state, "BUILD", ok, tail or err, cmd_repr, organism_paths, organism_synthetic)
         if not ok:
             tripped = _register_error(state, err, max_same_error)
             _decision = _decision_after(
@@ -1813,6 +1842,7 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
         state["phase"] = "VERIFY"
         save_state(state)
         ok, err, tail, cmd_repr = _do_verify(state, pass_num, state.get("verify_cmd"))
+        _record_runner_outcome(state, "VERIFY", ok, tail or err, cmd_repr, organism_paths, organism_synthetic)
         if not ok:
             tripped = _register_error(state, err, max_same_error)
             _decision = _decision_after(
@@ -1851,6 +1881,10 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
         if _decision.get("action") != "APPROVE" and not (
                 _decision.get("action") == "STEER"
                 and not state.get("_midpass_steer")):
+            _record_runner_outcome(
+                state, "SUPERVISOR", False, str(_decision.get("diagnosis") or _decision.get("action") or ""),
+                cmd_repr, organism_paths, organism_synthetic,
+            )
             add_history(state, "VERIFY", False,
                         f"pass {pass_num} supervisor {_decision.get('action', '')}: "
                         f"{str(_decision.get('diagnosis', ''))[:200]}")
@@ -1868,6 +1902,7 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
         save_state(state)
         ok, err, tail, cmd_repr = _do_refine(state, pass_num, state.get("verify_cmd"),
                                              state.get("refine_cmd"))
+        _record_runner_outcome(state, "REFINE", ok, tail or err, cmd_repr, organism_paths, organism_synthetic)
         if not ok:
             tripped = _register_error(state, err, max_same_error)
             _decision = _decision_after(
@@ -1919,6 +1954,9 @@ def run_loop(state: dict = None, build_cmd: str = None, verify_cmd: str = None,
         _set_mission_status(mission_id, "delivered",
                             note=f"persistent_runner DONE pass {pass_num}")
         _write_checkpoint(mission_id, "DONE", {"pass_num": pass_num, "ok": True})
+        _record_runner_outcome(
+            state, "DONE", True, "verified delivery", state.get("verify_cmd") or "", organism_paths, organism_synthetic,
+        )
         # v2: seamlessly chain a queued follow-up goal when safe.
         _chained = _maybe_chain_followup(
             state, state.get("build_cmd"), state.get("verify_cmd"),
@@ -1973,7 +2011,8 @@ def do_start(goal: str = "", budget_minutes: int = 240, max_passes: int = 6,
                     refine_cmd=refine_cmd, sleep_seconds=sleep_seconds,
                     max_passes=max_passes, max_same_error=max_same_error,
                     supervisor_fn=supervisor_fn, supervisor_cmd=supervisor_cmd,
-                    worktree_path=worktree_path)
+                    worktree_path=worktree_path, organism_paths=_kw.get("organism_paths"),
+                    synthetic=bool(_kw.get("synthetic", False)))
 
 
 def _spawn_detached(state: dict, goal, budget_minutes, max_passes, sleep_seconds,

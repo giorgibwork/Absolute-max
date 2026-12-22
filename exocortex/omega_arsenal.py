@@ -689,6 +689,7 @@ def _score_survivors_with_bayes(
     *,
     negative_constraints: list[dict] | None = None,
     record_belief: bool = False,
+    organism_paths=None,
 ) -> dict:
     """Bayesian posteriors (H_other preserved) + EIG + ruin-floor & constraint veto per survivor."""
     from omega_core import bayesian_engine as be
@@ -702,7 +703,7 @@ def _score_survivors_with_bayes(
             return False
         return not (mv.startswith("[for hire]") or ("reddit.com/r/forhire" in url and "[for hire]" in mv))
 
-    pool = [s for s in (survivors or []) if isinstance(s, dict) and _is_valid_survivor(s)][:6] or [{
+    pool = [dict(s) for s in (survivors or []) if isinstance(s, dict) and _is_valid_survivor(s)][:6] or [{
         "move": goal[:120] or "goal play", "mechanism": "", "url": "", "prior_p": 0.5,
         "first_48h_test": "Ship cheapest killable prototype within 48h",
     }]
@@ -713,6 +714,14 @@ def _score_survivors_with_bayes(
             negative_constraints = nc.match_negative_constraints(goal, limit=6)
         except Exception:
             negative_constraints = []
+    try:
+        from omega_core.organism import source_priors_for
+
+        source_priors = source_priors_for(
+            [str(s.get("url") or "") for s in pool if s.get("url")], paths=organism_paths,
+        )
+    except Exception:
+        source_priors = {}
     hypotheses: list[dict] = []
     likelihoods: dict[str, float] = {"H_other": 0.20}
     for idx, s in enumerate(pool):
@@ -722,6 +731,12 @@ def _score_survivors_with_bayes(
             prior_p_f = float(prior_p) if prior_p is not None else 0.5
         except (TypeError, ValueError):
             prior_p_f = 0.5
+        source_url = str(s.get("url") or "")
+        source_prior = source_priors.get(source_url) or {}
+        if source_prior.get("source") != "default":
+            utility = float(source_prior.get("utility") or 0.5)
+            prior_p_f = max(0.01, min(0.99, prior_p_f + (0.5 - utility)))
+            s["organism_source_utility"] = round(utility, 6)
         weight = max(0.10, 1.0 - prior_p_f)
         hypotheses.append({"id": sid, "label": str(s.get("move") or sid)[:120], "prior": round(weight, 4)})
         lik = 0.60
@@ -789,6 +804,7 @@ def _score_survivors_with_bayes(
             "axis": str(s.get("axis") or "")[:120],
             "mechanism": str(s.get("mechanism") or "")[:400],
             "url": str(s.get("url") or ""),
+            "organism_source_utility": s.get("organism_source_utility"),
             "prior_p": s.get("prior_p"),
             "posterior": round(posterior, 6),
             "posterior_probability": round(posterior, 6),
@@ -829,6 +845,8 @@ def apex(
     record_memory: bool = True,
     conviction_floor: float = 0.15,
     feral_mode: bool = False,
+    organism_paths=None,
+    synthetic: bool = False,
 ) -> dict:
     """THE CHAINED ORACLE PIPELINE: Alien Space -> Bayesian VOI/EIG + ruin-floor -> VeriHarness BS-check.
 
@@ -866,7 +884,7 @@ def apex(
         survivors,
         goal,
         negative_constraints=alien_result.get("active_negative_constraints"),
-        record_belief=bool(record_memory),
+        record_belief=bool(record_memory), organism_paths=organism_paths,
     )
     scored = scoring.get("scored_survivors") or []
     # 2b. DRO-RoBAS worst-case valuation + Conformal E-Process + QD MAP-Elites archive
@@ -941,7 +959,12 @@ def apex(
         )
         base_test = str(winning_play["first_48h_test"] or "ship cheapest killable prototype")
     # 3. Full VeriHarness check (workspace probes + math verification + Lane 2).
-    vh_res = vh.verify_output(win_text, workspace=_repo_root(), run_probes=True, use_llm=False)
+    vh_res = vh.verify_output(
+        win_text, workspace=_repo_root(), run_probes=True, use_llm=False,
+        model=str(alien_result.get("model") or "alien_space"),
+        source=str((winning_play or {}).get("url") or "non_consensus_v2"),
+        paths=organism_paths, synthetic=synthetic,
+    )
     claims = vh_res.get("claims") or []
     challenges = vh_res.get("consensus_challenges") or []
     verdict = str(vh_res.get("verdict") or "CHALLENGED")
@@ -1101,6 +1124,22 @@ def apex(
             ) if winning_play else {"ok": False}
         ),
     }
+    try:
+        from omega_core.organism import record_evolution_outcome, record_truth_outcome
+
+        outcome = "win" if apex_ok else "failure"
+        source = str((winning_play or {}).get("url") or "non_consensus_v2")
+        result["organism_outcome"] = record_evolution_outcome(
+            "omega_arsenal", source, outcome, metric=result["ms"], question=goal,
+            paths=organism_paths, synthetic=synthetic,
+        )
+        record_truth_outcome(
+            model=str(alien_result.get("model") or "alien_space"), source=source,
+            outcome=outcome, metric=result["ms"], paths=organism_paths,
+            synthetic=synthetic,
+        )
+    except Exception as exc:
+        result["organism_outcome"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
     return _persist("apex", result)
 
 
@@ -1309,14 +1348,18 @@ def decide(mode: str = "eig", payload: Any = None) -> dict:
 # verify / status
 # ---------------------------------------------------------------------------
 
-def verify(text: str) -> dict:
+def verify(text: str, *, model: str = "", source: str = "", organism_paths=None, synthetic: bool = False) -> dict:
     """Full VeriHarness verification: workspace probes + math verification + Lane 2."""
     from omega_core import veriharness as vh
 
     text = str(text or "")
     if not text.strip():
         return {"ok": False, "error": "text_required"}
-    vh_res = vh.verify_output(text, workspace=_repo_root(), run_probes=True, use_llm=False)
+    vh_res = vh.verify_output(
+        text, workspace=_repo_root(), run_probes=True, use_llm=False,
+        model=model, source=source, paths=organism_paths,
+        synthetic=synthetic,
+    )
     claims = vh_res.get("claims") or []
     challenges = vh_res.get("consensus_challenges") or []
     verdict = str(vh_res.get("verdict") or "CHALLENGED")

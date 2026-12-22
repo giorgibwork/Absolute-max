@@ -169,7 +169,7 @@ def pick(stage: str, *, paths=None) -> dict:
                 "used_today": used, "cap": caps[stage]}
     priors = {}
     try:
-        priors = _organism_module().priors_for("exocortex", engines, paths=paths)
+        priors = _organism_module().model_priors_for(engines, paths=paths)
         engines = sorted(
             engines,
             key=lambda engine: float((priors.get(engine) or {}).get("utility") or 0.5),

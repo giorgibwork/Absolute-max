@@ -568,15 +568,39 @@ def classify_text(text: str, source: str = "") -> str:
     return _classify(body, urls, _extract_github_repos(body, urls), _extract_arxiv(body, urls), source=source)
 
 
+def _record_mind_outcome(source: str, package: str, url: str, ok: bool, reason: str,
+                         organism_paths=None, canonical: bool = True, synthetic: bool = False) -> None:
+    try:
+        from omega_core.organism import record_subsystem_outcome, record_truth_outcome
+
+        outcome = "win" if ok else "blocked"
+        key = url or source or package or "unknown"
+        record_subsystem_outcome(
+            "mind_mirror", key, outcome, metric=0 if ok else 1,
+            question=source, scope=package, paths=organism_paths, synthetic=synthetic,
+        )
+        if canonical and url:
+            record_truth_outcome(source=url, outcome=outcome, metric=0 if ok else 1,
+                                 paths=organism_paths, synthetic=synthetic)
+    except Exception as _exc:
+        _OMEGA_LOG.debug("organism mind outcome suppressed: %s", type(_exc).__name__)
+
+
 def ingest_event(source: str, package: str, text: str, url: str = "", dwell_ms: int = 5000,
-                 action: str = "dwell", is_password: bool = False) -> dict:
+                 action: str = "dwell", is_password: bool = False, organism_paths=None,
+                 synthetic: bool = False) -> dict:
     """Validate, dedup, classify and append one sanitized event. Returns accepted/reason."""
     pkg = (package or "").lower()
     src = (source or "").lower()
+    _explicit_reject = str(action or "").lower() in ("reject", "dismiss", "dismissed", "rejected")
     # Store only chrome-cleaned text (distill() re-cleans historical events).
     body = strip_social_ui_chrome((text or "").strip())
 
     def reject(reason: str) -> dict:
+        _record_mind_outcome(
+            src, pkg, url, False, reason, organism_paths,
+            canonical=_explicit_reject, synthetic=synthetic,
+        )
         return {"ok": False, "accepted": False, "reason": reason}
 
     if is_password:
@@ -590,7 +614,6 @@ def ingest_event(source: str, package: str, text: str, url: str = "", dwell_ms: 
     if len(body) < 15:
         return reject("too_short")
     dwell = int(dwell_ms)
-    _explicit_reject = str(action or "").lower() in ("reject", "dismiss", "dismissed", "rejected")
     if src == "scroll" and not _explicit_reject and pkg not in (
             "com.twitter.android", "com.zhiliaoapp.musically", "com.ss.android.ugc.trill"):
         # X/TikTok feed captures settle instantly on-device (350ms, user choice 2026-12-15).
@@ -641,6 +664,10 @@ def ingest_event(source: str, package: str, text: str, url: str = "", dwell_ms: 
         "hash": text_hash,
     }
     _append_jsonl(events_path(), event)
+    _record_mind_outcome(
+        src, pkg, url or (urls[0] if urls else ""), not _explicit_reject,
+        "rejected" if _explicit_reject else "accepted", organism_paths, synthetic=synthetic,
+    )
     return {"ok": True, "accepted": True, "reason": "", "event": event}
 
 
@@ -1092,7 +1119,7 @@ def _llm_refine_taste(summary: str) -> str:
         return ""
 
 
-def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
+def distill(max_chars: int = 1400, use_llm: bool = False, organism_paths=None) -> dict:
     """Decay-weight recent events into taste_graph.json + MIND_MODEL.md (<= max_chars).
 
     Bayesian Interest Posteriors use likelihood ratios 3.2 (dwell >=6s or
@@ -1109,10 +1136,25 @@ def distill(max_chars: int = 1400, use_llm: bool = False) -> dict:
     # then merge near-duplicate scroll frames within 60s.
     cleaned_events = [c for c in (_cleaned_event(ev) for ev in raw_events) if c is not None]
     events = _merge_near_duplicates(cleaned_events)
+    all_urls = sorted({
+        str(url)
+        for ev in events if isinstance(ev, dict)
+        for url in (ev.get("urls") or ([ev.get("url")] if ev.get("url") else []))
+        if str(url)
+    })
+    try:
+        from omega_core.organism import source_priors_for
+
+        source_priors = source_priors_for(all_urls, paths=organism_paths)
+    except Exception:
+        source_priors = {}
     weighted = []
     for ev in events:
         if isinstance(ev, dict):
-            weighted.append((_event_weight(ev, now), ev))
+            urls = ev.get("urls") or ([ev.get("url")] if ev.get("url") else [])
+            observed = [source_priors.get(str(url)) for url in urls if source_priors.get(str(url), {}).get("source") != "default"]
+            prior_factor = min((float(prior.get("utility") or 0.5) for prior in observed if prior), default=1.0) / 0.5 if observed else 1.0
+            weighted.append((_event_weight(ev, now) * max(0.05, prior_factor), ev))
     weighted.sort(key=lambda pair: pair[0], reverse=True)
 
     keyword_weights: dict[str, float] = {}
@@ -1400,7 +1442,7 @@ def xray_claim(text: str) -> dict:
     return card
 
 
-def scout_github_repo(repo_slug: str, offline: bool = False) -> dict:
+def scout_github_repo(repo_slug: str, offline: bool = False, organism_paths=None) -> dict:
     """Fetch GitHub metadata + README (timeout=5s), X-Ray claims, append a verdict card. Offline-safe.
 
     HIGH_SIGNAL cards set ``sandbox_recommended: True`` so self_evolve picks
@@ -1416,6 +1458,7 @@ def scout_github_repo(repo_slug: str, offline: bool = False) -> dict:
                 "claims_count": 0, "arm64_viable": False, "viability_blockers": ["invalid_slug"],
                 "sandbox_recommended": False}
         card["summary"] = f"{slug or 'repo'}: invalid slug (LOW_SIGNAL)"
+        _record_mind_outcome("github", "", f"https://github.com/{slug}", False, "invalid_slug", organism_paths)
         return card
 
     def unverified(reason: str) -> dict:
@@ -1426,6 +1469,7 @@ def scout_github_repo(repo_slug: str, offline: bool = False) -> dict:
              "claims_count": 0, "arm64_viable": False, "viability_blockers": [reason],
              "sandbox_recommended": False}
         c["summary"] = f"{slug}: UNVERIFIED_OFFLINE ({reason})"
+        _record_mind_outcome("github", "", f"https://github.com/{slug}", False, reason, organism_paths)
         _append_jsonl(scout_cards_path(), c)
         return c
 
@@ -1502,6 +1546,10 @@ def scout_github_repo(repo_slug: str, offline: bool = False) -> dict:
         "sandbox_recommended": bool(verdict == "HIGH_SIGNAL"),
         "summary": f"{slug}: {verdict} — {stars} stars, pushed {pushed_at or 'unknown'}, {language or 'unknown lang'}",
     }
+    _record_mind_outcome(
+        "github", "", str(card.get("url") or f"https://github.com/{slug}"),
+        not bool(audit.get("high_severity")), str(verdict), organism_paths,
+    )
     _append_jsonl(scout_cards_path(), card)
     return card
 
@@ -1565,7 +1613,7 @@ def _pending_entities(events: list, taste: dict) -> list:
     return ordered
 
 
-def scout_pending(limit: int = 3, offline: bool = False) -> dict:
+def scout_pending(limit: int = 3, offline: bool = False, organism_paths=None) -> dict:
     """Scout recent un-scouted repos, then resolve named tool entities.
 
     Explicit owner/repo slugs come first (events + taste graph). When
@@ -1595,9 +1643,20 @@ def scout_pending(limit: int = 3, offline: bool = False) -> dict:
         for repo in taste.get("repos") or taste.get("github_repos") or []:
             if repo not in scouted and repo not in wanted:
                 wanted.append(str(repo))
+    try:
+        from omega_core.organism import source_priors_for
+
+        repo_urls = [f"https://github.com/{repo}" for repo in wanted]
+        repo_priors = source_priors_for(repo_urls, paths=organism_paths)
+        wanted.sort(
+            key=lambda repo: float((repo_priors.get(f"https://github.com/{repo}") or {}).get("utility") or 0.5),
+            reverse=True,
+        )
+    except Exception:
+        pass
     created = []
     for repo in wanted[:limit]:
-        created.append(scout_github_repo(repo, offline=offline))
+        created.append(scout_github_repo(repo, offline=offline, organism_paths=organism_paths))
     entities_tried: list[str] = []
     entities_resolved: list[str] = []
     if not offline and len(created) < limit:
@@ -1616,7 +1675,7 @@ def scout_pending(limit: int = 3, offline: bool = False) -> dict:
             if not slug or stars < 50 or slug in scouted or slug in wanted:
                 continue
             entities_resolved.append(slug)
-            created.append(scout_github_repo(slug, offline=False))
+            created.append(scout_github_repo(slug, offline=False, organism_paths=organism_paths))
             scouted.add(slug)
     return {"ok": True, "cards_created": len(created), "created": created, "cards": created,
             "repos": [c.get("repo") for c in created], "limit": limit, "offline": bool(offline),

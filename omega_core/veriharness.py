@@ -1680,6 +1680,11 @@ def verify_output(
     candidates: Any = None,
     run_probes: bool = True,
     use_llm: bool = True,
+    model: str = "",
+    source: str = "",
+    paths: Any = None,
+    synthetic: bool = False,
+    record_verified: bool = True,
 ) -> dict[str, Any]:
     """Full VeriHarness pipeline: extract -> probe -> math -> Lane1 -> Lane2.
 
@@ -1750,7 +1755,7 @@ def verify_output(
         verdict = "VERIFIED"
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 2)
-    return {
+    result = {
         "ok": verdict == "VERIFIED",
         "verdict": verdict,
         "grounding_score": grounding_score,
@@ -1767,3 +1772,16 @@ def verify_output(
         "elapsed_ms": elapsed_ms,
         "ms": elapsed_ms,
     }
+    if (refuted_claims or (verdict == "VERIFIED" and record_verified)) and (model or source):
+        try:
+            from .organism import record_truth_outcome
+
+            outcome = "failure" if refuted_claims else "win"
+            result["organism_truth_records"] = record_truth_outcome(
+                model=model, source=source, outcome=outcome,
+                metric=len(refuted_claims) if refuted_claims else 1,
+                paths=paths, synthetic=synthetic,
+            )
+        except Exception as exc:
+            result["organism_truth_error"] = f"{type(exc).__name__}: {exc}"[:240]
+    return result

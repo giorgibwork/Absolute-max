@@ -1128,6 +1128,51 @@ def _default_48h_test_for_domain(domain: str, axis_name: str) -> str:
     return f"Run smallest primary measurement / benchmark on {axis_name} within 48h."
 
 
+_DISCOVERY_TASK_LANES = {
+    "hn": "hn_live",
+    "gh": "github_primary",
+    "live_apis": "live_apis",
+    "arxiv": "arxiv_recent",
+    "juejin_cn": "juejin_cn",
+    "habr_ru": "habr_ru",
+    "hyperresearch_scholar": "hyperresearch_scholar",
+}
+_DISCOVERY_SOURCE_LANES = {
+    "hn_live": "hn_live",
+    "github_primary": "github_primary",
+    "github_fresh_repos": "github_primary",
+    "github_fresh_issues": "github_primary",
+    "arxiv_recent": "arxiv_recent",
+    "juejin_cn": "juejin_cn",
+    "habr_ru": "habr_ru",
+    "arctic_forhire": "live_apis",
+}
+
+
+def _discovery_task_lane(name: str) -> str:
+    return _DISCOVERY_TASK_LANES.get(str(name or "").split(":", 1)[0], "live_apis")
+
+
+def _discovery_source_lane(source: str) -> str:
+    return _DISCOVERY_SOURCE_LANES.get(str(source or ""), "hyperresearch_scholar")
+
+
+def _rank_discovery_tasks(tasks: list[tuple[str, Any]], lane_priors: dict[str, dict[str, Any]]) -> list[tuple[str, Any]]:
+    return sorted(
+        tasks,
+        key=lambda item: float((lane_priors.get(_discovery_task_lane(item[0])) or {}).get("utility") or 0.5),
+        reverse=True,
+    )
+
+
+def _rank_discovery_evidence(evidence: list[dict[str, Any]], lane_priors: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(
+        evidence,
+        key=lambda item: float((lane_priors.get(_discovery_source_lane(str(item.get("source") or ""))) or {}).get("utility") or 0.5),
+        reverse=True,
+    )
+
+
 def run_non_consensus_v2(
     goal: str,
     *,
@@ -1156,6 +1201,17 @@ def run_non_consensus_v2(
         )
     )
     run_probes = (not os.environ.get("OMEGA_HOME")) or probes_mocked
+    lane_names = sorted(set(_DISCOVERY_TASK_LANES.values()) | set(_DISCOVERY_SOURCE_LANES.values()))
+    try:
+        from .organism import priors_for, record_subsystem_outcomes
+
+        lane_priors = priors_for("discovery_lane", lane_names, scope=domain, paths=paths) if run_probes else {}
+    except Exception:
+        lane_priors = {}
+        priors_for = None
+        record_subsystem_outcomes = None
+    discovery_outcomes: list[dict[str, Any]] = []
+    source_outcomes: list[dict[str, Any]] = []
 
     evidence: list[dict[str, Any]] = []
     if run_probes:
@@ -1205,20 +1261,42 @@ def run_non_consensus_v2(
                 return hyperresearch_scholar_search(_q, limit=8, timeout_s=8.0)
             tasks.append(("hyperresearch_scholar", _probe_hr))
 
+        if lane_priors:
+            tasks = _rank_discovery_tasks(tasks, lane_priors)
         with ThreadPoolExecutor(max_workers=6) as ex:
             futs = {ex.submit(fn): name for name, fn in tasks}
             for fut in as_completed(futs):
+                task_name = str(futs[fut])
+                lane = _discovery_task_lane(task_name)
                 try:
                     rows = fut.result(timeout=12) or []
                     evidence.extend(rows)
+                    discovery_outcomes.append({"key": lane, "outcome": "win" if rows else "failure", "metric": len(rows)})
+                    source_lanes = sorted({_discovery_source_lane(str(row.get("source") or "")) for row in rows if isinstance(row, dict)})
+                    for source_lane in source_lanes:
+                        discovery_outcomes.append({"key": source_lane, "outcome": "win", "metric": 1})
+                    for row in rows:
+                        if isinstance(row, dict) and row.get("url"):
+                            source_outcomes.append({"key": str(row["url"]), "outcome": "win", "metric": 1})
                 except Exception as _exc:
-                    _omega_swallow(f"nc_probe_{futs[fut]}", _exc)
+                    discovery_outcomes.append({"key": lane, "outcome": "failure", "metric": 1})
+                    _omega_swallow(f"nc_probe_{task_name}", _exc)
         if evidence:
             try:
                 from .research_pro import cluster_syndicated_sources
                 evidence, _ = cluster_syndicated_sources(evidence)
             except Exception as _exc:
                 _omega_swallow("nc_syndication_cluster", _exc)
+
+    if discovery_outcomes and record_subsystem_outcomes is not None:
+        try:
+            record_subsystem_outcomes(
+                "discovery_lane", discovery_outcomes, scope=domain, paths=paths, synthetic=probes_mocked,
+            )
+            if source_outcomes:
+                record_subsystem_outcomes("source", source_outcomes, paths=paths, synthetic=probes_mocked)
+        except Exception as _exc:
+            _omega_swallow("nc_organism_outcomes", _exc, hot=True)
 
     # Deduplicate by URL, drop stale >3yr noise, enforce topical relevance & negative-constraint filter
     anchor_words = _extract_meaningful_tokens(
@@ -1252,6 +1330,9 @@ def run_non_consensus_v2(
                 continue
         seen.add(u)
         clean_ev.append(e)
+
+    if lane_priors:
+        clean_ev = _rank_discovery_evidence(clean_ev, lane_priors)
 
     # Stage 4: Adversarial Kill Log & Survivor Ranking ($0 Gemini/OpenCode or deterministic)
     verdict_obj: dict[str, Any] = {"kill_log": list(neg_kills), "survivors": [], "prosecutor_mode": "deterministic"}
@@ -1348,6 +1429,8 @@ def run_non_consensus_v2(
         "native_queries": {"zh": decomp.get("native_zh", ""), "ru": decomp.get("native_ru", "")},
         "active_negative_constraints": neg,
         "primary_evidence_count": len(clean_ev),
+        "discovery_lane_order": [_discovery_task_lane(name) for name, _ in tasks] if run_probes else [],
+        "discovery_lane_priors": lane_priors,
         "kill_log": verdict_obj["kill_log"],
         "survivors": verdict_obj["survivors"],
         "prosecutor_mode": verdict_obj["prosecutor_mode"],

@@ -398,9 +398,9 @@ def route_model(model: str, goal: str, *, paths: Any = None) -> dict[str, Any]:
         if candidate != model
     ]
     try:
-        from .organism import priors_for
+        from .organism import model_priors_for
 
-        priors = priors_for("harness", candidates, question=goal, paths=paths)
+        priors = model_priors_for(candidates, question=goal, paths=paths)
     except Exception as exc:
         return {
             "model": model,
@@ -438,6 +438,7 @@ def run_harness(
     db_path: Path | str = DEFAULT_DB_PATH,
     timeout_s: float = 22.0,
     organism_paths: Any = None,
+    truth_check: bool = True,
 ) -> dict[str, Any]:
     """Run one gated turn on a persistent SQLite thread (switch models freely mid-thread)."""
     t0 = time.monotonic()
@@ -525,15 +526,36 @@ def run_harness(
         "thread_events": len(store.history(tid, limit=50)),
         "organism_route": organism_route,
     }
-    try:
-        from .organism import record_subsystem_outcome
+    if truth_check:
+        try:
+            from . import veriharness as _vh
 
+            truth = _vh.verify_output(
+                f"ANSWER: {ans}\nRATIONALE: {rat}\nFALSIFICATION_TEST: {ftest}",
+                workspace=ws, run_probes=True, use_llm=False,
+                paths=organism_paths, record_verified=False,
+            )
+            result["truth_check"] = {
+                "ok": bool(truth.get("ok")), "verdict": str(truth.get("verdict") or ""),
+                "refuted_claims": len(truth.get("refuted_claims") or []),
+            }
+        except Exception as exc:
+            result["truth_check"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:240]}
+    try:
+        from .organism import record_subsystem_outcome, record_truth_outcome
+
+        truth_refuted = bool((result.get("truth_check") or {}).get("refuted_claims"))
+        outcome = "win" if result["ok"] and not truth_refuted else "failure"
         record_subsystem_outcome(
             "harness",
             model,
-            "win" if result["ok"] else "failure",
+            outcome,
             metric=result["wall_ms"],
             question=goal,
+            paths=organism_paths,
+        )
+        record_truth_outcome(
+            model=model, outcome=outcome, metric=result["wall_ms"],
             paths=organism_paths,
         )
     except Exception as exc:

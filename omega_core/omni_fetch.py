@@ -1662,12 +1662,13 @@ class StealthFetcher:
       4. Ego Chrome 159 CDP (127.0.0.1:19333) headless DOM render + Scrapling Selector
     """
 
-    def __init__(self, paths: Any | None = None, max_attempts: int = 4, timeout: int = 15):
+    def __init__(self, paths: Any | None = None, max_attempts: int = 4, timeout: int = 15, synthetic: bool = False):
         from . import get_paths
         from .html_extract import MAX_PAGE_BYTES, maybe_markdown_mirror_url
         self.paths = paths or get_paths()
         self.max_attempts = max(1, int(max_attempts))
         self.timeout = timeout
+        self.synthetic = bool(synthetic)
         self.identities = IdentityStore(self.paths)
         self._max_bytes = MAX_PAGE_BYTES
         self._md_mirror = maybe_markdown_mirror_url
@@ -1703,7 +1704,70 @@ class StealthFetcher:
     def has_impersonation(self) -> bool:
         return (self._scrapling_fetcher() is not None) or (self._curl_cffi() is not None)
 
+    _TIER_ORDER = ("scrapling", "scrapling_bridge", "curl_cffi", "httpx", "openalex_oa", "ego_chrome_cdp", "urllib")
+    _TIER_ALIASES = {
+        "scrapling_stealth": "scrapling",
+        "curl_cffi_stealth": "curl_cffi",
+        "scrapling_curl_cffi": "scrapling_bridge",
+    }
+
+    @classmethod
+    def _canonical_tier(cls, tier: Any) -> str:
+        raw = str(tier or "unknown").strip()
+        return cls._TIER_ALIASES.get(raw, raw)
+
+    def _tier_priors(self, host: str, tiers: list[str] | tuple[str, ...] | None = None) -> dict[str, dict[str, Any]]:
+        from .organism import priors_for
+
+        names = list(tiers or self._TIER_ORDER)
+        return priors_for("fetch_tier", names, scope=host, paths=self.paths)
+
+    def _rank_tiers(self, host: str, tiers: list[str] | tuple[str, ...]) -> list[str]:
+        priors = self._tier_priors(host, tiers)
+        return sorted(
+            tiers,
+            key=lambda tier: float((priors.get(tier) or {}).get("utility") or 0.5),
+            reverse=True,
+        )
+
+    def _demoted_tiers(self, host: str) -> set[str]:
+        priors = self._tier_priors(host)
+        if not priors:
+            return set()
+        best = max(float((prior or {}).get("utility") or 0.5) for prior in priors.values())
+        demoted = {
+            tier for tier, prior in priors.items()
+            if int((prior or {}).get("failures") or 0) >= 2
+            and float((prior or {}).get("utility") or 0.5) + 0.10 < best
+        }
+        return demoted if len(demoted) < len(priors) else set()
+
+    def _record_attempt_priors(self, url: str, result: StealthResult) -> None:
+        from .organism import record_subsystem_outcome, record_truth_outcome
+
+        host = _host_of(url)
+        synthetic = self.synthetic
+        final_tier = self._canonical_tier(result.engine)
+        for attempt in result.attempts or []:
+            tier = self._canonical_tier(attempt.get("tier"))
+            if not tier or tier == "unknown":
+                continue
+            ok = bool(attempt.get("ok")) if "ok" in attempt else bool(result.ok and final_tier == tier and not attempt.get("blocked"))
+            record_subsystem_outcome(
+                "fetch_tier", tier, "win" if ok else "failure",
+                metric=attempt.get("status") or 0, scope=host, paths=self.paths, synthetic=synthetic,
+            )
+        record_truth_outcome(
+            source=url, outcome="win" if result.ok else "failure",
+            metric=result.ms, paths=self.paths, synthetic=synthetic,
+        )
+
     def get(self, url: str, *, timeout: int | None = None, max_attempts: int | None = None) -> StealthResult:
+        result = self._get_untracked(url, timeout=timeout, max_attempts=max_attempts)
+        self._record_attempt_priors(url, result)
+        return result
+
+    def _get_untracked(self, url: str, *, timeout: int | None = None, max_attempts: int | None = None) -> StealthResult:
         t0 = time.monotonic()
         timeout = timeout or self.timeout
         max_attempts = max(1, int(max_attempts or self.max_attempts))
@@ -1713,6 +1777,7 @@ class StealthFetcher:
         target = md_url or url
         host = _host_of(target)
         is_wiki = _is_wikimedia(target)
+        skip_tiers = self._demoted_tiers(host)
 
         sf = self._scrapling_fetcher()
         cr = self._curl_cffi()
@@ -1728,7 +1793,7 @@ class StealthFetcher:
                 time.sleep(0.5)
 
             # Tier 0: Scrapling 0.5.2 Fetcher (TLS impersonation + stealthy headers + adaptive Selector)
-            if sf is not None:
+            if sf is not None and "scrapling" not in skip_tiers:
                 try:
                     kw: dict[str, Any] = {
                         "impersonate": profile,
@@ -1769,7 +1834,7 @@ class StealthFetcher:
                     last_block = f"scrapling_exc:{type(e).__name__}"
 
             # Tier 0.5: Android .venv Scrapling bridge (system Python 3.14 + LD_LIBRARY_PATH)
-            if sf is None and not is_wiki and i == 0:
+            if sf is None and not is_wiki and i == 0 and "scrapling_bridge" not in skip_tiers:
                 try:
                     from omega_core.research import _scrapling_get as _sg_get
 
@@ -1792,7 +1857,7 @@ class StealthFetcher:
                     attempts.append({"attempt": i + 1, "tier": "scrapling_bridge", "profile": profile, "error": f"{type(_sge).__name__}: {str(_sge)[:120]}"})
 
             # Tier 1: Direct curl_cffi fallback
-            if cr is not None:
+            if cr is not None and "curl_cffi" not in skip_tiers:
                 try:
                     c_kw: dict[str, Any] = {"impersonate": profile, "timeout": timeout, "allow_redirects": True}
                     if is_wiki:
@@ -1820,7 +1885,10 @@ class StealthFetcher:
             self.identities.escalate(host)
         except Exception as _exc:
             _omega_swallow("stealth", _exc)
-        return self._fallback(url, timeout, attempts, t0, reason=last_block or "all_impersonation_attempts_blocked")
+        return self._fallback(
+            url, timeout, attempts, t0, reason=last_block or "all_impersonation_attempts_blocked",
+            skip_tiers=skip_tiers,
+        )
 
     def _finish_raw(
         self, raw_bytes: bytes, final_url: str, orig_url: str, status: int,
@@ -1854,72 +1922,98 @@ class StealthFetcher:
         hdrs = dict(getattr(r, "headers", {}) or {})
         return self._finish_raw(raw, str(r.url), url, int(r.status_code), hdrs, "curl_cffi_stealth", profile, attempts, t0)
 
-    def _fallback(self, url: str, timeout: int, attempts: list[dict[str, Any]], t0: float, reason: str) -> StealthResult:
-        hdrs = {"User-Agent": _WIKI_UA} if _is_wikimedia(url) else {"User-Agent": _CHROME_UA, **_profile_headers("chrome")}
-
-        # Tier 2: httpx HTTP/2 with domain-smart headers
+    def _fallback_httpx(self, url: str, timeout: int, hdrs: dict[str, str], attempts: list[dict[str, Any]], t0: float) -> StealthResult | None:
         try:
             import httpx  # type: ignore
             with httpx.Client(http2=True, follow_redirects=True, timeout=timeout, headers=hdrs) as cli:
-                r = cli.get(url)
-                block = detect_block(r.status_code, r.text)
-                if not block and r.status_code in (200, 203, 206) and len(r.content) > 80:
-                    res = self._finish(r, url, "httpx", attempts, t0)
-                    if res.ok and len(res.text) >= 180:
-                        attempts.append({"tier": "httpx", "status": r.status_code, "ok": True})
-                        return res
-                attempts.append({"tier": "httpx", "status": r.status_code, "ok": False, "reason": block or f"http_{r.status_code}"})
-        except Exception as e:
-            attempts.append({"tier": "httpx", "error": f"{type(e).__name__}: {e}"})
+                response = cli.get(url)
+                block = detect_block(response.status_code, response.text)
+                if not block and response.status_code in (200, 203, 206) and len(response.content) > 80:
+                    result = self._finish(response, url, "httpx", attempts, t0)
+                    if result.ok and len(result.text) >= 180:
+                        attempts.append({"tier": "httpx", "status": response.status_code, "ok": True})
+                        return result
+                    attempts.append({"tier": "httpx", "status": response.status_code, "ok": False, "reason": result.error or "thin_response"})
+                    return None
+                attempts.append({"tier": "httpx", "status": response.status_code, "ok": False, "reason": block or f"http_{response.status_code}"})
+        except Exception as exc:
+            attempts.append({"tier": "httpx", "ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return None
 
-        # Tier 3: Academic Open-Access Resolver (OpenAlex OA + full abstract for paywalled/blocked DOIs)
+    def _fallback_openalex(self, url: str, timeout: int, attempts: list[dict[str, Any]], t0: float) -> StealthResult | None:
         host = _host_of(url)
-        if _extract_doi(url) or any(host == ah or host.endswith("." + ah) for ah in _ACADEMIC_HOSTS):
-            title, text, final_u, links = _academic_oa_resolve(url, timeout=timeout)
-            if title and len(text) > 80:
-                attempts.append({"tier": "openalex_oa", "ok": True, "bytes": len(text)})
-                return StealthResult(
-                    ok=True, url=url, final_url=final_u, status=200,
-                    engine="openalex_oa", profile="openalex",
-                    title=title, text=text[:10000], links=links,
-                    sha256=hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
-                    ms=round((time.monotonic() - t0) * 1000.0, 1), attempts=attempts,
-                )
-            attempts.append({"tier": "openalex_oa", "ok": False})
+        if not (_extract_doi(url) or any(host == ah or host.endswith("." + ah) for ah in _ACADEMIC_HOSTS)):
+            return None
+        title, text, final_url, links = _academic_oa_resolve(url, timeout=timeout)
+        if title and len(text) > 80:
+            attempts.append({"tier": "openalex_oa", "ok": True, "bytes": len(text)})
+            return StealthResult(
+                ok=True, url=url, final_url=final_url, status=200,
+                engine="openalex_oa", profile="openalex", title=title, text=text[:10000], links=links,
+                sha256=hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
+                ms=round((time.monotonic() - t0) * 1000.0, 1), attempts=attempts,
+            )
+        attempts.append({"tier": "openalex_oa", "ok": False})
+        return None
 
-        # Tier 4: Ego Chrome 159 CDP (127.0.0.1:19333) headless render + Scrapling Selector
-        cdp_status, cdp_final, cdp_html, cdp_err = _cdp_chrome_fetch(url, timeout=min(timeout, 10))
-        if cdp_status == 200 and len(cdp_html) > 200 and not detect_block(200, cdp_html):
-            attempts.append({"tier": "ego_chrome_cdp", "status": 200, "ok": True, "bytes": len(cdp_html)})
-            res = self._finish_raw(
-                cdp_html.encode("utf-8", "replace"), cdp_final, url, 200,
+    def _fallback_cdp(self, url: str, timeout: int, attempts: list[dict[str, Any]], t0: float) -> StealthResult | None:
+        status, final_url, html, error = _cdp_chrome_fetch(url, timeout=min(timeout, 10))
+        if status == 200 and len(html) > 200 and not detect_block(200, html):
+            result = self._finish_raw(
+                html.encode("utf-8", "replace"), final_url, url, 200,
                 {"content-type": "text/html; charset=utf-8"}, "ego_chrome_cdp", "chrome159", attempts, t0,
             )
-            if res.ok:
-                return res
-        elif cdp_err:
-            attempts.append({"tier": "ego_chrome_cdp", "ok": False, "reason": cdp_err})
+            attempts.append({"tier": "ego_chrome_cdp", "status": 200, "ok": result.ok, "bytes": len(html)})
+            return result if result.ok else None
+        attempts.append({"tier": "ego_chrome_cdp", "ok": False, "reason": error or f"http_{status}"})
+        return None
 
-        # Tier 5: stdlib urllib (last resort)
+    def _fallback_urllib(self, url: str, timeout: int, hdrs: dict[str, str], attempts: list[dict[str, Any]], t0: float, reason: str) -> StealthResult | None:
         try:
-            import urllib.request
-            req = urllib.request.Request(url, headers=hdrs)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read(self._max_bytes)
-                attempts.append({"tier": "urllib", "status": getattr(resp, "status", 200), "ok": True})
+            request = urllib.request.Request(url, headers=hdrs)
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = response.read(self._max_bytes)
                 from .html_extract import _extract_response_content
-                title, text, links, err = _extract_response_content(raw, url, resp.headers.get("Content-Type", "") if getattr(resp, "headers", None) else "")
-                if err or not text:
-                    return StealthResult(ok=False, url=url, final_url=url, status=0, engine="urllib",
-                                         error=err or "empty", blocked_reason=reason,
-                                         ms=round((time.monotonic() - t0) * 1000.0, 1), attempts=attempts)
-                return StealthResult(ok=True, url=url, final_url=url, status=200, engine="urllib",
-                                     title=title or url, text=text[:10000], links=links,
-                                     sha256=hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
-                                     ms=round((time.monotonic() - t0) * 1000.0, 1), attempts=attempts)
-        except Exception as e:
-            attempts.append({"tier": "urllib", "error": f"{type(e).__name__}: {e}"})
+                content_type = response.headers.get("Content-Type", "") if getattr(response, "headers", None) else ""
+                title, text, links, error = _extract_response_content(raw, url, content_type)
+                ok = not error and bool(text)
+                attempts.append({"tier": "urllib", "status": getattr(response, "status", 200), "ok": ok})
+                if not ok:
+                    return StealthResult(
+                        ok=False, url=url, final_url=url, status=0, engine="urllib", error=error or "empty",
+                        blocked_reason=reason, ms=round((time.monotonic() - t0) * 1000.0, 1), attempts=attempts,
+                    )
+                return StealthResult(
+                    ok=True, url=url, final_url=url, status=200, engine="urllib", title=title or url,
+                    text=text[:10000], links=links, sha256=hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
+                    ms=round((time.monotonic() - t0) * 1000.0, 1), attempts=attempts,
+                )
+        except Exception as exc:
+            attempts.append({"tier": "urllib", "ok": False, "error": f"{type(exc).__name__}: {exc}"})
+        return None
 
+    def _fallback(self, url: str, timeout: int, attempts: list[dict[str, Any]], t0: float, reason: str, skip_tiers: set[str] | None = None) -> StealthResult:
+        hdrs = {"User-Agent": _WIKI_UA} if _is_wikimedia(url) else {"User-Agent": _CHROME_UA, **_profile_headers("chrome")}
+        host = _host_of(url)
+        ranked = self._rank_tiers(host, ("httpx", "openalex_oa", "ego_chrome_cdp", "urllib"))
+        skipped = set(skip_tiers or ())
+        candidates = [tier for tier in ranked if tier not in skipped] or ranked[:1]
+        last_failure: StealthResult | None = None
+        for tier in candidates:
+            if tier == "httpx":
+                result = self._fallback_httpx(url, timeout, hdrs, attempts, t0)
+            elif tier == "openalex_oa":
+                result = self._fallback_openalex(url, timeout, attempts, t0)
+            elif tier == "ego_chrome_cdp":
+                result = self._fallback_cdp(url, timeout, attempts, t0)
+            else:
+                result = self._fallback_urllib(url, timeout, hdrs, attempts, t0, reason)
+            if result is not None:
+                if result.ok:
+                    return result
+                last_failure = result
+        if last_failure is not None:
+            return last_failure
         return StealthResult(
             ok=False, url=url, final_url=url, status=0, engine="none",
             error=f"all tiers failed: {reason}", blocked_reason=reason,

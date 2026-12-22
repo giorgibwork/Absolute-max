@@ -84,6 +84,11 @@ def _record_step(mission: dict, state: str, cmd: str, ok: bool, paths=None) -> d
         recorded = organism.record_subsystem_outcomes(
             "exocortex", outcomes, paths=paths
         )
+        if state == "verifying" and mission.get("engine"):
+            organism.record_truth_outcome(
+                model=str(mission["engine"]), outcome="win" if ok else "failure",
+                metric=0 if ok else 1, paths=paths,
+            )
         return recorded[0] if recorded else {}
     except Exception:
         return {}

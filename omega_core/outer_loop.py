@@ -562,6 +562,10 @@ def _errors_jsonl_clusters(errors_path: Path | None = None, *, top_n: int = 5) -
             continue
         if not isinstance(rec, dict):
             continue
+        from .organism import is_synthetic_telemetry
+
+        if is_synthetic_telemetry(rec):
+            continue
         key = (
             str(rec.get("kind") or ""),
             str(rec.get("action_class") or ""),
@@ -580,6 +584,7 @@ def _build_history_digest(
     max_runs: int = 5,
     *,
     errors_path: Path | None = None,
+    organism_paths=None,
 ) -> str:
     _err_path = Path(errors_path) if errors_path else ERRORS_JSONL
     _err_clusters = _errors_jsonl_clusters(_err_path, top_n=5)
@@ -587,6 +592,19 @@ def _build_history_digest(
         "Recent runtime errors (errors.jsonl clusters):\n"
         + ("\n".join(f"- {c}" for c in _err_clusters) if _err_clusters else "- none (errors.jsonl missing or empty)")
     )
+    try:
+        from .organism import evolution_hotspots
+
+        _hotspots = evolution_hotspots(paths=organism_paths, limit=5)
+        _hotspot_section = "Shared organism hotspots:\n" + (
+            "\n".join(
+                f"- target={h.get('target')} failures={h.get('failures', 0)} errors={h.get('error_count', 0)} impact={h.get('impact', 0)}"
+                for h in _hotspots
+            ) if _hotspots else "- none"
+        )
+    except Exception:
+        _hotspot_section = "Shared organism hotspots:\n- unavailable"
+    _err_section += "\n" + _hotspot_section
     if not candidates_dir.exists():
         return f"No prior candidate history.\n{_err_section}"
     runs = sorted(
@@ -631,7 +649,7 @@ def build_relay_prompt(
 
 
 def run_llm_outer_loop(
-    target_rel: str,
+    target_rel: str | None = None,
     *,
     iters: int = 1,
     repo_root: Path = REPO_ROOT,
@@ -642,10 +660,22 @@ def run_llm_outer_loop(
     relay_mode: bool = True,
     plateau_patience: int = 2,
     stretch_target: float | None = None,
+    organism_paths=None,
+    synthetic: bool = False,
 ) -> dict[str, Any]:
     """Full Meta-Harness / Self-Harness loop using $0 llm_pool proposer + worktree validation."""
     from omega_core.llm_pool import call_free_llm
 
+    if not target_rel:
+        try:
+            from .organism import evolution_hotspots
+
+            hotspots = evolution_hotspots(paths=organism_paths, limit=1)
+        except Exception:
+            hotspots = []
+        if not hotspots:
+            return {"ok": False, "error": "no_organism_hotspot_target"}
+        target_rel = str(hotspots[0].get("target") or "")
     norm_target = target_rel.replace("\\", "/").lstrip("/")
     for pat in PROTECTED_PATTERNS:
         if pat in norm_target:
@@ -690,7 +720,7 @@ def run_llm_outer_loop(
             )
             prompt_modes.append("relay")
         else:
-            history = _build_history_digest(candidates_dir, max_runs=5)
+            history = _build_history_digest(candidates_dir, max_runs=5, organism_paths=organism_paths)
             try:
                 from omega_core.skill_distill import get_prompt_rules
                 distilled_rules = "\n".join(get_prompt_rules(limit=6)) or "None yet."
@@ -749,6 +779,16 @@ def run_llm_outer_loop(
         )
         ev["iter"] = idx + 1
         ev["provider"] = llm_res.get("provider", "unknown")
+        try:
+            from .organism import record_evolution_outcome
+
+            ev["organism_outcome"] = record_evolution_outcome(
+                "outer_loop", norm_target, "win" if ev.get("decision") == "ACCEPTED" else "failure",
+                metric=ev.get("candidate_fitness") or 0, question=norm_target,
+                paths=organism_paths, synthetic=synthetic,
+            )
+        except Exception as exc:
+            ev["organism_outcome"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:200]}
         results.append(ev)
         cand_fitness = ev.get("candidate_fitness")
         if cand_fitness is None and isinstance(ev.get("score"), dict):
@@ -810,6 +850,8 @@ def _promotion_eval_fields(eval_result: dict[str, Any] | None) -> dict[str, Any]
         "regressions": int(regressions or 0),
         "improved": bool(improved),
         "held_out_ok": bool(held_out_ok),
+        "ruff_errors": int(_pick("ruff_errors", default=0) or 0),
+        "tests_failed": int(_pick("tests_failed", default=0) or 0),
         "run_id": str(_pick("run_id", default="") or ""),
         "safe": _pick("safe", default=True) is not False,
     }
@@ -860,6 +902,17 @@ def classify_promotion(
         return {"action": "REJECT", "branch": None, "reason": "no_fitness_improvement", **base}
     if str(cold_verdict or "").strip().upper() != "PASS":
         return {"action": "REJECT", "branch": None, "reason": "cold_audit_not_pass", **base}
+    try:
+        from .organism import evolution_promotion_gate
+
+        shared_gate = evolution_promotion_gate(
+            {**fields, "safe": fields["safe"], "regressions": fields["regressions"], "held_out_ok": fields["held_out_ok"]},
+            changed_paths=touched, protected_prefixes=PROTECTED_PATTERNS,
+        )
+    except Exception as exc:
+        shared_gate = {"passed": False, "regressions": [f"organism_gate_unavailable:{type(exc).__name__}"]}
+    if not shared_gate["passed"]:
+        return {"action": "REJECT", "branch": None, "reason": "organism_gate:" + ",".join(shared_gate["regressions"]), **base}
     rid = str(run_id or fields["run_id"] or "run_000")
     return {
         "action": "AUTO_BRANCH",
@@ -918,13 +971,35 @@ def promote_run(
     mf = fast_json.loads(mf_path.read_text(encoding="utf-8"))
     if mf.get("decision") != "ACCEPTED":
         return {"ok": False, "error": f"run_not_accepted:{mf.get('decision')}"}
+    score = fast_json.loads((run_dir / "score.json").read_text(encoding="utf-8")) if (run_dir / "score.json").exists() else {}
+    meta_safety = mf.get("safety") or {}
+    patch_safety = check_patch_safety(patch_path.read_text(encoding="utf-8"))
+    touched = sorted(set(list(meta_safety.get("touched_files") or []) + list(patch_safety.get("touched_files") or [])))
+    try:
+        from .organism import evolution_promotion_gate
+
+        shared_gate = evolution_promotion_gate(
+            {
+                "safe": bool(meta_safety.get("safe", True)) and bool(patch_safety.get("safe")),
+                "regressions": int(score.get("regressions") or 0),
+                "held_out_ok": score.get("held_out_ok", True),
+                "ruff_errors": score.get("ruff_errors", 0),
+                "tests_failed": score.get("tests_failed", 0),
+            },
+            changed_paths=touched,
+            protected_prefixes=PROTECTED_PATTERNS,
+        )
+    except Exception as exc:
+        shared_gate = {"passed": False, "regressions": [type(exc).__name__]}
+    if not shared_gate["passed"]:
+        return {"ok": False, "error": "organism_promotion_gate:" + ",".join(shared_gate["regressions"])}
     chk = _run_cmd(["git", "apply", "--check", str(patch_path)], cwd=repo_root, timeout=15)
     if chk["rc"] != 0:
         return {"ok": False, "error": f"patch_conflict:{chk['stderr'].strip()}"}
     ap = _run_cmd(["git", "apply", str(patch_path)], cwd=repo_root, timeout=15)
     if ap["rc"] != 0:
         return {"ok": False, "error": f"apply_failed:{ap['stderr'].strip()}"}
-    return {"ok": True, "promoted": run_id, "files": mf.get("safety", {}).get("touched_files", [])}
+    return {"ok": True, "promoted": run_id, "files": touched}
 
 
 def get_status(
@@ -974,7 +1049,7 @@ def main_outer_loop(argv: list[str] | None = None) -> int:
     p_eval.add_argument("--full-e2e", action="store_true")
 
     p_run = sub.add_parser("run", help="Run full LLM-proposed outer loop on a target file")
-    p_run.add_argument("--target", required=True, help="Repo-relative path to target .py file")
+    p_run.add_argument("--target", help="Repo-relative target; defaults to the top organism hotspot")
     p_run.add_argument("--iters", type=int, default=1)
     p_run.add_argument("--max-diff-lines", type=int, default=DEFAULT_MAX_DIFF_LINES)
     p_run.add_argument("--full-e2e", action="store_true")

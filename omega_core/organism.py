@@ -77,6 +77,22 @@ def _outcome_name(value: Any) -> str:
     return "failure"
 
 
+_SYNTHETIC_CONV_RX = re.compile(r"^(?:e2e_|txgate_|test_|replay_|sec_check|eval_|unfakeable)")
+_SYNTHETIC_TAG_RX = re.compile(r"^(?:test|unit_test|e2e|unfakeable|synthetic)(?:[._:-]|$)", re.IGNORECASE)
+
+
+def is_synthetic_telemetry(record: Any) -> bool:
+    if not isinstance(record, dict):
+        return False
+    if record.get("synthetic") is True or str(record.get("origin") or "").lower() in {"synthetic", "test"}:
+        return True
+    conv = str(record.get("conv") or record.get("conversationId") or record.get("conversation_id") or "")
+    if _SYNTHETIC_CONV_RX.match(conv):
+        return True
+    tag = str(record.get("tag") or record.get("type") or "")
+    return bool(_SYNTHETIC_TAG_RX.match(tag))
+
+
 def _finite_float(value: Any, default: float = 0.0) -> float:
     try:
         number = float(value)
@@ -253,6 +269,7 @@ def record_subsystem_outcomes(
     question: str = "",
     scope: str = "",
     paths: OmegaPaths | None = None,
+    synthetic: bool = False,
 ) -> list[dict[str, Any]]:
     p = paths or get_paths()
     con = _connect(p)
@@ -264,16 +281,21 @@ def record_subsystem_outcomes(
             key = _subsystem_key(subsystem, item.get("key"), question, scope)
             outcome_name = _outcome_name(item.get("outcome"))
             metric_value = _finite_float(item.get("metric"))
-            win = 1 if outcome_name == "win" else 0
-            failure = 0 if outcome_name == "win" else 1
+            is_synthetic = bool(synthetic or item.get("synthetic") or is_synthetic_telemetry(item))
             run_id = f"{subsystem}-{time.time_ns()}-{len(results)}"
             _insert_event(
                 con,
                 run_id,
                 "outcome",
                 key,
-                {"question": question, "scope": scope, "outcome": outcome_name, "metric": metric_value, "subsystem": subsystem},
+                {"question": question, "scope": scope, "outcome": outcome_name, "metric": metric_value,
+                 "subsystem": subsystem, "synthetic": is_synthetic},
             )
+            if is_synthetic:
+                results.append({"signal_key": key, "outcome": outcome_name, "synthetic": True, "skipped": True})
+                continue
+            win = 1 if outcome_name == "win" else 0
+            failure = 0 if outcome_name == "win" else 1
             con.execute(
                 """
                 INSERT INTO organism_state(signal_key, wins, failures, last_outcome, last_metric, updated_at)
@@ -314,10 +336,11 @@ def record_subsystem_outcome(
     paths: OmegaPaths | None = None,
     title: str = "",
     persist_episode: bool = False,
+    synthetic: bool = False,
 ) -> dict[str, Any]:
     p = paths or get_paths()
     namespaced = _subsystem_key(subsystem, key, question, scope)
-    if persist_episode:
+    if persist_episode and not synthetic:
         play = {"title": title or str(key), "evidence_urls": [namespaced]}
         return record_outcome(
             f"{subsystem}-{time.time_ns()}",
@@ -334,6 +357,7 @@ def record_subsystem_outcome(
         question=question,
         scope=scope,
         paths=p,
+        synthetic=synthetic,
     )
     return results[0] if results else {"ok": False, "error": "outcome_not_recorded"}
 
@@ -413,8 +437,134 @@ def subsystem_prior(
     )
 
 
+def _merge_prior_maps(primary: dict[str, dict[str, Any]], *fallbacks: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    merged = {key: dict(value) for key, value in primary.items()}
+    for fallback in fallbacks:
+        for key, value in fallback.items():
+            if key in merged and merged[key].get("source") == "default" and value.get("source") != "default":
+                merged[key] = dict(value)
+    return merged
+
+
+def model_priors_for(
+    keys: list[Any],
+    *,
+    question: str = "",
+    scope: str = "",
+    paths: OmegaPaths | None = None,
+) -> dict[str, dict[str, Any]]:
+    raw_keys = list(dict.fromkeys(str(key) for key in keys if str(key)))
+    canonical = priors_for("model", raw_keys, paths=paths)
+    harness = priors_for("harness", raw_keys, question=question, scope=scope, paths=paths)
+    exocortex = priors_for("exocortex", raw_keys, paths=paths)
+    return _merge_prior_maps(canonical, harness, exocortex)
+
+
+def source_priors_for(
+    keys: list[Any],
+    *,
+    question: str = "",
+    scope: str = "",
+    paths: OmegaPaths | None = None,
+) -> dict[str, dict[str, Any]]:
+    raw_keys = list(dict.fromkeys(str(key) for key in keys if str(key)))
+    canonical = priors_for("source", raw_keys, paths=paths)
+    research = priors_for("research", raw_keys, question=question, scope=scope, paths=paths)
+    mind_mirror = priors_for("mind_mirror", raw_keys, paths=paths)
+    return _merge_prior_maps(canonical, research, mind_mirror)
+
+
+def record_truth_outcome(
+    model: str = "",
+    source: str = "",
+    outcome: Any = "failure",
+    *,
+    metric: Any = 0.0,
+    paths: OmegaPaths | None = None,
+    synthetic: bool = False,
+) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    if str(model or "").strip():
+        records.append(record_subsystem_outcome(
+            "model", str(model).strip(), outcome, metric=metric, paths=paths, synthetic=synthetic,
+        ))
+    if str(source or "").strip():
+        records.append(record_subsystem_outcome(
+            "source", str(source).strip(), outcome, metric=metric, paths=paths, synthetic=synthetic,
+        ))
+    return records
+
+
+def evolution_hotspots(*, paths: OmegaPaths | None = None, limit: int = 10) -> list[dict[str, Any]]:
+    return failure_hotspots(paths=paths, limit=limit)
+
+
+def record_evolution_outcome(
+    engine: str,
+    target: str,
+    outcome: Any,
+    *,
+    metric: Any = 0.0,
+    question: str = "",
+    scope: str = "",
+    paths: OmegaPaths | None = None,
+    synthetic: bool = False,
+) -> dict[str, Any]:
+    key = f"{str(engine or 'unknown').strip()}|{str(target or 'unknown').strip()}"
+    return record_subsystem_outcome(
+        "evolution", key, outcome, metric=metric, question=question, scope=scope,
+        paths=paths, synthetic=synthetic,
+    )
+
+
+def evolution_promotion_gate(
+    candidate: dict[str, Any],
+    *,
+    changed_paths: list[str] | None = None,
+    protected_prefixes: tuple[str, ...] = (),
+    max_changed_files: int | None = None,
+    max_changed_lines: int | None = None,
+) -> dict[str, Any]:
+    candidate = candidate if isinstance(candidate, dict) else {}
+    regressions: list[str] = []
+    for field in ("tests_failed", "ruff_errors", "immutable_violations", "oversized_skills", "regressions", "regression_count"):
+        try:
+            value = int(candidate.get(field) or 0)
+        except (TypeError, ValueError):
+            value = 1
+        if value > 0:
+            regressions.append(f"{field}:{value}")
+    if candidate.get("safe") is False:
+        regressions.append("safe:false")
+    if candidate.get("held_out_ok") is False:
+        regressions.append("held_out_ok:false")
+    paths = list(changed_paths or [])
+    for raw in paths:
+        norm = str(raw).replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if any(norm == prefix or norm.startswith(prefix) for prefix in protected_prefixes):
+            regressions.append(f"protected_path:{norm}")
+    if max_changed_files is not None and len(paths) > int(max_changed_files):
+        regressions.append(f"changed_files:{len(paths)}>{int(max_changed_files)}")
+    if max_changed_lines is not None:
+        try:
+            lines = int(candidate.get("changed_lines") or 0)
+        except (TypeError, ValueError):
+            lines = int(max_changed_lines) + 1
+        if lines > int(max_changed_lines):
+            regressions.append(f"changed_lines:{lines}>{int(max_changed_lines)}")
+    return {"passed": not regressions, "regressions": regressions}
+
+
 def _hotspot_target(key: str) -> str:
     low = key.lower()
+    if "fetch_tier" in low or "omni_fetch" in low:
+        return "omega_core/omni_fetch.py"
+    if "discovery_lane" in low or "non_consensus" in low:
+        return "omega_core/non_consensus_v2.py"
+    if "evolution" in low and "|" in key:
+        return _hotspot_target(key.split("|", 1)[-1])
     if "plan_build" in low or "coder" in low or "build" in low:
         return "omega_core/plan_build_loop.py"
     if "harness" in low or "provider" in low or "model" in low:
@@ -469,7 +619,7 @@ def failure_hotspots(
                         record = json.loads(line)
                     except Exception:
                         continue
-                    if not isinstance(record, dict):
+                    if not isinstance(record, dict) or is_synthetic_telemetry(record):
                         continue
                     kind = str(record.get("kind") or record.get("type") or "error")
                     tool = str(record.get("tool") or record.get("action_class") or "")
@@ -534,7 +684,11 @@ def routing_directive(question: str, paths: OmegaPaths) -> str:
         return ""
     tokens = {token for token in re.findall(r"[\w+-]+", question.lower()) if len(token) >= 3}
     matches = [row for row in snapshot if any(token in row["signal_key"].lower() for token in tokens)]
-    candidates = matches or snapshot[:3]
+    evidence_rows = [
+        row for row in snapshot
+        if not ("://" in row["signal_key"] and not row["signal_key"].startswith(("http://", "https://")))
+    ]
+    candidates = matches or evidence_rows or snapshot[:3]
     best = max(candidates, key=lambda row: float(row.get("utility") or 0.0))
     key = html.escape(str(best["signal_key"]), quote=True)
     outcome = html.escape(str(best.get("last_outcome") or ""), quote=True)

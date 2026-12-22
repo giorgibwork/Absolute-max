@@ -191,21 +191,24 @@ def record_friction(
     elapsed_ms: float = 0.0,
     conv_id: str = "default",
     paths: OmegaPaths | None = None,
+    synthetic: bool | None = None,
 ) -> dict[str, Any]:
     """Append one compact, secret-redacted friction event (<0.5ms, flock-safe, bounded)."""
     p = paths or get_paths()
     cid = re.sub(r"[^a-zA-Z0-9_-]", "", str(conv_id or "default"))[:48] or "default"
-    _is_test_conv = bool(re.match(r"^(?:e2e_|txgate_|test_|replay_|sec_check|eval_)", cid))
-    _is_live_home = os.path.realpath(p.omega_home) == os.path.realpath(os.path.join(HOME, ".antigem"))
+    _is_test_conv = bool(re.match(r"^(?:e2e_|txgate_|test_|replay_|sec_check|eval_|unfakeable)", cid))
+    _is_live_home = os.path.realpath(p.state_dir) == os.path.realpath(os.path.join(HOME, ".antigem", "state"))
     _isolated_home = os.environ.get("OMEGA_HOME") or ""
-    # Synthetic test probes under OMEGA_HOME route strictly into OMEGA_HOME/state; otherwise honor explicit paths.
+    _is_synthetic = bool(_is_test_conv or synthetic)
     if _is_test_conv and _isolated_home:
         _iso_state_dir = os.path.join(os.path.abspath(os.path.expanduser(_isolated_home)), "state")
         os.makedirs(_iso_state_dir, exist_ok=True)
         fpath = os.path.join(_iso_state_dir, "friction.jsonl")
+    elif _is_synthetic:
+        fpath = os.path.join(p.state_dir, "synthetic_friction.jsonl")
     elif paths is not None:
         fpath = friction_log_path(p)
-    elif _is_live_home and (_is_test_conv or cid == "default"):
+    elif _is_live_home and cid == "default":
         return {"ts": int(time.time()), "conv": cid, "kind": str(kind), "skipped": "synthetic_live"}
     else:
         fpath = friction_log_path(p)
@@ -219,6 +222,8 @@ def record_friction(
         "elapsed_ms": round(float(elapsed_ms), 1),
         "reason": _redact(reason)[:160],
         "cmd_preview": _redact(cmd_preview)[:120],
+        "synthetic": _is_synthetic,
+        "origin": "synthetic" if _is_synthetic else "live",
     }
 
     def _append() -> None:
@@ -238,7 +243,7 @@ def record_friction(
     except Exception as _exc:
         _omega_swallow("self_heal", _exc)
     # Real (non-test) friction also mirrors to errors.jsonl for the 24h health gate.
-    _is_real_friction = (not _is_test_conv) and (paths is not None or not os.environ.get("OMEGA_HOME"))
+    _is_real_friction = not _is_synthetic
     _kind_str = str(kind)
     if _is_real_friction and (
         _kind_str in ("hook_block", "tool_error")
@@ -253,6 +258,8 @@ def record_friction(
             "action_class": rec["action_class"],
             "elapsed_ms": rec["elapsed_ms"],
             "reason": rec["reason"],
+            "synthetic": False,
+            "origin": "live",
         }
 
         def _append_err() -> None:

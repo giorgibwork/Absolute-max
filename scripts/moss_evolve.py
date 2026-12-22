@@ -87,6 +87,8 @@ def check_skill_size_caps(paths: list[Path], max_bytes: int = MAX_SKILL_BYTES) -
 def evaluate_dimension_gate(
     baseline: dict[str, Any],
     candidate: dict[str, Any],
+    *,
+    changed_paths: list[str] | None = None,
 ) -> dict[str, Any]:
     """Dimension-by-dimension regression gate (zero average-masking)."""
     regressions: list[str] = []
@@ -108,6 +110,16 @@ def evaluate_dimension_gate(
         regressions.append(f"changed_files:{candidate.get('changed_files')}>{MAX_CHANGED_FILES}")
     if candidate.get("changed_lines", 0) > MAX_CHANGED_LINES:
         regressions.append(f"changed_lines:{candidate.get('changed_lines')}>{MAX_CHANGED_LINES}")
+    try:
+        from omega_core.organism import evolution_promotion_gate
+
+        shared = evolution_promotion_gate(
+            candidate, changed_paths=changed_paths, protected_prefixes=IMMUTABLE_PREFIXES,
+            max_changed_files=MAX_CHANGED_FILES, max_changed_lines=MAX_CHANGED_LINES,
+        )
+        regressions.extend(shared["regressions"])
+    except Exception as exc:
+        regressions.append(f"organism_gate_unavailable:{type(exc).__name__}")
     return {"passed": len(regressions) == 0, "regressions": regressions}
 
 
@@ -208,7 +220,7 @@ def _resolve_goal(goal: str | None, paths=None) -> tuple[str, dict[str, Any] | N
     if goal and goal.strip():
         return goal.strip(), None
     try:
-        hotspots = _organism_module().failure_hotspots(paths=paths, limit=1)
+        hotspots = _organism_module().evolution_hotspots(paths=paths, limit=1)
     except Exception:
         hotspots = []
     if not hotspots:
@@ -233,19 +245,19 @@ def _stage_changed_paths(changed_paths: list[str], cwd: Path | None = None) -> b
 
 
 def _record_cycle_outcome(goal: str, hotspot: dict[str, Any] | None, promoted: bool,
-                          metric: Any, paths=None) -> dict[str, Any]:
+                          metric: Any, paths=None, synthetic: bool = False) -> dict[str, Any]:
     key = str((hotspot or {}).get("target") or goal)
     try:
-        return _organism_module().record_subsystem_outcome(
+        return _organism_module().record_evolution_outcome(
             "moss", key, "win" if promoted else "failure", metric=metric,
-            question=goal, paths=paths,
+            question=goal, paths=paths, synthetic=synthetic,
         )
     except Exception as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:240]}
 
 
 def run_cycle(goal: str | None = None, model: str = DEFAULT_MODEL, dry_run: bool = False,
-              *, organism_paths=None) -> dict[str, Any]:
+              *, organism_paths=None, synthetic: bool = False) -> dict[str, Any]:
     """Execute bounded 7-stage MOSS cycle on an isolated evolve/* branch."""
     goal, hotspot = _resolve_goal(goal, organism_paths)
     if not goal:
@@ -308,7 +320,7 @@ def run_cycle(goal: str | None = None, model: str = DEFAULT_MODEL, dry_run: bool
     # Stage 4: Branch-isolated Implement via opencode ($0 model)
     rc_br, _, err_br = _run(["git", "checkout", "-b", branch])
     if rc_br != 0:
-        outcome = _record_cycle_outcome(goal, hotspot, False, 1, organism_paths)
+        outcome = _record_cycle_outcome(goal, hotspot, False, 1, organism_paths, synthetic)
         return {"ok": False, "stage": "implement", "error": f"branch_create_failed:{err_br}",
                 "organism_outcome": outcome}
 
@@ -352,7 +364,7 @@ def run_cycle(goal: str | None = None, model: str = DEFAULT_MODEL, dry_run: bool
     candidate["immutable_violations"] = len(violations)
     candidate["changed_files"] = len(changed_paths)
     candidate["changed_lines"] = changed_lines
-    gate = evaluate_dimension_gate(baseline, candidate)
+    gate = evaluate_dimension_gate(baseline, candidate, changed_paths=changed_paths)
 
     promoted = False
     staged = False
@@ -366,7 +378,7 @@ def run_cycle(goal: str | None = None, model: str = DEFAULT_MODEL, dry_run: bool
         _run(["git", "clean", "-fd"])
 
     _run(["git", "checkout", orig_branch or "main"])
-    outcome = _record_cycle_outcome(goal, hotspot, promoted, changed_lines, organism_paths)
+    outcome = _record_cycle_outcome(goal, hotspot, promoted, changed_lines, organism_paths, synthetic)
 
     record = {
         "ok": True,
