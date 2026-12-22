@@ -122,6 +122,30 @@ def stealth_http_get(url: str, timeout_s: int = 7, max_bytes: int = 262144) -> t
         return 0, "", "failed"
 
 
+def _classify_content(status: int, body: str) -> dict[str, object]:
+    """Distinguish useful HTTP content from 200-OK bot blocks, login walls, and empty JS shells."""
+    import re as _re
+
+    text = str(body or "")
+    stripped = _re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", text, flags=_re.I | _re.S)
+    stripped = _re.sub(r"<[^>]+>", " ", stripped)
+    visible = _re.sub(r"\s+", " ", stripped).strip()
+    low = text.lower()
+    vis_low = visible.lower()
+
+    if status < 200 or status >= 400:
+        return {"useful": False, "block_reason": f"http_{status}", "visible_text_len": len(visible)}
+    if any(m in low for m in ("just a moment...", "cf-browser-verification", "cf_chl_opt", "checking your browser")):
+        return {"useful": False, "block_reason": "cloudflare_challenge", "visible_text_len": len(visible)}
+    if any(m in low for m in ("g-recaptcha", "h-captcha", "cf-turnstile", "verify you are human", "are you a robot")):
+        return {"useful": False, "block_reason": "captcha_wall", "visible_text_len": len(visible)}
+    if len(visible) < 80:
+        return {"useful": False, "block_reason": "empty_or_thin_shell", "visible_text_len": len(visible)}
+    if any(m in vis_low for m in ("sign in to continue", "log in to view", "enable javascript to run this app")) and len(visible) < 500:
+        return {"useful": False, "block_reason": "login_or_js_wall", "visible_text_len": len(visible)}
+    return {"useful": True, "block_reason": "", "visible_text_len": len(visible)}
+
+
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -137,8 +161,29 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
-        if self.path == "/health":
-            self._send_json(200, {"ok": True, "port": PORT, "uptime_s": int(time.time() - _START_TS), "requests": _REQ_COUNT})
+        import urllib.parse as _up
+
+        parsed = _up.urlparse(self.path)
+        qs = _up.parse_qs(parsed.query)
+        strict = (qs.get("strict") or ["0"])[0] in ("1", "true", "yes")
+        has_native = _SF is not None
+        mode = "scrapling_native" if has_native else ("curl_cffi_fallback" if _CURL_CFFI is not None else "curl_cli_urllib_fallback")
+        if parsed.path == "/health":
+            code = 503 if (strict and not has_native) else 200
+            self._send_json(
+                code,
+                {
+                    "ok": has_native if strict else True,
+                    "port": PORT,
+                    "uptime_s": int(time.time() - _START_TS),
+                    "requests": _REQ_COUNT,
+                    "mode": mode,
+                    "degraded": not has_native,
+                    "real_backend_available": has_native,
+                    "scrapling_native": has_native,
+                    "curl_cffi_native": _CURL_CFFI is not None,
+                },
+            )
             return
         self._send_json(404, {"ok": False, "error": "not_found"})
 
@@ -155,13 +200,24 @@ class _Handler(BaseHTTPRequestHandler):
             t_sec = max(2, min(int(req.get("timeout", 7) or 7), 30))
             cap = max(1024, min(int(req.get("max_bytes", 262144) or 262144), 2097152))
             if not url.startswith(("http://", "https://")):
-                self._send_json(400, {"status": 0, "text": "", "error": "invalid_url"})
+                self._send_json(400, {"status": 0, "text": "", "useful": False, "block_reason": "invalid_url", "error": "invalid_url"})
                 return
             _REQ_COUNT += 1
             status, text, engine = stealth_http_get(url, timeout_s=t_sec, max_bytes=cap)
-            self._send_json(200, {"status": status, "text": text[:cap], "engine": engine})
+            quality = _classify_content(status, text)
+            self._send_json(
+                200,
+                {
+                    "status": status,
+                    "text": text[:cap],
+                    "engine": engine,
+                    "useful": quality["useful"],
+                    "block_reason": quality["block_reason"],
+                    "visible_text_len": quality["visible_text_len"],
+                },
+            )
         except Exception as exc:
-            self._send_json(200, {"status": 0, "text": "", "error": type(exc).__name__})
+            self._send_json(200, {"status": 0, "text": "", "useful": False, "block_reason": type(exc).__name__, "error": type(exc).__name__})
 
 
 def main() -> None:

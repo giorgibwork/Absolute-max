@@ -132,6 +132,7 @@ class AsymmetricJury:
         export_obsidian: bool = False,
         vault_dir: str = DEFAULT_VAULT_DIR,
         allow_opencode_failover: bool = True,
+        strict_require_llm: bool = False,
     ) -> dict[str, Any]:
         """Run asymmetric deliberation grounded strictly in retrieved evidence."""
         t0 = time.monotonic()
@@ -297,8 +298,13 @@ class AsymmetricJury:
             ]
             final_md = "\n".join(parts)
             mode = "deterministic_evidence_fallback"
+        overall_ok = bool(llm_ok)
         return {
-            "ok": bool(llm_ok or bool(final_md)),
+            "ok": overall_ok,
+            "llm_verified": bool(llm_ok),
+            "degraded_fallback": bool(not llm_ok),
+            "fallback_report_available": bool(final_md),
+            "verdict_status": "LLM_VERIFIED" if llm_ok else "UNAVAILABLE_FALLBACK",
             "mode": mode,
             "error": _errs[0] if _errs and not llm_ok else "",
             "builder_model": builder_used,

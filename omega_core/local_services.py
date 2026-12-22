@@ -96,20 +96,33 @@ class _Search8888Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        strict = (qs.get("strict") or ["0"])[0] in ("1", "true", "yes")
         if parsed.path == "/health":
-            self._json(200, {"ok": True, "service": "omega-local-searxng-fts5", "port": 8888})
+            payload = {
+                "ok": not strict,
+                "service": "omega-local-searxng-fts5",
+                "port": 8888,
+                "mode": "local_fts5_fallback",
+                "degraded": True,
+                "external_live_search": False,
+                "real_backend_available": False,
+            }
+            self._json(503 if strict else 200, payload)
             return
         if parsed.path in ("/search", "/"):
-            qs = urllib.parse.parse_qs(parsed.query)
             q = (qs.get("q") or [""])[0]
             hits = _local_search_results(q, limit=15)
             self._json(
                 200,
                 {
                     "query": q,
+                    "mode": "local_fts5_fallback",
+                    "degraded": True,
+                    "external_live_search": False,
                     "number_of_results": len(hits),
                     "results": hits,
-                    "unresponsive_engines": [],
+                    "unresponsive_engines": ["external_searxng_not_installed"],
                 },
             )
             return
@@ -132,7 +145,17 @@ class _McpMux3050Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         if self.path.startswith("/health") or self.path == "/":
-            self._json(200, {"ok": True, "service": "omega-1mcp-mux", "port": 3050})
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "service": "omega-1mcp-mux",
+                    "port": 3050,
+                    "mode": "local_codegraph_rpc",
+                    "degraded": False,
+                    "real_backend_available": True,
+                },
+            )
             return
         self._json(404, {"ok": False, "error": "not_found"})
 
@@ -146,6 +169,14 @@ class _McpMux3050Handler(BaseHTTPRequestHandler):
             self._json(200, resp if isinstance(resp, dict) else {"ok": True, "result": resp})
         except Exception as exc:
             self._json(500, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+
+
+def _probe_real_llm_backends() -> list[dict[str, str]]:
+    """Return only genuinely configured/reachable LLM backends (never fabricate fake models)."""
+    backends: list[dict[str, str]] = []
+    if os.environ.get("GEMINI_API_KEY") or os.environ.get("OPENROUTER_API_KEY"):
+        backends.append({"id": "env-api-relay", "object": "model", "owned_by": "env_key"})
+    return backends
 
 
 class _LocalLlm8080Handler(BaseHTTPRequestHandler):
@@ -163,17 +194,34 @@ class _LocalLlm8080Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self) -> None:
-        if self.path.startswith("/health") or self.path == "/":
-            self._json(200, {"ok": True, "status": "ok", "service": "omega-local-llm-gateway", "port": 8080})
+        parsed = urllib.parse.urlparse(self.path)
+        qs = urllib.parse.parse_qs(parsed.query)
+        strict = (qs.get("strict") or ["0"])[0] in ("1", "true", "yes")
+        backends = _probe_real_llm_backends()
+        has_backend = bool(backends)
+        if parsed.path.startswith("/health") or parsed.path == "/":
+            code = 503 if (strict and not has_backend) else 200
+            self._json(
+                code,
+                {
+                    "ok": has_backend if strict else True,
+                    "status": "ok" if has_backend else "degraded_no_backend",
+                    "service": "omega-local-llm-gateway",
+                    "port": 8080,
+                    "mode": "relay_ready" if has_backend else "gateway_no_backend",
+                    "degraded": not has_backend,
+                    "real_backend_available": has_backend,
+                },
+            )
             return
-        if self.path.startswith("/v1/models"):
+        if parsed.path.startswith("/v1/models"):
             self._json(
                 200,
                 {
                     "object": "list",
-                    "data": [
-                        {"id": "qwen3-local", "object": "model", "owned_by": "omega_local_gateway"},
-                    ],
+                    "degraded": not has_backend,
+                    "real_backend_available": has_backend,
+                    "data": backends,
                 },
             )
             return
@@ -215,6 +263,8 @@ class _LocalLlm8080Handler(BaseHTTPRequestHandler):
                 503,
                 {
                     "ok": False,
+                    "degraded": True,
+                    "real_backend_available": False,
                     "error": {
                         "message": "No local GGUF llama-server mounted on :8080 and free HTTP relays unreachable.",
                         "type": "upstream_unavailable",

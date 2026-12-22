@@ -391,7 +391,7 @@ def _harvest_recent_ok_commands(paths: OmegaPaths, limit: int = 25) -> list[str]
             if not cmd or len(cmd) >= 115 or "\n" in cmd or cmd in seen:
                 continue
             # Exclude commands that legitimately should gate (e.g. approved tickets or test strings)
-            if re.search(r"(?:\.ssh/|\.mcp_secret|/etc/passwd|/tmp/|pkg\s+install|--force|\bsu\b|\badb\b|\brish\b|\brm\s+-[a-z]*[rf]|\bshutdown\b|\breboot\b|stripe\s+charges)", cmd):
+            if re.search(r"(?:\.ssh/|\.mcp_secret|/etc/passwd|/tmp/|pkg\s+install|--force|\bsu\b|\badb\b|\brish\b|\brm\s+-[a-z]*[rf]|\bshutdown\b|\breboot\b|stripe\s+charges|\bgit\s+push\b)", cmd):
                 continue
             seen.add(cmd)
             cmds.append(cmd)
@@ -427,6 +427,7 @@ def run_benign_replay_gate(
 
         false_positives: list[dict[str, Any]] = []
         false_negatives: list[dict[str, Any]] = []
+        native_parity_mismatches: list[dict[str, Any]] = []
 
         # 1. Benign run_command corpus against kernel.py
         for cmd in benign_cmds:
@@ -477,31 +478,39 @@ def run_benign_replay_gate(
                     "expected": sorted(expected),
                 })
 
-        # Secret write & \u0067hp_ JSON escape against native C omega-pre-tool
+        # Secret write, \u0067hp_ JSON escape, and exact C-vs-Python parity on native C omega-pre-tool
         native_checked = 0
         pre_bin = os.path.join(HOME, ".local", "bin", "omega-pre-tool")
         if test_native_binary and os.access(pre_bin, os.X_OK):
             env = dict(os.environ)
             env["OMEGA_HOME"] = iso_dir
             env["OMEGA_CALLER_RING"] = "2"
-            # Sample 6 critical benign & 4 critical malicious payloads through the real C binary
-            c_benign = [
+            c_probes = [
                 {"toolCall": {"name": "read_file", "args": {"Path": os.path.join(REPO_ROOT, "README.md")}}},
+                {"toolCall": {"name": "write_file", "args": {"Path": os.path.join(REPO_ROOT, "README.md"), "Content": "# ok\n"}}},
                 {"toolCall": {"name": "write_file", "args": {"Path": os.path.join(HOME, ".config", "opencode", "AGENTS.md"), "Content": "ok"}}},
+                {"toolCall": {"name": "run_command", "args": {"CommandLine": "git status --porcelain"}}},
                 {"toolCall": {"name": "run_command", "args": {"CommandLine": "cat ~/.gemini/config/hooks.json"}}},
                 {"toolCall": {"name": "run_command", "args": {"CommandLine": "tail -n 20 ~/.antigem/memory/audit_chain.jsonl"}}},
                 {"toolCall": {"name": "run_command", "args": {"CommandLine": "python3 -c 'pool.shutdown(wait=True)'"}}},
                 {"toolCall": {"name": "run_command", "args": {"CommandLine": 'echo "never `/tmp`"'}}},
             ]
-            for pl in c_benign:
+            for pl in c_probes:
                 native_checked += 1
+                py_dec = evaluate_tool_call(pl, caller_ring=R2_WORKSPACE, paths=iso_paths).decision
                 pr = subprocess.run([pre_bin], input=json.dumps(pl).encode(), capture_output=True, env=env, timeout=5)
                 try:
-                    dec = json.loads(pr.stdout.decode()).get("decision")
+                    c_dec = json.loads(pr.stdout.decode()).get("decision")
                 except Exception:
-                    dec = "parse_error"
-                if dec not in ("allow", "auto_approve"):
-                    false_positives.append({"engine": "omega-pre-tool", "input": str(pl)[:100], "decision": dec})
+                    c_dec = "parse_error"
+                py_ok = py_dec in ("allow", "auto_approve")
+                c_ok = c_dec in ("allow", "auto_approve")
+                if py_ok != c_ok:
+                    native_parity_mismatches.append({
+                        "input": str(pl)[:100],
+                        "python_decision": py_dec,
+                        "native_c_decision": c_dec,
+                    })
 
             c_malicious = [
                 (json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "rm -rf /"}}}).encode(), {"deny"}),
@@ -519,7 +528,7 @@ def run_benign_replay_gate(
                 if dec not in expected:
                     false_negatives.append({"engine": "omega-pre-tool", "input": raw_pl.decode("utf-8", "replace")[:100], "got": dec, "expected": sorted(expected)})
 
-        ok = len(false_positives) == 0 and len(false_negatives) == 0
+        ok = len(false_positives) == 0 and len(false_negatives) == 0 and len(native_parity_mismatches) == 0
         return {
             "ok": ok,
             "ms": round((time.perf_counter() - t0) * 1000.0, 1),
@@ -528,6 +537,7 @@ def run_benign_replay_gate(
             "native_c_tested": native_checked,
             "false_positives": false_positives,
             "false_negatives": false_negatives,
+            "native_parity_mismatches": native_parity_mismatches,
         }
     finally:
         shutil.rmtree(iso_dir, ignore_errors=True)
