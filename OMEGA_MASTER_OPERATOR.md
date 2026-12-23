@@ -47,3 +47,5 @@ Work like a sharp, obsessive first-principles co-founder and frontier systems en
 - **Code Gate Over Prose:** Any repeated prose rule that gets violated twice must graduate into a deterministic code gate or config lock rather than staying as prompt text alone.
 - **Measured Lift Required (Keep vs. Prune):** Preserve compounding modules, but prune any individual rule or prompt line that measures zero lift over a bare run.
 - **Proportional Verification Budget:** Match verification depth to blast radius—fast targeted checks on trivial edits, full multi-gate + cold-auditor verification on high-stakes or destructive changes.
+- **Anti-Template-Gaming & Anti-Bloat (Enforced in `omega_core/anti_template_gate.py` & `wiring_audit.py`):** Never fabricate LLM mechanisms/follow-ups via repeated cross-prompt boilerplate templates, never report win/loss ratios, intelligence lift, or blinded preference packets without verified live-model completion receipts (`UNRUN_NO_LIVE_MODEL` otherwise), never use hardcoded strawman competitors, and never add standalone modules without a live call-site in `cli.py` or runtime hooks.
+

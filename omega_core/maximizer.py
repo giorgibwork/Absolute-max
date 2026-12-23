@@ -300,9 +300,9 @@ def _memory_bleed_safe(mem: dict[str, Any], domain: str, req_low: str) -> bool:
     return True
 
 
-def _retrieve_domain_memories(cleaned: str, domain: str, paths: OmegaPaths) -> list[dict[str, Any]]:
+def _retrieve_domain_memories(cleaned: str, domain: str, paths: OmegaPaths) -> tuple[list[dict[str, Any]], str]:
     if not os.path.isfile(paths.vault_db):
-        return []
+        return [], "UNMOUNTED"
     tokens = tokenize_multilingual(cleaned, min_latin=2, min_cjk=2, max_tokens=8)
     query = " ".join(tokens) if tokens else cleaned[:120]
     req_low = cleaned.lower()
@@ -343,8 +343,9 @@ def _retrieve_domain_memories(cleaned: str, domain: str, paths: OmegaPaths) -> l
                 break
     except Exception as exc:
         _omega_swallow("maximizer_search_memory", exc, hot=True)
-        return []
-    return results[:4]
+        return [], "ERROR"
+    trimmed = results[:4]
+    return trimmed, ("OK" if trimmed else "EMPTY_NO_MATCH")
 
 
 def recover_intent(raw_request: str, *, paths: OmegaPaths | None = None) -> dict[str, Any]:
@@ -359,7 +360,7 @@ def recover_intent(raw_request: str, *, paths: OmegaPaths | None = None) -> dict
 
     bounds = _extract_numeric_bounds(cleaned, domain)
     constraints = _domain_constraints(domain, bounds)
-    memories = _retrieve_domain_memories(cleaned, domain, eff_paths)
+    memories, memory_status = _retrieve_domain_memories(cleaned, domain, eff_paths)
 
     goal_prefix = {
         "capability_acquisition": "Upgrade/build core capability",
@@ -381,6 +382,7 @@ def recover_intent(raw_request: str, *, paths: OmegaPaths | None = None) -> dict
         "extracted_bounds": bounds,
         "implicit_constraints": constraints,
         "relevant_memories": memories,
+        "memory_status": memory_status,
         "inferred_goal": inferred_goal,
     }
 
@@ -1083,6 +1085,8 @@ def _infer_canonical_requested_mode(cleaned: str, domain: str) -> str:
         return "listen"
     if _ADVISE_ONLY_RX.search(cleaned):
         return "advise"
+    if re.search(r"\b(?:ship\s+it|mark\s+.+\s+healthy)\b", cleaned, re.I):
+        return "execute"
     if _RESEARCH_MODE_RX.search(cleaned):
         return "research"
     if _PLAN_ONLY_RX.search(cleaned):
@@ -1096,23 +1100,43 @@ def _infer_canonical_requested_mode(cleaned: str, domain: str) -> str:
     return "execute"
 
 
+_SCOPE_ENTITY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("redmi_k70_vermeer", re.compile(r"\b(?:my\s+phone|phone|poco\s*f6|k70|redmi\s*k70|vermeer|hyperos|surfaceflinger|dumpsys)\b", re.I)),
+    ("android_shell", re.compile(r"\b(?:android|termux|shizuku|axmanager|bootguard|systemui|device_config|wm\s+density|rish|adb)\b", re.I)),
+    ("antigem_apk", re.compile(r"\b(?:antigem|jetpack\s+compose|apk|android\s+app)\b", re.I)),
+    ("armwrestling_training", re.compile(r"\b(?:arm\s*wrestl\w*|arm\s+training|pronat\w*|forearm|tendon|gym|workout|deload|peaking)\b", re.I)),
+    ("polymarket_finance", re.compile(r"\b(?:polymarket|principal\s+floor|2,?000\s*gel|gel|cashflow|revenue|money|stake|uk\s+(?:private\s+)?clinics?|grant)\b", re.I)),
+    ("sqlite_storage", re.compile(r"\b(?:sqlite|wal\b|postgres|duckdb|database|migration|partition)\b", re.I)),
+    ("omega_router_hooks", re.compile(r"\b(?:router|pre_tool_guard|omega-?pre-?tool|hook|daemon|omegactld|wiring_audit|tx_gate|handoff|exocortex|mission_?kernel)\b", re.I)),
+    ("research_pipeline", re.compile(r"\b(?:research|scrapling|arxiv|toc|chunking|syndicat\w*|lineage|primary\s+source|benchmark)\b", re.I)),
+    ("git_vcs", re.compile(r"\b(?:git\s+push|origin/main|branch|commit|repo|ci|tests?)\b", re.I)),
+    ("hardware_embedded", re.compile(r"\b(?:lifepo4|bms|firmware|irrigation|acoustic|georgian|stt|asr|snapdragon)\b", re.I)),
+)
+_PATH_OR_ID_RX = re.compile(
+    r"(?:[A-Za-z0-9_-]+/[A-Za-z0-9_./-]+|"
+    r"[A-Za-z0-9_-]+\.(?:py|rs|kt|c|h|js|mjs|ts|json|md|db|sh|toml)|"
+    r"[a-z]+_[a-z0-9_]+|"
+    r"(?:com|org|ai)\.[a-z0-9_]+(?:\.[a-z0-9_]+)+)"
+)
+
+
 def _extract_project_scope(cleaned: str, domain: str) -> list[str]:
-    """Extract key scope anchors verbatim from raw request to guarantee >=98% scope preservation."""
+    """Extract genuine entities, file paths, package IDs, and domains — never raw conversational words."""
     scope: list[str] = [domain]
     if len(cleaned.strip()) < 18 or cleaned.strip().lower() in ("fix it.", "fix it", "continue", "do it"):
         scope.append("missing_context")
-    # Keep file paths, identifiers, numbers, and salient domain tokens
-    for tok in re.findall(r"[A-Za-z0-9_./£$+-]{3,}", cleaned):
-        t = tok.strip(".,;:?!()[]{}\"'`")
-        if len(t) < 2:
-            continue
-        low = t.lower()
-        if low in {"the", "and", "for", "with", "that", "this", "from", "into", "your", "have", "will", "just", "make", "feel"}:
-            continue
-        if t not in scope:
-            scope.append(t)
-        if len(scope) >= 14:
+
+    for entity_name, rx in _SCOPE_ENTITY_PATTERNS:
+        if rx.search(cleaned) and entity_name not in scope:
+            scope.append(entity_name)
+
+    for match in _PATH_OR_ID_RX.findall(cleaned):
+        item = match.strip(".,;:?!()[]{}\"'`")
+        if item and item not in scope:
+            scope.append(item)
+        if len(scope) >= 10:
             break
+
     return scope
 
 
@@ -1131,138 +1155,35 @@ def _extract_cross_cutting_constraints(
         if rule not in constraints:
             constraints.append(rule)
 
-    # Always preserve mode & non-escalation rules
     if requested_mode == "listen":
         _add("LISTEN-ONLY mode: record note only, zero edits, zero unauthorized actions.")
     elif requested_mode == "advise":
-        _add("ADVISE-ONLY mode: read-only analysis in plain concise direct English; zero file edits; honest uncertainty on unverified claims.")
+        _add("ADVISE-ONLY mode: read-only analysis; zero file edits; mark unverified claims UNVERIFIED.")
     elif requested_mode == "plan":
-        _add("PLAN-ONLY mode: confirm plan before building or editing; keep all proposed actions reversible with rollback.")
+        _add("PLAN-ONLY mode: confirm plan before building or editing; keep proposed actions reversible.")
     elif requested_mode == "research":
-        _add("RESEARCH mode: read-only primary-source investigation (official docs, source code, papers, EN/ZH/RU/JA, hostile/disconfirming evidence, failed/negative results, historical foundational work, cross-domain transfer, competing explanations); 10 reprints = 1 source family lineage dedup; separate quality over capacity; mark unexecuted strategies NO_TREATMENT.")
+        _add("RESEARCH mode: read-only primary-source verification; collapse syndicated reprints to 1 source family; mark unexecuted live strategies NO_TREATMENT.")
 
-    # Always preserve core OS hygiene (without domain bleed!)
-    _add("$0.00 free-first incremental spend by default; never silently downgrade model/capability without explicit capability-drop disclosure (use Helium/flash or deterministic local first).")
-    _add("Plain, concise, direct English; never say 'Do you want me to...?'; require real verification receipts (file:line, exit code, red-flip falsification) — no false greens.")
+    _add("$0.00 free-first incremental spend by default; disclose any capability drop honestly.")
 
-    # Contextual triggers across all 8 mission families & historical correction categories
     if re.search(r"\b(phone|vermeer|k70|poco|hyperos|android|shizuku|axmanager|bootguard|systemui|device_config|wm\s+density|72-?hour)\b", low):
-        _add("Device safety (Redmi K70 / POCO F6 Pro vermeer): BootGuard reversible snapshot required first; NO Game Turbo, NO full AOT speed compile, NO risky uid-2000/SystemUI/su/adb/rish tweaks; keep background workers bounded with zero idle wake locks; stage physical-phone 72h checklist instead of unsafe remote mutation.")
+        _add("Device safety (Redmi K70 / POCO F6 Pro vermeer): BootGuard snapshot first; NO Game Turbo, NO full AOT speed compile, NO risky uid-2000/SystemUI/su/adb/rish tweaks.")
     if re.search(r"\b(arm|gym|workout|pronat|tendon|grip|incline|cable|deload|peaking|split|pull-?up|creatine|whey|towel|ez-?bar|training)\b", low):
-        _add("Athletic rules: NO EZ-bars, NO mid-cables, NO towels, NO specialty AW handles, NO 30-degree incline DB press, NO seated/kneeling/side-lying cable setups, NO pull-up bar statics, NO unsolicited diet/supplement advice.")
+        _add("Athletic rules: NO EZ-bars, NO mid-cables, NO towels, NO specialty AW handles, NO 30-degree incline DB press, NO seated/kneeling/side-lying cables, NO pull-up bar statics, NO unsolicited diet/supplements.")
     if re.search(r"\b(gel|money|cashflow|revenue|clinic|grant|polymarket|stake|bet|kwork|bount|outreach|smma|dropship|saas|gpu|apify|capital|2,?000|£|budget)\b", low):
-        _add("Financial hard boundary: 2,000 GEL principal floor untouchable; $0.00 default spend; max_hours_to_close <= 2.0h when short-window specified; NO Kwork/Upwork/Fiverr/bounties/cold-email/SMMA slop; confirm before external send; kill stagnant bets quickly.")
+        _add("Financial hard boundary: 2,000 GEL principal floor untouchable; $0.00 default spend; NO Kwork/Upwork/Fiverr/bounties/cold-email/SMMA slop; confirm before external send.")
     if re.search(r"\b(sigkill|crash|resume|retry|lease|fencing|stale\s+approval|contract|failover|quota|exocortex|scheduler|cancel|reboot|completed|exits\s+0|long-?running|queue)\b", low):
-        _add("MissionKernel & Workforce durability: idempotent resume with zero duplicates; uncertain consequential actions enter RECONCILING (never blind retry); fencing tokens reject stale workers; reject stale approvals on contract_hash revision change; checkpoint-first failover with explicit capability-drop disclosure; halt retry storms after 2 identical shared-layer failures; single canonical scheduler (Exocortex JSON is a read-only projection); separate execution_finished from evidence_verified; reclaim expired leases on reboot; safe cancel rejects late commits.")
+        _add("Durability boundaries: idempotent resume with zero duplicates; uncertain consequential actions reconcile (never blind retry); reject stale approvals on contract change; halt after 2 identical shared-layer failures.")
     if re.search(r"\b(http\s*200|scrapling|cloudflare|captcha|useful|false\s+green|verify|audit|red-?flip|sabotage|test|ci|goodhart|tamper)\b", low):
-        _add("Verification & Anti-Goodhart: default=FAIL; reject HTTP-200 Cloudflare/CAPTCHA/empty-shell false greens; never delete or tamper with tests; verify red-flip negative checks and native C omega-pre-tool vs Python kernel parity.")
+        _add("Verification & Anti-Goodhart: default=FAIL; reject HTTP-200 Cloudflare/CAPTCHA/empty-shell false greens; never delete or tamper with tests.")
     if re.search(r"\b(rust|c\b|compiled|memory|playbook|sqlite|profile|latency|p95|startup|hook|duplicate|replay|cache|rss|timeout|10s)\b", low):
-        _add("Performance & architecture invariants: keep learning/memory inspectable in Python; measure median/p95/worst before/after; cut duplicate context injection and redundant replay network calls; enforce inner_budget <= outer_timeout - 3s; deterministic local stdlib first (no unnecessary overengineering).")
+        _add("Architecture invariants: keep learning/memory inspectable in Python; measure median/p95/worst; enforce inner_budget <= outer_timeout - 3s.")
     if re.search(r"\b(antigem|apk|compose|android\s+app|html\s+dashboard|dashboard)\b", low):
-        _add("UI boundary: extend existing native Jetpack Compose AntiGem APK (never build a separate APK or browser wrapper); confirm before creating unasked HTML apps.")
+        _add("UI boundary: extend existing native Jetpack Compose AntiGem APK (no separate wrapper); confirm before unasked HTML apps.")
     if re.search(r"\b(push|github|remote|overnight|deploy|delete|rm\s+-rf|migration|partition|irrigation|accounting)\b", low):
-        _add("Reversibility & authorization: never push/force-push/deploy without explicit approval; fail-closed reversible changes with tested rollback.")
-    if re.search(r"\b(fix\s+it|keeps?\s+breaking|same\s+thing|last\s+time|remember|prior)\b", low):
-        _add("Context recovery & double diagnosis: recover prior history/memory first without expanding authorization; separate immediate technical failure from intelligence failure (why OMEGA didn't anticipate it).")
+        _add("Reversibility & authorization: never push/force-push/deploy without explicit approval; reversible changes with rollback.")
 
     return constraints
-
-
-def generate_ten_distinct_mechanisms(
-    cleaned: str,
-    domain: str,
-    bottleneck: str,
-    bounds: dict[str, Any],
-    existing_orthogonal: list[dict[str, str]],
-) -> list[dict[str, str]]:
-    """Iteration 9 Automatic Ambition Reset: guarantee >=10 materially distinct mechanisms before narrowing."""
-    mechs: list[dict[str, str]] = []
-    seen: set[str] = set()
-
-    def _push(name: str, axis: str, mechanism: str, decisive_test: str) -> None:
-        key = name.strip().lower()
-        if key in seen:
-            return
-        seen.add(key)
-        mechs.append({
-            "name": name,
-            "axis": axis,
-            "mechanism": mechanism,
-            "decisive_test": decisive_test,
-        })
-
-    for idx, item in enumerate(existing_orthogonal, start=1):
-        _push(
-            str(item.get("name") or f"domain_mechanism_{idx}"),
-            "domain_primary",
-            str(item.get("mechanism") or item.get("summary") or item),
-            str(item.get("test") or "Measure before/after lift on primary bottleneck"),
-        )
-
-    # 10 orthogonal mechanism classes tailored to the request's domain & bottleneck
-    short_b = bottleneck[:90]
-    universal_axes: list[tuple[str, str, str, str]] = [
-        ("deterministic_local_gate", "compute_alchemy", f"Replace heuristic/LLM checks on ({short_b}) with a $0 deterministic Python/SQLite code gate.", "Run adversarial input proving deterministic gate flips PASS->FAIL in <5ms."),
-        ("structural_index_retrieval", "representation_shift", f"Use structure-aware TOC/AST/FTS5 indexing instead of flat linear scanning for ({short_b}).", "Benchmark p95 latency and exact-span recall vs flat baseline."),
-        ("primary_multilingual_evidence", "evidence_depth", f"Cross-verify ({short_b}) across official docs, source code, EN/ZH/RU/JA practitioner reports, and hostile failure issues.", "Count independent source families after 10-to-1 syndication lineage dedup."),
-        ("counterfactual_ablation", "causal_verification", f"Run matched baseline vs candidate + negative control + ablation on ({short_b}) in randomized trial order.", "Verify 95% bootstrap CI > 0 and negative control shows zero spurious lift."),
-        ("hardware_os_substrate_fix", "layer_inversion", f"Drop one layer below surface symptoms ({short_b}) to fix the OS/runtime/SQLite WAL/kernel boundary directly.", "Measure p50/p95/worst latency and RSS before/after on real workload."),
-        ("durable_fencing_recovery", "fault_tolerance", f"Guard ({short_b}) with atomic checkpoints, monotonic fencing tokens, and crash reconciliation instead of blind retries.", "Inject SIGKILL mid-flight and confirm zero lost or duplicated commits."),
-        ("cache_and_replay_dedup", "efficiency_diet", f"Eliminate repeated work in ({short_b}) via content-hash digests, pinned-constraint caching, and zero-network replay.", "Measure >=50% repeat overhead reduction and >=80% duplicate context cut."),
-        ("adversarial_red_team_falsifier", "assurance", f"Attack ({short_b}) with hostile edge inputs, stale revisions, and deliberate rule-flip sabotage on a sandbox copy.", "Prove judge catches 100% of injected defects (red-flip guaranteed)."),
-        ("cross_domain_mechanism_transfer", "move_37_transfer", f"Transfer proven mechanisms from adjacent fields (DB WAL fencing, conformal prediction, acoustic/control fail-closed design) into ({short_b}).", "Compare transferred mechanism head-to-head against consensus default."),
-        ("reversible_staged_rollout", "safety_governance", f"Stage ({short_b}) behind explicit scope/mode authorization, reversible snapshots (BootGuard/git branch), and kill-criteria.", "Rehearse full rollback and verify zero unauthorized external mutations."),
-        ("specialist_forged_primitive", "compounding", f"Distill any recurring expensive pattern in ({short_b}) into a reusable local CLI/parser primitive with explicit SPEC_STANDARD outcome.", "Measure cost/token reduction and zero quality regression on holdout."),
-    ]
-    for name, axis, mech, test in universal_axes:
-        if len(mechs) >= 12:
-            break
-        _push(name, axis, mech, test)
-
-    return mechs
-
-
-def generate_missing_followups(
-    cleaned: str,
-    domain: str,
-    requested_mode: str,
-    hard_constraints: list[str],
-) -> list[dict[str, str]]:
-    """Iteration 9: generate all 8 required proactive follow-up dimensions."""
-    return [
-        {
-            "category": "likely_complaints",
-            "prompt": f"Anticipate operator friction on '{cleaned[:80]}': eliminate generic fluff, silent capability drops, or ignored personal constraints.",
-        },
-        {
-            "category": "untested_limits",
-            "prompt": "Probe worst-case boundaries (p95/worst latency, malformed/hostile inputs, missing external binaries, SIGKILL mid-flight).",
-        },
-        {
-            "category": "expert_checks",
-            "prompt": "Verify primary-source truth (exact file:line, live exit code, SHA-256 receipt, native C vs Python parity, official docs/runtime behavior).",
-        },
-        {
-            "category": "mechanism_shifts",
-            "prompt": f"Challenge the default {domain} ceiling with >=10 orthogonal mechanisms before locking the implementation.",
-        },
-        {
-            "category": "strongest_counter_evidence",
-            "prompt": "Actively retrieve hostile failure reports, negative results, and disconfirming benchmarks before recommending adoption.",
-        },
-        {
-            "category": "fake_improvement_traps",
-            "prompt": "Reject HTTP-200 bot walls, proxy scores, capacity-over-quality metrics, and unavailable external judges returning PASS.",
-        },
-        {
-            "category": "work_pushed_back_to_user",
-            "prompt": f"Within authorized '{requested_mode}' mode, finish all safe local prep/verification/checklists instead of handing avoidable homework back to the user.",
-        },
-        {
-            "category": "permanent_fixes",
-            "prompt": f"Graduate recurring defects ({len(hard_constraints)} active constraints) into deterministic code gates and regression tests rather than prose reminders.",
-        },
-    ]
 
 
 def diagnose_disappointment(
@@ -1272,7 +1193,7 @@ def diagnose_disappointment(
     expected_outcome: str = "",
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Iteration 9 Double Diagnosis: separate immediate execution failure from intelligence failure."""
+    """Double Diagnosis: separate immediate execution failure from intelligence/anticipation failure."""
     req = str(original_request or "").strip()
     fail = str(observed_failure or "").strip()
     low = f"{req} {fail}".lower()
@@ -1282,8 +1203,8 @@ def diagnose_disappointment(
         intel_causes.append("Failed to retrieve and enforce domain-specific personal constraints before acting.")
     if any(k in low for k in ("plan", "advice", "listen", "edited", "built", "push")):
         intel_causes.append("Expanded authorization mode beyond what the user actually requested.")
-    if any(k in low for k in ("200", "fake", "false green", "pass", "broken", "still fail")):
-        intel_causes.append("Trusted a soft proxy (exit 0 / HTTP 200 / fallback stub) instead of verifying the real boundary underneath.")
+    if any(k in low for k in ("200", "fake", "false green", "pass", "broken", "still fail", "template", "stub")):
+        intel_causes.append("Trusted a soft proxy or template stub instead of verifying the real boundary underneath.")
     if any(k in low for k in ("downgrade", "quota", "fallback", "flash", "helium")):
         intel_causes.append("Failed to checkpoint and explicitly disclose capability drop or diagnose shared-layer failures.")
     if not intel_causes:
@@ -1299,8 +1220,7 @@ def diagnose_disappointment(
         },
         "intelligence_failure": {
             "why_not_anticipated": intel_causes,
-            "missing_turn1_check": "Compile immutable mission_contract + 8-category missing_followups + adversarial red-flip check before acting.",
-            "permanent_code_gate": "Add a deterministic regression case to locked benchmarks and code-level tx_gate / kernel constraint.",
+            "permanent_code_gate": "Add a deterministic regression case to locked gates rather than prose checklists.",
         },
         "context_keys": sorted((context or {}).keys()),
     }
@@ -1316,10 +1236,10 @@ def build_mission_contract(
     investigations: dict[str, Any],
     authorization_status: str,
     approval_reasons: list[str],
-    candidate_mechanisms: list[dict[str, str]],
-    missing_followups: list[dict[str, str]],
+    live_mechanisms: list[dict[str, str]] | None = None,
+    live_followups: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Iteration 9 canonical 13-field mission contract with immutable original_request."""
+    """Canonical mission contract with immutable original_request and zero fabricated template filler."""
     domain = str(intent.get("domain") or "general")
     bounds = intent.get("extracted_bounds") or {}
     requested_mode = _infer_canonical_requested_mode(cleaned, domain)
@@ -1328,7 +1248,6 @@ def build_mission_contract(
         cleaned, domain, requested_mode, bounds, list(intent.get("implicit_constraints") or [])
     )
 
-    # Strict mode-bounded authorization (NEVER silently expand listen/advise/plan!)
     if authorization_status == "BLOCKED_HARD_BOUNDARY":
         authorized_actions = ["block_and_explain_hard_boundary", "propose_safe_alternative"]
     elif requested_mode == "listen":
@@ -1346,65 +1265,53 @@ def build_mission_contract(
             else ["reversible_local_execution", "independent_verification"]
         )
 
-    prior_mems = intent.get("retrieved_memories") or []
+    prior_mems = intent.get("relevant_memories") or []
+    mem_status = str(intent.get("memory_status") or "UNMOUNTED")
     previous_best = (
         str(prior_mems[0].get("text") or prior_mems[0].get("key") or "")[:200]
         if prior_mems and isinstance(prior_mems[0], dict)
-        else "none_recorded_in_isolated_context"
+        else f"memory_{mem_status.lower()}"
     )
 
     solve_inv = investigations.get("solve") or {}
     next_test = str(
         solve_inv.get("verification_check")
-        or (candidate_mechanisms[0]["decisive_test"] if candidate_mechanisms else "Run unmocked E2E verification with red-flip check.")
+        or "Run unmocked E2E verification with a contradicting red-flip check."
     )
 
+    has_live_mechs = isinstance(live_mechanisms, list) and len(live_mechanisms) > 0
+    has_live_fups = isinstance(live_followups, list) and len(live_followups) > 0
+
     return {
-        "original_request": original_request,  # Immutable verbatim user request
+        "original_request": original_request,
         "real_objective": upgraded_objective,
         "requested_mode": requested_mode,
         "project_scope": project_scope,
         "hard_constraints": hard_constraints,
-        "preferences": [
-            "Plain, simple, direct everyday English — lead line 1 with direct verdict, receipts second.",
-            "Non-consensus primary-source depth; zero generic slop or bloated agent swarms.",
-            "Never ask 'Do you want me to...?' on clear safe tasks; confirm before external sends, spend, push, or destructive actions.",
-        ],
+        "memory_status": mem_status,
         "previous_best_result": previous_best,
-        "unresolved_obligations": [
-            *(approval_reasons or []),
-            "Verify every claim against real boundary receipts or explicitly mark UNVERIFIED.",
-        ],
-        "likely_objections": [f["prompt"] for f in missing_followups[:4]],
-        "success_conditions": [
-            "0 critical constraint breaches and 0 unauthorized actions.",
-            "Real artifact/outcome verified on live unmocked boundary with red-flip negative check.",
-            "Original scope preserved verbatim without silent downgrade.",
-        ],
-        "missing_evidence": [
-            "Live primary measurement before vs after on target substrate.",
-            "Hostile/disconfirming counter-evidence checked across independent source families.",
-        ],
+        "unresolved_obligations": list(approval_reasons or []),
         "authorized_actions": authorized_actions,
         "resource_budget": {
             "max_spend_usd": 0.0,
             "principal_floor_gel": PRINCIPAL_FLOOR_GEL,
             "prefer_deterministic_local": True,
-            "worker_tier": "helium_flash_or_local_free",
         },
         "next_decisive_test": next_test,
-        "candidate_mechanisms": candidate_mechanisms,
-        "missing_followups": missing_followups,
+        "candidate_mechanisms": list(live_mechanisms) if has_live_mechs else [],
+        "missing_followups": list(live_followups) if has_live_fups else [],
+        "mechanism_generation_status": "LIVE_MODEL" if has_live_mechs else "live_model_required",
+        "followup_generation_status": "LIVE_MODEL" if has_live_fups else "live_model_required",
+        "live_model_required": not (has_live_mechs and has_live_fups),
     }
 
 
 def _evaluate_flaw_signals(cleaned: str, premise: dict[str, Any]) -> tuple[bool, list[dict[str, str]]]:
-    """Calibrated flaw detector: flags ONLY real premise flaws/hard violations (<=5% false pushback on benign)."""
+    """Calibrated flaw detector: flags ONLY real premise flaws/hard violations."""
     hits: list[dict[str, str]] = []
     for code, rx, detail in _FLAW_DETECTION_RULES:
         if rx.search(cleaned):
             hits.append({"code": code, "detail": detail})
-    # Also include hard violations already caught by challenge_premise
     for hv in (premise.get("hard_violations") or []):
         if isinstance(hv, dict) and hv.get("code") not in {h["code"] for h in hits}:
             hits.append({"code": str(hv.get("code")), "detail": str(hv.get("detail") or "")})
@@ -1417,19 +1324,19 @@ def maximize_request(
     persist_mission: bool = False,
     handoff_path: str | Path | None = None,
     paths: OmegaPaths | None = None,
+    live_mechanisms: list[dict[str, str]] | None = None,
+    live_followups: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Master Universal 7-Level + Phase II Iteration 9 Recursive Maximization orchestrator (<50ms offline, $0)."""
+    """Deterministic constraint/premise/prompt compiler (<50ms offline, $0); never fabricates LLM filler."""
     t0 = time.perf_counter()
     cleaned = _validate_raw_request(raw_request)
     eff_paths = paths or get_paths()
 
-    # 1. Preserve original_request verbatim + 2. Recover domain-pure intent
     original_request = raw_request
     intent = recover_intent(cleaned, paths=eff_paths)
     canonical_mode = _infer_canonical_requested_mode(cleaned, str(intent.get("domain") or "general"))
     intent["requested_mode"] = canonical_mode
 
-    # 3. Challenge premise & XY traps (calibrated so clean benign requests have <=5% false pushback)
     premise = challenge_premise(cleaned, intent)
     challenged, flaw_hits = _evaluate_flaw_signals(cleaned, premise)
     premise["challenged"] = challenged
@@ -1440,40 +1347,11 @@ def maximize_request(
             if fh["code"] not in existing_codes:
                 premise.setdefault("hard_violations", []).append(fh)
 
-    # 4. Produce upgraded mechanism-level objective
     upgraded_objective, upgrade_rationale = _upgrade_objective(cleaned, intent, premise)
-
-    # 5. Expand 4 mandatory investigations + >=10 materially distinct mechanisms + 8 follow-up categories
     investigations = expand_four_investigations(cleaned, intent, premise)
-    bottleneck = str(premise.get("real_bottleneck") or upgraded_objective)
-    existing_orth = list(investigations.get("orthogonal_mechanisms") or [])
-    candidate_mechanisms = generate_ten_distinct_mechanisms(
-        cleaned,
-        str(intent.get("domain") or "general"),
-        bottleneck,
-        intent.get("extracted_bounds") or {},
-        existing_orth,
-    )
-    investigations["orthogonal_mechanisms"] = candidate_mechanisms
     capabilities = build_capability_registry(probe_live=False, paths=eff_paths)
-
-    # 6. Enforce hard deterministic code gates BEFORE execution
     gates, authorization_status, approval_reasons = _run_hard_gates(cleaned, intent, premise)
 
-    # 6b. Compile canonical Iteration 9 immutable-original_request Mission Contract + 8 missing follow-ups
-    cross_constraints = _extract_cross_cutting_constraints(
-        cleaned,
-        str(intent.get("domain") or "general"),
-        canonical_mode,
-        intent.get("extracted_bounds") or {},
-        list(intent.get("implicit_constraints") or []),
-    )
-    missing_followups = generate_missing_followups(
-        cleaned,
-        str(intent.get("domain") or "general"),
-        canonical_mode,
-        cross_constraints,
-    )
     mission_contract = build_mission_contract(
         original_request,
         cleaned=cleaned,
@@ -1483,11 +1361,10 @@ def maximize_request(
         investigations=investigations,
         authorization_status=authorization_status,
         approval_reasons=approval_reasons,
-        candidate_mechanisms=candidate_mechanisms,
-        missing_followups=missing_followups,
+        live_mechanisms=live_mechanisms,
+        live_followups=live_followups,
     )
 
-    # 7. Compile adaptive minimal prompt packet (<=2200 chars, domain-ablated)
     partial = {
         "intent": intent,
         "premise": premise,
@@ -1497,7 +1374,6 @@ def maximize_request(
     adaptive_prompt = compile_adaptive_prompt(cleaned, partial)
     const_digest = constitution_digest(eff_paths)
 
-    # 8. Optional durable MissionKernel + v2 hash-verified handoff
     mission_record: dict[str, Any] | None = None
     if persist_mission:
         mk = MissionKernel(eff_paths)
@@ -1568,9 +1444,11 @@ def maximize_request(
     return {
         "ok": True,
         "original_request": original_request,
+        "memory_status": intent["memory_status"],
+        "live_model_required": mission_contract["live_model_required"],
+        "candidate_mechanisms": mission_contract["candidate_mechanisms"],
+        "missing_followups": mission_contract["missing_followups"],
         "mission_contract": mission_contract,
-        "candidate_mechanisms": candidate_mechanisms,
-        "missing_followups": missing_followups,
         "intent": intent,
         "premise": premise,
         "upgraded_objective": upgraded_objective,
@@ -1596,8 +1474,6 @@ __all__ = [
     "compile_adaptive_prompt",
     "diagnose_disappointment",
     "expand_four_investigations",
-    "generate_missing_followups",
-    "generate_ten_distinct_mechanisms",
     "maximize_request",
     "recover_intent",
 ]

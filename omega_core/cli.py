@@ -725,21 +725,47 @@ def cmd_e2e(args) -> None:
     import sys
     from pathlib import Path
 
-    if getattr(args, "all", False) or getattr(args, "suite", None) or getattr(args, "missions", False) or getattr(args, "rollback", False):
+    if getattr(args, "all", False) or getattr(args, "suite", None) or getattr(args, "rollback", False):
         from omega_core.e2e_suites import SUITES, run_suites
 
         sel = list(SUITES) if getattr(args, "all", False) else (list(args.suite or []) or ["core"])
-        rep = run_suites(
-            sel,
-            include_18_missions=bool(getattr(args, "all", False) or getattr(args, "missions", False)),
-            include_rollback=bool(getattr(args, "all", False) or getattr(args, "rollback", False)),
-        )
+        rep = run_suites(sel, include_rollback=bool(getattr(args, "all", False) or getattr(args, "rollback", False)))
         _jprint(rep)
         sys.exit(0 if rep.get("ok") else 1)
 
     gate = Path(__file__).resolve().parent.parent / "tests" / "test_omega_e2e_gate.py"
     proc = subprocess.run([sys.executable, str(gate)], cwd=str(gate.parent.parent), timeout=180)
     sys.exit(proc.returncode)
+
+
+def cmd_anti_template_gate(args) -> None:
+    from omega_core.anti_template_gate import run_anti_template_gate
+
+    rep = run_anti_template_gate()
+    _jprint(rep)
+    sys.exit(0 if rep.get("ok") else 1)
+
+
+def cmd_audit_baseline(args) -> None:
+    from omega_core.baseline_audit import audit_false_greens
+
+    rep = audit_false_greens()
+    _jprint(rep)
+    sys.exit(0 if rep.get("summary", {}).get("false_green_count", 1) == 0 else 1)
+
+
+def cmd_phase2_bench(args) -> None:
+    from omega_core.phase2_benchmarks import run_phase2_benchmark_suite
+
+    rep = run_phase2_benchmark_suite()
+    _jprint(rep)
+    sys.exit(0 if rep.get("ok") else 1)
+
+
+def cmd_local_services(args) -> None:
+    from omega_core import local_services
+
+    local_services.main()
 
 
 def cmd_deepseek(args) -> None:
@@ -999,18 +1025,29 @@ def build_parser() -> argparse.ArgumentParser:
     psync.add_argument("--no-daemon", action="store_true")
     psync.set_defaults(func=cmd_sync)
 
-    pe2e = sub.add_parser("e2e", help="Run ruthless live E2E functional gate and Phase II multi-suite verification (--suite core|intelligence|research|workforce|recovery|android|evolution|endurance | --all)")
+    pe2e = sub.add_parser("e2e", help="Run ruthless live E2E functional gate and multi-suite verification (--suite core|gates|research|anti_template|endurance | --all)")
     pe2e.add_argument(
         "--suite",
         action="append",
-        choices=["core", "intelligence", "research", "workforce", "recovery", "android", "evolution", "endurance"],
+        choices=["core", "gates", "research", "anti_template", "endurance"],
         default=[],
         help="Run specific verification suite(s)",
     )
-    pe2e.add_argument("--all", action="store_true", help="Run all 8 suites + 18 acceptance missions + rollback rehearsal (unavailable mandatory suites block release pass)")
-    pe2e.add_argument("--missions", action="store_true", help="Include the 18 integrated acceptance missions")
+    pe2e.add_argument("--all", action="store_true", help="Run all 5 suites + rollback rehearsal (unavailable mandatory suites block release pass)")
     pe2e.add_argument("--rollback", action="store_true", help="Include throwaway-worktree complete rollback rehearsal")
     pe2e.set_defaults(func=cmd_e2e)
+
+    patg = sub.add_parser("anti-template-gate", help="Run permanent anti-template-gaming & anti-bloat gate")
+    patg.set_defaults(func=cmd_anti_template_gate)
+
+    pab = sub.add_parser("audit-baseline", help="Run false-green & external-binary baseline audit")
+    pab.set_defaults(func=cmd_audit_baseline)
+
+    pp2b = sub.add_parser("phase2-bench", help="Run strictly split deterministic gates vs live LLM intelligence benchmark")
+    pp2b.set_defaults(func=cmd_phase2_bench)
+
+    pls = sub.add_parser("local-services", help="Serve honest pure-stdlib local fallback endpoints (:8888, :3050, :8080)")
+    pls.set_defaults(func=cmd_local_services)
 
     return p
 
