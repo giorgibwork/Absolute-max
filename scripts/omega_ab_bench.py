@@ -366,6 +366,29 @@ def gate_ast_real_wiring(root: Path) -> dict[str, Any]:
     return {"passed": ok_ptg and ok_sv, "pre_tool_wired": ok_ptg, "stop_verify_wired": ok_sv}
 
 
+def gate_apex_intelligence_benchmarks(root: Path) -> dict[str, Any]:
+    """Gate 11: Locked Benchmarks A-E (anticipation, outperform manual prompt, lineage+trie, synthesis, causal ablation)."""
+    if not (root / "omega_core" / "apex_benchmarks.py").is_file():
+        return {"passed": False, "composite": 0.0, "reason": "apex_benchmarks_missing"}
+    code = """
+import json
+from omega_core.apex_benchmarks import run_full_apex_benchmarks
+r = run_full_apex_benchmarks(include_ablation=True)
+print(json.dumps({
+    "ok": bool(r.get("ok")),
+    "composite": float(r.get("composite_intelligence_score") or 0.0),
+    "bench_a": float((r.get("benchmark_a_anticipation") or {}).get("score") or 0.0),
+    "bench_b_max": float(((r.get("benchmark_b_outperform_manual_prompting") or {}).get("mean_scores") or {}).get("maximized_omega") or 0.0),
+    "bench_c": float((r.get("benchmark_c_lineage_and_structure") or {}).get("score") or 0.0),
+}))
+"""
+    proc = _run_py(root, code, timeout=45)
+    if proc.returncode != 0:
+        return {"passed": False, "composite": 0.0, "error": proc.stderr.strip()[-200:]}
+    data = json.loads(proc.stdout.strip().splitlines()[-1])
+    return {"passed": bool(data.get("ok")), **data}
+
+
 def eval_tree(label: str, root: Path) -> dict[str, Any]:
     specs = audit_specs(root)
     doctrine = audit_doctrine(root)
@@ -381,11 +404,12 @@ def eval_tree(label: str, root: Path) -> dict[str, Any]:
         "pre_tool_neon_wiring": gate_pre_tool_neon_wiring(root),
         "stop_verify_receipt_handoff": gate_stop_verify_receipt_handoff(root),
         "ast_real_wiring": gate_ast_real_wiring(root),
+        "apex_intelligence_benchmarks": gate_apex_intelligence_benchmarks(root),
     }
     gates_passed = sum(1 for g in gates.values() if g.get("passed"))
     gates_total = len(gates)
     # Composite Cost-Per-Successful-Task score (100 pts):
-    # 70 pts behavioral E2E gates + 15 pts spec hygiene + 10 pts doctrine tie-breakers + 5 pts unit tests
+    # 70 pts behavioral E2E + intelligence gates + 15 pts spec hygiene + 10 pts doctrine tie-breakers + 5 pts unit tests
     score = round(
         70.0 * (gates_passed / gates_total)
         + 15.0 * (specs["pass_pct"] / 100.0)

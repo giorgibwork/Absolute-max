@@ -9,7 +9,7 @@ __pycache__/
 *.bak*
 *.patch
 .env
-.venv/
+.venv
 *.secret
 *.key
 *.pem
@@ -23,3 +23,5 @@ native/omega_preflight_wall
 browser_runtime/node_modules/
 browser_runtime/pnpm-lock.yaml
 native/omega_fast
+native/omega-daemon/target/
+.blood/

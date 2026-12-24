@@ -210,7 +210,13 @@ def cmd_cache_audit(args) -> None:
 
 
 def cmd_self_heal(args) -> None:
+    if getattr(args, "bootstrap", False):
+        from omega_core.self_heal import bootstrap_cold_start
+
+        _jprint(bootstrap_cold_start())
+        return
     from omega_core.self_heal import check_cold_start_parity
+
     _jprint(check_cold_start_parity())
 
 
@@ -738,9 +744,47 @@ def cmd_e2e(args) -> None:
     import sys
     from pathlib import Path
 
+    if getattr(args, "all", False) or getattr(args, "suite", None) or getattr(args, "rollback", False):
+        from omega_core.e2e_suites import SUITES, run_suites
+
+        sel = list(SUITES) if getattr(args, "all", False) else (list(args.suite or []) or ["core"])
+        rep = run_suites(sel, include_rollback=bool(getattr(args, "all", False) or getattr(args, "rollback", False)))
+        _jprint(rep)
+        sys.exit(0 if rep.get("ok") else 1)
+
     gate = Path(__file__).resolve().parent.parent / "tests" / "test_omega_e2e_gate.py"
     proc = subprocess.run([sys.executable, str(gate)], cwd=str(gate.parent.parent), timeout=180)
     sys.exit(proc.returncode)
+
+
+def cmd_anti_template_gate(args) -> None:
+    from omega_core.anti_template_gate import run_anti_template_gate
+
+    rep = run_anti_template_gate()
+    _jprint(rep)
+    sys.exit(0 if rep.get("ok") else 1)
+
+
+def cmd_audit_baseline(args) -> None:
+    from omega_core.baseline_audit import audit_false_greens
+
+    rep = audit_false_greens()
+    _jprint(rep)
+    sys.exit(0 if rep.get("summary", {}).get("false_green_count", 1) == 0 else 1)
+
+
+def cmd_phase2_bench(args) -> None:
+    from omega_core.phase2_benchmarks import run_phase2_benchmark_suite
+
+    rep = run_phase2_benchmark_suite()
+    _jprint(rep)
+    sys.exit(0 if rep.get("ok") else 1)
+
+
+def cmd_local_services(args) -> None:
+    from omega_core import local_services
+
+    local_services.main()
 
 
 def cmd_deepseek(args) -> None:
@@ -897,7 +941,8 @@ def build_parser() -> argparse.ArgumentParser:
     pca.add_argument("path", nargs="?", default=None)
     pca.set_defaults(func=cmd_cache_audit)
 
-    psh = sub.add_parser("self-heal", help="Verify cold-start parity")
+    psh = sub.add_parser("self-heal", help="Verify cold-start parity or bootstrap cold host")
+    psh.add_argument("--bootstrap", action="store_true", help="Idempotently hydrate memory/hooks/MOSS baseline on cold host")
     psh.set_defaults(func=cmd_self_heal)
 
     pv = sub.add_parser("v21", help="Verification, research-eval, xy-eval & decision engines")
@@ -999,8 +1044,29 @@ def build_parser() -> argparse.ArgumentParser:
     psync.add_argument("--no-daemon", action="store_true")
     psync.set_defaults(func=cmd_sync)
 
-    pe2e = sub.add_parser("e2e", help="Run ruthless 8-test live E2E functional gate (core self-verification: daemon, wiring, tx_gate, guard, research, scrapling, veriharness, moss/errors)")
+    pe2e = sub.add_parser("e2e", help="Run ruthless live E2E functional gate and multi-suite verification (--suite core|gates|research|anti_template|endurance | --all)")
+    pe2e.add_argument(
+        "--suite",
+        action="append",
+        choices=["core", "gates", "research", "anti_template", "endurance"],
+        default=[],
+        help="Run specific verification suite(s)",
+    )
+    pe2e.add_argument("--all", action="store_true", help="Run all 5 suites + rollback rehearsal (unavailable mandatory suites block release pass)")
+    pe2e.add_argument("--rollback", action="store_true", help="Include throwaway-worktree complete rollback rehearsal")
     pe2e.set_defaults(func=cmd_e2e)
+
+    patg = sub.add_parser("anti-template-gate", help="Run permanent anti-template-gaming & anti-bloat gate")
+    patg.set_defaults(func=cmd_anti_template_gate)
+
+    pab = sub.add_parser("audit-baseline", help="Run false-green & external-binary baseline audit")
+    pab.set_defaults(func=cmd_audit_baseline)
+
+    pp2b = sub.add_parser("phase2-bench", help="Run strictly split deterministic gates vs live LLM intelligence benchmark")
+    pp2b.set_defaults(func=cmd_phase2_bench)
+
+    pls = sub.add_parser("local-services", help="Serve honest pure-stdlib local fallback endpoints (:8888, :3050, :8080)")
+    pls.set_defaults(func=cmd_local_services)
 
     return p
 
@@ -1035,6 +1101,15 @@ def _build_power_kit_parser() -> argparse.ArgumentParser:
     pd2m.add_argument("-o", "--output", default="")
     pd2m.add_argument("--json", action="store_true")
     pd2m.set_defaults(func=cmd_doc2md)
+
+    pcam = sub.add_parser("camoufox", help="Native ARM64 Camoufox Tier-2 headless browser (setup/status/version/fetch/stop)")
+    pcam.add_argument("action", choices=["setup", "status", "version", "fetch", "stop"])
+    pcam.add_argument("url", nargs="?", default="")
+    pcam.add_argument("--force", action="store_true")
+    pcam.add_argument("--timeout", type=int, default=25)
+    pcam.add_argument("--wait-js", type=float, default=1.5)
+    pcam.add_argument("--max-chars", type=int, default=1200)
+    pcam.set_defaults(func=cmd_camoufox)
 
     pcrit = sub.add_parser("critic", help="$0 fresh-context skeptical critic (Tier-0 + Gemini REST)")
     pcrit.add_argument("--request", default="")
@@ -1158,7 +1233,36 @@ def _build_power_kit_parser() -> argparse.ArgumentParser:
     pcap = sub.add_parser("capabilities", help="Live OMEGA capability registry (CLI/MCP/daemons/hooks/DBs/packages)")
     pcap.add_argument("--json", action="store_true", help="Emit the registry as JSON (default output)")
     pcap.add_argument("--no-probe", action="store_true", help="Skip live daemon probes (fast, offline-safe)")
+    pcap.add_argument("--ledger", action="store_true", help="Include 4-level causal capability ledger (Existence/Integration/Causality/Excellence)")
     pcap.set_defaults(func=cmd_capabilities)
+
+    pmax = sub.add_parser("maximize", help="Universal 7-Level Recursive Maximization Engine & locked Benchmarks A-E")
+    pmax.add_argument("request", nargs="*", help="Raw 1-sentence request to maximize")
+    pmax.add_argument("--persist", action="store_true", help="Persist upgraded mission contract in MissionKernel SQLite")
+    pmax.add_argument("--handoff", default="", help="Optional path to write hash-verified v2 phase handoff JSON")
+    pmax.add_argument("--bench", action="store_true", help="Run locked Benchmarks A-E with causal ablation")
+    pmax.set_defaults(func=cmd_maximize)
+
+    pdr = sub.add_parser("doc-retrieve", help="Structure-aware hierarchical TOC/TitleTrie document section retriever")
+    pdr.add_argument("source", help="Path to structured Markdown/Python/spec file")
+    pdr.add_argument("query", nargs="+", help="Question or target section query")
+    pdr.add_argument("--top-k", type=int, default=3)
+    pdr.set_defaults(func=cmd_doc_retrieve)
+
+    pmis = sub.add_parser("mission", help="Authoritative MissionKernel SQLite mission controller")
+    pmis.add_argument("action", nargs="?", default="list", choices=["list", "create", "show"])
+    pmis.add_argument("text", nargs="*", help="Request text (for create) or mission_id (for show)")
+    pmis.add_argument("--family", default="general")
+    pmis.set_defaults(func=cmd_mission)
+
+    pho = sub.add_parser("handoff", help="Hash-verified v2 phase handoff manifest controller")
+    pho.add_argument("action", choices=["read", "write", "pivot"])
+    pho.add_argument("path", help="Path to handoff JSON file")
+    pho.add_argument("--goal", default="")
+    pho.add_argument("--phase", default="p1")
+    pho.add_argument("--next-check", default="omega e2e")
+    pho.add_argument("--pending-json", default="[]")
+    pho.set_defaults(func=cmd_handoff)
 
     return pk
 
@@ -1182,6 +1286,7 @@ def cmd_critic(args) -> None:
 
 def cmd_code_run(args) -> None:
     """Fast warm-daemon Code Mode one-shot runner (`omega code-run -c <code>`)."""
+    import traceback as _tb
     from omega_core.bg_supervisor import new_scratch
 
     rest = list(getattr(args, "rest", []) or [])
@@ -1192,10 +1297,101 @@ def cmd_code_run(args) -> None:
         sys.argv = ["omega-code", *rest[2:]]
         try:
             exec(compile(code, "<omega-code>", "exec"), {"__name__": "__main__"})
+        except SystemExit as _se:
+            _ec = _se.code if isinstance(_se.code, int) else (0 if _se.code is None else 1)
+            if _ec != 0:
+                try:
+                    from omega_core.error_ledger import record_error_event
+
+                    record_error_event(
+                        source="omega-code",
+                        tool="omega-code",
+                        decision="error",
+                        exit_code=_ec,
+                        error_class="SystemExit",
+                        reason=f"omega-code exited with code {_ec}" + (f": {_se.code}" if not isinstance(_se.code, int) else ""),
+                        cmd_preview=code[:500],
+                        conv_id=os.environ.get("OMEGA_CONV_ID", "default"),
+                    )
+                except Exception as _lexc:
+                    sys.stderr.write(f"[omega-code] ledger write skipped: {_lexc}\n")
+            raise
+        except Exception as _exc:
+            try:
+                from omega_core.error_ledger import record_error_event
+
+                record_error_event(
+                    source="omega-code",
+                    tool="omega-code",
+                    decision="error",
+                    exit_code=1,
+                    error_class=type(_exc).__name__,
+                    reason=_tb.format_exc()[-2500:] or f"{type(_exc).__name__}: {_exc}",
+                    cmd_preview=code[:500],
+                    conv_id=os.environ.get("OMEGA_CONV_ID", "default"),
+                )
+            except Exception as _lexc:
+                sys.stderr.write(f"[omega-code] ledger write skipped: {_lexc}\n")
+            raise
         finally:
             sys.argv = old_argv
     else:
         raise SystemExit(2)
+
+
+def cmd_errors(args) -> None:
+    """Inspect, flush, or re-render the unified Error & Tool-Denial Ledger."""
+    from omega_core.error_ledger import (
+        flush_pending,
+        get_error_stats,
+        query_errors,
+        render_markdown_digest,
+        tool_errors_md_path,
+    )
+
+    rest = list(getattr(args, "rest", []) or [])
+    ep = argparse.ArgumentParser(prog="omega errors", description="Unified Error & Tool-Denial Ledger")
+    ep.add_argument("action", nargs="?", default="tail", choices=("tail", "stats", "flush", "render"))
+    ep.add_argument("limit", nargs="?", type=int, default=25)
+    ep.add_argument("--all", action="store_true", help="Include synthetic test events (is_test=1)")
+    ep.add_argument("--source", default="", help="Filter by source (e.g. pre_tool_guard, post_tool_audit, stop_verify)")
+    ep.add_argument("--conv", default="", help="Filter by conversation ID")
+    ep.add_argument("--flush", action="store_true", help="Drain native C spool into tool_errors.db")
+    ep.add_argument("--render", action="store_true", help="Force re-render TOOL_ERRORS.md")
+    ep.add_argument("--stats", action="store_true", help="Show aggregate stats")
+    ep.add_argument("--json", action="store_true", help="Print JSON output")
+    parsed = ep.parse_args(rest)
+
+    if parsed.flush or parsed.action == "flush":
+        drained = flush_pending(render=True)
+        _jprint({"ok": True, "drained": drained, "md": tool_errors_md_path()})
+        return
+    if parsed.render or parsed.action == "render":
+        md = render_markdown_digest()
+        _jprint({"ok": True, "md": md})
+        return
+    if parsed.stats or parsed.action == "stats":
+        _jprint(get_error_stats())
+        return
+    rows = query_errors(
+        limit=max(1, int(parsed.limit)),
+        include_test=bool(parsed.all),
+        source=parsed.source,
+        conv_id=parsed.conv,
+    )
+    if parsed.json:
+        _jprint({"ok": True, "count": len(rows), "events": rows})
+        return
+    if not rows:
+        print("No matching error events.")
+        return
+    for r in rows:
+        ec = f" exit={r['exit_code']}" if r.get("exit_code") is not None else ""
+        print(
+            f"#{r['id']} {r['ts_iso']} [{r['source']}] {r['tool']} "
+            f"{r['decision']}{ec} {r['error_class']} model={r['model'] or '-'} "
+            f"conv={(r['conv_id'] or '-')[:12]} | {r['reason'][:160]}"
+        )
 
 
 def cmd_goal(args) -> None:
@@ -1310,6 +1506,7 @@ _PASSTHROUGH_DISPATCH = {
     "policy": cmd_policy,
     "bg": cmd_bg,
     "code-run": cmd_code_run,
+    "errors": cmd_errors,
     "outer-loop": cmd_outer_loop,
     "ralph": cmd_ralph,
     "distill": cmd_distill,
@@ -1362,7 +1559,107 @@ def cmd_capabilities(args) -> None:
     """Live capability registry: real CLI/MCP/daemon/hook/DB probe, never stale memory."""
     from omega_core.capability_registry import build_capability_registry
 
-    _jprint(build_capability_registry(probe_live=not bool(getattr(args, "no_probe", False))))
+    _jprint(
+        build_capability_registry(
+            probe_live=not bool(getattr(args, "no_probe", False)),
+            audit_ledger=bool(getattr(args, "ledger", False)),
+        )
+    )
+
+
+def cmd_maximize(args) -> None:
+    """Run Universal 7-Level Maximization Engine or locked Benchmarks A-E."""
+    if getattr(args, "bench", False):
+        from omega_core.apex_benchmarks import run_full_apex_benchmarks
+
+        out = run_full_apex_benchmarks(include_ablation=True)
+        _jprint(out)
+        if not out.get("ok"):
+            raise SystemExit(1)
+        return
+    req = " ".join(getattr(args, "request", []) or []).strip()
+    if not req:
+        _jprint({"ok": False, "error": "Provide a request sentence or pass --bench"})
+        raise SystemExit(2)
+    from omega_core.maximizer import maximize_request
+
+    handoff_p = (getattr(args, "handoff", "") or "").strip() or None
+    out = maximize_request(
+        req,
+        persist_mission=bool(getattr(args, "persist", False)),
+        handoff_path=handoff_p,
+        paths=get_paths(),
+    )
+    _jprint(out)
+    if not out.get("ok"):
+        raise SystemExit(1)
+
+
+def cmd_doc_retrieve(args) -> None:
+    """Structure-aware TOC/TitleTrie retrieval over structured Markdown/Python/spec files."""
+    from omega_core.research import retrieve_structured_document
+
+    query = " ".join(getattr(args, "query", []) or []).strip()
+    out = retrieve_structured_document(
+        str(args.source),
+        query,
+        top_k=max(1, int(getattr(args, "top_k", 3) or 3)),
+    )
+    _jprint(out)
+
+
+def cmd_mission(args) -> None:
+    """Direct MissionKernel SQLite mission controller."""
+    from omega_core.mission import MissionKernel
+
+    mk = MissionKernel(get_paths())
+    act = str(getattr(args, "action", "list") or "list")
+    text = " ".join(getattr(args, "text", []) or []).strip()
+    if act == "create":
+        if not text:
+            _jprint({"ok": False, "error": "mission create requires request text"})
+            raise SystemExit(2)
+        _jprint({"ok": True, "mission": mk.compile_intent(text, task_family=str(getattr(args, "family", "general") or "general"))})
+    elif act == "show":
+        if not text:
+            _jprint({"ok": False, "error": "mission show requires mission_id"})
+            raise SystemExit(2)
+        _jprint({"ok": True, "mission": mk.get_mission(text)})
+    else:
+        _jprint({"ok": True, "missions": mk.list_missions(limit=20)})
+
+
+def cmd_handoff(args) -> None:
+    """Direct hash-verified v2 phase handoff manifest controller."""
+    from omega_core import constitution
+    from omega_core.handoff import apply_mid_task_pivot, read_phase_handoff, write_phase_handoff
+
+    act = str(args.action)
+    target = str(args.path)
+    if act == "read":
+        _jprint({"ok": True, "handoff": read_phase_handoff(target)})
+        return
+    pending = json.loads(str(getattr(args, "pending_json", "[]") or "[]"))
+    if act == "pivot":
+        _jprint({"ok": True, "handoff": apply_mid_task_pivot(target, updated_pending=pending, new_phase=getattr(args, "phase", None) or None)})
+        return
+    goal = str(getattr(args, "goal", "") or "").strip()
+    if not goal:
+        _jprint({"ok": False, "error": "handoff write requires --goal"})
+        raise SystemExit(2)
+    _jprint({
+        "ok": True,
+        "handoff": write_phase_handoff(
+            target,
+            goal=goal,
+            phase=str(getattr(args, "phase", "p1") or "p1"),
+            owned_files=[],
+            completed=[],
+            pending=pending,
+            constraints_digest=constitution.digest(get_paths()),
+            next_check=str(getattr(args, "next_check", "omega e2e") or "omega e2e"),
+        ),
+    })
 
 
 def cmd_harness_eval(args) -> None:
@@ -1379,7 +1676,56 @@ def cmd_harness_eval(args) -> None:
         raise SystemExit(1)
 
 
-_POWER_KIT_CMDS = frozenset({"translate", "lang", "yt", "doc2md", "critic", "harness-eval", "codegraph-mcp", "raw", "capabilities"}) | _EXTRA_CMDS
+def cmd_camoufox(args) -> None:
+    """Native ARM64 Camoufox Tier-2 browser controller."""
+    from omega_core import camoufox_tier2
+
+    act = str(args.action)
+    if act == "setup":
+        res = camoufox_tier2.setup_camoufox(force_download=bool(getattr(args, "force", False)))
+        _jprint(res)
+        if not res.get("ok"):
+            raise SystemExit(1)
+        return
+    if act == "status":
+        _jprint(camoufox_tier2.status())
+        return
+    if act == "stop":
+        _jprint(camoufox_tier2.stop("cli"))
+        return
+    if act == "version":
+        res = camoufox_tier2.run_camoufox_version()
+        _jprint(res)
+        if not res.get("ok"):
+            raise SystemExit(1)
+        return
+    if act == "fetch":
+        url = str(getattr(args, "url", "") or "").strip()
+        if not url:
+            _jprint({"ok": False, "error": "camoufox fetch requires a URL"})
+            raise SystemExit(2)
+        res = camoufox_tier2.fetch_page(
+            url,
+            timeout_s=int(getattr(args, "timeout", 25) or 25),
+            wait_js_s=float(getattr(args, "wait_js", 1.5) or 1.5),
+        )
+        max_c = int(getattr(args, "max_chars", 1200) or 1200)
+        preview = dict(res)
+        if isinstance(preview.get("text"), str) and len(preview["text"]) > max_c:
+            preview["html_len"] = len(preview["text"])
+            preview["text_preview"] = preview["text"][:max_c]
+            del preview["text"]
+        _jprint(preview)
+        camoufox_tier2.stop("cli_oneshot")
+        if not res.get("ok"):
+            raise SystemExit(1)
+
+
+_POWER_KIT_CMDS = frozenset({
+    "translate", "lang", "yt", "doc2md", "critic", "harness-eval",
+    "codegraph-mcp", "raw", "capabilities", "maximize", "doc-retrieve",
+    "mission", "handoff", "camoufox",
+}) | _EXTRA_CMDS
 
 
 def main(argv: list[str] | None = None) -> None:

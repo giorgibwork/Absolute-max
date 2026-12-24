@@ -19,7 +19,7 @@ def _errors_log_path() -> str:
 
 
 def swallow(tag: str, exc: BaseException, *, hot: bool = False, state_dir: str | None = None) -> None:
-    """Count and (unless hot=True) ring-buffer a caught non-fatal exception. Never raises."""
+    """Count, ring-buffer (unless hot=True), and record into unified tool_errors.db. Never raises."""
     try:
         with _LOCK:
             # Only prod writes (no explicit state_dir) feed the in-process error
@@ -27,6 +27,12 @@ def swallow(tag: str, exc: BaseException, *, hot: bool = False, state_dir: str |
             # caller-supplied state_dir must not pollute the prod silent-error total.
             if state_dir is None:
                 _COUNTS[tag] += 1
+        try:
+            from .error_ledger import record_swallow
+
+            record_swallow(tag, exc, hot=hot, state_dir=state_dir)
+        except Exception as _lexc:
+            _ = _lexc
         if hot:
             return
         lp = os.path.join(state_dir, "errors.jsonl") if state_dir else _errors_log_path()

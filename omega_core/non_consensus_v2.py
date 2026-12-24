@@ -641,16 +641,18 @@ def _classify_goal_domain(goal: str) -> str:
     )):
         return "physical_training"
     if any(k in low for k in (
-        "gel", "money", "usd", "income", "10000", "10k", "cash",
-        "revenue", "freelance", "bounty", "earn", "client", "business",
-    )):
-        return "cashflow"
-    if any(k in low for k in (
-        "kernel", "android", "poco", "vermeer", "hyperos", "ai", "llm",
-        "agent", "python", "code", "benchmark", "api", "scraper", "compiler",
-        "cache", "github", "fps", "touch", "software", "cli",
+        "kernel", "android", "poco", "vermeer", "hyperos", "红米", "澎湃",
+        "roblox", "clientappsettings", "fastflag", "120fps", "240fps",
+        "触控", "跟手性", "温控", "锁帧", "ai", "llm", "agent", "python",
+        "code", "benchmark", "api", "scraper", "compiler", "cache", "github",
+        "fps", "touch", "software", "cli",
     )):
         return "software_systems"
+    if re.search(
+        r"\b(?:gel|money|usd|income|10000|10k|cash|revenue|freelance|bounty|earn|clients?|business)\b",
+        low,
+    ):
+        return "cashflow"
     return "general"
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -68,6 +69,119 @@ class TestNeonV2(unittest.TestCase):
             lossy.write_text("short summary", encoding="utf-8")
             with self.assertRaises(ValueError):
                 handoff.read_phase_handoff(lossy)
+
+    def test_write_phase_handoff_rejects_invalid_strings_and_lists(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            hf = Path(td) / "handoff.json"
+            base = {
+                "goal": "Ship hardening",
+                "phase": "p1",
+                "owned_files": ["omega_core/handoff.py"],
+                "completed": [{"id": "c1"}],
+                "pending": [{"id": "p1"}],
+                "constraints_digest": "abc123",
+                "next_check": "unittest",
+                "receipts": [{"exit_code": 0}],
+            }
+            for str_field in ("goal", "phase", "constraints_digest", "next_check"):
+                for bad in ("", "   ", None, 123, ["x"], {"k": "v"}):
+                    kwargs = dict(base)
+                    kwargs[str_field] = bad
+                    with self.subTest(field=str_field, bad=bad), self.assertRaises(ValueError):
+                        handoff.write_phase_handoff(hf, **kwargs)
+            for list_field in ("owned_files", "completed", "pending", "receipts"):
+                for bad in ("not-a-list", ("a",), {"a": 1}, 42):
+                    kwargs = dict(base)
+                    kwargs[list_field] = bad
+                    with self.subTest(field=list_field, bad=bad), self.assertRaises(ValueError):
+                        handoff.write_phase_handoff(hf, **kwargs)
+            for dict_list_field in ("completed", "pending"):
+                kwargs = dict(base)
+                kwargs[dict_list_field] = ["not-a-dict"]
+                with self.subTest(field=dict_list_field, entry="str"), self.assertRaises(ValueError):
+                    handoff.write_phase_handoff(hf, **kwargs)
+
+    def test_read_phase_handoff_rejects_dirs_bad_schema_and_non_dict_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "handoff_dir"
+            d.mkdir()
+            with self.assertRaises(ValueError):
+                handoff.read_phase_handoff(d)
+
+            hf = Path(td) / "handoff.json"
+            valid = handoff.write_phase_handoff(
+                hf,
+                goal="Goal",
+                phase="p1",
+                owned_files=["a.py"],
+                completed=[{"id": "c1"}],
+                pending=[{"id": "p1"}],
+                constraints_digest="digest",
+                next_check="check",
+            )
+            for bad_schema in (True, False, "2", 1, 3, 2.0, None):
+                tampered = dict(valid)
+                tampered["schema_version"] = bad_schema
+                tampered["integrity_sha256"] = handoff._canonical_hash(tampered)
+                bad_file = Path(td) / f"schema_{type(bad_schema).__name__}_{bad_schema}.json"
+                bad_file.write_text(json.dumps(tampered), encoding="utf-8")
+                with self.subTest(schema_version=bad_schema), self.assertRaises(ValueError):
+                    handoff.read_phase_handoff(bad_file)
+
+            for field_name in ("completed", "pending"):
+                for bad_value in (["not-a-dict"], [123], "not-a-list"):
+                    tampered = dict(valid)
+                    tampered[field_name] = bad_value
+                    tampered["integrity_sha256"] = handoff._canonical_hash(tampered)
+                    bad_file = Path(td) / f"bad_{field_name}.json"
+                    bad_file.write_text(json.dumps(tampered), encoding="utf-8")
+                    with self.subTest(field=field_name, bad=bad_value), self.assertRaises(ValueError):
+                        handoff.read_phase_handoff(bad_file)
+
+    def test_apply_mid_task_pivot_validation_and_immutability(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            hf = Path(td) / "handoff.json"
+            completed = [{"id": "c1", "meta": {"done": True}}]
+            receipts = [{"exit_code": 0, "tag": "r1"}]
+            w1 = handoff.write_phase_handoff(
+                hf,
+                goal="Goal",
+                phase="p1",
+                owned_files=["a.py"],
+                completed=completed,
+                pending=[{"id": "p1"}],
+                constraints_digest="digest",
+                next_check="check",
+                receipts=receipts,
+            )
+            completed.append({"id": "mutated"})
+            receipts.append({"exit_code": 1})
+
+            for bad in ("not-a-list", ("x",), {"id": "p1"}, ["not-a-dict"], [None]):
+                with self.subTest(param="updated_pending", bad=bad), self.assertRaises(ValueError):
+                    handoff.apply_mid_task_pivot(hf, updated_pending=bad)
+                with self.subTest(param="added_tasks", bad=bad), self.assertRaises(ValueError):
+                    handoff.apply_mid_task_pivot(hf, updated_pending=[{"id": "p2"}], added_tasks=bad)
+
+            updated_pending = [{"id": "p2", "spec": "v2"}]
+            added_tasks = [{"id": "p3", "spec": "added"}]
+            updated_snapshot = [dict(x) for x in updated_pending]
+            added_snapshot = [dict(x) for x in added_tasks]
+            w2 = handoff.apply_mid_task_pivot(
+                hf,
+                updated_pending=updated_pending,
+                added_tasks=added_tasks,
+            )
+            self.assertEqual(updated_pending, updated_snapshot)
+            self.assertEqual(added_tasks, added_snapshot)
+            self.assertEqual(w2["completed"], w1["completed"])
+            self.assertEqual(w2["receipts"], w1["receipts"])
+            self.assertEqual(w2["pending"], updated_pending + added_tasks)
+
+            updated_pending[0]["spec"] = "caller-mutated"
+            added_tasks.append({"id": "extra"})
+            reloaded = handoff.read_phase_handoff(hf)
+            self.assertEqual(reloaded["pending"], updated_snapshot + added_snapshot)
 
 
 if __name__ == "__main__":

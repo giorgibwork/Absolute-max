@@ -142,9 +142,9 @@ def get_paths(omega_home: str | None = None) -> OmegaPaths:
     env_home = omega_home or os.environ.get("OMEGA_HOME")
     if env_home and omega_home is None:
         base = os.path.abspath(os.path.expanduser(env_home))
-        # Stale daemon HOME must never silently redirect all DB-backed recall.
-        # Explicit omega_home=... is honored even when the dir is not created yet (test isolation).
-        if not os.path.isdir(base):
+        # Stale daemon HOME must never silently redirect all DB-backed recall,
+        # while freshly-allocated test subdirs inside an existing temp parent are honored.
+        if not os.path.isdir(base) and not os.path.isdir(os.path.dirname(base)):
             env_home = None
     if env_home:
         base = os.path.abspath(os.path.expanduser(env_home))

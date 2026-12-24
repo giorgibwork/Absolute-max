@@ -843,12 +843,28 @@ def critique_response(
         code_edited=code_edited,
         tests_passed=tests_passed,
     )
-    # Pushback anticipator: surface Giorgi's verified corrections on every path.
+    # Pushback anticipator: causally flip verdict to REVISE + attach double diagnosis on verified pushback traps.
     try:
-        from .pushback_anticipator import audit_pushback_risk
+        from .pushback_anticipator import audit_pushback_risk, diagnose_double_failure
 
         _pb = audit_pushback_risk(user_request, draft_response, paths=paths)
-        det["pushback_risks"] = [str(w.get("code", "")) + ": " + str(w.get("detail", "")) for w in (_pb.get("warnings") or [])[:3]]
+        _pb_warns = list(_pb.get("warnings") or [])
+        det["pushback_risks"] = [str(w.get("code", "")) + ": " + str(w.get("detail", "")) for w in _pb_warns[:4]]
+        if _pb_warns:
+            det["verdict"] = "REVISE"
+            det["score"] = round(min(float(det.get("score", 1.0)), max(0.15, 0.85 - 0.18 * len(_pb_warns))), 3)
+            _existing_codes = {str(d.get("code") or "") for d in (det.get("defects") or [])}
+            for _w in _pb_warns[:4]:
+                _wcode = f"pushback:{_w.get('code', 'unknown')}"
+                if _wcode not in _existing_codes:
+                    det.setdefault("defects", []).append({
+                        "severity": "P1",
+                        "code": _wcode,
+                        "detail": f"{_w.get('detail', '')} Fix: {_w.get('fix', '')}".strip(),
+                    })
+            det["double_diagnosis"] = diagnose_double_failure(user_request, draft_response)
+            if det.get("critique") in ("", "Deterministic checks passed."):
+                det["critique"] = "; ".join(det["pushback_risks"][:2])
     except Exception as _pb_exc:  # audit must never break the critic itself
         from .errors import swallow as _sw_pb
 

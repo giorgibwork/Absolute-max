@@ -429,10 +429,10 @@ def _audit_cognition(goal_req: str, draft: str, conv_id: str, code_edited: bool,
         try:
             return fn(goal_req, draft, code_edited=code_edited) or {}
         except Exception as _exc:
-            _omega_swallow("goal_drive_cognition", _exc)
+            _omega_swallow("goal_drive_cognition", _exc, state_dir=p.state_dir if p else None)
             return {"verdict": "REVISE", "defects": [{"code": "COGNITION_AUDIT_UNAVAILABLE", "detail": type(_exc).__name__}], "error": type(_exc).__name__}
     except Exception as _exc:
-        _omega_swallow("goal_drive_cognition", _exc)
+        _omega_swallow("goal_drive_cognition", _exc, state_dir=p.state_dir if p else None)
         return {"verdict": "REVISE", "defects": [{"code": "COGNITION_AUDIT_UNAVAILABLE", "detail": type(_exc).__name__}], "error": type(_exc).__name__}
 
 
@@ -816,7 +816,7 @@ def _run_gemini_goal_critic(
     try:
         res = _cmod.call_gemini_rest(prompt, timeout_s=25)
     except Exception as _exc:
-        _omega_swallow("goal_drive_gemini_critic_call", _exc)
+        _omega_swallow("goal_drive_gemini_critic_call", _exc, state_dir=paths.state_dir if paths else None)
         return {"status": "unavailable", "ok": False, "warning": f"Gemini REST error: {_exc}"}
 
     if not isinstance(res, dict) or not res.get("ok"):

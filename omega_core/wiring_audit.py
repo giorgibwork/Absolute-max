@@ -509,6 +509,77 @@ _CONTRACTS: list[dict[str, Any]] = [
             ("omega_core/cli.py", ["compile_pinned_constraints", "audit_first_principles", "check_candidate"]),
         ],
     },
+    {
+        "artifact": "maximizer.maximize_request",
+        "producer": "omega_core/maximizer.py",
+        "producer_tokens": ["maximize_request", "compile_adaptive_prompt"],
+        "callers": [
+            ("omega_core/router.py", ["maximize_request"]),
+            ("omega_core/cli.py", ["maximize_request"]),
+        ],
+    },
+    {
+        "artifact": "research_institution.deduplicate_evidence_lineage",
+        "producer": "omega_core/research_institution.py",
+        "producer_tokens": ["deduplicate_evidence_lineage", "plan_research_problem"],
+        "callers": [
+            ("omega_core/edge_engine.py", ["deduplicate_evidence_lineage", "plan_research_problem"]),
+            ("omega_core/research.py", ["deduplicate_evidence_lineage", "plan_research_problem"]),
+        ],
+    },
+    {
+        "artifact": "research_institution.StructureAwareRetriever",
+        "producer": "omega_core/research_institution.py",
+        "producer_tokens": ["StructureAwareRetriever", "TitleTrie"],
+        "callers": [
+            ("omega_core/research.py", ["StructureAwareRetriever"]),
+            ("omega_core/cli.py", ["retrieve_structured_document", "StructureAwareRetriever"]),
+        ],
+    },
+    {
+        "artifact": "apex_benchmarks.run_full_apex_benchmarks",
+        "producer": "omega_core/apex_benchmarks.py",
+        "producer_tokens": ["run_full_apex_benchmarks", "run_benchmark_a", "run_benchmark_b"],
+        "callers": [
+            ("omega_core/outer_loop.py", ["run_full_apex_benchmarks"]),
+            ("omega_core/cli.py", ["run_full_apex_benchmarks"]),
+        ],
+    },
+    {
+        "artifact": "anti_template_gate.run_anti_template_gate",
+        "producer": "omega_core/anti_template_gate.py",
+        "producer_tokens": ["run_anti_template_gate", "check_cross_prompt_duplication", "check_unwired_new_modules"],
+        "callers": [
+            ("omega_core/cli.py", ["run_anti_template_gate"]),
+            ("omega_core/wiring_audit.py", ["check_unwired_new_modules"]),
+        ],
+    },
+    {
+        "artifact": "baseline_audit.audit_false_greens",
+        "producer": "omega_core/baseline_audit.py",
+        "producer_tokens": ["audit_false_greens", "classify_fetched_content"],
+        "callers": [
+            ("omega_core/cli.py", ["audit_false_greens"]),
+            ("omega_core/e2e_suites.py", ["audit_false_greens"]),
+        ],
+    },
+    {
+        "artifact": "phase2_benchmarks.run_phase2_benchmark_suite",
+        "producer": "omega_core/phase2_benchmarks.py",
+        "producer_tokens": ["run_phase2_benchmark_suite", "run_deterministic_gate_score", "run_live_intelligence_score"],
+        "callers": [
+            ("omega_core/cli.py", ["run_phase2_benchmark_suite"]),
+            ("omega_core/e2e_suites.py", ["run_phase2_benchmark_suite"]),
+        ],
+    },
+    {
+        "artifact": "local_services.serve_missing_ports",
+        "producer": "omega_core/local_services.py",
+        "producer_tokens": ["serve_missing_ports", "main"],
+        "callers": [
+            ("omega_core/cli.py", ["local_services"]),
+        ],
+    },
 ]
 
 
@@ -598,17 +669,22 @@ def audit_producer_consumer_contracts(repo_root: str) -> list[dict]:
 
 
 def audit_wiring(repo_root: str | None = None) -> dict:
-    """Run both Layer-2 checks; ``ok`` only when both are clean."""
+    """Run Layer-2 checks including unwired-new-module bloat detection; ``ok`` only when all are clean."""
     t0 = time.perf_counter()
     root = Path(repo_root) if repo_root else REPO_ROOT
     dead = scan_dead_null_calls(str(root))
     broken = audit_producer_consumer_contracts(str(root))
+    from omega_core.anti_template_gate import check_unwired_new_modules
+
+    unwired_rep = check_unwired_new_modules(root)
+    unwired = list(unwired_rep.get("unwired_modules") or [])
     files_scanned = len(_iter_scanned_py_files(root))
     errors = [h for h in dead if h.get("severity") == "error"]
     return {
-        "ok": len(errors) == 0 and len(broken) == 0,
+        "ok": len(errors) == 0 and len(broken) == 0 and len(unwired) == 0,
         "files_scanned": files_scanned,
         "dead_null_calls": dead,
         "broken_contracts": broken,
+        "unwired_new_modules": unwired,
         "ms": round((time.perf_counter() - t0) * 1000.0, 1),
     }

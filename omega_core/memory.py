@@ -848,20 +848,24 @@ class KnowledgeFabric:
         if rows:
             if telegraphic:
                 # L1 Telegraphic Pointer Index (~70% smaller, Prompt-Cache safe; PreInvocation JIT hydrates full text!)
+                # Deprioritize opaque mined `chat:row*` stubs so high-signal domain/user memories stay visible.
+                high_sig = [r for r in rows if not str(r["key"]).startswith("chat:row")]
+                mined_stubs = [r for r in rows if str(r["key"]).startswith("chat:row")]
+                ordered_rows = high_sig + mined_stubs[: (2 if high_sig else 6)]
                 ptr_items: list[str] = []
-                for r in rows:
+                for r in ordered_rows:
                     tag_hint = f"({r['tags'][:28]})" if r["tags"] else ""
                     ptr_items.append(f"{r['key']}{tag_hint}")
                 block = (
                     "<omega_memory_pointers mode=\"telegraphic_L1\">\n"
-                    "Full matching memories auto-hydrate per turn via PreInvocation JIT (or `omega mem graph <q>`):\n"
+                    "Full matching memories auto-hydrate per turn via PreInvocation JIT (or `omega mem search <q>`):\n"
                     + " | ".join(ptr_items)
                     + "\n</omega_memory_pointers>"
                 )
                 if try_add(block):
-                    manifest["memories_included"].extend(r["key"] for r in rows)
+                    manifest["memories_included"].extend(r["key"] for r in ordered_rows)
                 else:
-                    manifest["memories_dropped"] += len(rows)
+                    manifest["memories_dropped"] += len(ordered_rows)
             else:
                 mem_lines = ["<omega_memory_index>"]
                 local_used = len(mem_lines[0]) + len("</omega_memory_index>") + 2

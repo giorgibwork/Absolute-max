@@ -152,6 +152,7 @@ _ANCHOR_MARKERS = (
     "<omega_1000x_bar>",
     "<omega_prism",
     "<omega_anticipate",
+    "<omega_maximize",
 )
 
 
@@ -1042,6 +1043,42 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
             except Exception as _exc:
                 _omega_swallow("router_anticipate", _exc, hot=True)
 
+        # Lane B: Universal 7-Level Maximizer (only fires compact directive on first-seen
+        # domain/mode when XY trap, frustration, or hard-boundary block is detected; 0 bytes on repeat turns).
+        if is_new_user_msg and not is_trivial and user_input and len(user_input.strip()) >= 12:
+            try:
+                from .maximizer import maximize_request
+
+                _mx = maximize_request(user_input, persist_mission=False, paths=p)
+                _mx_int = _mx.get("intent") or {}
+                _mx_prem = _mx.get("premise") or {}
+                _mx_auth = str(_mx.get("authorization_status") or "AUTHORIZED_LOCAL")
+                _mx_dom = str(_mx_int.get("domain") or "general")
+                _mx_mode = str(_mx_int.get("request_mode") or "")
+                _mx_trigger = bool(
+                    _mx_auth != "AUTHORIZED_LOCAL"
+                    or _mx_prem.get("xy_trap_detected")
+                    or _mx_int.get("frustration_signal")
+                )
+                if _mx_trigger:
+                    _mx_sig = f"{_mx_dom}:{_mx_mode}:{_mx_auth}"
+                    if _mx_sig not in (st.get("maximize_sigs") or []):
+                        _push = str(_mx_prem.get("pushback_line_1") or _mx.get("upgraded_objective") or "").strip()[:175]
+                        _mx_block = (
+                            f'<omega_maximize domain="{_mx_dom}" auth="{_mx_auth}">'
+                            f"{_push}</omega_maximize>"
+                        )
+
+                        def _commit_maximize(_kept: str, _s: str = _mx_sig) -> None:
+                            _lst = list(st.get("maximize_sigs") or [])
+                            if _s not in _lst:
+                                _lst.append(_s)
+                            st["maximize_sigs"] = _lst[-12:]
+
+                        lane_b.append((_mx_block, False, "xml_atomic", _commit_maximize))
+            except Exception as _exc:
+                _omega_swallow("router_maximizer", _exc, hot=True)
+
         # Lane B: Vibe shield (only detect frustration on new user messages; pass recent_user_turns)
         try:
             _vibe_mod = _load_exocortex_sibling("vibe_shield")
@@ -1254,20 +1291,6 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                             lane_b.append((_blk, False, "xml_atomic", _commit_scars))
 
             if not is_trivial:
-                try:
-                    from .skill_crystal import match_crystals, render_crystal_injection
-
-                    _seen_crystals = set(st.get("injected_crystals") or [])
-                    _cm = match_crystals(user_input, limit=2, paths=p, exclude_keys=_seen_crystals)
-                    if _cm:
-                        _ct = render_crystal_injection(user_input, limit=2, paths=p, exclude_keys=_seen_crystals)
-                        if _ct:
-                            _ckeys = [str(c["key"]) for c in _cm]
-                            def _commit_crystals(_kept: str, _ck: list[str] = _ckeys) -> None:
-                                st["injected_crystals"] = list(dict.fromkeys(list(st.get("injected_crystals") or []) + _ck))[-20:]
-                            lane_b.append((_ct, False, "xml_atomic", _commit_crystals))
-                except Exception as _exc:
-                    _omega_swallow("router_crystals", _exc, hot=True)
 
                 try:
                     from .ace_sidecar import proactive_check as _ace_check
@@ -1373,18 +1396,6 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                 _syn = synthesis_ledger.render_running(conv_id, limit=3, p=p)
                 if _syn:
                     lane_b.append((_syn, False, "xml_atomic", None))
-
-            # Personal Palantir Active Veto/Contradiction Radar (fires ONLY on high-stakes device/money proposals!)
-            if re.search(r"\b(?:speed_mode|POWER_PERFORMANCE_MODE|perf_lock|device_config|pm\s+uninstall|pm\s+disable|real\s+money|live\s+trade|fund\s+wallet)\b", user_input, re.IGNORECASE):
-                try:
-                    from .palantir import palantir_check
-                    _pc = palantir_check(user_input[:240], limit=2, paths=p)
-                    _traps = _pc.get("contradictions_and_traps") or []
-                    if _traps:
-                        _t_txt = " | ".join(f"[{x['kind']}] {x['title']}" for x in _traps[:2])
-                        lane_b.append((f'<palantir_alert risk="{_pc.get("risk_level", "WARN")}">{_t_txt}</palantir_alert>', False, "xml_atomic", None))
-                except Exception as _exc:
-                    _omega_swallow("router_palantir", _exc, hot=True)
 
             if _verbose and not is_trivial:
                 if not st.get("depth_injected"):

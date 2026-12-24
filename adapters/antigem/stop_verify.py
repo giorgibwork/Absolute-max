@@ -24,7 +24,7 @@ import sys
 import time
 from typing import Any
 
-_REPO = os.path.expanduser("~/projects/Absolute-max")
+_REPO = os.environ.get("OMEGA_REPO") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
@@ -47,6 +47,69 @@ _BG_TEST_PASS_RX = re.compile(
     r'(?:Ran\s+\d+\s+tests?\s+in\s+[0-9.]+s[\s\S]{0,40}\bOK\b|PARALLEL TESTS OK:\s*\d+/\d+|"passed"\s*:\s*3\d\s*,\s*"total"\s*:\s*3\d|SUITE:\s*3\d/3\d)',
     re.MULTILINE,
 )
+
+
+_ANTI_SURRENDER_TOOL_WALL_RX = re.compile(
+    r"(?:partial_multi_index_evidence|\"readiness_status\"\s*:\s*\"PARTIAL\"|all tiers failed:\s*http_403|command not found|No module named|camoufox_not_installed|juggler_eof)",
+    re.IGNORECASE,
+)
+_ANTI_SURRENDER_DRAFT_RX = re.compile(
+    r"(?:\bPARTIAL\s*\(\d+/\d+\)|\b6/38\b|\bUNVERIFIED\b.*(?:403|blocked|partial|failed)|(?:hit|returned)\s+403s?\b|(?:came\s+back|finished)\s+`?PARTIAL`?|cannot\s+scrape|blocked\s+by\s+403)",
+    re.IGNORECASE,
+)
+
+
+def _audit_anti_surrender(
+    tpath: str,
+    draft: str,
+    tool_events: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Always-on deterministic Tier-1 anti-surrender gate (<2ms, 0 LLM tokens).
+
+    Blocks termination when the current turn hit a fixable tool wall (PARTIAL research yield,
+    403 fetch wall, missing binary/module) and tried to hand back PARTIAL/UNVERIFIED instead
+    of fixing/upgrading the tool and retrying.
+    """
+    if not draft or not tpath:
+        return {"block": False}
+    if not _ANTI_SURRENDER_DRAFT_RX.search(draft):
+        return {"block": False}
+    try:
+        fp = os.path.expanduser(tpath)
+        if not os.path.isfile(fp):
+            return {"block": False}
+        with open(fp, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            sz = f.tell()
+            f.seek(max(0, sz - 64_000))
+            tail = f.read().decode("utf-8", "replace")
+    except OSError:
+        return {"block": False}
+
+    last_u = tail.rfind("<USER_REQUEST>")
+    window = tail[last_u:] if last_u >= 0 else tail
+    matches = list(_ANTI_SURRENDER_TOOL_WALL_RX.finditer(window))
+    if not matches:
+        return {"block": False}
+    after_wall = window[matches[-1].end():]
+    recovered = (
+        '"readiness_status": "VERIFIED"' in after_wall
+        or '\\"readiness_status\\": \\"VERIFIED\\"' in after_wall
+        or '"edit_file"' in after_wall
+        or '"write_file"' in after_wall
+    )
+    if recovered:
+        return {"block": False}
+    return {
+        "block": True,
+        "reason": (
+            "[OMEGA Anti-Surrender Gate -> VETO] A fixable tool wall occurred "
+            f"(`{matches[-1].group(0)[:60]}`) and the draft tried to stop with PARTIAL/UNVERIFIED "
+            "without upgrading/fixing the tool and retrying. Standing permission applies: "
+            "autonomously research, build, install, or wire a better $0 non-root solution inside `~` "
+            "(no push to main) and retry until verified high-yield evidence is returned."
+        ),
+    }
 
 
 def _bg_tests_passed_in_transcript(tpath: str) -> bool:
@@ -82,29 +145,43 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
     if reason not in VALID_STOP_REASONS:
         return {"decision": "stop"}
 
-    # 0. Fail-closed Neon receipt & phase-handoff integrity gate (runs before any stop allow)
-    if "receipt" in payload:
-        _rv = _neon_verify_receipt(payload.get("receipt"))
-        if not _rv.allowed:
-            return {
-                "decision": "continue",
-                "reason": f"[Neon Stop Receipt Gate -> REJECTED ({_rv.code})] {_rv.reason}",
-            }
-    if payload.get("handoffPath"):
-        try:
-            _read_phase_handoff(str(payload["handoffPath"]))
-        except ValueError as _he:
-            return {
-                "decision": "continue",
-                "reason": f"[Neon Stop Handoff Gate -> REJECTED] {_he}",
-            }
-
     p = paths or get_paths()
     ensure_dirs(p)
     conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"
     st_path = os.path.join(p.state_dir, f"{conv_id}.json")
     tpath = str(payload.get("transcriptPath") or "").strip()
     last_user = str(payload.get("lastUserInput") or "").strip()
+
+    def _block(error_class: str, msg: str) -> dict[str, Any]:
+        try:
+            from omega_core.error_ledger import record_error_event
+
+            record_error_event(
+                source="stop_verify",
+                tool="stop_verify",
+                decision="continue",
+                error_class=error_class,
+                reason=msg,
+                cmd_preview=(last_user or "")[:300],
+                conv_id=conv_id,
+                payload=payload,
+                transcript_path=tpath,
+                paths=p,
+            )
+        except Exception as _lexc:
+            _omega_swallow("stop_verify_error_ledger", _lexc, hot=True)
+        return {"decision": "continue", "reason": msg}
+
+    # 0. Fail-closed Neon receipt & phase-handoff integrity gate (runs before any stop allow)
+    if "receipt" in payload:
+        _rv = _neon_verify_receipt(payload.get("receipt"))
+        if not _rv.allowed:
+            return _block(f"RECEIPT_{_rv.code.upper()}", f"[Neon Stop Receipt Gate -> REJECTED ({_rv.code})] {_rv.reason}")
+    if payload.get("handoffPath"):
+        try:
+            _read_phase_handoff(str(payload["handoffPath"]))
+        except ValueError as _he:
+            return _block("HANDOFF_REJECTED", f"[Neon Stop Handoff Gate -> REJECTED] {_he}")
 
     def _eval_locked() -> dict[str, Any]:
         state: dict[str, Any] = {}
@@ -166,14 +243,14 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                 record_friction("stop_block", tool="stop_verify", decision="continue", reason="code_edited without tests_passed", conv_id=conv_id, paths=p)
             except Exception as _exc:
                 _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
-            return {
-                "decision": "continue",
-                "reason": (
+            return _block(
+                "STOP_UNVERIFIED_EDIT",
+                (
                     "[Omega Stop Verification Guard] Code files were modified without a verified passing test run "
                     "(`python3 -m unittest` / `pytest` / `omega suite`)."
                     f"{_syntax_msg} Run verification tests before stopping."
                 ),
-            }
+            )
 
         # 1a0. Suite-Scoped Post-Peak Test Regression Ratchet (Seat-Aware: enforces on mutating turns; skips pure read-only planning turns)
         try:
@@ -189,16 +266,31 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                         _omega_swallow("stop_verify_peak_state", _exc, hot=True)
                     try:
                         from omega_core.ace_sidecar import reflect_trace as _peak_reflect
+                        _peak_reason = str(_peak.get("reason", ""))
                         _peak_reflect(
-                            f"peak_regression: {_peak.get('reason', '')}",
+                            f"peak_regression: {_peak_reason}",
                             outcome="failure",
                             domain="testing",
                             use_llm=False,
                             paths=p,
                         )
+                        try:
+                            from omega_core.kernel import screen_memory_write as _smw
+                            from omega_core.memory import KnowledgeFabric as _KF
+                            _lesson_txt = f"Peak regression caught by stop_verify: {_peak_reason[:240]}"
+                            _ok_m, _ = _smw(_lesson_txt, "verified_log", f"stop_verify://{conv_id}")
+                            if _ok_m:
+                                _KF(p).add_memory(
+                                    f"lesson:peak_regression:{conv_id}",
+                                    _lesson_txt,
+                                    task_family="coding",
+                                    authority="verified_log",
+                                )
+                        except Exception as _mem_exc:
+                            _omega_swallow("stop_verify_memory_writeback", _mem_exc, hot=True)
                     except Exception as _exc:
                         _omega_swallow("stop_verify_peak_ace", _exc, hot=True)
-                    return {"decision": "continue", "reason": str(_peak.get("reason") or "Post-peak test regression detected.")}
+                    return _block("PEAK_REGRESSION", str(_peak.get("reason") or "Post-peak test regression detected."))
         except Exception as _exc:
             _omega_swallow("stop_verify_peak_check", _exc, hot=True)
 
@@ -232,14 +324,16 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                         _msg = (f"[Build contract] Check not passing yet (attempt {_g.get('attempts')}/{_dl.get('max_attempts')}): "
                                 f"{_g.get('until','')[:160]} -> {str(_g.get('output',''))[-200:]}. Keep building until it exits 0, "
                                 "or name the exact external blocker and run `omega goal --drive-stop`.")
-                    return {"decision": "continue", "reason": _msg}
+                    return _block("BUILD_CONTRACT_UNMET", _msg)
             elif _ext_here and _dl.get("conv_id") != conv_id and int(state.get("contract_nags") or 0) < 1:
                 state["contract_nags"] = int(state.get("contract_nags") or 0) + 1
                 atomic_json_write(st_path, state)
-                return {"decision": "continue", "reason": (
+                return _block(
+                    "BUILD_CONTRACT_MISSING",
                     "[Build contract] This is a max-effort chat but no pass/fail check was declared. Run "
                     f"`omega goal --drive \"<deliverable>\" --until \"<shell check that proves it>\" --conv {conv_id} --max-attempts 8`, "
-                    "build it, and finish only when the check exits 0. No 'maxed/perfect/100x' claims without a number, file or link.")}
+                    "build it, and finish only when the check exits 0. No 'maxed/perfect/100x' claims without a number, file or link.",
+                )
         except Exception as _exc:
             from omega_core.errors import swallow as _sw
             _sw("stop_build_contract", _exc, hot=True)
@@ -256,7 +350,19 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                     conv_id, _t1_draft, _t1.get("tool_events"), paths=p
                 )
                 if _sc.get("block"):
-                    return {"decision": "continue", "reason": _sc["reason"]}
+                    return _block("SCOPE_LEDGER_BLOCK", _sc["reason"])
+                _as_uh = hashlib.sha256((last_user or conv_id).encode("utf-8")).hexdigest()[:16]
+                _as_cnt = int(state.get("anti_surrender_continues") or 0) if state.get("last_anti_surrender_user_hash") == _as_uh else 0
+                if _as_cnt < MAX_STOP_CONTINUES:
+                    _as = _audit_anti_surrender(tpath, _t1_draft, _t1.get("tool_events"))
+                    if _as.get("block"):
+                        state["last_anti_surrender_user_hash"] = _as_uh
+                        state["anti_surrender_continues"] = _as_cnt + 1
+                        try:
+                            atomic_json_write(st_path, state)
+                        except Exception as _exc:
+                            _omega_swallow("stop_anti_surrender_state", _exc, hot=True)
+                        return _block("ANTI_SURRENDER_VETO", str(_as["reason"]))
             except Exception as _exc:
                 from omega_core.errors import swallow as _sw
                 _sw("stop_scope_ledger", _exc, hot=True)
@@ -318,10 +424,7 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                                 _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
                             _ga_reason = str(_ga.get("reason") or "goal audit blocked completion")[:450]
                             _ace_reflect_veto("goal_audit: " + _ga_reason)
-                            return {
-                                "decision": "continue",
-                                "reason": "[OMEGA /goal 5-Gate Auditor -> REJECTED GOAL_COMPLETE] " + _ga_reason,
-                            }
+                            return _block("GOAL_AUDIT_BLOCK", "[OMEGA /goal 5-Gate Auditor -> REJECTED GOAL_COMPLETE] " + _ga_reason)
                         if _ga.get("verdict") == "PASS":
                             state["goal_active"] = False
                             try:
@@ -363,7 +466,7 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                             _u_reason = _u_reason[:300] + "\n" + _fmt_footer(_u_crit if isinstance(_u_crit, dict) else {})
                         except Exception as _exc:
                             _omega_swallow("stop_verify_unified_footer", _exc, hot=True)
-                        return {"decision": "continue", "reason": _u_reason}
+                        return _block("UNIFIED_REASONING_GATE", _u_reason)
             except Exception as _exc:
                 from omega_core.errors import swallow as _sw
                 _sw("stop_unified_gate", _exc, hot=True)
@@ -388,7 +491,7 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                         except Exception as _exc:
                             _omega_swallow("stop_verify_silent_fallback", _exc, hot=True)
                         _ace_reflect_veto(f"cognitive_stop_veto: {_cog['reason']}")
-                        return {"decision": "continue", "reason": _cog["reason"]}
+                        return _block("COGNITIVE_STOP_VETO", _cog["reason"])
                 except Exception as _exc:
                     from omega_core.errors import swallow as _sw
                     _sw("stop_verify_cog", _exc, hot=True)
@@ -413,7 +516,7 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                             "Verify cited file paths, line numbers, AST symbols, or arithmetic against real disk state before stopping."
                         )
                         _ace_reflect_veto(f"veriharness_refuted: {_vh_reason}")
-                        return {"decision": "continue", "reason": _vh_reason}
+                        return _block("VERIHARNESS_REFUTED", _vh_reason)
                 except Exception as _exc:
                     from omega_core.errors import swallow as _sw
                     _sw("stop_verify_veriharness", _exc, hot=True)
@@ -438,10 +541,7 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                         if _pr.get("verdict") == "VETO":
                             _m37_reason = f"[OMEGA Move-37 Prosecutor v15.0 -> VETO ({_pr.get('code')})] {_pr.get('reason')}"
                             _ace_reflect_veto(f"move37_prosecutor: {_m37_reason}")
-                            return {
-                                "decision": "continue",
-                                "reason": _m37_reason,
-                            }
+                            return _block("MOVE37_PROSECUTOR_VETO", _m37_reason)
                 except Exception as _exc:
                     from omega_core.errors import swallow as _sw
                     _sw("stop_verify_move37_prosecutor", _exc, hot=True)
@@ -508,10 +608,7 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                     except Exception as _exc:
                         _omega_swallow("stop_verify_footer", _exc, hot=True)
                         _footer = "Blind Spots: none detected\nStructural Limits (structural impossibilities): none stated"
-                    return {
-                        "decision": "continue",
-                        "reason": f"[OMEGA Independent Skeptical Critic ({crit.get('critic_model')}) -> REVISE] {crit.get('critique', '')[:420]}\n{_footer}",
-                    }
+                    return _block("CRITIC_REVISE", f"[OMEGA Independent Skeptical Critic ({crit.get('critic_model')}) -> REVISE] {crit.get('critique', '')[:420]}\n{_footer}")
 
         # 3. Compounding synthesis: mine this finished turn into the running ledger (0 tokens, <5ms).
         if tpath and os.path.isfile(os.path.expanduser(tpath)):

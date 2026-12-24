@@ -17,7 +17,7 @@ import json
 import os
 import sys
 
-_REPO = os.environ.get("OMEGA_REPO") or os.path.expanduser("~/projects/Absolute-max")
+_REPO = os.environ.get("OMEGA_REPO") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
@@ -34,6 +34,22 @@ def evaluate_pre_tool_raw(
 ) -> tuple[int, str]:
     raw = raw_stdin or ""
     if not raw.strip():
+        try:
+            from omega_core.error_ledger import record_error_event
+
+            record_error_event(
+                source="pre_tool_guard",
+                tool="",
+                decision="deny",
+                error_class="MALFORMED_INPUT",
+                reason="Fail-closed PreToolUse gate: empty hook payload.",
+                cmd_preview="",
+                conv_id="default",
+                paths=paths,
+            )
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("pre_tool_error_ledger", _exc, hot=True)
         return 0, json.dumps({"decision": "deny", "reason": "Fail-closed PreToolUse gate: empty hook payload."}, ensure_ascii=False) + "\n"
     try:
         payload = json.loads(raw)
@@ -164,11 +180,38 @@ def evaluate_pre_tool_raw(
 
             _sw("pre_tool_tx_gate", _exc, hot=True)
     if dec.decision in ("deny", "ask", "force_ask"):
+        tc = (payload or {}).get("toolCall") or {} if isinstance(payload, dict) else {}
+        args = tc.get("args") or {} if isinstance(tc, dict) else {}
+        full_prev = str(
+            args.get("CommandLine")
+            or args.get("command")
+            or args.get("cmd")
+            or args.get("Path")
+            or args.get("TargetFile")
+            or (json.dumps(args, ensure_ascii=False) if args else "")
+        )
+        prev = full_prev[:120]
+        cid = str((payload or {}).get("conversationId") or "default") if isinstance(payload, dict) else "default"
+        try:
+            from omega_core.error_ledger import record_error_event
+
+            record_error_event(
+                source="pre_tool_guard",
+                tool=str(tc.get("name") or ""),
+                decision=dec.decision,
+                error_class=dec.action_class,
+                reason=dec.reason,
+                cmd_preview=full_prev[:500],
+                conv_id=cid,
+                payload=payload if isinstance(payload, dict) else None,
+                paths=paths,
+            )
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("pre_tool_error_ledger", _exc, hot=True)
         try:
             from omega_core.self_heal import record_friction
-            tc = (payload or {}).get("toolCall") or {} if isinstance(payload, dict) else {}
-            args = tc.get("args") or {} if isinstance(tc, dict) else {}
-            prev = str(args.get("CommandLine") or args.get("Path") or args.get("TargetFile") or "")[:120]
+
             record_friction(
                 "hook_block",
                 tool=str(tc.get("name") or ""),
@@ -176,7 +219,7 @@ def evaluate_pre_tool_raw(
                 action_class=dec.action_class,
                 reason=dec.reason,
                 cmd_preview=prev,
-                conv_id=str((payload or {}).get("conversationId") or "default") if isinstance(payload, dict) else "default",
+                conv_id=cid,
                 paths=paths,
             )
         except Exception as _exc:

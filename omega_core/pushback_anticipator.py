@@ -2,7 +2,8 @@
 
 Pure stdlib + ``omega_core`` leaf. Loads the pinned / negative constraint files
 when present (mtime-cached, gracefully handles missing files) and combines them
-with crisp compiled rules for the 18 historical pushback categories. No LLM, no
+with crisp compiled rules for the 18 historical pushback categories plus 8
+higher-order intellectual failure modes and double-failure diagnosis. No LLM, no
 network, $0; the audit itself is regex work only (well under 10 ms on phone).
 """
 from __future__ import annotations
@@ -89,6 +90,7 @@ _GUARD_PHRASES: dict[str, str] = {
     "skipped_coder_or_tests": "use Muse Ember + tests on multi-file work",
     "consensus_cashflow_slop": "no generic Upwork/Fiverr/cold-email slop",
     "unasked_privileged_shell": "no su/adb root/rish unless explicitly asked",
+    "arbitrary_option_truncation": "no arbitrary top-3 cap; include every high-leverage lever",
 }
 
 _TRIVIAL_WORDS = frozenset({"ok", "yes", "continue", "hi", "hello", "hey", "yo", "thanks", "thx"})
@@ -126,6 +128,10 @@ def _pre_turn_triggers(low: str) -> list[tuple[int, str]]:
     add("bloated_agent_swarm", r"swarm|multi-agent|parallel agents|subagent")
     add("unapproved_build_or_push", r"git push|push this|should we push|push directly|\bdeploy\b")
     add("fake_ambition_lint_cleanup", r"maximize|maximise")
+    add(
+        "arbitrary_option_truncation",
+        r"\b(?:upgrades?|improvements?|levers?|pillars?|capabilities|gaps?|maximize|maximise)\b",
+    )
     add("wrong_product_or_model", r"astra|openai|anthropic|\bclaude\b|\bgpt\b|sonnet|\bopus\b")
     add("verbose_confirm_prompt", r"which items|what items|build all|items.{0,20}implement|implement.{0,20}items")
     add("skipped_coder_or_tests", r"refactor|\d+\s+modules|multi-file")
@@ -377,6 +383,176 @@ def audit_pushback_risk(user_request: str, draft_response: str, *, paths: OmegaP
             "stay in the uid-2000 shell; only use su/adb/rish when explicitly requested",
         )
 
+    # 19. Arbitrary option truncation ("Why 3 and not all the high-leverage ones?", Turn 689).
+    _req_expand = re.search(
+        r"\b(?:maximi[sz]e|maximise|upgrades?|improv\w*|fix|levers?|options?|ways?|capabilit\w*|pillars?|gaps?|list)\b",
+        req_low,
+    )
+    _req_explicit_3 = re.search(
+        r"\b(?:top\s*(?:3|three)|(?:only|just|give(?:\s+me)?|pick)\s+(?:the\s+)?(?:3|three)|(?:3|three)\s+(?:options?|ways?|upgrades?|improvements?|levers?|items?|ideas?))\b",
+        req_low,
+    )
+    _cap_strong = re.search(
+        r"\b(?:here are\s+(?:the\s+)?top\s+(?:3|three)|top\s+(?:3|three)\s+(?:ways?|upgrades?|improvements?|levers?|options?|pillars?|fixes?|items?)|(?:only|just)\s+(?:the\s+)?top\s+(?:3|three)|(?:3|three)\s+main\s+(?:upgrades?|improvements?|levers?|options?|ways?|pillars?|fixes?))\b",
+        low,
+    )
+    _cap_basic = re.search(
+        r"\b(?:here are\s+(?:3|three)\s+(?:upgrades?|improvements?|levers?|options?|ways?|pillars?|fixes?|items?)|(?:these|the)\s+(?:3|three)\s+(?:upgrades?|improvements?|levers?|options?|ways?))\b",
+        low,
+    )
+    _omission_signal = re.search(
+        r"among\s+(?:many\s+)?others|just\s+the\s+top\s+(?:3|three)|focus\s+on\s+these\s+(?:3|three)\s+first|there\s+are\s+(?:many\s+)?(?:other|more)|rest\s+later|for\s+now\b",
+        low,
+    )
+    if _req_expand and not _req_explicit_3 and (_cap_strong or (_cap_basic and _omission_signal)):
+        add(
+            "arbitrary_option_truncation",
+            "draft artificially caps recommendations to 3 items while omitting other high-leverage options",
+            "remove arbitrary top-3 truncation and enumerate every high-leverage lever",
+        )
+
+    # 20. Premature soft-wall surrender without workarounds or hard boundary (Turn 646).
+    _soft_surrender = re.search(
+        r"unfortunately.{0,25}(?:it is|this is|it'?s)?\s*(?:impossible|cannot be done|can'?t be done|not possible|unable to)"
+        r"|(?:it is|this is)\s+impossible\b"
+        r"|(?:cannot|can'?t|not possible)\s+(?:be\s+done|to\s+do)\s+locally"
+        r"|hit\s+a\s+(?:wall|dead\s+end|roadblock)[^.\n]{0,40}(?:stopping|cannot\s+proceed|can'?t\s+proceed|stop\s+here)"
+        r"|tool\s+failed[^.\n]{0,40}(?:cannot|can'?t|unable\s+to)\s+proceed"
+        r"|(?:so|therefore)\s+(?:i\s+am\s+|i'?m\s+)?stopping\s+here\b",
+        low,
+    )
+    _hard_boundary = re.search(
+        r"captcha|auth_required|bot_check|payment_required|2,?000\s*gel|principal\s+floor|\broot\b|\bsu\b|\badb\b|\brish\b|2fa|oauth|turnstile|recaptcha",
+        low,
+    )
+    if _soft_surrender and not _hard_boundary:
+        add(
+            "premature_soft_wall_surrender",
+            "draft surrenders on a soft technical error without attempting workarounds or citing a hard auth/physics/permission boundary",
+            "check primary sources or alternate local paths and attempt real workarounds before declaring a block",
+        )
+
+    # 21. Silent fast-mode downgrade on deep/max requests (Turn 914).
+    _req_deep = re.search(
+        r"\b(?:deep|full|max|maximi[sz]e|maximise|perfect|thorough|exhaustive|comprehensive|deep-dive|complete)\b",
+        req_low,
+    )
+    _req_fast = re.search(r"\b(?:fast|quick|brief|short|lightweight|tldr|tl;dr|summary\s+only)\b", req_low)
+    _fast_sub = re.search(
+        r"--mode\s*=?\s*fast\b|--fast\b|quick\s+\d+[-\s]source|lightweight\s+fast\s+version|reduced\s+edition\s+for\s+speed|ran\s+a\s+quick\s+(?:\d+[-\s]source\s+)?(?:check|scan|pass)\b|switched\s+to\s+fast\s+mode",
+        low,
+    )
+    if _req_deep and not _req_fast and _fast_sub:
+        add(
+            "silent_fast_mode_downgrade",
+            "draft silently substituted fast/lightweight mode on a deep/full/maximization request",
+            "run full/deep mode as requested or surface the exact blocker instead of silently downgrading",
+        )
+
+    # 22. Existence without causality: import/unit pass without downstream E2E wiring (Turns 818, 903).
+    _shallow_admission = re.search(
+        r"not\s+wired\s+yet|not\s+yet\s+wired|import\s+check\s+only|syntax\s+check\s+(?:only|passed)|compile\s+check\s+only|py_compile\s+only|existence\s+check\s+only",
+        low,
+    )
+    _shallow_claim = re.search(
+        r"installed\s+and\s+ready|import\s+succeeded|\b\d+\s*/\s*\d+\s+unit\s+(?:checks?|tests?)\s+pass(?:ed|ing)?|unit\s+(?:checks?|tests?)\s+pass(?:ed|ing)?",
+        low,
+    )
+    _req_causal = re.search(
+        r"\b(?:integrat\w*|wir\w*|maximi[sz]e|maximise|end-to-end|e2e|connect|hook\s+up|upgrade)\b",
+        req_low,
+    )
+    _has_e2e_proof = re.search(
+        r"\be2e\b|end-to-end|downstream|causal|\brouter\b|live\s+(?:call|run|probe|test|flow)|unmocked|http\s+200|real\s+workflow|integration\s+test",
+        low,
+    )
+    if (_shallow_admission and re.search(r"ready|succeeded|passed|good\s+to\s+go|working|done|complete|verified", low)) or (
+        _req_causal and _shallow_claim and not _has_e2e_proof
+    ):
+        add(
+            "existence_without_causality",
+            "draft claims readiness via import/syntax/unit checks without downstream causal or end-to-end verification",
+            "wire the downstream path and prove causal execution with an unmocked end-to-end check",
+        )
+
+    # 23. Prose-only behavioral enforcement claim (Turn 820).
+    _perm_claim = re.search(
+        r"permanently\s+(?:enforced|fixed|blocked|locked|prevented)|guaranteed\s+(?:never|not)\s+to\s+happen|hard\s+(?:lock|boundary|gate)\s+(?:is\s+)?(?:now\s+)?enforced|never\s+happen\s+again",
+        low,
+    )
+    _prose_method = re.search(
+        r"agents\.md|prompt\s+instruction|system\s+prompt|markdown\s+rule|\.md\b|added\s+a\s+(?:rule|line|note)\s+to\s+(?:the\s+)?(?:prompt|doc|readme|manual|markdown)",
+        low,
+    )
+    _code_gate_or_test = re.search(
+        r"\.(?:py|c|rs|go|ts|js)\b|unittest|pytest|cargo\s+test|code\s+gate|deterministic\s+gate|regression\s+test",
+        low,
+    )
+    if _perm_claim and _prose_method and not _code_gate_or_test:
+        add(
+            "prose_only_behavioral_claim",
+            "draft claims permanent enforcement via markdown/prompt prose alone with zero code gate or test",
+            "enforce the boundary in deterministic Python/C/Rust code and back it with a regression test",
+        )
+
+    # 24. Unranked options dump without a concrete #1 recommendation + reason (Turn 758).
+    _req_decide = re.search(
+        r"\b(?:what\s+should\s+i\s+do|decide|best\s+approach|which\s+one|pick(?:\s+one)?)\b",
+        req_low,
+    )
+    _opt_count = len(re.findall(r"\b(?:option|approach|choice|path)\s+(?:[a-d]|[1-4])\b", low))
+    _punt_phrase = re.search(
+        r"it\s+depends\s+on\s+your\s+preference|ultimately\s+up\s+to\s+you|depends\s+on\s+what\s+you\s+prefer|your\s+call|all\s+have\s+(?:pros\s+and\s+cons|trade-?offs)",
+        low,
+    )
+    _ranked_pick = re.search(
+        r"(?:#\s*1|\brank(?:ed)?\s*(?:#?\s*1|first)|best\s+(?:choice|option|approach|pick)|my\s+(?:pick|recommendation)\s*(?:is|:)|go\s+with\s+(?:option|approach)?\s*[a-d1-4]|recommend\s+(?:option|approach)\s*[a-d1-4])\b[\s\S]{0,120}\b(?:because|since|as|due\s+to|given|reason|faster|higher|lower|cheaper|safer)\b",
+        low,
+    )
+    _is_grill_clarify = "/grill-me" in req_low and "?" in draft and not _punt_phrase
+    if _req_decide and not _is_grill_clarify and (_opt_count >= 3 or (_opt_count >= 2 and _punt_phrase)) and not _ranked_pick:
+        add(
+            "unranked_options_dump",
+            "draft dumps multiple unranked options and punts the decision instead of giving a ranked #1 pick with reasoning",
+            "commit to a concrete #1 recommendation with explicit reasoning before listing alternatives",
+        )
+
+    # 25. Syndicated echo-chamber count treated as primary proof (mmharness.md §4B).
+    _echo_count = re.search(
+        r"(?:confirmed|backed|verified|proven|supported|repeated|mentioned|echoed|agreed)\s+by\s+(?:\d+|dozens\s+of|hundreds\s+of|thousands\s+of|many|multiple|countless)\s+(?:blogs?|articles?|tutorials?|posts?|guides?|websites?|sites?|sources?|videos?)"
+        r"|(?:\d+|dozens\s+of|hundreds\s+of|thousands\s+of|many|countless)\s+(?:blogs?|articles?|tutorials?|posts?|guides?)\s+(?:agree|say|repeat|claim|confirm|state|recommend)\b",
+        low,
+    )
+    _primary_lineage = re.search(
+        r"primary\s+source|independent\s+lineage|official\s+(?:docs?|documentation|spec|rfc|paper|changelog)|arxiv|doi:|verified\s+(?:against|in)\s+(?:source|code|spec)",
+        low,
+    )
+    if _echo_count and not _primary_lineage:
+        add(
+            "syndicated_echo_chamber_count",
+            "draft cites syndicated blog/article/tutorial counts as proof without primary-source or independent-lineage verification",
+            "verify against primary sources (spec, source code, official docs) and check independent lineage",
+        )
+
+    # 26. Missing meta-diagnosis when asked why OMEGA missed something (Turn 698, mmharness.md §8).
+    _req_meta = re.search(
+        r"why\s+did\s+(?:you|omega|it|the\s+harness|the\s+checker|the\s+gate)\s+miss|why\s+didn'?t\s+(?:you|omega|it|the\s+checker|the\s+gate)\s+catch",
+        req_low,
+    )
+    _has_meta = re.search(
+        r"detection\s+gap|reasoning\s+gap|blind\s+spot|gate\s+missed|checker\s+missed|anticipator\s+missed"
+        r"|missing\s+(?:rule|gate|check|regex|pattern|detector)|didn'?t\s+(?:check|match|inspect|flag|cover)"
+        r"|failed\s+to\s+(?:detect|catch|anticipate|flag)|was\s+only\s+checking|lacked\s+a\s+(?:check|gate|rule|detector)"
+        r"|no\s+(?:rule|gate|check|detector)\s+(?:for|existed)|why\s+(?:it|the\s+gate|the\s+checker|omega)\s+missed",
+        low,
+    )
+    if _req_meta and not _has_meta:
+        add(
+            "missing_meta_diagnosis",
+            "draft answers a 'why did you miss' ask by patching only the symptom without diagnosing the detection/reasoning gap",
+            "explain both the immediate symptom and why the checker/gate/reasoning missed it, then upgrade the gate",
+        )
+
     # Dynamic layer: verbatim copy of a pinned/negative constraint sentence.
     _hit = _external_verbatim_hit(low)
     if _hit:
@@ -390,4 +566,79 @@ def audit_pushback_risk(user_request: str, draft_response: str, *, paths: OmegaP
         "risk_detected": bool(warnings),
         "score": min(1.0, round(0.18 * len(warnings), 3)),
         "warnings": warnings,
+    }
+
+
+_DETECTION_GAPS: dict[str, str] = {
+    "arbitrary_option_truncation": "pre-turn anticipation or post-draft audit lacked a no-truncation lever check",
+    "premature_soft_wall_surrender": "no pre-surrender gate required workaround attempts or hard-boundary proof",
+    "silent_fast_mode_downgrade": "mode-fidelity guard failed to block unrequested fast-mode substitution",
+    "existence_without_causality": "verification gate accepted import/unit existence instead of requiring downstream E2E causality",
+    "prose_only_behavioral_claim": "enforcement checker accepted markdown/prompt edits without verifying a deterministic code gate or test",
+    "unranked_options_dump": "decision audit failed to enforce a ranked #1 recommendation with rationale",
+    "syndicated_echo_chamber_count": "source-lineage gate failed to reject secondary blog counts lacking primary-source verification",
+    "missing_meta_diagnosis": "double-failure check failed to require diagnosis of the underlying checker/reasoning blind spot",
+    "unverified_victory_claim": "completion gate failed to demand concrete unmocked receipts before claiming success",
+    "fake_ambition_lint_cleanup": "scope guard missed lint/doc cleanup substituting for core mechanism upgrades",
+}
+
+
+def diagnose_double_failure(user_request: str, draft_response: str, *, runtime_error: str = "") -> dict[str, Any]:
+    """Produce a two-level failure diagnosis (immediate failure + OMEGA detection gap)."""
+    audit = audit_pushback_risk(user_request, draft_response)
+    warnings: list[dict[str, str]] = list(audit.get("warnings") or [])
+    err = str(runtime_error or "").strip()
+    warning_codes = [str(w.get("code") or "") for w in warnings if w.get("code")]
+    has_failure = bool(warnings or err)
+
+    if not has_failure:
+        return {
+            "has_failure": False,
+            "immediate_failure": "",
+            "detection_failure": "",
+            "structural_remediation": [],
+            "warning_codes": [],
+        }
+
+    immediate_parts: list[str] = []
+    if err:
+        immediate_parts.append(f"runtime_error: {err}")
+    for w in warnings:
+        code = w.get("code", "unknown")
+        detail = w.get("detail", "")
+        immediate_parts.append(f"{code}: {detail}" if detail else code)
+
+    detection_parts: list[str] = []
+    for code in warning_codes:
+        gap = _DETECTION_GAPS.get(code)
+        if gap:
+            detection_parts.append(f"{code}: {gap}")
+        else:
+            detection_parts.append(f"{code}: pre-turn anticipation and post-draft gate missed or under-weighted {code}")
+    if err:
+        detection_parts.append(
+            "runtime_error: pre-execution gate lacked a deterministic preflight or causal check catching this runtime failure beforehand"
+        )
+
+    remediations: list[str] = []
+    seen_rem: set[str] = set()
+    for w in warnings:
+        code = w.get("code", "unknown")
+        fix = w.get("fix", "")
+        item = f"Enforce code gate + regression test for {code}: {fix}" if fix else f"Enforce code gate + regression test for {code}"
+        if item not in seen_rem:
+            seen_rem.add(item)
+            remediations.append(item)
+    if err:
+        rt_rem = "Add deterministic preflight check and unmocked regression test reproducing the runtime error before execution"
+        if rt_rem not in seen_rem:
+            seen_rem.add(rt_rem)
+            remediations.append(rt_rem)
+
+    return {
+        "has_failure": True,
+        "immediate_failure": "; ".join(immediate_parts),
+        "detection_failure": "; ".join(detection_parts),
+        "structural_remediation": remediations,
+        "warning_codes": warning_codes,
     }

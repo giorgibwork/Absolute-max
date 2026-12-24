@@ -146,6 +146,18 @@ priv fn find_matching_paren(buf: [u8], open_pos: u64) -> u64 {
     n
 }
 
+priv fn update_delim_depth(depth: u64, c: u8) -> u64 {
+    if c == 40u8 || c == 91u8 || c == 123u8 { return depth + 1u64 }
+    if c == 41u8 || c == 93u8 || c == 125u8 {
+        if depth > 0u64 { return depth - 1u64 }
+    }
+    depth
+}
+
+priv fn is_delim_byte(c: u8) -> bool {
+    c == 40u8 || c == 91u8 || c == 123u8 || c == 41u8 || c == 93u8 || c == 125u8
+}
+
 priv fn call_has_kwarg(buf: [u8], open_pos: u64, close_pos: u64, kw: str) -> bool {
     let kw_b = std.bytes.of_str(kw)
     let klen = kw_b.len()
@@ -153,9 +165,8 @@ priv fn call_has_kwarg(buf: [u8], open_pos: u64, close_pos: u64, kw: str) -> boo
     let i = open_pos + 1u64
     while i < close_pos {
         let c = buf[i]
-        if c == 40u8 || c == 91u8 || c == 123u8 { depth += 1u64 }
-        else if c == 41u8 || c == 93u8 || c == 125u8 {
-            if depth > 0u64 { depth -= 1u64 }
+        if is_delim_byte(c) {
+            depth = update_delim_depth(depth, c)
         } else if depth == 0u64 && i + klen < close_pos {
             if match_token_at(buf, i, kw_b.view_of()) {
                 let j = i + klen
@@ -207,9 +218,9 @@ priv fn call_has_wait_false(buf: [u8], open_pos: u64, close_pos: u64) -> bool {
     let i = open_pos + 1u64
     while i < close_pos {
         let c = buf[i]
-        if c == 40u8 || c == 91u8 || c == 123u8 { depth += 1u64 }
-        else if c == 41u8 || c == 93u8 || c == 125u8 { if depth > 0u64 { depth -= 1u64 } }
-        else if depth == 0u64 && match_token_at(buf, i, wait_b.view_of()) {
+        if is_delim_byte(c) {
+            depth = update_delim_depth(depth, c)
+        } else if depth == 0u64 && match_token_at(buf, i, wait_b.view_of()) {
             let j = i + 4u64
             while j < close_pos && (buf[j] == 32u8 || buf[j] == 9u8) { j += 1u64 }
             if j < close_pos && buf[j] == 61u8 {

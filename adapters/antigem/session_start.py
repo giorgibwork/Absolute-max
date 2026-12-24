@@ -15,7 +15,7 @@ import socket
 import subprocess
 import sys
 
-_REPO = os.path.expanduser("~/projects/Absolute-max")
+_REPO = os.environ.get("OMEGA_REPO") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
@@ -50,10 +50,16 @@ def record_prefix_audit(prefix: str) -> dict:
         data["entries"].append(entry)
         data["entries"] = data["entries"][-50:]
         os.makedirs(os.path.dirname(_PREFIX_AUDIT_PATH), exist_ok=True)
-        tmp = _PREFIX_AUDIT_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            _json.dump(data, f)
-        os.replace(tmp, _PREFIX_AUDIT_PATH)
+        import threading as _th
+        tmp = f"{_PREFIX_AUDIT_PATH}.tmp.{os.getpid()}.{_th.get_ident()}"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                _json.dump(data, f)
+            os.replace(tmp, _PREFIX_AUDIT_PATH)
+        finally:
+            if os.path.exists(tmp):
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
     except Exception as _exc:
         from omega_core.errors import swallow as _sw
         _sw("session_start_prefix_audit", _exc, hot=True)
@@ -160,10 +166,22 @@ def main() -> None:
     except Exception as _exc:
         from omega_core.errors import swallow as _sw
         _sw("session_start_pin_count", _exc, hot=True)
+    _active_missions = 0
+    try:
+        import sqlite3 as _sq
+        _mdb = os.path.expanduser("~/.antigem/omega/missions.db")
+        if os.path.isfile(_mdb):
+            with _sq.connect(f"file:{_mdb}?mode=ro", uri=True, timeout=0.3) as _mc:
+                _row = _mc.execute(
+                    "SELECT COUNT(*) FROM missions WHERE state IN ('ACTIVE', 'WAITING_APPROVAL', 'BLOCKED')"
+                ).fetchone()
+                _active_missions = int(_row[0]) if _row else 0
+    except Exception:
+        _active_missions = 0
     _brief = (
         "<omega_workspace>\n"
         f"Active workspace: ~/projects/Absolute-max (status: daemon_4444={'UP' if _daemon_up else 'DOWN'}, "
-        f"errors_jsonl_bytes={_err_bytes}, pinned_rules={_pin_count})\n"
+        f"errors_jsonl_bytes={_err_bytes}, pinned_rules={_pin_count}, active_missions={_active_missions})\n"
         "Map: omega_core/ (core engine & CLI), exocortex/ (memory & mind_mirror.py, Python), "
         "adapters/antigem/ (live hooks), native/omega-daemon/ (Rust :4444 service), tests/ (E2E & checks).\n"
         "Research: omega research <q> (single APEX 500p/300s mode: all lanes + HyperResearch + 2-hop citations + jury). If results are thin, stale, off-topic, or blocked, diagnose why, rewrite the query with sharper/native terms, and search again from multiple angles—never stop at one weak pass.\nVerify first: omega e2e (14 live end-to-end checks), omega fp audit (hard constraints), "

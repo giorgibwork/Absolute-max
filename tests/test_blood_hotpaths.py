@@ -29,6 +29,7 @@ if str(REPO) not in sys.path:
 HOOKS_BIN = REPO / "native" / "omega-hooks"
 SCAN_BIN = REPO / "native" / "omega-scan"
 BLOOD_BIN = Path.home() / ".blood" / "bin" / "blood"
+BANDAGE_BIN = Path.home() / ".local" / "bin" / "bandage"
 
 
 class TestBloodPhase0Toolchain(unittest.TestCase):
@@ -37,6 +38,46 @@ class TestBloodPhase0Toolchain(unittest.TestCase):
         r = subprocess.run([str(BLOOD_BIN), "--version"], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("blood 0.0.", r.stdout)
+
+    def test_bandage_passes_on_both_blood_packages(self) -> None:
+        self.assertTrue(BANDAGE_BIN.is_file() and os.access(BANDAGE_BIN, os.X_OK), "bandage missing at ~/.local/bin/bandage")
+        for pkg in ("omega-hooks", "omega-scan"):
+            pkg_dir = REPO / "native" / "blood" / pkg
+            r = subprocess.run(
+                [str(BANDAGE_BIN), "--fail-on", "warn", "--format", "json", str(pkg_dir)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(r.returncode, 0, f"bandage failed on {pkg}: {r.stdout} {r.stderr}")
+            data = json.loads(r.stdout)
+            self.assertEqual(data.get("tool"), "bandage")
+            summary = data.get("summary") or {}
+            self.assertEqual(int(summary.get("errors", -1)), 0, f"errors on {pkg}: {data.get('findings')}")
+            self.assertEqual(int(summary.get("warnings", -1)), 0, f"warnings on {pkg}: {data.get('findings')}")
+            self.assertEqual(data.get("findings"), [])
+
+    def test_bandage_catches_dead_function_negative_check(self) -> None:
+        self.assertTrue(BANDAGE_BIN.is_file() and os.access(BANDAGE_BIN, os.X_OK), "bandage missing at ~/.local/bin/bandage")
+        base = os.environ.get("TMPDIR") or str(Path.home() / "tmp")
+        os.makedirs(base, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="test_bandage_neg_", dir=base) as td:
+            pkg_dir = Path(td)
+            (pkg_dir / "package.blood").write_text('Package {\n    name: "neg_dead"\n    src: "."\n    entry: "neg_dead.main"\n}\n', encoding="utf-8")
+            (pkg_dir / "main.blood").write_text(
+                'priv fn never_called_dead_helper(x: i64) -> i64 {\n    x + 42\n}\n\npub fn main() -> i32 {\n    0\n}\n',
+                encoding="utf-8",
+            )
+            r = subprocess.run(
+                [str(BANDAGE_BIN), "--format", "json", str(pkg_dir)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(r.returncode, 1, f"expected bandage rc=1 on dead code, got {r.returncode}: {r.stdout} {r.stderr}")
+            data = json.loads(r.stdout)
+            rules = {f.get("rule") for f in (data.get("findings") or [])}
+            self.assertIn("unused-function", rules, f"expected unused-function in {rules}")
 
 
 class TestBloodOmegaHooksParity(unittest.TestCase):

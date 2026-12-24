@@ -270,6 +270,8 @@ def discover_ddgs(query: str, max_results: int = 25) -> list[dict[str, str]]:
                         )
             except Exception as _exc:
                 _omega_swallow("omni", _exc)
+    except ImportError:
+        pass
     except Exception as _exc:
         _omega_swallow("omni", _exc)
     return out[:max_results]

@@ -115,7 +115,7 @@ def cmd_login(profile: str) -> dict[str, Any]:
     cfg = profile_config_path(profile)
     data_dir = profile_data_dir(profile)
     print(f"[omega colab] Signing in profile '{profile}' (config={cfg}, keyring={data_dir})", flush=True)
-    res = subprocess.run([cbin, "--config", str(cfg), "usage"], env=_colab_env(profile))
+    res = subprocess.run([cbin, "--config", str(cfg), "usage"], env=_colab_env(profile), timeout=180)
     return {"ok": res.returncode == 0, "profile": profile, "config": str(cfg), "exit_code": res.returncode}
 
 

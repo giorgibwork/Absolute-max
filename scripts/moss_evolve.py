@@ -25,7 +25,11 @@ import time
 from pathlib import Path
 from typing import Any
 
-WORKSPACE = (Path.home() / "projects" / "Absolute-max").resolve()
+WORKSPACE = Path(
+    os.environ.get("OMEGA_WORKSPACE")
+    or os.environ.get("OMEGA_REPO")
+    or Path(__file__).resolve().parents[1]
+).resolve()
 DB_PATH = Path.home() / ".antigem" / "state" / "harness_threads.db"
 
 IMMUTABLE_PREFIXES = (
@@ -255,7 +259,7 @@ def run_cycle(goal: str | None = None, model: str = DEFAULT_MODEL, dry_run: bool
     if rc_status != 0:
         return {"ok": False, "stage": "preflight",
                 "reason": f"git_status_failed:{err_status or status_out}"}
-    if status_out.strip():
+    if status_out.strip() and not dry_run:
         return {"ok": False, "stage": "preflight", "reason": "worktree_not_clean"}
     baseline = _load_meta("evolve_baseline")
     if not isinstance(baseline, dict):

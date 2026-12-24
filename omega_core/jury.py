@@ -8,15 +8,12 @@ evidence digest if both live backends are unavailable.
 from __future__ import annotations
 
 import concurrent.futures
-import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from typing import Any
 
 from . import OmegaPaths, get_paths
@@ -38,7 +35,7 @@ def _invoke_opencode_free(prompt: str, timeout_s: int = 45, model: str = "kilo/k
             capture_output=True,
             text=True,
             timeout=timeout_s,
-            cwd=os.path.expanduser("~/projects/Absolute-max"),
+            cwd=os.environ.get("OMEGA_REPO") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         )
         raw = _ANSI_RE.sub("", (proc.stdout or "")).strip()
         lines = [ln for ln in raw.splitlines() if not ln.strip().startswith("> build")]
@@ -54,62 +51,53 @@ def _invoke_opencode_free(prompt: str, timeout_s: int = 45, model: str = "kilo/k
 
 
 def _load_gemini_rest_key() -> str:
-    k = os.environ.get("GEMINI_API_KEY", "").strip()
-    if k:
-        return k
-    env_p = os.path.expanduser("~/.omega_env")
-    if os.path.isfile(env_p):
-        try:
-            with open(env_p, encoding="utf-8", errors="ignore") as _f:
-                txt = _f.read()
-            m = re.search(r"^(?:export\s+)?GEMINI_API_KEY=([^\s#]+)", txt, re.M)
-            if m:
-                return m.group(1).strip().strip('"').strip(chr(39))
-        except OSError:
-            return ""
-    return ""
+    from .llm_pool import get_cached_env_key
+
+    return get_cached_env_key("GEMINI_API_KEY")
 
 
-def _invoke_gemini_rest_fast(prompt: str, timeout_s: int = 12) -> dict[str, Any]:
-    """Fast direct Gemini REST call ($0 key) — bypasses slow agy/opencode on quota/auth failure."""
-    key = _load_gemini_rest_key()
-    if not key:
-        return {"ok": False, "text": "", "error": "gemini_rest_no_key", "model": ""}
-    last_err = ""
-    for model in ("gemini-3.5-flash-lite", "gemini-helium"):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        body = json.dumps({"contents": [{"parts": [{"text": str(prompt or "")}]}]}).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=body,
-            headers={"x-goog-api-key": key, "Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=max(2, int(timeout_s))) as resp:
-                data = json.loads(resp.read().decode("utf-8", errors="replace"))
-            parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or [])
-            text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
-            if text:
-                return {"ok": True, "text": text, "error": "", "model": model}
-            last_err = "gemini_rest_empty"
-        except urllib.error.HTTPError as exc:
-            try:
-                detail = exc.read().decode("utf-8", errors="ignore")[:200] if hasattr(exc, "read") else str(exc)
-            except Exception as _exc:
-                from omega_core.errors import swallow as _sw
-                _sw("jury_rest_http_read", _exc, hot=True)
-                detail = str(exc)[:200]
-            finally:
-                try:
-                    exc.close()
-                except Exception as _exc:
-                    from omega_core.errors import swallow as _sw
-                    _sw("jury_rest_http_close", _exc, hot=True)
-            last_err = f"gemini_rest_http_{getattr(exc, 'code', 'err')}: {detail}"
-        except Exception as exc:
-            last_err = f"gemini_rest_error: {type(exc).__name__}: {exc}"
-    return {"ok": False, "text": "", "error": last_err or "gemini_rest_failed", "model": ""}
+def _invoke_gemini_rest_fast(prompt: str, timeout_s: int = 12, *, stream: bool = False) -> dict[str, Any]:
+    """Fast direct Gemini REST call over the persistent warm HTTP/2 keep-alive pool."""
+    from .llm_pool import call_gemini_rest_fast
+
+    return call_gemini_rest_fast(
+        str(prompt or ""),
+        timeout_s=max(2.0, float(timeout_s)),
+        stream=stream,
+    )
+
+
+_NC_GATE_MOD: Any = None
+
+
+def _eval_non_consensus_gate(gate_py: str, final_md: str, tmpdir: str) -> bool | None:
+    """Run non_consensus_gate in-process (zero cold python3 spawn), subprocess fallback."""
+    global _NC_GATE_MOD
+    try:
+        if _NC_GATE_MOD is None:
+            import importlib.util
+
+            spec = importlib.util.spec_from_file_location("omega_nc_gate", gate_py)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                _NC_GATE_MOD = mod
+        if _NC_GATE_MOD is not None and hasattr(_NC_GATE_MOD, "evaluate_report"):
+            res = _NC_GATE_MOD.evaluate_report(final_md + "\n", strict=True)
+            return bool(res.get("ok"))
+    except Exception:
+        pass
+    fd, tmp_md = tempfile.mkstemp(prefix="omega_jury_", suffix=".md", dir=tmpdir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(final_md + "\n")
+        gr = subprocess.run(["python3", gate_py, tmp_md, "--strict"], capture_output=True, text=True, timeout=10)
+        return gr.returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+    finally:
+        if os.path.exists(tmp_md):
+            os.remove(tmp_md)
 
 
 class AsymmetricJury:
@@ -132,6 +120,7 @@ class AsymmetricJury:
         export_obsidian: bool = False,
         vault_dir: str = DEFAULT_VAULT_DIR,
         allow_opencode_failover: bool = True,
+        strict_require_llm: bool = False,
     ) -> dict[str, Any]:
         """Run asymmetric deliberation grounded strictly in retrieved evidence."""
         t0 = time.monotonic()
@@ -173,6 +162,10 @@ class AsymmetricJury:
             fp = ex.submit(_run_prosecutor)
             builder_used, b_res = fb.result()
             prosecutor_used, p_res = fp.result()
+            if isinstance(b_res, dict) and b_res.get("actual_model"):
+                builder_used = str(b_res["actual_model"])
+            if isinstance(p_res, dict) and p_res.get("actual_model"):
+                prosecutor_used = str(p_res["actual_model"])
 
         j_prompt = (
             f"Today is {today}. Role: INDEPENDENT EVIDENCE JUDGE.\n"
@@ -186,16 +179,18 @@ class AsymmetricJury:
         )
         if _is_fatal_quota_or_auth(b_res) and _is_fatal_quota_or_auth(p_res):
             j_res = {"ok": False, "text": "", "error": b_res.get("error") or p_res.get("error")}
-            judge_used = judge_model
+            judge_used = str(j_res.get("actual_model") or judge_model) if isinstance(j_res, dict) else judge_model
         else:
             j_res = self.fabric.invoker(judge_model, j_prompt, timeout_s)
             if not j_res.get("ok") and not _is_fatal_quota_or_auth(j_res):
                 j_res = self.fabric.invoker("gemini-pro-orchestrator-neon", j_prompt, timeout_s)
                 judge_used = "gemini-pro-orchestrator-neon"
             else:
-                judge_used = judge_model
+                judge_used = str(j_res.get("actual_model") or judge_model) if isinstance(j_res, dict) else judge_model
 
         _rest_used = False
+        _rest_concurrent = False
+        _rest_meta: dict[str, Any] = {}
         if _is_fatal_quota_or_auth(b_res) or _is_fatal_quota_or_auth(p_res) or _is_fatal_quota_or_auth(j_res):
             def _rest_call(_prompt: str) -> dict[str, Any]:
                 try:
@@ -206,14 +201,21 @@ class AsymmetricJury:
                     _sw("jury_rest_invoker", _exc, hot=True)
                     return {"ok": False, "text": "", "error": f"gemini_rest_invoker_error: {_exc}"}
 
-            _rb = _rest_call(b_prompt)
+            from .llm_pool import call_many_concurrent as _call_many_concurrent
+
+            _bp_res = _call_many_concurrent(
+                [("builder", lambda: _rest_call(b_prompt)), ("prosecutor", lambda: _rest_call(p_prompt))],
+                max_workers=2,
+            )
+            _rest_concurrent = True
+            _rb = _bp_res.get("builder") or {"ok": False, "text": "", "error": "missing_builder"}
+            _rp = _bp_res.get("prosecutor") or {"ok": False, "text": "", "error": "missing_prosecutor"}
             if _rb.get("ok") and str(_rb.get("text") or "").strip():
                 b_res = _rb
-                builder_used = str(_rb.get("model") or "gemini-3.5-flash-lite")
-            _rp = _rest_call(p_prompt)
+                builder_used = str(_rb.get("model") or "gemini-3.1-flash-lite-preview")
             if _rp.get("ok") and str(_rp.get("text") or "").strip():
                 p_res = _rp
-                prosecutor_used = str(_rp.get("model") or "gemini-3.5-flash-lite")
+                prosecutor_used = str(_rp.get("model") or "gemini-3.1-flash-lite-preview")
             _rj_prompt = (
                 f"Today is {today}. Role: INDEPENDENT EVIDENCE JUDGE.\n"
                 f"Question: {question}\n\n"
@@ -227,8 +229,14 @@ class AsymmetricJury:
             _rj = _rest_call(_rj_prompt)
             if _rj.get("ok") and str(_rj.get("text") or "").strip():
                 j_res = _rj
-                judge_used = str(_rj.get("model") or "gemini-3.5-flash-lite")
+                judge_used = str(_rj.get("model") or "gemini-3.1-flash-lite-preview")
                 _rest_used = True
+                _rest_meta = {
+                    "ttft_ms": float(_rj.get("ttft_ms") or _rb.get("ttft_ms") or 0.0),
+                    "http_version": str(_rj.get("http_version") or _rb.get("http_version") or ""),
+                    "cached_tokens": sum(int(x.get("cached_tokens") or 0) for x in (_rb, _rp, _rj)),
+                    "prefix_sha256": str(_rj.get("prefix_sha256") or _rb.get("prefix_sha256") or ""),
+                }
 
         final_md = (j_res.get("text") or "").strip()
         _errs = [e for e in (b_res.get("error"), p_res.get("error"), j_res.get("error")) if e]
@@ -254,20 +262,39 @@ class AsymmetricJury:
             elif oc_res.get("error"):
                 _errs.append(oc_res["error"])
 
+        # Final live $0 multi-provider failover (llm_pool with 2-error shared-layer halt).
+        _capability_drop = bool(_rest_used or mode == "opencode_free_failover" or any(isinstance(r, dict) and r.get("capability_drop_disclosed") for r in (b_res, p_res, j_res)))
+        if not llm_ok and allow_opencode_failover and (positive_evidence or hostile_evidence):
+            try:
+                from .llm_pool import call_free_llm
+
+                lp_res = call_free_llm(
+                    f"Today is {today}. Question: {question}\n\n"
+                    f"POSITIVE EVIDENCE:\n{positive_evidence[:3800]}\n\n"
+                    f"HOSTILE EVIDENCE:\n{(hostile_evidence or positive_evidence)[:2800]}\n\n"
+                    "Start line 1 with `NEXT:` and use headings: `## Evidence`, "
+                    "`## Contrarian / Non-Consensus Point`, `## Falsification Check`, `## UNVERIFIED`.",
+                    max_tokens=900,
+                    timeout_s=min(20.0, float(timeout_s)),
+                )
+                if lp_res.get("ok") and str(lp_res.get("text") or "").strip():
+                    final_md = str(lp_res["text"]).strip()
+                    llm_ok = True
+                    mode = "llm_pool_free_failover"
+                    _capability_drop = True
+                    used_m = f"{lp_res.get('provider')}:{lp_res.get('model')}"
+                    builder_used = prosecutor_used = judge_used = used_m
+                elif lp_res.get("shared_failure_detected"):
+                    _errs.append(f"llm_pool_shared_failure:{lp_res.get('shared_error_signature')}")
+            except Exception as _exc:
+                from .errors import swallow as _sw
+
+                _sw("jury_llm_pool_failover", _exc, hot=True)
+
         gate_passed = None
         gate_py = os.path.join(self.tools_dir, "non_consensus_gate.py")
         if final_md and os.path.exists(gate_py):
-            fd, tmp_md = tempfile.mkstemp(prefix="omega_jury_", suffix=".md", dir=self.paths.tmpdir)
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    f.write(final_md + "\n")
-                gr = subprocess.run(["python3", gate_py, tmp_md, "--strict"], capture_output=True, text=True, timeout=10)
-                gate_passed = gr.returncode == 0
-            except subprocess.TimeoutExpired:
-                gate_passed = False
-            finally:
-                if os.path.exists(tmp_md):
-                    os.remove(tmp_md)
+            gate_passed = _eval_non_consensus_gate(gate_py, final_md, self.paths.tmpdir)
 
         dossier_path = ""
         if export_obsidian and final_md:
@@ -297,9 +324,15 @@ class AsymmetricJury:
             ]
             final_md = "\n".join(parts)
             mode = "deterministic_evidence_fallback"
+        overall_ok = bool(llm_ok)
         return {
-            "ok": bool(llm_ok or bool(final_md)),
+            "ok": overall_ok,
+            "llm_verified": bool(llm_ok),
+            "degraded_fallback": bool(not llm_ok),
+            "fallback_report_available": bool(final_md),
+            "verdict_status": "LLM_VERIFIED" if llm_ok else "UNAVAILABLE_FALLBACK",
             "mode": mode,
+            "capability_drop_disclosed": _capability_drop,
             "error": _errs[0] if _errs and not llm_ok else "",
             "builder_model": builder_used,
             "prosecutor_model": prosecutor_used,
@@ -307,5 +340,10 @@ class AsymmetricJury:
             "non_consensus_gate_passed": gate_passed,
             "dossier_path": dossier_path,
             "total_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            "rest_concurrent": _rest_concurrent,
+            "ttft_ms": float(_rest_meta.get("ttft_ms") or 0.0),
+            "http_version": str(_rest_meta.get("http_version") or ""),
+            "cached_tokens": int(_rest_meta.get("cached_tokens") or 0),
+            "prefix_sha256": str(_rest_meta.get("prefix_sha256") or ""),
             "report": final_md,
         }

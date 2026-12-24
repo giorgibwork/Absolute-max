@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import os
 import subprocess
@@ -10,6 +11,22 @@ from typing import Any
 
 HOME = Path.home()
 REPO_ROOT = Path(os.environ.get("OMEGA_REPO") or Path(__file__).resolve().parent.parent)
+_SWEEP_CACHE: dict[str, tuple[str, dict[str, Any]]] = {}
+
+
+def _repo_ast_fingerprint(root: Path) -> str:
+    h = hashlib.sha256()
+    for sub in ("omega_core", "tests"):
+        d = root / sub
+        if not d.is_dir():
+            continue
+        for fp in sorted(d.glob("*.py")):
+            try:
+                st = fp.stat()
+                h.update(f"{sub}/{fp.name}:{st.st_mtime_ns}:{st.st_size}\n".encode())
+            except OSError:
+                continue
+    return h.hexdigest()
 
 
 def _find_omega_scan(root: Path) -> str | None:
@@ -49,9 +66,16 @@ def _find_unguarded_sqlite_funcs(fp: Path, tree: ast.AST) -> list[str]:
     return hits
 
 
-def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
+def run_bug_sweep(repo_root: Path | None = None, *, bypass_cache: bool = False) -> dict[str, Any]:
     """Sweep 7 bug classes mechanically: ruff F/E9/B, missing timeouts, lstrip prefix bugs, unguarded SQLite, broken symlinks."""
     root = Path(repo_root) if repo_root else REPO_ROOT
+    no_blood = os.environ.get("OMEGA_NO_BLOOD") == "1"
+    cache_key = f"{root.resolve()}|{'py' if no_blood else 'auto'}"
+    fp_hash = _repo_ast_fingerprint(root)
+    if not bypass_cache:
+        cached = _SWEEP_CACHE.get(cache_key)
+        if cached is not None and cached[0] == fp_hash:
+            return dict(cached[1], cached=True)
     core_dir = root / "omega_core"
     py_files = sorted(core_dir.glob("*.py"))
 
@@ -154,9 +178,10 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
         or weak_oracles
         or non_daemon_wait_false
     )
-    return {
+    result = {
         "ok": ok,
         "engine": engine,
+        "cached": False,
         "files_scanned": len(py_files),
         "ruff_fb_errors": ruff_hits[:10],
         "subprocess_no_timeout": subprocess_no_timeout[:10],
@@ -168,3 +193,5 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
         "non_daemon_wait_false": non_daemon_wait_false[:10],
         "test_methods_audited": test_methods_audited,
     }
+    _SWEEP_CACHE[cache_key] = (fp_hash, result)
+    return result

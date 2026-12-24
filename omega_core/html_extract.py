@@ -116,9 +116,13 @@ def extract_clean_text(html_txt: str, url: str = "") -> tuple[str, str, list[str
                     codes = [c.strip() for c in sel.css("pre code::text, pre::text").getall() if len(c.strip()) >= 20]
                     if codes:
                         md_clean += "\n\n## Code Snippets\n```\n" + "\n---\n".join(codes[:4])[:2500] + "\n```"
+                except ImportError:
+                    pass
                 except Exception as _exc:
                     _omega_swallow("omni", _exc)
             return title, md_clean, links
+    except ImportError:
+        pass
     except Exception as _exc:
         _omega_swallow("omni", _exc)
 
@@ -139,6 +143,8 @@ def extract_clean_text(html_txt: str, url: str = "") -> tuple[str, str, list[str
         body_txt = re.sub(r"\s+", " ", " ".join(parts)).strip()
         if len(body_txt) > 100:
             return title, body_txt, links
+    except ImportError:
+        pass
     except Exception as _exc:
         _omega_swallow("omni", _exc)
 
@@ -162,11 +168,15 @@ def extract_clean_text(html_txt: str, url: str = "") -> tuple[str, str, list[str
             md = re.sub(r"\n{3,}", "\n\n", h2t.handle(str(main_el))).strip()
             if len(md) > 80:
                 return title, md, links
+        except ImportError:
+            pass
         except Exception as _exc:
             _omega_swallow("omni", _exc)
         txt = "\n".join(ln.strip() for ln in main_el.get_text("\n").splitlines() if ln.strip())
         if len(txt) > 60:
             return title, txt, links
+    except ImportError:
+        pass
     except Exception as _exc:
         _omega_swallow("omni", _exc)
 
@@ -189,6 +199,8 @@ def extract_publish_date(html_txt: str, url: str = "") -> str:
         )
         if found:
             return str(found)[:10]
+    except ImportError:
+        pass
     except Exception as _exc:
         _omega_swallow("html_extract_date", _exc)
     m = re.search(

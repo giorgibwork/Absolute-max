@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-_REPO = os.path.expanduser("~/projects/Absolute-max")
+_REPO = os.environ.get("OMEGA_REPO") or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
@@ -109,6 +109,7 @@ def process_post_tool_payload(payload: dict[str, Any], *, paths: OmegaPaths | No
     )
     conv_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(payload.get("conversationId") or "default"))[:48] or "default"
     err = str(payload.get("error") or "")
+    stderr_txt = str(payload.get("stderr") or "")
     _out_txt = str(payload.get("output") or payload.get("result") or payload.get("stdout") or "")
     _v20_spill_large_output(tool, payload)
 
@@ -290,6 +291,53 @@ def process_post_tool_payload(payload: dict[str, Any], *, paths: OmegaPaths | No
         threading.Thread(target=_bg_credit, args=(list(served_to_credit), not bool(err)), daemon=True).start()
 
     dt_post_ms = (time.perf_counter() - t0_post) * 1000.0
+    # Unified Error & Tool-Denial Ledger: record errors, non-zero exits, stderr failures, and failed omega-code calls.
+    try:
+        from omega_core.error_ledger import looks_like_stderr_error, parse_exit_code, record_error_event
+
+        _is_exec_tool = tool in ("run_command", "bash", "sh", "omega-code", "run_workflow")
+        _exit_code = parse_exit_code(payload=payload, output=(_out_txt if _is_exec_tool else ""), err=err)
+        _has_nonzero_exit = _exit_code is not None and _exit_code != 0
+        _has_stderr_err = bool(stderr_txt.strip()) and (_has_nonzero_exit or bool(err) or looks_like_stderr_error(stderr_txt))
+        _has_output_tb = _is_exec_tool and (_exit_code is None or _exit_code != 0) and (("Traceback (most recent call last):" in _out_txt) or ("Encountered error in " in _out_txt))
+        if err or _has_nonzero_exit or _has_stderr_err or _has_output_tb:
+            _is_omega_code = ("omega-code" in cmd) or ("code-run" in cmd) or (tool == "omega-code")
+            _src = "omega-code" if _is_omega_code else "post_tool_audit"
+            if err and "tool call denied by pre-tool hook" in err.lower():
+                _err_cls = "PRE_TOOL_DENIED"
+            elif _is_omega_code:
+                _err_cls = "OMEGA_CODE_ERROR"
+            elif _has_nonzero_exit:
+                _err_cls = "NON_ZERO_EXIT"
+            elif _has_stderr_err:
+                _err_cls = "STDERR_ERROR"
+            elif _has_output_tb:
+                _err_cls = "OUTPUT_TRACEBACK"
+            else:
+                _err_cls = "TOOL_ERROR"
+            _reason_parts = [p_txt.strip() for p_txt in (err, stderr_txt) if p_txt and p_txt.strip()]
+            if not _reason_parts and _has_output_tb:
+                _reason_parts.append(_out_txt[-1500:])
+            elif not _reason_parts and _has_nonzero_exit:
+                _reason_parts.append(_out_txt[-1000:] or f"Command exited with code {_exit_code}")
+            _full_cmd = cmd or (json.dumps(args, ensure_ascii=False) if args else "")
+            record_error_event(
+                source=_src,
+                tool=tool,
+                decision="error",
+                exit_code=_exit_code,
+                error_class=_err_cls,
+                reason="\n".join(_reason_parts)[:4000],
+                cmd_preview=_full_cmd[:500],
+                conv_id=conv_id,
+                payload=payload,
+                elapsed_ms=dt_post_ms,
+                paths=p,
+            )
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("post_tool_error_ledger", _exc, hot=True)
+
     if err or dt_post_ms >= 250.0:
         try:
             from omega_core.self_heal import record_friction
