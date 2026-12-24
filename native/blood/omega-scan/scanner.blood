@@ -1,0 +1,737 @@
+namespace omega_scan
+
+@derive(std.Json)
+pub struct FileSweepResult {
+    pub file_name: str = ""
+    pub subprocess_no_timeout: Vec<str> = []
+    pub urlopen_no_timeout: Vec<str> = []
+    pub lstrip_prefix_bugs: Vec<str> = []
+    pub unguarded_sqlite_funcs: Vec<str> = []
+    pub non_daemon_wait_false: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct OracleFileResult {
+    pub total_tests: u64 = 0
+    pub zero_assertion_tests: Vec<str> = []
+    pub tautology_asserts: Vec<str> = []
+    pub swallowed_excepts: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct BugSweepOutput {
+    pub ok: bool = true
+    pub files_scanned: u64 = 0
+    pub fingerprint: str = ""
+    pub subprocess_no_timeout: Vec<str> = []
+    pub urlopen_no_timeout: Vec<str> = []
+    pub lstrip_prefix_bugs: Vec<str> = []
+    pub unguarded_sqlite_funcs: Vec<str> = []
+    pub broken_symlinks: Vec<str> = []
+    pub weak_test_oracles: Vec<str> = []
+    pub non_daemon_wait_false: Vec<str> = []
+    pub test_methods_audited: u64 = 0
+}
+
+@derive(std.Json)
+pub struct VaultNoteStat {
+    pub path: str = ""
+    pub words: u64 = 0
+    pub headings: u64 = 0
+    pub links: Vec<str> = []
+    pub tags: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct VaultScanOutput {
+    pub vault_dir: str = ""
+    pub note_count: u64 = 0
+    pub total_words: u64 = 0
+    pub total_links: u64 = 0
+    pub unique_tags: u64 = 0
+    pub orphan_count: u64 = 0
+    pub orphans: Vec<str> = []
+}
+
+@inline
+priv fn is_py_ident_char(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8
+}
+
+priv fn strip_py_comments_and_strings(raw: [u8]) -> Vec<u8> {
+    let n = raw.len()
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i = 0u64
+    while i < n {
+        let c = raw[i]
+        if c == 35u8 {
+            while i < n && raw[i] != 10u8 {
+                out.push(32u8)
+                i += 1u64
+            }
+            continue
+        }
+        if c == 34u8 || c == 39u8 {
+            let triple = i + 2u64 < n && raw[i + 1u64] == c && raw[i + 2u64] == c
+            if triple {
+                out.push(32u8); out.push(32u8); out.push(32u8)
+                i += 3u64
+                while i < n {
+                    if raw[i] == 92u8 && i + 1u64 < n {
+                        out.push(32u8)
+                        out.push(if raw[i + 1u64] == 10u8 { 10u8 } else { 32u8 })
+                        i += 2u64
+                    } else if i + 2u64 < n && raw[i] == c && raw[i + 1u64] == c && raw[i + 2u64] == c {
+                        out.push(32u8); out.push(32u8); out.push(32u8)
+                        i += 3u64
+                        break
+                    } else {
+                        out.push(if raw[i] == 10u8 { 10u8 } else { 32u8 })
+                        i += 1u64
+                    }
+                }
+            } else {
+                out.push(32u8)
+                i += 1u64
+                while i < n {
+                    if raw[i] == 92u8 && i + 1u64 < n {
+                        out.push(32u8)
+                        out.push(if raw[i + 1u64] == 10u8 { 10u8 } else { 32u8 })
+                        i += 2u64
+                    } else if raw[i] == c {
+                        out.push(32u8)
+                        i += 1u64
+                        break
+                    } else if raw[i] == 10u8 {
+                        out.push(10u8)
+                        i += 1u64
+                        break
+                    } else {
+                        out.push(32u8)
+                        i += 1u64
+                    }
+                }
+            }
+            continue
+        }
+        out.push(c)
+        i += 1u64
+    }
+    out
+}
+
+priv fn match_token_at(buf: [u8], pos: u64, pat: [u8]) -> bool {
+    let plen = pat.len()
+    if pos + plen > buf.len() { return false }
+    if pos > 0u64 && is_py_ident_char(buf[pos - 1u64]) { return false }
+    for i in 0..plen {
+        if buf[pos + i] != pat[i] { return false }
+    }
+    true
+}
+
+priv fn find_matching_paren(buf: [u8], open_pos: u64) -> u64 {
+    let n = buf.len()
+    let depth = 0u64
+    let i = open_pos
+    while i < n {
+        let c = buf[i]
+        if c == 40u8 { depth += 1u64 }
+        else if c == 41u8 {
+            if depth <= 1u64 { return i }
+            depth -= 1u64
+        }
+        i += 1u64
+    }
+    n
+}
+
+priv fn call_has_kwarg(buf: [u8], open_pos: u64, close_pos: u64, kw: str) -> bool {
+    let kw_b = std.bytes.of_str(kw)
+    let klen = kw_b.len()
+    let depth = 0u64
+    let i = open_pos + 1u64
+    while i < close_pos {
+        let c = buf[i]
+        if c == 40u8 || c == 91u8 || c == 123u8 { depth += 1u64 }
+        else if c == 41u8 || c == 93u8 || c == 125u8 {
+            if depth > 0u64 { depth -= 1u64 }
+        } else if depth == 0u64 && i + klen < close_pos {
+            if match_token_at(buf, i, kw_b.view_of()) {
+                let j = i + klen
+                while j < close_pos && (buf[j] == 32u8 || buf[j] == 9u8) { j += 1u64 }
+                if j < close_pos && buf[j] == 61u8 && (j + 1u64 >= close_pos || buf[j + 1u64] != 61u8) {
+                    return true
+                }
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn call_positional_arg_count(buf: [u8], open_pos: u64, close_pos: u64) -> u64 {
+    let depth = 0u64
+    let pos_count = 0u64
+    let cur_has_tok = false
+    let cur_is_kw = false
+    let i = open_pos + 1u64
+    while i < close_pos {
+        let c = buf[i]
+        if c == 40u8 || c == 91u8 || c == 123u8 {
+            depth += 1u64
+            cur_has_tok = true
+        } else if c == 41u8 || c == 93u8 || c == 125u8 {
+            if depth > 0u64 { depth -= 1u64 }
+        } else if depth == 0u64 && c == 44u8 {
+            if cur_has_tok && !cur_is_kw { pos_count += 1u64 }
+            cur_has_tok = false
+            cur_is_kw = false
+        } else if depth == 0u64 && c == 61u8 {
+            if (i + 1u64 >= close_pos || buf[i + 1u64] != 61u8) && (i == 0u64 || (buf[i - 1u64] != 61u8 && buf[i - 1u64] != 33u8 && buf[i - 1u64] != 60u8 && buf[i - 1u64] != 62u8)) {
+                cur_is_kw = true
+            }
+        } else if c != 32u8 && c != 9u8 && c != 10u8 && c != 13u8 {
+            cur_has_tok = true
+        }
+        i += 1u64
+    }
+    if cur_has_tok && !cur_is_kw { pos_count += 1u64 }
+    pos_count
+}
+
+priv fn call_has_wait_false(buf: [u8], open_pos: u64, close_pos: u64) -> bool {
+    let wait_b = std.bytes.of_str("wait")
+    let false_b = std.bytes.of_str("False")
+    let depth = 0u64
+    let i = open_pos + 1u64
+    while i < close_pos {
+        let c = buf[i]
+        if c == 40u8 || c == 91u8 || c == 123u8 { depth += 1u64 }
+        else if c == 41u8 || c == 93u8 || c == 125u8 { if depth > 0u64 { depth -= 1u64 } }
+        else if depth == 0u64 && match_token_at(buf, i, wait_b.view_of()) {
+            let j = i + 4u64
+            while j < close_pos && (buf[j] == 32u8 || buf[j] == 9u8) { j += 1u64 }
+            if j < close_pos && buf[j] == 61u8 {
+                j += 1u64
+                while j < close_pos && (buf[j] == 32u8 || buf[j] == 9u8) { j += 1u64 }
+                if match_token_at(buf, j, false_b.view_of()) {
+                    let after = j + 5u64
+                    if after >= close_pos || !is_py_ident_char(buf[after]) {
+                        return true
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn slice_has_bad_strip_literal(raw: [u8], open_pos: u64, close_pos: u64) -> bool {
+    let i = open_pos + 1u64
+    while i < close_pos && (raw[i] == 32u8 || raw[i] == 9u8 || raw[i] == 10u8) { i += 1u64 }
+    if i >= close_pos || (raw[i] != 34u8 && raw[i] != 39u8) { return false }
+    let q = raw[i]
+    i += 1u64
+    let vs = i
+    while i < close_pos && raw[i] != q && raw[i] != 10u8 { i += 1u64 }
+    if i >= close_pos || raw[i] != q { return false }
+    let b = std.bytes.Bytes.with_capacity(i - vs)
+    for k in vs..i { b.push_byte(raw[k]) }
+    let lit = b.to_str() ?? ""
+    lit == "www." || lit == "http://" || lit == "https://"
+}
+
+priv fn indent_of_line(line: str) -> u64 {
+    let raw = std.bytes.of_str(line)
+    let ind = 0u64
+    for i in 0..raw.len() {
+        if raw[i] == 32u8 { ind += 1u64 }
+        else if raw[i] == 9u8 { ind += 4u64 }
+        else { break }
+    }
+    ind
+}
+
+priv fn parse_def_name(trimmed: str) -> str {
+    let rest = if trimmed.starts_with("async def ") {
+        trimmed[10u64..trimmed.len()].clone()
+    } else if trimmed.starts_with("def ") {
+        trimmed[4u64..trimmed.len()].clone()
+    } else {
+        return ""
+    }
+    let raw = std.bytes.of_str(rest)
+    let j = 0u64
+    while j < raw.len() && is_py_ident_char(raw[j]) { j += 1u64 }
+    if j == 0 { "" } else { rest[0u64..j].clone() }
+}
+
+pub fn scan_python_core_file(file_name: str, src: str) -> FileSweepResult {
+    let res = FileSweepResult { file_name: file_name.clone() }
+    let raw = std.bytes.of_str(src)
+    let clean = strip_py_comments_and_strings(raw.view_of())
+    let cv = clean.view_of()
+    let rv = raw.view_of()
+    let n = cv.len()
+
+    let p_sub_run = std.bytes.of_str("subprocess.run")
+    let p_urlopen = std.bytes.of_str("urlopen")
+    let p_shutdown = std.bytes.of_str("shutdown")
+    let p_lstrip = std.bytes.of_str("lstrip")
+    let p_rstrip = std.bytes.of_str("rstrip")
+    let p_strip = std.bytes.of_str("strip")
+
+    let line_no: u64 = 1u64
+    let i: u64 = 0u64
+    while i < n {
+        if cv[i] == 10u8 {
+            line_no += 1u64
+            i += 1u64
+            continue
+        }
+        if cv[i] == 115u8 && match_token_at(cv, i, p_sub_run.view_of()) {
+            let j = i + p_sub_run.len()
+            while j < n && (cv[j] == 32u8 || cv[j] == 9u8) { j += 1u64 }
+            if j < n && cv[j] == 40u8 {
+                let close = find_matching_paren(cv, j)
+                if !call_has_kwarg(cv, j, close, "timeout") {
+                    res.subprocess_no_timeout.push("${file_name}:${line_no}")
+                }
+            }
+        }
+        if cv[i] == 46u8 && i + 1u64 < n && match_token_at(cv, i + 1u64, p_urlopen.view_of()) {
+            let j = i + 1u64 + p_urlopen.len()
+            while j < n && (cv[j] == 32u8 || cv[j] == 9u8) { j += 1u64 }
+            if j < n && cv[j] == 40u8 {
+                let close = find_matching_paren(cv, j)
+                if !call_has_kwarg(cv, j, close, "timeout") && call_positional_arg_count(cv, j, close) < 3u64 {
+                    res.urlopen_no_timeout.push("${file_name}:${line_no}")
+                }
+            }
+        }
+        if file_name != "codemode.py" && cv[i] == 46u8 && i + 1u64 < n && match_token_at(cv, i + 1u64, p_shutdown.view_of()) {
+            let j = i + 1u64 + p_shutdown.len()
+            while j < n && (cv[j] == 32u8 || cv[j] == 9u8) { j += 1u64 }
+            if j < n && cv[j] == 40u8 {
+                let close = find_matching_paren(cv, j)
+                if call_has_wait_false(cv, j, close) {
+                    res.non_daemon_wait_false.push("${file_name}:${line_no}")
+                }
+            }
+        }
+        if cv[i] == 46u8 && i + 1u64 < n {
+            let mlen = 0u64
+            if match_token_at(cv, i + 1u64, p_lstrip.view_of()) { mlen = 6u64 }
+            else if match_token_at(cv, i + 1u64, p_rstrip.view_of()) { mlen = 6u64 }
+            else if match_token_at(cv, i + 1u64, p_strip.view_of()) { mlen = 5u64 }
+            if mlen > 0u64 {
+                let j = i + 1u64 + mlen
+                while j < n && (cv[j] == 32u8 || cv[j] == 9u8) { j += 1u64 }
+                if j < n && cv[j] == 40u8 {
+                    let close = find_matching_paren(cv, j)
+                    if slice_has_bad_strip_literal(rv, j, close) {
+                        res.lstrip_prefix_bugs.push("${file_name}:${line_no}")
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+
+    if file_name != "db.py" && src.contains("sqlite3.connect") {
+        let clean_str = std.text.from_utf8_slice(cv) ?? ""
+        let lines = clean_str.lines()
+        let fn_name = ""
+        let fn_indent = 0u64
+        let in_fn = false
+        let connect_line = 0u64
+        let has_guard = false
+        let returns_conn = false
+
+        for idx in 0..lines.len() {
+            let ln = lines[idx]
+            let tr = ln.trim()
+            let ind = indent_of_line(ln)
+            if in_fn && !tr.is_empty() && ind <= fn_indent {
+                if connect_line > 0u64 && !has_guard && !returns_conn {
+                    res.unguarded_sqlite_funcs.push("${file_name}:${fn_name}:${connect_line}")
+                }
+                in_fn = false
+            }
+            let dname = parse_def_name(tr)
+            if !dname.is_empty() && (!in_fn || ind <= fn_indent) {
+                if in_fn && connect_line > 0u64 && !has_guard && !returns_conn {
+                    res.unguarded_sqlite_funcs.push("${file_name}:${fn_name}:${connect_line}")
+                }
+                in_fn = true
+                fn_name = dname
+                fn_indent = ind
+                connect_line = 0u64
+                has_guard = false
+                returns_conn = false
+                continue
+            }
+            if in_fn {
+                if connect_line == 0u64 && tr.contains("sqlite3.connect(") {
+                    connect_line = idx + 1u64
+                }
+                if tr.contains("closing(") || tr.contains("open_sqlite(") || tr.starts_with("finally:") {
+                    has_guard = true
+                }
+                if tr == "return conn" || tr == "return con" || tr == "return c" {
+                    returns_conn = true
+                }
+            }
+        }
+        if in_fn && connect_line > 0u64 && !has_guard && !returns_conn {
+            res.unguarded_sqlite_funcs.push("${file_name}:${fn_name}:${connect_line}")
+        }
+    }
+    res
+}
+
+pub fn audit_test_file(file_name: str, src: str) -> OracleFileResult {
+    let out = OracleFileResult {}
+    let raw = std.bytes.of_str(src)
+    let clean = strip_py_comments_and_strings(raw.view_of())
+    let clean_str = std.text.from_utf8_slice(clean.view_of()) ?? ""
+    let lines = clean_str.lines()
+
+    let in_test = false
+    let t_name = ""
+    let t_indent = 0u64
+    let t_start_line = 0u64
+    let has_assert = false
+    let expect_pass_after_bare_except = false
+    let bare_except_line = 0u64
+
+    for idx in 0..lines.len() {
+        let ln = lines[idx]
+        let tr = ln.trim()
+        let ind = indent_of_line(ln)
+        let lno = idx + 1u64
+
+        if in_test && !tr.is_empty() && ind <= t_indent {
+            if !has_assert {
+                out.zero_assertion_tests.push("${file_name}:${t_name}:${t_start_line}")
+            }
+            in_test = false
+            expect_pass_after_bare_except = false
+        }
+
+        let dname = parse_def_name(tr)
+        if !dname.is_empty() && dname.starts_with("test_") {
+            if in_test && !has_assert {
+                out.zero_assertion_tests.push("${file_name}:${t_name}:${t_start_line}")
+            }
+            in_test = true
+            t_name = dname
+            t_indent = ind
+            t_start_line = lno
+            has_assert = false
+            expect_pass_after_bare_except = false
+            out.total_tests += 1u64
+            continue
+        }
+
+        if in_test && !tr.is_empty() {
+            if expect_pass_after_bare_except {
+                if tr == "pass" {
+                    out.swallowed_excepts.push("${file_name}:${t_name}:${bare_except_line} [bare except: pass]")
+                }
+                expect_pass_after_bare_except = false
+            }
+            if tr == "except:" {
+                expect_pass_after_bare_except = true
+                bare_except_line = lno
+            }
+            if tr.starts_with("assert ") || tr.starts_with("assert(") {
+                has_assert = true
+                if tr == "assert True" || tr == "assert (True)" {
+                    out.tautology_asserts.push("${file_name}:${t_name}:${lno} [assert True]")
+                }
+            }
+            if tr.contains(".assert") || tr.contains("._assert") || (tr.contains("assert") && tr.contains("(")) ||
+               tr.contains(".fail(") || tr.contains(".raises(") || tr.contains("raises(") {
+                has_assert = true
+                if tr.contains("assertTrue(True)") {
+                    out.tautology_asserts.push("${file_name}:${t_name}:${lno} [assertTrue(True)]")
+                }
+            }
+        }
+    }
+    if in_test && !has_assert {
+        out.zero_assertion_tests.push("${file_name}:${t_name}:${t_start_line}")
+    }
+    out
+}
+
+priv struct FileJob {
+    name: str
+    path: str
+}
+
+priv fn list_py_files(dir: str, prefix_filter: str) -> Vec<FileJob> needs { std.sys.Fs } {
+    let jobs: Vec<FileJob> = []
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return jobs }
+    for i in 0..entries.len() {
+        let name = entries[i].name.clone()
+        if !name.ends_with(".py") { continue }
+        if !prefix_filter.is_empty() && !name.starts_with(prefix_filter) { continue }
+        let path = "$dir/$name"
+        jobs.push(FileJob { name, path })
+    }
+    jobs
+}
+
+priv fn scan_broken_symlinks_in(dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    for i in 0..entries.len() {
+        if entries[i].kind is std.sys.FileKind.Symlink {
+            let full = "$dir/${entries[i].name}"
+            let target_ok = try {
+                let fd = std.sys.Fs.open(full, std.sys.OpenHow.Read)?
+                let _ = try std.sys.Fs.close(move fd)
+                true
+            } catch {
+                std.sys.IoError { kind, .. } => !(kind is std.sys.IoKind.NotFound)
+            }
+            if !target_ok {
+                out.push(full)
+            }
+        }
+    }
+}
+
+pub fn run_bug_sweep_native(repo_root: str) -> BugSweepOutput needs { std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    let core_dir = "$repo_root/omega_core"
+    let tests_dir = "$repo_root/tests"
+    let core_jobs = list_py_files(core_dir, "")
+    let test_jobs = list_py_files(tests_dir, "test_")
+    let all_test_py = list_py_files(tests_dir, "")
+
+    let fp_buf = std.bytes.Bytes.with_capacity(8192u64)
+    for i in 0..core_jobs.len() {
+        let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(core_jobs[i].path)?) } catch { std.sys.IoError { .. } => .None }
+        if st_opt is .Some(st) {
+            fp_buf.push_str("omega_core/")
+            fp_buf.push_str(core_jobs[i].name)
+            fp_buf.push_byte(58u8)
+            fp_buf.push_i64(st.modified.ns)
+            fp_buf.push_byte(58u8)
+            fp_buf.push_u64(st.len)
+            fp_buf.push_byte(10u8)
+        }
+    }
+    for i in 0..all_test_py.len() {
+        let st_opt: Option<std.sys.Stat> = try { .Some(std.sys.Fs.stat(all_test_py[i].path)?) } catch { std.sys.IoError { .. } => .None }
+        if st_opt is .Some(st) {
+            fp_buf.push_str("tests/")
+            fp_buf.push_str(all_test_py[i].name)
+            fp_buf.push_byte(58u8)
+            fp_buf.push_i64(st.modified.ns)
+            fp_buf.push_byte(58u8)
+            fp_buf.push_u64(st.len)
+            fp_buf.push_byte(10u8)
+        }
+    }
+    let fingerprint = sha256_hex_bytes(fp_buf.view_of())
+
+    let core_results: Vec<FileSweepResult> = std.tasks.par_map<FileJob, FileSweepResult>(
+        core_jobs.view_of(),
+        |job: FileJob| -> FileSweepResult {
+            let src = try { std.sys.Fs.read_text(job.path)? } catch {
+                std.sys.IoError { .. } => ""
+                std.Malformed { .. } => ""
+            }
+            scan_python_core_file(job.name, src)
+        }
+    )
+
+    let oracle_results: Vec<OracleFileResult> = std.tasks.par_map<FileJob, OracleFileResult>(
+        test_jobs.view_of(),
+        |job: FileJob| -> OracleFileResult {
+            let src = try { std.sys.Fs.read_text(job.path)? } catch {
+                std.sys.IoError { .. } => ""
+                std.Malformed { .. } => ""
+            }
+            audit_test_file(job.name, src)
+        }
+    )
+
+    let out = BugSweepOutput {
+        files_scanned: core_jobs.len(),
+        fingerprint,
+    }
+    for i in 0..core_results.len() {
+        for x in core_results[i].subprocess_no_timeout { if out.subprocess_no_timeout.len() < 10u64 { out.subprocess_no_timeout.push(x.clone()) } }
+        for x in core_results[i].urlopen_no_timeout { if out.urlopen_no_timeout.len() < 10u64 { out.urlopen_no_timeout.push(x.clone()) } }
+        for x in core_results[i].lstrip_prefix_bugs { if out.lstrip_prefix_bugs.len() < 10u64 { out.lstrip_prefix_bugs.push(x.clone()) } }
+        for x in core_results[i].unguarded_sqlite_funcs { if out.unguarded_sqlite_funcs.len() < 20u64 { out.unguarded_sqlite_funcs.push(x.clone()) } }
+        for x in core_results[i].non_daemon_wait_false { if out.non_daemon_wait_false.len() < 10u64 { out.non_daemon_wait_false.push(x.clone()) } }
+    }
+    for i in 0..oracle_results.len() {
+        out.test_methods_audited += oracle_results[i].total_tests
+        for x in oracle_results[i].zero_assertion_tests { if out.weak_test_oracles.len() < 15u64 { out.weak_test_oracles.push(x.clone()) } }
+        for x in oracle_results[i].tautology_asserts { if out.weak_test_oracles.len() < 15u64 { out.weak_test_oracles.push(x.clone()) } }
+        for x in oracle_results[i].swallowed_excepts { if out.weak_test_oracles.len() < 15u64 { out.weak_test_oracles.push(x.clone()) } }
+    }
+
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.is_empty() {
+        let broken: Vec<str> = []
+        scan_broken_symlinks_in(home, mut broken)
+        scan_broken_symlinks_in("$home/.local/bin", mut broken)
+        scan_broken_symlinks_in("$home/.config/opencode/skills", mut broken)
+        for i in 0..broken.len() {
+            if out.broken_symlinks.len() < 10u64 {
+                out.broken_symlinks.push(broken[i].clone())
+            }
+        }
+    }
+
+    out.ok = out.subprocess_no_timeout.is_empty() &&
+             out.urlopen_no_timeout.is_empty() &&
+             out.lstrip_prefix_bugs.is_empty() &&
+             out.unguarded_sqlite_funcs.is_empty() &&
+             out.broken_symlinks.is_empty() &&
+             out.weak_test_oracles.is_empty() &&
+             out.non_daemon_wait_false.is_empty()
+    out
+}
+
+priv fn collect_md_files(dir: str, mut out: Vec<str>, depth: u64) needs { std.sys.Fs } {
+    if depth > 6u64 { return }
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    for i in 0..entries.len() {
+        let name = entries[i].name.clone()
+        if name.starts_with(".") { continue }
+        let full = "$dir/$name"
+        if entries[i].kind is std.sys.FileKind.Dir {
+            collect_md_files(full, mut out, depth + 1u64)
+        } else if entries[i].kind is std.sys.FileKind.File && name.ends_with(".md") {
+            out.push(move full)
+        }
+    }
+}
+
+priv fn scan_md_note(path: str, src: str) -> VaultNoteStat {
+    let raw = std.bytes.of_str(src)
+    let n = raw.len()
+    let words = 0u64
+    let headings = 0u64
+    let in_word = false
+    let links: Vec<str> = []
+    let tags: Vec<str> = []
+
+    let i = 0u64
+    let at_bol = true
+    while i < n {
+        let c = raw[i]
+        if at_bol && c == 35u8 {
+            headings += 1u64
+        }
+        if c == 10u8 {
+            at_bol = true
+            in_word = false
+            i += 1u64
+            continue
+        }
+        if c != 32u8 && c != 9u8 { at_bol = false }
+        if c == 91u8 && i + 1u64 < n && raw[i + 1u64] == 91u8 {
+            let s = i + 2u64
+            let j = s
+            while j + 1u64 < n && !(raw[j] == 93u8 && raw[j + 1u64] == 93u8) && raw[j] != 10u8 {
+                j += 1u64
+            }
+            if j + 1u64 < n && raw[j] == 93u8 && raw[j + 1u64] == 93u8 && j > s {
+                let lb = std.bytes.Bytes.with_capacity(j - s)
+                for k in s..j {
+                    if raw[k] == 124u8 { break }
+                    lb.push_byte(raw[k])
+                }
+                let lstr = (lb.to_str() ?? "").trim()
+                if !lstr.is_empty() { links.push(move lstr) }
+                i = j + 2u64
+                continue
+            }
+        }
+        if c == 35u8 && (i == 0u64 || raw[i - 1u64] == 32u8 || raw[i - 1u64] == 10u8) && i + 1u64 < n && is_py_ident_char(raw[i + 1u64]) {
+            let s = i + 1u64
+            let j = s
+            while j < n && (is_py_ident_char(raw[j]) || raw[j] == 45u8 || raw[j] == 47u8) { j += 1u64 }
+            let tb = std.bytes.Bytes.with_capacity(j - s)
+            for k in s..j { tb.push_byte(raw[k]) }
+            let tstr = tb.to_str() ?? ""
+            if !tstr.is_empty() { tags.push(move tstr) }
+        }
+        if c == 32u8 || c == 9u8 || c == 13u8 {
+            in_word = false
+        } else if !in_word {
+            in_word = true
+            words += 1u64
+        }
+        i += 1u64
+    }
+    VaultNoteStat { path: path.clone(), words, headings, links, tags }
+}
+
+pub fn run_vault_scan(vault_dir: str) -> VaultScanOutput needs { std.sys.Fs, std.tasks.Tasks } {
+    let md_files: Vec<str> = []
+    collect_md_files(vault_dir, mut md_files, 0u64)
+    let stats: Vec<VaultNoteStat> = std.tasks.par_map<str, VaultNoteStat>(
+        md_files.view_of(),
+        |p: str| -> VaultNoteStat {
+            let src = try { std.sys.Fs.read_text(p)? } catch {
+                std.sys.IoError { .. } => ""
+                std.Malformed { .. } => ""
+            }
+            scan_md_note(p, src)
+        }
+    )
+    let total_words = 0u64
+    let total_links = 0u64
+    let tag_set: Set<str> = Set.new<str>()
+    let inbound: Set<str> = Set.new<str>()
+    for i in 0..stats.len() {
+        total_words += stats[i].words
+        total_links += stats[i].links.len()
+        for t in stats[i].tags { tag_set.insert(t.clone()) }
+        for l in stats[i].links { inbound.insert(l.clone()) }
+    }
+    let orphans: Vec<str> = []
+    for i in 0..stats.len() {
+        let p = stats[i].path.clone()
+        let parts = p.split("/")
+        let leaf = if parts.len() > 0u64 { parts[parts.len() - 1u64].clone() } else { p.clone() }
+        let stem = if leaf.ends_with(".md") { leaf[0u64..(leaf.len() - 3u64)].clone() } else { leaf }
+        if !inbound.contains(stem) && stats[i].links.is_empty() {
+            if orphans.len() < 25u64 { orphans.push(stem) }
+        }
+    }
+    VaultScanOutput {
+        vault_dir: vault_dir.clone(),
+        note_count: stats.len(),
+        total_words,
+        total_links,
+        unique_tags: tag_set.len(),
+        orphan_count: orphans.len(),
+        orphans,
+    }
+}
+
+test "bug sweep detects subprocess no timeout and lstrip bug" {
+    let sample = "import subprocess\ndef bad():\n    subprocess.run(['ls'])\n    x = s.lstrip('https://')\n"
+    let r = scan_python_core_file("sample.py", sample)
+    assert r.subprocess_no_timeout.len() == 1
+    assert r.lstrip_prefix_bugs.len() == 1
+}
+
+test "bug sweep ignores comments and valid timeout" {
+    let sample = "# subprocess.run(['ls'])\ndef ok():\n    subprocess.run(['ls'], timeout=5)\n"
+    let r = scan_python_core_file("ok.py", sample)
+    assert r.subprocess_no_timeout.is_empty()
+    assert r.lstrip_prefix_bugs.is_empty()
+}

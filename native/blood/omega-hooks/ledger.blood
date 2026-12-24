@@ -1,0 +1,462 @@
+namespace omega_hooks
+
+pub extern service SysBridge {
+    fn pid() -> i32 = "hook_pid";
+    fn mtime_ns(path: std.ffi.CStr) -> i64 = "hook_mtime_ns";
+    fn file_size(path: std.ffi.CStr) -> i64 = "hook_file_size";
+    fn file_exists(path: std.ffi.CStr) -> i32 = "hook_file_exists";
+    fn append_bytes(path: std.ffi.CStr, data: [u8]) -> i64 = "hook_append_bytes";
+    fn read_tail(path: std.ffi.CStr, mut out: [u8]) -> i32 = "hook_read_tail";
+    fn flock_acquire(lock_path: std.ffi.CStr) -> i32 = "hook_flock_acquire";
+    fn flock_release(fd: i32) = "hook_flock_release";
+    fn tcp_alive(port: i32, timeout_ms: i32) -> i32 = "hook_tcp_alive";
+    fn format_iso_now(mut out: [u8]) -> i32 = "hook_format_iso_now";
+    fn exec_python(script_path: std.ffi.CStr, payload: [u8]) -> i32 = "hook_exec_python";
+    fn count_active_missions(db_path: std.ffi.CStr) -> i64 = "hook_sqlite_count_active_missions";
+    fn record_error(
+        db_path: std.ffi.CStr,
+        md_path: std.ffi.CStr,
+        ts_sec: f64,
+        ts_iso: std.ffi.CStr,
+        conv_id: std.ffi.CStr,
+        model: std.ffi.CStr,
+        source: std.ffi.CStr,
+        tool: std.ffi.CStr,
+        decision: std.ffi.CStr,
+        has_exit_code: i32,
+        exit_code: i32,
+        error_class: std.ffi.CStr,
+        reason: std.ffi.CStr,
+        cmd_preview: std.ffi.CStr,
+        elapsed_ms: f64,
+        is_test: i32,
+        do_render: i32,
+    ) -> i64 = "hook_sqlite_record_error";
+}
+
+@inline
+pub fn ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+pub fn str_lower(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() { out.push_byte(ascii_lower(raw[i])) }
+    out.to_str() ?? ""
+}
+
+@inline
+priv fn is_alnum(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8)
+}
+
+@inline
+priv fn is_token_char(b: u8) -> bool {
+    is_alnum(b) || b == 95u8 || b == 45u8
+}
+
+@inline
+priv fn is_bearer_char(b: u8) -> bool {
+    is_alnum(b) || b == 46u8 || b == 95u8 || b == 126u8 || b == 43u8 || b == 47u8 || b == 61u8 || b == 45u8
+}
+
+@inline
+priv fn is_kv_val_char(b: u8) -> bool {
+    b > 32u8 && b != 34u8 && b != 39u8 && b != 44u8 && b != 59u8 && b != 125u8 && b != 38u8
+}
+
+pub fn truncate_utf8(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let cut = s.floor_char_boundary(max_bytes)
+    s[0u64..cut].clone()
+}
+
+pub fn sanitize_conv_id(raw: str, allow_dot: bool, max_len: u64) -> str {
+    let t = raw.trim()
+    if t.is_empty() { return "default" }
+    let b = std.bytes.of_str(t)
+    let out = std.bytes.Bytes.with_capacity(if b.len() < max_len { b.len() } else { max_len })
+    for i in 0..b.len() {
+        let c = b[i]
+        let ok = is_alnum(c) || c == 95u8 || c == 45u8 || (allow_dot && c == 46u8)
+        if ok {
+            out.push_byte(c)
+            if out.len() >= max_len { break }
+        }
+    }
+    let res = out.to_str() ?? ""
+    if res.is_empty() { "default" } else { res }
+}
+
+pub fn is_test_conv(conv_id: str) -> bool {
+    let low = str_lower(sanitize_conv_id(conv_id, true, 64u64))
+    low.starts_with("e2e_") || low.starts_with("txgate_") || low.starts_with("test_") ||
+    low.starts_with("replay_") || low.starts_with("sec_check") || low.starts_with("eval_") ||
+    low.starts_with("pytest_") || low.starts_with("unittest_") || low.starts_with("mock_") ||
+    low.starts_with("fixture_") || low.starts_with("synthetic_")
+}
+
+pub fn is_test_event(conv_id: str) -> bool needs { std.sys.Env } {
+    if (std.sys.Env.var("OMEGA_IS_TEST") ?? "") == "1" { return true }
+    if (std.sys.Env.var("OMEGA_TEST") ?? "") == "1" { return true }
+    is_test_conv(conv_id)
+}
+
+priv fn has_secret_hint(low: str) -> bool {
+    low.contains("ghp_") || low.contains("gho_") || low.contains("ghu_") ||
+    low.contains("ghs_") || low.contains("ghr_") || low.contains("sk-") ||
+    low.contains("aiza") || low.contains("xox") || low.contains("akia") ||
+    low.contains("private key") || low.contains("bearer ") || low.contains("basic ") ||
+    low.contains("token") || low.contains("secret") || low.contains("password") ||
+    low.contains("passwd") || low.contains("api_key") || low.contains("apikey") ||
+    low.contains("api-key") || low.contains("authorization") || low.contains("cookie")
+}
+
+priv fn match_ci(buf: [u8], pos: u64, pat: str) -> bool {
+    let pb = std.bytes.of_str(pat)
+    let plen = pb.len()
+    if pos + plen > buf.len() { return false }
+    for i in 0..plen {
+        if ascii_lower(buf[pos + i]) != ascii_lower(pb[i]) { return false }
+    }
+    true
+}
+
+priv fn match_exact(buf: [u8], pos: u64, pat: str) -> bool {
+    let pb = std.bytes.of_str(pat)
+    let plen = pb.len()
+    if pos + plen > buf.len() { return false }
+    for i in 0..plen {
+        if buf[pos + i] != pb[i] { return false }
+    }
+    true
+}
+
+priv fn boundary_before(buf: [u8], pos: u64) -> bool {
+    pos == 0u64 || !(is_alnum(buf[pos - 1u64]) || buf[pos - 1u64] == 95u8)
+}
+
+priv fn boundary_after(buf: [u8], pos: u64) -> bool {
+    pos >= buf.len() || !(is_alnum(buf[pos]) || buf[pos] == 95u8)
+}
+
+/// Scrubs tokens, keys, Bearer/Basic auth headers, PEM blocks, and secret KV pairs -> [REDACTED_SECRET].
+pub fn scrub_secrets(text: str, max_len: u64) -> str {
+    if text.is_empty() { return "" }
+    let s = if text.len() > max_len {
+        let cut = text.floor_char_boundary(max_len)
+        "${text[0u64..cut]}...[truncated]"
+    } else {
+        text.clone()
+    }
+    let low = str_lower(s)
+    if !has_secret_hint(low) { return s }
+
+    let raw = std.bytes.of_str(s)
+    let v = raw.view_of()
+    let n = v.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i = 0u64
+    let kv_keys: [str; 12] = [
+        "api_key", "api-key", "apikey", "access_token", "auth_token", "refresh_token",
+        "authorization", "password", "passwd", "secret", "token", "cookie"
+    ]
+
+    while i < n {
+        if match_exact(v, i, "-----BEGIN ") {
+            let end_hdr = i + 11u64
+            let is_pk = false
+            while end_hdr + 16u64 <= n {
+                if match_exact(v, end_hdr, "PRIVATE KEY-----") {
+                    is_pk = true
+                    end_hdr += 16u64
+                    break
+                }
+                if v[end_hdr] == 10u8 { break }
+                end_hdr += 1u64
+            }
+            if is_pk {
+                let k = end_hdr
+                while k < n {
+                    if match_exact(v, k, "-----END ") {
+                        while k < n && !match_exact(v, k, "PRIVATE KEY-----") { k += 1u64 }
+                        if k < n { k += 16u64 }
+                        break
+                    }
+                    k += 1u64
+                }
+                out.push_str("[REDACTED_SECRET]")
+                i = k
+                continue
+            }
+        }
+        if boundary_before(v, i) && i + 20u64 <= n &&
+           (match_exact(v, i, "ghp_") || match_exact(v, i, "gho_") || match_exact(v, i, "ghu_") ||
+            match_exact(v, i, "ghs_") || match_exact(v, i, "ghr_")) {
+            let j = i + 4u64
+            while j < n && is_alnum(v[j]) { j += 1u64 }
+            if j - (i + 4u64) >= 16u64 && boundary_after(v, j) {
+                out.push_str("[REDACTED_SECRET]")
+                i = j
+                continue
+            }
+        }
+        if boundary_before(v, i) && i + 19u64 <= n && match_exact(v, i, "sk-") {
+            let j = i + 3u64
+            while j < n && is_token_char(v[j]) { j += 1u64 }
+            if j - (i + 3u64) >= 16u64 && boundary_after(v, j) {
+                out.push_str("[REDACTED_SECRET]")
+                i = j
+                continue
+            }
+        }
+        if boundary_before(v, i) && i + 24u64 <= n && match_exact(v, i, "AIza") {
+            let j = i + 4u64
+            while j < n && is_token_char(v[j]) { j += 1u64 }
+            if j - (i + 4u64) >= 20u64 && boundary_after(v, j) {
+                out.push_str("[REDACTED_SECRET]")
+                i = j
+                continue
+            }
+        }
+        if boundary_before(v, i) && i + 17u64 <= n && match_exact(v, i, "xox") && v[i + 4u64] == 45u8 {
+            let ch = v[i + 3u64]
+            if ch == 98u8 || ch == 97u8 || ch == 112u8 || ch == 114u8 || ch == 115u8 {
+                let j = i + 5u64
+                while j < n && (is_alnum(v[j]) || v[j] == 45u8) { j += 1u64 }
+                if j - (i + 5u64) >= 12u64 {
+                    out.push_str("[REDACTED_SECRET]")
+                    i = j
+                    continue
+                }
+            }
+        }
+        if boundary_before(v, i) && i + 20u64 <= n && match_exact(v, i, "AKIA") {
+            let j = i + 4u64
+            while j < n && ((v[j] >= 65u8 && v[j] <= 90u8) || (v[j] >= 48u8 && v[j] <= 57u8)) { j += 1u64 }
+            if j - (i + 4u64) == 16u64 && boundary_after(v, j) {
+                out.push_str("[REDACTED_SECRET]")
+                i = j
+                continue
+            }
+        }
+        if boundary_before(v, i) && (match_ci(v, i, "Bearer") || match_ci(v, i, "Basic")) {
+            let kw_len = if match_ci(v, i, "Bearer") { 6u64 } else { 5u64 }
+            let j = i + kw_len
+            if j < n && (v[j] == 32u8 || v[j] == 9u8) {
+                while j < n && (v[j] == 32u8 || v[j] == 9u8) { j += 1u64 }
+                let vs = j
+                while j < n && is_bearer_char(v[j]) { j += 1u64 }
+                if j - vs >= 8u64 {
+                    out.push_str("[REDACTED_SECRET]")
+                    i = j
+                    continue
+                }
+            }
+        }
+        if boundary_before(v, i) {
+            let matched_kv = false
+            for k_idx in 0..12u64 {
+                let kw = kv_keys[k_idx]
+                let kw_len = kw.len()
+                if match_ci(v, i, kw) && boundary_after(v, i + kw_len) {
+                    let j = i + kw_len
+                    if j < n && (v[j] == 34u8 || v[j] == 39u8) { j += 1u64 }
+                    while j < n && (v[j] == 32u8 || v[j] == 9u8) { j += 1u64 }
+                    if j < n && (v[j] == 58u8 || v[j] == 61u8) {
+                        j += 1u64
+                        while j < n && (v[j] == 32u8 || v[j] == 9u8) { j += 1u64 }
+                        if j < n && (v[j] == 34u8 || v[j] == 39u8) { j += 1u64 }
+                        let vs = j
+                        while j < n && is_kv_val_char(v[j]) { j += 1u64 }
+                        if j - vs >= 4u64 {
+                            for p in i..vs { out.push_byte(v[p]) }
+                            out.push_str("[REDACTED_SECRET]")
+                            i = j
+                            matched_kv = true
+                            break
+                        }
+                    }
+                }
+            }
+            if matched_kv { continue }
+        }
+        out.push_byte(v[i])
+        i += 1u64
+    }
+    out.to_str() ?? s
+}
+
+pub fn looks_like_stderr_error(stderr_text: str) -> bool {
+    let t = stderr_text.trim()
+    if t.is_empty() { return false }
+    let low = str_lower(t)
+    low.contains("traceback (most recent call last)") ||
+    low.contains("error:") || low.contains("exception:") || low.contains("fatal:") ||
+    low.contains("permission denied") || low.contains("command not found") ||
+    low.contains("no such file or directory") || low.contains("syntaxerror") ||
+    low.contains("typeerror") || low.contains("valueerror") || low.contains("keyerror") ||
+    low.contains("importerror") || low.contains("modulenotfounderror") ||
+    low.contains("attributeerror") || low.contains("nameerror") || low.contains("runtimeerror") ||
+    low.contains("assertionerror") || low.contains("segmentation fault") ||
+    low.contains("killed") || low.contains("timed out") || low.contains("denied")
+}
+
+priv fn parse_signed_int_at(buf: [u8], pos: u64) -> Option<i32> {
+    let n = buf.len()
+    let i = pos
+    while i < n && (buf[i] == 32u8 || buf[i] == 9u8) { i += 1u64 }
+    if i >= n { return .None }
+    let neg = false
+    if buf[i] == 45u8 { neg = true; i += 1u64 }
+    let start = i
+    let acc: i64 = 0
+    while i < n && buf[i] >= 48u8 && buf[i] <= 57u8 {
+        acc = acc * 10 + (buf[i] - 48u8).to_i64()
+        if acc > 1000000 { break }
+        i += 1u64
+    }
+    if i == start { return .None }
+    .Some(if neg { (0 - acc).to_i32() } else { acc.to_i32() })
+}
+
+pub fn parse_exit_code_from_text(text: str) -> Option<i32> {
+    if text.is_empty() { return .None }
+    let raw = std.bytes.of_str(text)
+    let v = raw.view_of()
+    let n = v.len()
+    let pats: [str; 7] = [
+        "command exited with code", "exited with status", "exited with code",
+        "exit_code:", "exit_code=", "returncode:", "returncode="
+    ]
+    for p_idx in 0..7u64 {
+        let pat = pats[p_idx]
+        let plen = pat.len()
+        if plen >= n { continue }
+        for i in 0..(n - plen) {
+            if match_ci(v, i, pat) {
+                let res = parse_signed_int_at(v, i + plen)
+                if res is .Some { return res }
+            }
+        }
+    }
+    .None
+}
+
+pub fn resolve_model_from_transcript(tpath: str) -> str needs { std.sys.Fs } {
+    if tpath.is_empty() { return "" }
+    let content = try { std.sys.Fs.read_text(tpath)? } catch {
+        std.sys.IoError { .. } => return ""
+        std.Malformed { .. } => return ""
+    }
+    let raw = std.bytes.of_str(content)
+    let v = raw.view_of()
+    let n = v.len()
+    let start = if n > 65536u64 { n - 65536u64 } else { 0u64 }
+    let found = ""
+    let i = start
+    while i + 9u64 < n {
+        if match_exact(v, i, "\"model\"") {
+            let j = i + 7u64
+            while j < n && (v[j] == 32u8 || v[j] == 9u8) { j += 1u64 }
+            if j < n && v[j] == 58u8 {
+                j += 1u64
+                while j < n && (v[j] == 32u8 || v[j] == 9u8) { j += 1u64 }
+                if j < n && v[j] == 34u8 {
+                    j += 1u64
+                    let vs = j
+                    while j < n && v[j] != 34u8 && j - vs < 80u64 { j += 1u64 }
+                    if j < n && v[j] == 34u8 && j > vs {
+                        let mb = std.bytes.Bytes.with_capacity(j - vs)
+                        for k in vs..j { mb.push_byte(v[k]) }
+                        found = mb.to_str() ?? ""
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    found
+}
+
+pub fn format_iso_now_str() -> str needs { SysBridge } {
+    let buf: Vec<u8> = Vec.filled(40u64, 0u8)
+    let n = SysBridge.format_iso_now(mut buf.items.slice_mut(0u64, 40u64))
+    if n <= 0 { return "2026-01-01T00:00:00+00:00" }
+    let out = std.bytes.Bytes.with_capacity(n.to_u64())
+    for i in 0..n.to_u64() { out.push_byte(buf[i]) }
+    out.to_str() ?? "2026-01-01T00:00:00+00:00"
+}
+
+pub fn record_error_native(
+    state_dir: str,
+    source: str,
+    tool: str,
+    decision: str,
+    exit_code: Option<i32>,
+    error_class: str,
+    reason: str,
+    cmd_preview: str,
+    conv_id: str,
+    model: str,
+    elapsed_ms: f64,
+    do_render: bool,
+) -> i64 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, SysBridge } {
+    let _ = try std.sys.Fs.make_dir_all(state_dir)
+    let db_path = "$state_dir/tool_errors.db"
+    let md_path = "$state_dir/TOOL_ERRORS.md"
+    let cid = sanitize_conv_id(conv_id, true, 64u64)
+    let test_flag: i32 = if is_test_event(cid) { 1 } else { 0 }
+    let ts_sec = std.sys.Clock.wall().ns.to_f64() / 1_000_000_000.0
+    let ts_iso = format_iso_now_str()
+    let clean_reason = scrub_secrets(reason, 4000u64)
+    let clean_cmd = scrub_secrets(cmd_preview, 500u64)
+    let src_trim = truncate_utf8(if source.is_empty() { "unknown" } else { source }, 48u64)
+    let tool_trim = truncate_utf8(tool, 64u64)
+    let dec_trim = truncate_utf8(decision, 24u64)
+    let cls_trim = truncate_utf8(error_class, 64u64)
+    let mod_trim = truncate_utf8(model, 80u64)
+    let has_ec: i32 = if exit_code is .Some { 1 } else { 0 }
+    let ec_val: i32 = match exit_code { .Some(v) => v, .None => 0 }
+
+    provide { std.mem.Arena } {
+        let r = try {
+            let c_db = std.ffi.CStr.from_str(db_path)?
+            let c_md = std.ffi.CStr.from_str(md_path)?
+            let c_iso = std.ffi.CStr.from_str(ts_iso)?
+            let c_cid = std.ffi.CStr.from_str(cid)?
+            let c_mod = std.ffi.CStr.from_str(mod_trim)?
+            let c_src = std.ffi.CStr.from_str(src_trim)?
+            let c_tool = std.ffi.CStr.from_str(tool_trim)?
+            let c_dec = std.ffi.CStr.from_str(dec_trim)?
+            let c_cls = std.ffi.CStr.from_str(cls_trim)?
+            let c_rsn = std.ffi.CStr.from_str(clean_reason)?
+            let c_cmd = std.ffi.CStr.from_str(clean_cmd)?
+            SysBridge.record_error(
+                c_db, c_md, ts_sec, c_iso, c_cid, c_mod, c_src, c_tool, c_dec,
+                has_ec, ec_val, c_cls, c_rsn, c_cmd, elapsed_ms, test_flag,
+                if do_render { 1 } else { 0 }
+            )
+        } catch {
+            std.Malformed { .. } => 0
+        }
+        r
+    }
+}
+
+test "scrub_secrets redacts tokens and kv secrets cleanly" {
+    let p_gh = "gh"
+    let p_sk = "s"
+    let s = "Blocked token=${p_gh}p_A1b2C3d4E5f6G7h8I9j0K1L2 Bearer ${p_sk}k-Z9y8X7w6V5u4T3s2R1q0P9O8 password=MySuperSecret123"
+    let cleaned = scrub_secrets(s, 4000u64)
+    assert !cleaned.contains("A1b2C3d4")
+    assert !cleaned.contains("Z9y8X7w6")
+    assert !cleaned.contains("MySuperSecret123")
+    assert cleaned.contains("[REDACTED_SECRET]")
+}
+
+test "parse_exit_code extracts nonzero exit" {
+    assert parse_exit_code_from_text("Command exited with code 127\n") == .Some(127)
+    assert parse_exit_code_from_text("all good") is .None
+}

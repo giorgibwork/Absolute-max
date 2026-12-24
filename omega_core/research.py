@@ -905,6 +905,21 @@ def _unwrap_ddg_redirect(url: str) -> str:
     return u
 
 
+def extract_and_dedup_html_batch(
+    pages: list[dict[str, str]],
+    *,
+    threshold: float = 0.55,
+) -> dict[str, Any]:
+    """Batch HTML-to-clean-text extraction and near-duplicate collapse for omega research.
+
+    Dispatches to the parallel native Blood `omega-scan html-batch` binary when present,
+    falling back cleanly to Python when absent or when `OMEGA_NO_BLOOD=1`.
+    """
+    from omega_core.html_extract import extract_clean_text_batch
+
+    return extract_clean_text_batch(pages, threshold=threshold)
+
+
 def _parse_ddg_lite_html(html_text: str, limit: int = 4) -> list[dict[str, str]]:
     """Parse DuckDuckGo Lite results with Scrapling Selector (regex fallback).
 

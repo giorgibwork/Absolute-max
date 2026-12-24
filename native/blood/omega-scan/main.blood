@@ -1,0 +1,80 @@
+namespace omega_scan
+
+priv fn read_all_stdin() -> str needs { std.sys.Stdio } {
+    let b = std.bytes.Bytes.new()
+    try {
+        while std.sys.Stdio.read_in(mut b)? > 0u64 {}
+        b.to_str()?
+    } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { std.tasks.PoolTasks } {
+        run_cli()
+    }
+}
+
+priv fn run_cli() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let args = std.os.args()
+    if args.len() == 0u64 {
+        let _ = try std.sys.Stdio.write_out("usage: omega-scan <bug-sweep DIR | html [URL] | html-batch [FILE] [--threshold F] | vault-scan DIR>\n")
+        return 2u8
+    }
+    let cmd = args[0].clone()
+    if cmd == "bug-sweep" {
+        let repo = if args.len() >= 2u64 { args[1].clone() } else { "." }
+        let out = run_bug_sweep_native(repo)
+        let json_out = std.json.encode(out)
+        let _ = try std.sys.Stdio.write_out("$json_out\n")
+        return 0u8
+    }
+    if cmd == "vault-scan" {
+        let dir = if args.len() >= 2u64 { args[1].clone() } else { "/sdcard/Documents/OmegaVault" }
+        let out = run_vault_scan(dir)
+        let json_out = std.json.encode(out)
+        let _ = try std.sys.Stdio.write_out("$json_out\n")
+        return 0u8
+    }
+    if cmd == "html" {
+        let url = if args.len() >= 2u64 { args[1].clone() } else { "" }
+        let raw_html = read_all_stdin()
+        let out = extract_single_html(raw_html, url)
+        let json_out = std.json.encode(out)
+        let _ = try std.sys.Stdio.write_out("$json_out\n")
+        return 0u8
+    }
+    if cmd == "html-batch" {
+        let threshold: f64 = 0.55
+        let input_path = ""
+        let i = 1u64
+        while i < args.len() {
+            if args[i] == "--threshold" && i + 1u64 < args.len() {
+                threshold = std.num.parse_f64(args[i + 1u64]) ?? 0.55
+                i += 2u64
+            } else {
+                input_path = args[i].clone()
+                i += 1u64
+            }
+        }
+        let raw = if !input_path.is_empty() {
+            try { std.sys.Fs.read_text(input_path)? } catch {
+                std.sys.IoError { .. } => "[]"
+                std.Malformed { .. } => "[]"
+            }
+        } else {
+            read_all_stdin()
+        }
+        let inputs: Vec<HtmlPageInput> = try { std.json.decode<Vec<HtmlPageInput>>(raw)? } catch {
+            std.json.Bad { .. } => []
+        }
+        let out = extract_and_dedup_batch(inputs, threshold)
+        let json_out = std.json.encode(out)
+        let _ = try std.sys.Stdio.write_out("$json_out\n")
+        return 0u8
+    }
+    std.sys.Stdio.eprintln("omega-scan: unknown subcommand '$cmd'")
+    2u8
+}

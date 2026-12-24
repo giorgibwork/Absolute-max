@@ -1,11 +1,29 @@
 """Leaf HTML/PDF extraction & anti-bot gate detector (DAG leaf — zero imports from omni/research/stealth)."""
 from __future__ import annotations
 
+import hashlib
 import html.parser
+import json
+import os
 import re
+import subprocess
 import urllib.parse
+from pathlib import Path
+from typing import Any
 
 from omega_core.errors import swallow as _omega_swallow
+
+_REPO_ROOT = Path(os.environ.get("OMEGA_REPO") or Path(__file__).resolve().parent.parent)
+
+
+def _find_omega_scan() -> str | None:
+    """Return path to native Blood `omega-scan` binary unless OMEGA_NO_BLOOD=1."""
+    if os.environ.get("OMEGA_NO_BLOOD") == "1":
+        return None
+    for cand in (_REPO_ROOT / "native" / "omega-scan", Path.home() / ".local" / "bin" / "omega-scan"):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
 
 MD_MIRROR_HOSTS = ("antigravity.google/docs/", "aistudio.google.com/docs/")
 MAX_PAGE_BYTES = 196608
@@ -305,4 +323,106 @@ def maybe_markdown_mirror_url(url: str) -> str | None:
     if any(h in low for h in MD_MIRROR_HOSTS) and not low.endswith(".md"):
         return u + ".md"
     return None
+
+
+def _py_shingles(text: str) -> set[tuple[str, str, str]]:
+    words = [w for w in re.findall(r"[a-z0-9]{2,}", (text or "").lower())][:256]
+    if len(words) < 3:
+        return set()
+    return {(words[i], words[i + 1], words[i + 2]) for i in range(len(words) - 2)}
+
+
+def extract_clean_text_batch(
+    pages: list[dict[str, str]],
+    *,
+    threshold: float = 0.55,
+) -> dict[str, Any]:
+    """Parallel HTML-to-clean-text extraction + near-duplicate collapse.
+
+    Uses native Blood `omega-scan html-batch` (multi-threaded `std.tasks.PoolTasks`)
+    when available, falling back cleanly to Python when absent or OMEGA_NO_BLOOD=1.
+    """
+    norm_pages = [
+        {"url": str(p.get("url") or ""), "html": str(p.get("html") or "")}
+        for p in (pages or [])
+        if isinstance(p, dict)
+    ]
+    if not norm_pages:
+        return {"engine": "empty", "total": 0, "unique_count": 0, "duplicates_collapsed": 0, "pages": []}
+
+    scan_bin = _find_omega_scan()
+    if scan_bin is not None:
+        try:
+            proc = subprocess.run(
+                [scan_bin, "html-batch", "--threshold", f"{float(threshold):.3f}"],
+                input=json.dumps(norm_pages, ensure_ascii=False),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                data = json.loads(proc.stdout)
+                if isinstance(data, dict) and isinstance(data.get("pages"), list):
+                    data["engine"] = "blood:omega-scan"
+                    return data
+        except Exception as _exc:
+            _omega_swallow("html_extract_blood_batch", _exc, hot=True)
+
+    # Pure Python fallback
+    results: list[dict[str, Any]] = []
+    kept_shingles: list[tuple[int, set[tuple[str, str, str]]]] = []
+    hash_to_idx: dict[str, int] = {}
+    collapsed = 0
+    for idx, item in enumerate(norm_pages):
+        url = item["url"]
+        html_txt = item["html"]
+        gated = _is_gated(html_txt)
+        title, text, links = extract_clean_text(html_txt, url=url)
+        pub_date = extract_publish_date(html_txt, url=url)
+        c_hash = hashlib.sha256(text.lower().encode("utf-8", errors="ignore")).hexdigest()
+        dup_of = -1
+        sim = 0.0
+        if text and c_hash in hash_to_idx:
+            dup_of = hash_to_idx[c_hash]
+            sim = 1.0
+            collapsed += 1
+        else:
+            sh = _py_shingles(text)
+            best_i, best_s = -1, 0.0
+            if sh:
+                for ki, ksh in kept_shingles:
+                    if not ksh:
+                        continue
+                    inter = len(sh & ksh)
+                    uni = len(sh | ksh)
+                    j = (inter / uni) if uni else 0.0
+                    if j >= threshold and j > best_s:
+                        best_s = j
+                        best_i = ki
+            if best_i >= 0:
+                dup_of = best_i
+                sim = round(best_s, 4)
+                collapsed += 1
+            else:
+                kept_shingles.append((idx, sh))
+                if text:
+                    hash_to_idx[c_hash] = idx
+        results.append({
+            "url": url,
+            "title": title,
+            "text": text,
+            "links": links,
+            "publish_date": pub_date,
+            "is_gated": gated,
+            "content_hash": c_hash,
+            "duplicate_of": dup_of,
+            "similarity": sim,
+        })
+    return {
+        "engine": "python",
+        "total": len(results),
+        "unique_count": len(results) - collapsed,
+        "duplicates_collapsed": collapsed,
+        "pages": results,
+    }
 

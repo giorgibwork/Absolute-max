@@ -1,0 +1,755 @@
+namespace omega_hooks
+
+pub struct HookPaths {
+    pub omega_home: str
+    pub state_dir: str
+    pub audit_log: str
+    pub grepmem_log: str
+    pub pinned_path: str
+    pub missions_db: str
+    pub home_dir: str
+    pub repo_root: str
+}
+
+pub fn resolve_paths() -> HookPaths needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var("HOME") ?? "/data/user/0/ai.antigem/files/home"
+    let env_home = (std.sys.Env.var("OMEGA_HOME") ?? "").trim()
+    let repo = (std.sys.Env.var("OMEGA_REPO") ?? "").trim()
+    let repo_root = if !repo.is_empty() { repo } else { "$home/projects/Absolute-max" }
+
+    if !env_home.is_empty() {
+        HookPaths {
+            omega_home: env_home.clone(),
+            state_dir: "$env_home/state",
+            audit_log: "$env_home/audit_chain.jsonl",
+            grepmem_log: "$env_home/grepmem.jsonl",
+            pinned_path: "$env_home/pinned_constraints.json",
+            missions_db: "$env_home/missions.db",
+            home_dir: home,
+            repo_root,
+        }
+    } else {
+        HookPaths {
+            omega_home: "$home/.antigem/omega",
+            state_dir: "$home/.antigem/state",
+            audit_log: "$home/.antigem/memory/audit_chain.jsonl",
+            grepmem_log: "$home/.antigem/omega/grepmem.jsonl",
+            pinned_path: "$home/.antigem/memory/pinned_constraints.json",
+            missions_db: "$home/.antigem/omega/missions.db",
+            home_dir: home,
+            repo_root,
+        }
+    }
+}
+
+priv fn val_str(v: view std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(std.json.Value.Str { value }) => value.clone()
+        _ => ""
+    }
+}
+
+priv fn val_bool(v: view std.json.Value, key: str, default_val: bool) -> bool {
+    match v.get_view(key) {
+        .Some(std.json.Value.Bool { value }) => value
+        _ => default_val
+    }
+}
+
+priv fn val_i64(v: view std.json.Value, key: str, default_val: i64) -> i64 {
+    match v.get_view(key) {
+        .Some(std.json.Value.Number { value }) => std.num.parse_i64(value.text) ?? default_val
+        _ => default_val
+    }
+}
+
+priv fn val_opt_i32(v: view std.json.Value, key: str) -> Option<i32> {
+    match v.get_view(key) {
+        .Some(std.json.Value.Number { value }) => {
+            let p = try { Option<i64>.Some(std.num.parse_i64(value.text)?) } catch { _ => Option<i64>.None }
+            if p is .Some(x) { .Some(x.to_i32()) } else { .None }
+        }
+        .Some(std.json.Value.Str { value }) => {
+            let t = value.trim()
+            let p = try { Option<i64>.Some(std.num.parse_i64(t)?) } catch { _ => Option<i64>.None }
+            if p is .Some(x) { .Some(x.to_i32()) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+priv fn val_f64(v: view std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(std.json.Value.Number { value }) => try { Option<f64>.Some(std.num.parse_f64(value.text)?) } catch { _ => Option<f64>.None }
+        _ => .None
+    }
+}
+
+priv fn json_esc_str(s: str) -> str {
+    std.json.encode(s)
+}
+
+priv fn flock_acquire_str(lock_path: str) -> i32 needs { SysBridge } {
+    provide { std.mem.Arena } {
+        try {
+            let c = std.ffi.CStr.from_str(lock_path)?
+            SysBridge.flock_acquire(c)
+        } catch {
+            std.Malformed { .. } => -1
+        }
+    }
+}
+
+priv fn c_file_size(path: str) -> i64 needs { SysBridge } {
+    provide { std.mem.Arena } {
+        try {
+            let c = std.ffi.CStr.from_str(path)?
+            SysBridge.file_size(c)
+        } catch {
+            std.Malformed { .. } => -1
+        }
+    }
+}
+
+priv fn c_mtime_ns(path: str) -> i64 needs { SysBridge } {
+    provide { std.mem.Arena } {
+        try {
+            let c = std.ffi.CStr.from_str(path)?
+            SysBridge.mtime_ns(c)
+        } catch {
+            std.Malformed { .. } => -1
+        }
+    }
+}
+
+priv fn c_file_exists(path: str) -> bool needs { SysBridge } {
+    provide { std.mem.Arena } {
+        try {
+            let c = std.ffi.CStr.from_str(path)?
+            SysBridge.file_exists(c) != 0
+        } catch {
+            std.Malformed { .. } => false
+        }
+    }
+}
+
+priv fn delegate_python(script: str, raw: str) -> u8 needs { SysBridge } {
+    let bytes = std.bytes.of_str(raw)
+    provide { std.mem.Arena } {
+        let rc = try {
+            let c = std.ffi.CStr.from_str(script)?
+            SysBridge.exec_python(c, bytes.view_of())
+        } catch {
+            std.Malformed { .. } => 1
+        }
+        if rc < 0 { 1u8 } else { rc.to_u8() }
+    }
+}
+
+priv fn atomic_write_text(path: str, content: str) needs { std.sys.Fs, SysBridge } {
+    let pid = SysBridge.pid()
+    let tmp = "$path.$pid.tmp"
+    let _ = try std.sys.write_text(tmp, content)
+    let _ = try std.sys.Fs.rename(tmp, path)
+}
+
+priv fn append_line_with_rotation(path: str, line: str, max_bytes: i64, keep_lines: u64) needs { std.sys.Fs, SysBridge } {
+    let raw = std.bytes.of_str(line)
+    let new_sz = provide { std.mem.Arena } {
+        try {
+            let c = std.ffi.CStr.from_str(path)?
+            SysBridge.append_bytes(c, raw.view_of())
+        } catch {
+            std.Malformed { .. } => -1
+        }
+    }
+    if new_sz > max_bytes {
+        let cur = try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { .. } => return
+            std.Malformed { .. } => return
+        }
+        let lines = cur.lines()
+        if lines.len() > keep_lines {
+            let start = lines.len() - keep_lines
+            let kept = std.bytes.Bytes.new()
+            for i in start..lines.len() {
+                kept.push_str(lines[i])
+                kept.push_byte(10u8)
+            }
+            atomic_write_text(path, kept.to_str() ?? cur)
+        }
+    }
+}
+
+priv fn last_audit_hash(audit_path: str) -> str needs { SysBridge } {
+    let buf: Vec<u8> = Vec.filled(4096u64, 0u8)
+    let got = provide { std.mem.Arena } {
+        try {
+            let c = std.ffi.CStr.from_str(audit_path)?
+            SysBridge.read_tail(c, mut buf.items.slice_mut(0u64, 4096u64))
+        } catch {
+            std.Malformed { .. } => 0
+        }
+    }
+    if got <= 0 {
+        return "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+    let slice_b = std.bytes.Bytes.with_capacity(got.to_u64())
+    for k in 0..got.to_u64() { slice_b.push_byte(buf[k]) }
+    let content = slice_b.to_str() ?? ""
+    let lines = content.lines()
+    let i = lines.len()
+    while i > 0u64 {
+        i -= 1u64
+        let ln = lines[i].trim()
+        if ln.is_empty() { continue }
+        let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(ln)?) } catch { std.json.Bad { .. } => .None }
+        if parsed is .Some(v) {
+            let h = val_str(v, "hash")
+            if !h.is_empty() { return h }
+        }
+    }
+    "0000000000000000000000000000000000000000000000000000000000000000"
+}
+
+priv fn is_write_tool(tool: str) -> bool {
+    tool == "write_file" || tool == "edit_file" || tool == "write_to_file" ||
+    tool == "replace_file_content" || tool == "multi_replace_file_content"
+}
+
+priv fn is_code_ext(path: str) -> bool {
+    path.ends_with(".py") || path.ends_with(".sh") || path.ends_with(".js") ||
+    path.ends_with(".ts") || path.ends_with(".c") || path.ends_with(".h") || path.ends_with(".blood")
+}
+
+priv fn is_web_action(tool: str, cmd: str) -> bool {
+    let lt = str_lower(tool)
+    let lc = str_lower(cmd)
+    if lc.contains("--query-only") || lc.contains("--offline") || lc.contains("--fast") {
+        return false
+    }
+    lt.contains("search_web") || lt.contains("read_url_content") || lt.contains("browser_") ||
+    lc.contains("web_gather.py") || lc.contains("deep_crawl.py") || lc.contains("curl ") ||
+    lc.contains("omega crawl") || lc.contains("omega research") || lc.contains("omega feed")
+}
+
+priv fn is_test_exec(cmd: str) -> bool {
+    let lc = str_lower(cmd.trim())
+    if lc.starts_with("echo ") || lc.starts_with("printf ") || lc.starts_with("grep ") ||
+       lc.starts_with("rg ") || lc.starts_with("cat ") || lc.starts_with("head ") ||
+       lc.starts_with("tail ") || lc.starts_with("sed ") || lc.starts_with("awk ") {
+        return false
+    }
+    lc.contains("-m unittest") || lc.contains("-m pytest") || lc.contains("pytest") ||
+    lc.contains("run_tests_parallel.py") || lc.contains("omega suite") || lc.contains("blood test")
+}
+
+priv fn extract_cmd_from_args(args: view std.json.Value) -> str {
+    let keys: [str; 9] = ["CommandLine", "command", "cmd", "Path", "TargetFile", "AbsolutePath", "filePath", "file_path", "path"]
+    for i in 0..9u64 {
+        let s = val_str(args, keys[i])
+        if !s.is_empty() { return s }
+    }
+    ""
+}
+
+priv fn resolve_model_from_payload(payload: view std.json.Value, conv_id: str, tpath: str) -> str needs { std.sys.Env, std.sys.Fs, SysBridge } {
+    let pkeys: [str; 4] = ["model", "modelName", "model_name", "activeModel"]
+    for i in 0..4u64 {
+        let m = val_str(payload, pkeys[i]).trim()
+        if !m.is_empty() { return truncate_utf8(m, 80u64) }
+    }
+    let ekeys: [str; 4] = ["OMEGA_MODEL", "ANTIGEM_MODEL", "AGY_MODEL", "GEMINI_MODEL"]
+    for i in 0..4u64 {
+        let ev = (std.sys.Env.var(ekeys[i]) ?? "").trim()
+        if !ev.is_empty() { return truncate_utf8(ev, 80u64) }
+    }
+    let tp = tpath.trim()
+    if tp.is_empty() && !conv_id.is_empty() && conv_id != "default" && !is_test_conv(conv_id) {
+        let home = std.sys.Env.var("HOME") ?? ""
+        if !home.is_empty() {
+            let cand = "$home/.gemini/antigravity-cli/brain/$conv_id/.system_generated/logs/transcript.jsonl"
+            if c_file_exists(cand) { tp = cand }
+        }
+    }
+    resolve_model_from_transcript(tp)
+}
+
+/// Target 1A: Native PostToolUse hook matching adapters/antigem/post_tool_audit.py
+pub fn handle_post_tool(raw: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, SysBridge } {
+    let t0_ns = std.sys.Clock.now()
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return "{}" }
+    let payload = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return "{}" }
+    if !(payload is std.json.Value.Object) { return "{}" }
+
+    let paths = resolve_paths()
+    let _ = try std.sys.Fs.make_dir_all(paths.state_dir)
+    let _ = try std.sys.Fs.make_dir_all(paths.omega_home)
+    let audit_parent = try { std.path.parent(paths.audit_log)? } catch { NotFound {} => paths.state_dir.clone() }
+    let _ = try std.sys.Fs.make_dir_all(audit_parent)
+
+    let tool = ""
+    let cmd = ""
+    let args_json = ""
+    if payload.get_view("toolCall") is .Some(tc) {
+        tool = val_str(tc, "name")
+        if tc.get_view("args") is .Some(args) {
+            cmd = extract_cmd_from_args(args)
+            if args is std.json.Value.Object {
+                args_json = args.encode()
+            }
+        }
+    }
+
+    let conv_id = sanitize_conv_id(val_str(payload, "conversationId"), false, 48u64)
+    let err = val_str(payload, "error")
+    let stderr_txt = val_str(payload, "stderr")
+    let out_txt = val_str(payload, "output")
+    if out_txt.is_empty() { out_txt = val_str(payload, "result") }
+    if out_txt.is_empty() { out_txt = val_str(payload, "stdout") }
+    if out_txt.is_empty() { out_txt = val_str(payload, "tool_output") }
+
+    // VFS spill for >4KB outputs
+    if out_txt.len() > 4096u64 {
+        let vfs_dir = "${paths.home_dir}/.antigem/vfs"
+        let _ = try std.sys.Fs.make_dir_all(vfs_dir)
+        let h12 = sha256_hex(out_txt)[0u64..12u64].clone()
+        let _ = try std.sys.write_text("$vfs_dir/spill_${tool}_${h12}.txt", out_txt)
+    }
+
+    let ok_flag = err.is_empty()
+    let cmd_hash = sha256_hex("${tool}:${cmd}")[0u64..16u64].clone()
+    let cmd_prev = truncate_utf8(cmd, 120u64)
+    let err_prev = truncate_utf8(err, 160u64)
+    let ts_int = std.sys.Clock.wall().ns / 1_000_000_000
+
+    // 1. Flock-safe SHA-256 hash-chained audit_chain.jsonl (exact Python sort_keys=True hash format!)
+    let audit_lock = flock_acquire_str("${paths.audit_log}.lock")
+    let prev_hash = last_audit_hash(paths.audit_log)
+    let ok_lit = if ok_flag { "true" } else { "false" }
+    // Python json.dumps(rec, sort_keys=True) uses ", " and ": " separators, keys in alphabetical order:
+    // cmd_hash, cmd_preview, conv, err, ok, prev, tool, ts
+    let canonical = "{\"cmd_hash\": ${json_esc_str(cmd_hash)}, \"cmd_preview\": ${json_esc_str(cmd_prev)}, \"conv\": ${json_esc_str(conv_id)}, \"err\": ${json_esc_str(err_prev)}, \"ok\": $ok_lit, \"prev\": ${json_esc_str(prev_hash)}, \"tool\": ${json_esc_str(tool)}, \"ts\": $ts_int}"
+    let rec_hash = sha256_hex(canonical)
+    let audit_line = "{\"ts\": $ts_int, \"conv\": ${json_esc_str(conv_id)}, \"tool\": ${json_esc_str(tool)}, \"cmd_hash\": ${json_esc_str(cmd_hash)}, \"cmd_preview\": ${json_esc_str(cmd_prev)}, \"ok\": $ok_lit, \"err\": ${json_esc_str(err_prev)}, \"prev\": ${json_esc_str(prev_hash)}, \"hash\": ${json_esc_str(rec_hash)}}\n"
+    append_line_with_rotation(paths.audit_log, audit_line, 120000, 250u64)
+    SysBridge.flock_release(audit_lock)
+
+    // 2. Flock-safe grepmem.jsonl append
+    let gm_lock = flock_acquire_str("${paths.grepmem_log}.lock")
+    let gm_line = "{\"data\":{\"cmd_preview\":${json_esc_str(cmd_prev)},\"err\":${json_esc_str(err_prev)},\"ok\":$ok_lit,\"tool\":${json_esc_str(tool)}},\"event\":\"TOOL_CALL\",\"family\":\"runtime\",\"mission_id\":\"\",\"ts\":$ts_int}\n"
+    append_line_with_rotation(paths.grepmem_log, gm_line, 160000, 500u64)
+    SysBridge.flock_release(gm_lock)
+
+    // 3. Flock-safe per-session state update (<state_dir>/<conv_id>.json)
+    let st_path = "${paths.state_dir}/${conv_id}.json"
+    let st_lock = flock_acquire_str("${st_path}.lock")
+    let tainted_web = false
+    let last_fail_hash = ""
+    let fail_streak: i64 = 0
+    let bash_streak: i64 = 0
+    let code_edited = false
+    let tests_passed = false
+    let stop_continues: i64 = 0
+    let critic_continues: i64 = 0
+    let last_critiqued = ""
+
+    let existing_st = try { std.sys.Fs.read_text(st_path)? } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+    if !existing_st.trim().is_empty() {
+        let parsed: Option<std.json.Value> = try { .Some(std.json.Value.parse(existing_st)?) } catch { std.json.Bad { .. } => .None }
+        if parsed is .Some(sv) {
+            tainted_web = val_bool(sv, "tainted_web", false)
+            last_fail_hash = val_str(sv, "last_fail_hash")
+            fail_streak = val_i64(sv, "fail_streak", 0)
+            bash_streak = val_i64(sv, "bash_streak", 0)
+            code_edited = val_bool(sv, "code_edited", false)
+            tests_passed = val_bool(sv, "tests_passed", false)
+            stop_continues = val_i64(sv, "stop_continues", 0)
+            critic_continues = val_i64(sv, "critic_continues", 0)
+            last_critiqued = val_str(sv, "last_critiqued_user_hash")
+        }
+    }
+
+    if is_web_action(tool, cmd) { tainted_web = true }
+    if is_write_tool(tool) && is_code_ext(cmd) && err.is_empty() {
+        code_edited = true
+        tests_passed = false
+        stop_continues = 0
+    }
+    let is_bash = tool == "run_command" || tool == "bash"
+    let is_test = is_test_exec(cmd)
+    if is_bash && err.is_empty() && is_test {
+        tests_passed = true
+        code_edited = false
+        stop_continues = 0
+    }
+    if !err.is_empty() {
+        if last_fail_hash == cmd_hash {
+            fail_streak += 1
+        } else {
+            last_fail_hash = cmd_hash.clone()
+            fail_streak = 1
+        }
+    } else {
+        last_fail_hash = ""
+        fail_streak = 0
+    }
+    let is_codemode = str_lower(cmd).contains("codemode")
+    if is_bash && !is_codemode && !is_test {
+        bash_streak += 1
+    } else {
+        bash_streak = 0
+    }
+
+    let st_json = "{\"tainted_web\":${if tainted_web { "true" } else { "false" }},\"last_fail_hash\":${json_esc_str(last_fail_hash)},\"fail_streak\":$fail_streak,\"bash_streak\":$bash_streak,\"code_edited\":${if code_edited { "true" } else { "false" }},\"tests_passed\":${if tests_passed { "true" } else { "false" }},\"stop_continues\":$stop_continues,\"critic_continues\":$critic_continues,\"last_critiqued_user_hash\":${json_esc_str(last_critiqued)}}"
+    atomic_write_text(st_path, st_json)
+    SysBridge.flock_release(st_lock)
+
+    // 4. Unified Error Ledger capture (exact parity with post_tool_audit.py)
+    let elapsed_ms = (std.sys.Clock.now() - t0_ns).to_f64() / 1_000_000.0
+    let is_exec_tool = tool == "run_command" || tool == "bash" || tool == "sh" || tool == "omega-code" || tool == "run_workflow"
+
+    let ec_opt: Option<i32> = val_opt_i32(payload, "exit_code")
+    if ec_opt is .None { ec_opt = val_opt_i32(payload, "exitCode") }
+    if ec_opt is .None { ec_opt = val_opt_i32(payload, "returncode") }
+    if ec_opt is .None { ec_opt = val_opt_i32(payload, "return_code") }
+    if ec_opt is .None { ec_opt = val_opt_i32(payload, "status_code") }
+    if ec_opt is .None && !err.is_empty() { ec_opt = parse_exit_code_from_text(err) }
+    if ec_opt is .None && is_exec_tool { ec_opt = parse_exit_code_from_text(out_txt) }
+
+    let has_nonzero_exit = match ec_opt { .Some(v) => v != 0, .None => false }
+    let has_stderr_err = !stderr_txt.trim().is_empty() && (has_nonzero_exit || !err.is_empty() || looks_like_stderr_error(stderr_txt))
+    let has_output_tb = is_exec_tool && (match ec_opt { .Some(v) => v != 0, .None => true }) &&
+                        (out_txt.contains("Traceback (most recent call last):") || out_txt.contains("Encountered error in "))
+
+    if !err.is_empty() || has_nonzero_exit || has_stderr_err || has_output_tb {
+        let is_omega_code = cmd.contains("omega-code") || cmd.contains("code-run") || tool == "omega-code"
+        let src = if is_omega_code { "omega-code" } else { "post_tool_audit" }
+        let err_cls = if !err.is_empty() && str_lower(err).contains("tool call denied by pre-tool hook") {
+            "PRE_TOOL_DENIED"
+        } else if is_omega_code {
+            "OMEGA_CODE_ERROR"
+        } else if has_nonzero_exit {
+            "NON_ZERO_EXIT"
+        } else if has_stderr_err {
+            "STDERR_ERROR"
+        } else if has_output_tb {
+            "OUTPUT_TRACEBACK"
+        } else {
+            "TOOL_ERROR"
+        }
+
+        let reason_txt = if !err.trim().is_empty() && !stderr_txt.trim().is_empty() {
+            "${err.trim()}\n${stderr_txt.trim()}"
+        } else if !err.trim().is_empty() {
+            err.trim()
+        } else if !stderr_txt.trim().is_empty() {
+            stderr_txt.trim()
+        } else if has_output_tb {
+            if out_txt.len() > 1500u64 {
+                let s = out_txt.floor_char_boundary(out_txt.len() - 1500u64)
+                out_txt[s..out_txt.len()].clone()
+            } else {
+                out_txt.clone()
+            }
+        } else if has_nonzero_exit {
+            if !out_txt.is_empty() {
+                if out_txt.len() > 1000u64 {
+                    let s = out_txt.floor_char_boundary(out_txt.len() - 1000u64)
+                    out_txt[s..out_txt.len()].clone()
+                } else {
+                    out_txt.clone()
+                }
+            } else {
+                let code_v = match ec_opt { .Some(v) => v, .None => 1 }
+                "Command exited with code $code_v"
+            }
+        } else {
+            ""
+        }
+
+        let full_cmd = if !cmd.is_empty() { cmd.clone() } else { args_json }
+        let model = resolve_model_from_payload(payload, conv_id, val_str(payload, "transcriptPath"))
+        let _ = record_error_native(
+            paths.state_dir, src, tool, "error", ec_opt, err_cls,
+            reason_txt, full_cmd, conv_id, model, elapsed_ms, true
+        )
+    }
+
+    if bash_streak >= 3 {
+        let hard = bash_streak >= 6 || (std.sys.Env.var("OMEGA_HARD_CODEMODE") ?? "0") == "1"
+        let prefix = if hard { "[OMEGA CodeMode HARD GATE]" } else { "[OMEGA CodeMode Enforcer]" }
+        let nudge = "$prefix $bash_streak sequential bash calls in a row detected. Batch remaining reads, patches, and tests into ONE `omega codemode run -` or single Python script."
+        return "{\"additionalContext\": ${json_esc_str(nudge)}}"
+    }
+    "{}"
+}
+
+priv fn strip_expansion_blocks(text: str) -> str {
+    let low = str_lower(text)
+    if !low.contains("<antigem-expansion") { return text.trim() }
+    let raw = std.bytes.of_str(text)
+    let v = raw.view_of()
+    let n = v.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i = 0u64
+    let open_pat = std.bytes.of_str("<antigem-expansion")
+    let close_pat = std.bytes.of_str("</antigem-expansion>")
+    while i < n {
+        if i + open_pat.len() <= n && str_lower(text[i..text.floor_char_boundary(i + open_pat.len())].clone()) == "<antigem-expansion" {
+            let j = i + open_pat.len()
+            let found_close = false
+            while j + close_pat.len() <= n {
+                if ascii_lower(v[j]) == 60u8 && v[j + 1u64] == 47u8 {
+                    let ok = true
+                    for k in 0..close_pat.len() {
+                        if ascii_lower(v[j + k]) != close_pat[k] { ok = false; break }
+                    }
+                    if ok {
+                        i = j + close_pat.len()
+                        found_close = true
+                        break
+                    }
+                }
+                j += 1u64
+            }
+            if !found_close { break }
+            continue
+        }
+        out.push_byte(v[i])
+        i += 1u64
+    }
+    (out.to_str() ?? "").trim()
+}
+
+/// Target 1B: Native PreInvocation fast-path matching adapters/antigem/pre_invocation_router.py
+pub fn handle_pre_invoke(raw: str, allow_fallback: bool) -> (bool, str) needs { std.sys.Env, std.sys.Fs, SysBridge } {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return (true, "{}") }
+    let payload = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return (true, "{}") }
+    if !(payload is std.json.Value.Object) { return (true, "{}") }
+
+    let paths = resolve_paths()
+    let raw_cid = val_str(payload, "conversationId")
+    let raw_cid_eff = if raw_cid.is_empty() { "default" } else { raw_cid.clone() }
+    let conv_id = sanitize_conv_id(raw_cid_eff, false, 48u64)
+    if conv_id != raw_cid_eff {
+        let h8 = sha256_hex(raw_cid_eff)[0u64..8u64].clone()
+        conv_id = "${conv_id}-${h8}"
+    }
+
+    let st_path = "${paths.state_dir}/${conv_id}_router.json"
+    let drift_path = "${paths.state_dir}/drift_alert_${conv_id}.json"
+
+    let can_skip = false
+    if c_file_exists(st_path) && !c_file_exists(drift_path) {
+        let st_txt = try { std.sys.Fs.read_text(st_path)? } catch {
+            std.sys.IoError { .. } => ""
+            std.Malformed { .. } => ""
+        }
+        let st_opt: Option<std.json.Value> = try { .Some(std.json.Value.parse(st_txt)?) } catch { std.json.Bad { .. } => .None }
+        if st_opt is .Some(st) {
+            let user_input = strip_expansion_blocks(val_str(payload, "lastUserInput"))
+            let msg_hash = if user_input.is_empty() { "" } else { sha256_hex(user_input)[0u64..16u64].clone() }
+            if val_str(st, "last_msg_hash") == msg_hash {
+                let tfile = val_str(payload, "transcriptPath").trim()
+                if tfile.is_empty() && conv_id != "default" {
+                    tfile = "${paths.home_dir}/.gemini/antigravity-cli/brain/${conv_id}/.system_generated/logs/transcript.jsonl"
+                }
+                if tfile.is_empty() {
+                    can_skip = true
+                } else if c_file_exists(tfile) {
+                    let anc_path = "${paths.state_dir}/${conv_id}.anchor.json"
+                    if c_file_exists(anc_path) {
+                        let anc_txt = try { std.sys.Fs.read_text(anc_path)? } catch {
+                            std.sys.IoError { .. } => ""
+                            std.Malformed { .. } => ""
+                        }
+                        let anc_opt: Option<std.json.Value> = try { .Some(std.json.Value.parse(anc_txt)?) } catch { std.json.Bad { .. } => .None }
+                        if anc_opt is .Some(anc) {
+                            if val_f64(anc, "transcript_mtime") is .Some(saved_mt) {
+                                let cur_ns = c_mtime_ns(tfile)
+                                if cur_ns >= 0 {
+                                    let cur_mt = cur_ns.to_f64() / 1_000_000_000.0
+                                    let diff = if cur_mt > saved_mt { cur_mt - saved_mt } else { saved_mt - cur_mt }
+                                    if diff <= 0.0001 {
+                                        can_skip = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if can_skip {
+        return (true, "{}")
+    }
+    if allow_fallback {
+        let script = "${paths.repo_root}/adapters/antigem/pre_invocation_router.py"
+        let _ = delegate_python(script, raw)
+        return (false, "")
+    }
+    (true, "{\"_needs_fallback\":true}")
+}
+
+/// Target 1C: Native SessionStart fast-path matching adapters/antigem/session_start.py
+pub fn handle_session_start(raw: str, allow_fallback: bool) -> (bool, str) needs { std.sys.Env, std.sys.Fs, SysBridge } {
+    let paths = resolve_paths()
+    if (std.sys.Env.var("OMEGA_VERBOSE_SESSION") ?? "0") == "1" {
+        if allow_fallback {
+            let script = "${paths.repo_root}/adapters/antigem/session_start.py"
+            let _ = delegate_python(script, raw)
+            return (false, "")
+        }
+        return (true, "{\"_needs_fallback\":true}")
+    }
+
+    let daemon_up = SysBridge.tcp_alive(4444, 60) != 0
+    let err_sz_raw = c_file_size("${paths.state_dir}/errors.jsonl")
+    let err_bytes = if err_sz_raw > 0 { err_sz_raw } else { 0 }
+
+    let pin_count: u64 = 0u64
+    let pin_txt = try { std.sys.Fs.read_text(paths.pinned_path)? } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+    if !pin_txt.trim().is_empty() {
+        let pv = try { Option<std.json.Value>.Some(std.json.Value.parse(pin_txt)?) } catch { std.json.Bad { .. } => Option<std.json.Value>.None }
+        if pv is .Some(std.json.Value.List { items }) {
+            pin_count = items.len()
+        }
+    }
+
+    let active_missions = provide { std.mem.Arena } {
+        try {
+            let c_mdb = std.ffi.CStr.from_str(paths.missions_db)?
+            SysBridge.count_active_missions(c_mdb)
+        } catch {
+            std.Malformed { .. } => 0
+        }
+    }
+
+    let d_str = if daemon_up { "UP" } else { "DOWN" }
+    let brief = "<omega_workspace>\nActive workspace: ~/projects/Absolute-max (status: daemon_4444=$d_str, errors_jsonl_bytes=$err_bytes, pinned_rules=$pin_count, active_missions=$active_missions)\nMap: omega_core/ (core engine & CLI), exocortex/ (memory & mind_mirror.py, Python), adapters/antigem/ (live hooks), native/omega-daemon/ (Rust :4444 service), tests/ (E2E & checks).\nResearch: omega research <q> (single APEX 500p/300s mode: all lanes + HyperResearch + 2-hop citations + jury). If results are thin, stale, off-topic, or blocked, diagnose why, rewrite the query with sharper/native terms, and search again from multiple angles—never stop at one weak pass.\nVerify first: omega e2e (14 live end-to-end checks), omega fp audit (hard constraints), omega sync (goal state), omega risk (math/risk gates).\nRules: explain changes in plain simple English; keep reliability & self-fixing over speed (keep exocortex/ & mind_mirror.py in Python); read AGENTS.md for full operator contract.\n</omega_workspace>"
+    (true, "{\"injectSteps\": [{\"systemMessage\": {\"systemMessage\": ${json_esc_str(brief)}}}]}")
+}
+
+priv fn is_valid_stop_reason(reason: str) -> bool {
+    reason.is_empty() || reason == "NO_TOOL_CALL" ||
+    reason == "EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL" || reason == "model_stop"
+}
+
+priv fn verify_receipt_fast(receipt: view std.json.Value) -> (bool, str, str) {
+    if !(receipt is std.json.Value.Object) {
+        return (false, "RECEIPT_INVALID", "Receipt must be a JSON object.")
+    }
+    let ok = val_bool(receipt, "ok", false)
+    let cmd = val_str(receipt, "command").trim()
+    let ec = val_opt_i32(receipt, "exit_code")
+    let rc_ok = match ec { .Some(v) => v == 0, .None => false }
+    if !ok || cmd.is_empty() || !rc_ok {
+        return (false, "RECEIPT_INVALID", "Receipt missing ok=true, non-empty command, or exit_code=0.")
+    }
+    (true, "OK", "")
+}
+
+/// Target 1D: Native StopVerify hot-path matching adapters/antigem/stop_verify.py
+pub fn handle_stop_verify(raw: str, allow_fallback: bool) -> (bool, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, SysBridge } {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return (true, "{\"decision\": \"stop\"}") }
+    let payload = try { std.json.Value.parse(trimmed)? } catch { std.json.Bad { .. } => return (true, "{\"decision\": \"stop\"}") }
+    if !(payload is std.json.Value.Object) { return (true, "{\"decision\": \"stop\"}") }
+
+    if !val_bool(payload, "fullyIdle", true) { return (true, "{\"decision\": \"stop\"}") }
+    if val_bool(payload, "continuationActive", false) { return (true, "{\"decision\": \"stop\"}") }
+    let term_reason = val_str(payload, "terminationReason").trim()
+    if !is_valid_stop_reason(term_reason) { return (true, "{\"decision\": \"stop\"}") }
+
+    let paths = resolve_paths()
+    let conv_id = sanitize_conv_id(val_str(payload, "conversationId"), false, 48u64)
+    let tpath = val_str(payload, "transcriptPath").trim()
+    let last_user = val_str(payload, "lastUserInput").trim()
+
+    // Delegate handoffPath or live LLM critic directly to Python
+    if !val_str(payload, "handoffPath").is_empty() || (std.sys.Env.var("OMEGA_LIVE_CRITIC") ?? "0") == "1" {
+        if allow_fallback {
+            let script = "${paths.repo_root}/adapters/antigem/stop_verify.py"
+            let _ = delegate_python(script, raw)
+            return (false, "")
+        }
+        return (true, "{\"_needs_fallback\":true}")
+    }
+
+    // 0. Fail-closed Neon receipt integrity gate
+    if payload.get_view("receipt") is .Some(rcpt) {
+        let (ok_r, code_r, why_r) = verify_receipt_fast(rcpt)
+        if !ok_r {
+            let msg = "[Neon Stop Receipt Gate -> REJECTED ($code_r)] $why_r"
+            let model = resolve_model_from_payload(payload, conv_id, tpath)
+            let _ = record_error_native(
+                paths.state_dir, "stop_verify", "stop_verify", "continue", .None,
+                code_r, msg, truncate_utf8(last_user, 300u64), conv_id, model, 0.0, true
+            )
+            return (true, "{\"decision\": \"continue\", \"reason\": ${json_esc_str(msg)}}")
+        }
+    }
+
+    // 1. Check code_edited && !tests_passed state
+    let st_path = "${paths.state_dir}/${conv_id}.json"
+    let st_lock = flock_acquire_str("${st_path}.lock")
+    let st_txt = try { std.sys.Fs.read_text(st_path)? } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+    let code_edited = false
+    let tests_passed = false
+    let stop_continues: i64 = 0
+    if !st_txt.trim().is_empty() {
+        let sv_opt = try { Option<std.json.Value>.Some(std.json.Value.parse(st_txt)?) } catch { std.json.Bad { .. } => Option<std.json.Value>.None }
+        if sv_opt is .Some(sv) {
+            code_edited = val_bool(sv, "code_edited", false)
+            tests_passed = val_bool(sv, "tests_passed", false)
+            stop_continues = val_i64(sv, "stop_continues", 0)
+        }
+    }
+    SysBridge.flock_release(st_lock)
+
+    if code_edited && !tests_passed {
+        if stop_continues >= 2 {
+            return (true, "{\"decision\": \"stop\"}")
+        }
+        if allow_fallback {
+            let script = "${paths.repo_root}/adapters/antigem/stop_verify.py"
+            let _ = delegate_python(script, raw)
+            return (false, "")
+        }
+        let msg = "[Omega Stop Verification Guard] Code files were modified without a verified passing test run (`python3 -m unittest` / `pytest` / `omega suite`)."
+        let model = resolve_model_from_payload(payload, conv_id, tpath)
+        let _ = record_error_native(
+            paths.state_dir, "stop_verify", "stop_verify", "continue", .None,
+            "STOP_UNVERIFIED_EDIT", msg, truncate_utf8(last_user, 300u64), conv_id, model, 0.0, true
+        )
+        return (true, "{\"decision\": \"continue\", \"reason\": ${json_esc_str(msg)}}")
+    }
+
+    // If transcriptPath exists and has content, delegate Tier-0 critic to Python only if draft looks risky;
+    // when no transcriptPath (clean fast path), return stop immediately.
+    if !tpath.is_empty() && c_file_exists(tpath) && allow_fallback {
+        let script = "${paths.repo_root}/adapters/antigem/stop_verify.py"
+        let _ = delegate_python(script, raw)
+        return (false, "")
+    }
+    (true, "{\"decision\": \"stop\"}")
+}
+
+test "strip_expansion_blocks removes antigem wrapper cleanly" {
+    let s = "<antigem-expansion command=\"\">hello</antigem-expansion>real prompt"
+    assert strip_expansion_blocks(s) == "real prompt"
+}

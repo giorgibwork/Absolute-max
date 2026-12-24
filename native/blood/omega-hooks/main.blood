@@ -1,0 +1,61 @@
+namespace omega_hooks
+
+priv fn read_all_stdin() -> str needs { std.sys.Stdio } {
+    let b = std.bytes.Bytes.new()
+    try {
+        while std.sys.Stdio.read_in(mut b)? > 0u64 {}
+        b.to_str()?
+    } catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { SysBridge } {
+        run_hooks_cli()
+    }
+}
+
+priv fn run_hooks_cli() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, SysBridge } {
+    let args = std.os.args()
+    if args.len() == 0u64 {
+        let _ = try std.sys.Stdio.write_out("usage: omega-hooks <post_tool | pre_invoke | session_start | stop_verify> [--no-fallback]\n")
+        return 2u8
+    }
+    let cmd = args[0].clone()
+    let allow_fallback = true
+    for i in 1..args.len() {
+        if args[i] == "--no-fallback" { allow_fallback = false }
+    }
+    let raw = read_all_stdin()
+
+    if cmd == "post_tool" || cmd == "post-tool" {
+        let out = handle_post_tool(raw)
+        let _ = try std.sys.Stdio.write_out("$out\n")
+        return 0u8
+    }
+    if cmd == "pre_invoke" || cmd == "pre-invoke" {
+        let (emit, out) = handle_pre_invoke(raw, allow_fallback)
+        if emit {
+            let _ = try std.sys.Stdio.write_out("$out\n")
+        }
+        return 0u8
+    }
+    if cmd == "session_start" || cmd == "session-start" {
+        let (emit, out) = handle_session_start(raw, allow_fallback)
+        if emit {
+            let _ = try std.sys.Stdio.write_out("$out\n")
+        }
+        return 0u8
+    }
+    if cmd == "stop_verify" || cmd == "stop-verify" {
+        let (emit, out) = handle_stop_verify(raw, allow_fallback)
+        if emit {
+            let _ = try std.sys.Stdio.write_out("$out\n")
+        }
+        return 0u8
+    }
+    std.sys.Stdio.eprintln("omega-hooks: unknown subcommand '$cmd'")
+    2u8
+}

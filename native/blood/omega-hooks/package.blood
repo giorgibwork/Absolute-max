@@ -1,0 +1,14 @@
+Package {
+    name: "omega_hooks"
+    version: "0.1.0"
+    entry: "omega_hooks.main"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    ffi: Ffi {
+        symbols: ["hook_*"]
+        common: Link {
+            c_sources: ["sys_bridge.c"]
+            libs: ["dl"]
+            c_flags: ["-O3", "-Wall", "-Wextra"]
+        }
+    }
+}

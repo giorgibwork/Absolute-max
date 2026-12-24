@@ -3,12 +3,23 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
 
 HOME = Path.home()
-REPO_ROOT = HOME / "projects" / "Absolute-max"
+REPO_ROOT = Path(os.environ.get("OMEGA_REPO") or Path(__file__).resolve().parent.parent)
+
+
+def _find_omega_scan(root: Path) -> str | None:
+    """Locate native Blood `omega-scan` binary (repo native/ first, then ~/.local/bin)."""
+    if os.environ.get("OMEGA_NO_BLOOD") == "1":
+        return None
+    for cand in (root / "native" / "omega-scan", HOME / ".local" / "bin" / "omega-scan"):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
 
 
 def _find_unguarded_sqlite_funcs(fp: Path, tree: ast.AST) -> list[str]:
@@ -61,46 +72,77 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
     lstrip_multi_char: list[str] = []
     unguarded_sqlite: list[str] = []
     non_daemon_wait_false: list[str] = []
-
-    for fp in py_files:
-        src = fp.read_text(encoding="utf-8", errors="ignore")
-        try:
-            tree = ast.parse(src, filename=str(fp))
-        except SyntaxError as exc:
-            ruff_hits.append(f"{fp.name}:SyntaxError:{exc.lineno}")
-            continue
-        unguarded_sqlite.extend(_find_unguarded_sqlite_funcs(fp, tree))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if node.func.attr == "run" and isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess":
-                    if "timeout" not in {k.arg for k in node.keywords}:
-                        subprocess_no_timeout.append(f"{fp.name}:{node.lineno}")
-                elif node.func.attr == "urlopen":
-                    if "timeout" not in {k.arg for k in node.keywords} and len(node.args) < 3:
-                        urlopen_no_timeout.append(f"{fp.name}:{node.lineno}")
-                elif node.func.attr == ("shut" + "down") and fp.name not in ("codemode.py",):
-                    for kw in node.keywords:
-                        if kw.arg == "wait" and isinstance(kw.value, ast.Constant) and kw.value.value is False:
-                            non_daemon_wait_false.append(f"{fp.name}:{node.lineno}")
-                elif node.func.attr in ("lstrip", "rstrip", "strip") and node.args:
-                    arg0 = node.args[0]
-                    if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str) and arg0.value in ("www.", "http://", "https://"):
-                        lstrip_multi_char.append(f"{fp.name}:{node.lineno}")
-
     broken_symlinks: list[str] = []
-    for base in (HOME, HOME / ".local" / "bin", HOME / ".config" / "opencode" / "skills"):
-        if base.exists():
-            for item in base.iterdir():
-                if item.is_symlink() and not item.exists():
-                    broken_symlinks.append(str(item))
+    weak_oracles: list[str] = []
+    test_methods_audited = 0
+    engine = "python"
 
-    from omega_core.verification_engines import audit_test_oracles
-    oracle_audit = audit_test_oracles(root)
-    weak_oracles = (
-        oracle_audit.get("zero_assertion_tests", [])
-        + oracle_audit.get("tautology_asserts", [])
-        + oracle_audit.get("swallowed_excepts", [])
-    )
+    scan_bin = _find_omega_scan(root)
+    blood_ok = False
+    if scan_bin is not None:
+        try:
+            br = subprocess.run(
+                [scan_bin, "bug-sweep", str(root)],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            if br.returncode == 0 and br.stdout.strip():
+                bdata = json.loads(br.stdout)
+                if isinstance(bdata, dict) and int(bdata.get("files_scanned", -1)) == len(py_files):
+                    subprocess_no_timeout = list(bdata.get("subprocess_no_timeout") or [])
+                    urlopen_no_timeout = list(bdata.get("urlopen_no_timeout") or [])
+                    lstrip_multi_char = list(bdata.get("lstrip_prefix_bugs") or [])
+                    unguarded_sqlite = list(bdata.get("unguarded_sqlite_funcs") or [])
+                    non_daemon_wait_false = list(bdata.get("non_daemon_wait_false") or [])
+                    broken_symlinks = list(bdata.get("broken_symlinks") or [])
+                    weak_oracles = list(bdata.get("weak_test_oracles") or [])
+                    test_methods_audited = int(bdata.get("test_methods_audited") or 0)
+                    engine = "blood:omega-scan"
+                    blood_ok = True
+        except Exception:
+            blood_ok = False
+
+    if not blood_ok:
+        for fp in py_files:
+            src = fp.read_text(encoding="utf-8", errors="ignore")
+            try:
+                tree = ast.parse(src, filename=str(fp))
+            except SyntaxError as exc:
+                ruff_hits.append(f"{fp.name}:SyntaxError:{exc.lineno}")
+                continue
+            unguarded_sqlite.extend(_find_unguarded_sqlite_funcs(fp, tree))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                    if node.func.attr == "run" and isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess":
+                        if "timeout" not in {k.arg for k in node.keywords}:
+                            subprocess_no_timeout.append(f"{fp.name}:{node.lineno}")
+                    elif node.func.attr == "urlopen":
+                        if "timeout" not in {k.arg for k in node.keywords} and len(node.args) < 3:
+                            urlopen_no_timeout.append(f"{fp.name}:{node.lineno}")
+                    elif node.func.attr == ("shut" + "down") and fp.name not in ("codemode.py",):
+                        for kw in node.keywords:
+                            if kw.arg == "wait" and isinstance(kw.value, ast.Constant) and kw.value.value is False:
+                                non_daemon_wait_false.append(f"{fp.name}:{node.lineno}")
+                    elif node.func.attr in ("lstrip", "rstrip", "strip") and node.args:
+                        arg0 = node.args[0]
+                        if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str) and arg0.value in ("www.", "http://", "https://"):
+                            lstrip_multi_char.append(f"{fp.name}:{node.lineno}")
+
+        for base in (HOME, HOME / ".local" / "bin", HOME / ".config" / "opencode" / "skills"):
+            if base.exists():
+                for item in base.iterdir():
+                    if item.is_symlink() and not item.exists():
+                        broken_symlinks.append(str(item))
+
+        from omega_core.verification_engines import audit_test_oracles
+        oracle_audit = audit_test_oracles(root)
+        weak_oracles = (
+            oracle_audit.get("zero_assertion_tests", [])
+            + oracle_audit.get("tautology_asserts", [])
+            + oracle_audit.get("swallowed_excepts", [])
+        )
+        test_methods_audited = oracle_audit.get("total_test_methods", 0)
 
     ok = not (
         ruff_hits
@@ -114,6 +156,7 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
     )
     return {
         "ok": ok,
+        "engine": engine,
         "files_scanned": len(py_files),
         "ruff_fb_errors": ruff_hits[:10],
         "subprocess_no_timeout": subprocess_no_timeout[:10],
@@ -123,5 +166,5 @@ def run_bug_sweep(repo_root: Path | None = None) -> dict[str, Any]:
         "broken_symlinks": broken_symlinks[:10],
         "weak_test_oracles": weak_oracles[:15],
         "non_daemon_wait_false": non_daemon_wait_false[:10],
-        "test_methods_audited": oracle_audit.get("total_test_methods", 0),
+        "test_methods_audited": test_methods_audited,
     }

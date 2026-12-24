@@ -30,7 +30,7 @@ _MCP_CONFIG_PATHS = (
     Path.home() / ".config" / "opencode" / "opencode.json",
 )
 
-_HOOK_NAMES = ("omega-fast", "omega-pre-tool", "omega-post-tool", "omega-pre-invoke", "omega-stop-verify", "omega-statusline")
+_HOOK_NAMES = ("omega-fast", "omega-pre-tool", "omega-post-tool", "omega-pre-invoke", "omega-stop-verify", "omega-statusline", "omega-hooks", "omega-scan")
 
 _FREE_CODERS = (
     "opencode/muse-ember-1.1-free",

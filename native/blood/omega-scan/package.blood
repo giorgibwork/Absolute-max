@@ -1,0 +1,6 @@
+Package {
+    name: "omega_scan"
+    version: "0.1.0"
+    entry: "omega_scan.main"
+    caps: [.Clock, .Env, .Fs, .Scheduler, .Stdio]
+}

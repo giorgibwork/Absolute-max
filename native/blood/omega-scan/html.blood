@@ -1,0 +1,654 @@
+namespace omega_scan
+
+@derive(std.Json)
+pub struct HtmlPageInput {
+    pub url: str = ""
+    pub html: str = ""
+}
+
+@derive(std.Json)
+pub struct HtmlExtractResult {
+    pub url: str = ""
+    pub title: str = ""
+    pub text: str = ""
+    pub links: Vec<str> = []
+    pub publish_date: str = ""
+    pub is_gated: bool = false
+    pub content_hash: str = ""
+    pub duplicate_of: i64 = -1
+    pub similarity: f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct HtmlBatchOutput {
+    pub total: u64 = 0
+    pub unique_count: u64 = 0
+    pub duplicates_collapsed: u64 = 0
+    pub pages: Vec<HtmlExtractResult> = []
+}
+
+@inline
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+@inline
+priv fn is_ascii_space(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 12u8
+}
+
+@inline
+priv fn is_alnum_ascii(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8)
+}
+
+@inline
+priv fn is_digit_ascii(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn to_ascii_lower(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        out.push_byte(ascii_lower_byte(raw[i]))
+    }
+    out.to_str() ?? ""
+}
+
+priv fn bytes_eq_ci(buf: [u8], pos: u64, pat: [u8]) -> bool {
+    let plen = pat.len()
+    if pos + plen > buf.len() { return false }
+    for i in 0..plen {
+        if ascii_lower_byte(buf[pos + i]) != ascii_lower_byte(pat[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn bytes_contains_ci(buf: [u8], limit: u64, needle: str) -> bool {
+    let pat = std.bytes.of_str(needle)
+    let plen = pat.len()
+    let n = if limit < buf.len() { limit } else { buf.len() }
+    if plen == 0 || plen > n { return false }
+    let end = n - plen + 1u64
+    let first = ascii_lower_byte(pat[0])
+    for i in 0..end {
+        if ascii_lower_byte(buf[i]) == first && bytes_eq_ci(buf, i, pat.view_of()) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn is_gated_html(html: str) -> bool {
+    let raw = std.bytes.of_str(html)
+    let n = raw.len()
+    if n == 0 || n > 45000u64 { return false }
+    let lim = if n < 3500u64 { n } else { 3500u64 }
+    let v = raw.view_of()
+    bytes_contains_ci(v, lim, "cf-browser-verification") ||
+    bytes_contains_ci(v, lim, "just a moment...") ||
+    bytes_contains_ci(v, lim, "attention required! | cloudflare") ||
+    bytes_contains_ci(v, lim, "verify you are human") ||
+    bytes_contains_ci(v, lim, "g-recaptcha") ||
+    bytes_contains_ci(v, lim, "hcaptcha")
+}
+
+priv fn is_skip_tag(tag: str) -> bool {
+    tag == "script" || tag == "style" || tag == "noscript" ||
+    tag == "svg" || tag == "nav" || tag == "footer" || tag == "aside"
+}
+
+priv fn is_block_tag(tag: str) -> bool {
+    tag == "p" || tag == "div" || tag == "br" || tag == "li" ||
+    tag == "tr" || tag == "td" || tag == "th" || tag == "section" ||
+    tag == "article" || tag == "main" || tag == "header" ||
+    tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6" ||
+    tag == "pre" || tag == "blockquote"
+}
+
+priv fn push_utf8_codepoint(mut out: std.bytes.Bytes, cp: u32) {
+    if cp == 0u32 || cp > 0x10FFFFu32 { return }
+    if cp < 0x80u32 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800u32 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        out.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+priv fn decode_entity_at(buf: [u8], pos: u64, mut out: std.bytes.Bytes) -> u64 {
+    let n = buf.len()
+    let semi = pos + 1u64
+    let max_end = if pos + 12u64 < n { pos + 12u64 } else { n }
+    let found = false
+    while semi < max_end {
+        let ch = buf[semi]
+        if ch == 59u8 { found = true; break }
+        if ch == 38u8 || ch == 60u8 || is_ascii_space(ch) { break }
+        semi += 1u64
+    }
+    if !found || semi <= pos + 1u64 {
+        out.push_byte(38u8)
+        return pos + 1u64
+    }
+    let ent_len = semi - (pos + 1u64)
+    if buf[pos + 1u64] == 35u8 {
+        let cp: u32 = 0u32
+        let ok = false
+        if ent_len >= 3u64 && (buf[pos + 2u64] == 120u8 || buf[pos + 2u64] == 88u8) {
+            for k in (pos + 3u64)..semi {
+                let c = buf[k]
+                let d: u32 = if c >= 48u8 && c <= 57u8 { (c - 48u8).to_u32() }
+                             else if c >= 97u8 && c <= 102u8 { (c - 87u8).to_u32() }
+                             else if c >= 65u8 && c <= 70u8 { (c - 55u8).to_u32() }
+                             else { ok = false; break }
+                cp = (cp << 4u32) | d
+                ok = true
+                if cp > 0x10FFFFu32 { ok = false; break }
+            }
+        } else {
+            for k in (pos + 2u64)..semi {
+                let c = buf[k]
+                if !is_digit_ascii(c) { ok = false; break }
+                cp = cp * 10u32 + (c - 48u8).to_u32()
+                ok = true
+                if cp > 0x10FFFFu32 { ok = false; break }
+            }
+        }
+        if ok && cp > 0u32 {
+            push_utf8_codepoint(mut out, cp)
+            return semi + 1u64
+        }
+        out.push_byte(38u8)
+        return pos + 1u64
+    }
+    let name_b = std.bytes.Bytes.with_capacity(ent_len)
+    for k in (pos + 1u64)..semi { name_b.push_byte(buf[k]) }
+    let name = name_b.to_str() ?? ""
+    if name == "amp" || name == "AMP" { out.push_byte(38u8); return semi + 1u64 }
+    if name == "lt" || name == "LT" { out.push_byte(60u8); return semi + 1u64 }
+    if name == "gt" || name == "GT" { out.push_byte(62u8); return semi + 1u64 }
+    if name == "quot" || name == "QUOT" { out.push_byte(34u8); return semi + 1u64 }
+    if name == "apos" { out.push_byte(39u8); return semi + 1u64 }
+    if name == "nbsp" { out.push_byte(32u8); return semi + 1u64 }
+    if name == "mdash" { push_utf8_codepoint(mut out, 0x2014u32); return semi + 1u64 }
+    if name == "ndash" { push_utf8_codepoint(mut out, 0x2013u32); return semi + 1u64 }
+    if name == "hellip" { out.push_str("..."); return semi + 1u64 }
+    if name == "copy" { push_utf8_codepoint(mut out, 0x00A9u32); return semi + 1u64 }
+    if name == "lsquo" || name == "rsquo" { out.push_byte(39u8); return semi + 1u64 }
+    if name == "ldquo" || name == "rdquo" { out.push_byte(34u8); return semi + 1u64 }
+    for k in pos..(semi + 1u64) { out.push_byte(buf[k]) }
+    semi + 1u64
+}
+
+priv fn decode_entities_str(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    let raw = std.bytes.of_str(s)
+    let v = raw.view_of()
+    let n = v.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i = 0u64
+    while i < n {
+        if v[i] == 38u8 {
+            i = decode_entity_at(v, i, mut out)
+        } else {
+            out.push_byte(v[i])
+            i += 1u64
+        }
+    }
+    out.to_str() ?? s.clone()
+}
+
+priv fn collapse_ws(s: str) -> str {
+    let raw = std.bytes.of_str(s)
+    let n = raw.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let prev_space = true
+    for i in 0..n {
+        let b = raw[i]
+        if is_ascii_space(b) {
+            if !prev_space {
+                out.push_byte(32u8)
+                prev_space = true
+            }
+        } else {
+            out.push_byte(b)
+            prev_space = false
+        }
+    }
+    let res = out.to_str() ?? ""
+    res.trim()
+}
+
+priv fn url_origin(base: str) -> str {
+    let scheme_pos = try { base.find("://")? } catch { NotFound {} => return "" }
+    let after = scheme_pos + 3u64
+    let slash_pos = try { base.find_from("/", after)? } catch { NotFound {} => return base.clone() }
+    base[0u64..slash_pos].clone()
+}
+
+priv fn url_base_dir(base: str) -> str {
+    let scheme_pos = try { base.find("://")? } catch { NotFound {} => return "" }
+    let clean = try {
+        let q = base.find("?")?
+        base[0u64..q].clone()
+    } catch { NotFound {} => base.clone() }
+    let raw = std.bytes.of_str(clean)
+    let last_slash = 0u64
+    for i in (scheme_pos + 3u64)..raw.len() {
+        if raw[i] == 47u8 { last_slash = i }
+    }
+    if last_slash > scheme_pos + 2u64 {
+        clean[0u64..(last_slash + 1u64)].clone()
+    } else {
+        "${clean}/"
+    }
+}
+
+priv fn resolve_href(base_url: str, raw_href: str) -> str {
+    let h = decode_entities_str(raw_href).trim()
+    if h.is_empty() { return "" }
+    let low = to_ascii_lower(h)
+    if low.starts_with("#") || low.starts_with("javascript:") || low.starts_with("mailto:") || low.starts_with("data:") {
+        return ""
+    }
+    let no_frag = try {
+        let fpos = h.find("#")?
+        h[0u64..fpos].clone()
+    } catch { NotFound {} => h.clone() }
+    if no_frag.is_empty() { return "" }
+    let resolved = if no_frag.starts_with("http://") || no_frag.starts_with("https://") {
+        no_frag
+    } else if no_frag.starts_with("//") {
+        if base_url.starts_with("http://") { "http:$no_frag" } else { "https:$no_frag" }
+    } else if no_frag.starts_with("/") {
+        let orig = url_origin(base_url)
+        if orig.is_empty() { "" } else { "$orig$no_frag" }
+    } else {
+        let bdir = url_base_dir(base_url)
+        if bdir.is_empty() { "" } else { "$bdir$no_frag" }
+    }
+    if resolved.starts_with("http://") || resolved.starts_with("https://") {
+        resolved
+    } else {
+        ""
+    }
+}
+
+priv fn extract_href_from_attrs(buf: [u8], start: u64, end: u64) -> str {
+    let i = start
+    while i + 5u64 < end {
+        if ascii_lower_byte(buf[i]) == 104u8 &&
+           ascii_lower_byte(buf[i + 1u64]) == 114u8 &&
+           ascii_lower_byte(buf[i + 2u64]) == 101u8 &&
+           ascii_lower_byte(buf[i + 3u64]) == 102u8 {
+            let prev_ok = i == start || is_ascii_space(buf[i - 1u64]) || buf[i - 1u64] == 34u8 || buf[i - 1u64] == 39u8
+            if prev_ok {
+                let j = i + 4u64
+                while j < end && is_ascii_space(buf[j]) { j += 1u64 }
+                if j < end && buf[j] == 61u8 {
+                    j += 1u64
+                    while j < end && is_ascii_space(buf[j]) { j += 1u64 }
+                    if j < end && (buf[j] == 34u8 || buf[j] == 39u8) {
+                        let q = buf[j]
+                        j += 1u64
+                        let vs = j
+                        while j < end && buf[j] != q { j += 1u64 }
+                        if j > vs {
+                            let b = std.bytes.Bytes.with_capacity(j - vs)
+                            for k in vs..j { b.push_byte(buf[k]) }
+                            return b.to_str() ?? ""
+                        }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    ""
+}
+
+pub fn extract_publish_date_fast(html: str) -> str {
+    let raw = std.bytes.of_str(html)
+    let n = if raw.len() < 16000u64 { raw.len() } else { 16000u64 }
+    let v = raw.view_of()
+    let markers: [str; 4] = ["article:published_time", "datePublished", "pubdate", "og:updated_time"]
+    for m_idx in 0..4u64 {
+        let pat = std.bytes.of_str(markers[m_idx])
+        let plen = pat.len()
+        if plen >= n { continue }
+        let first = ascii_lower_byte(pat[0])
+        let i = 0u64
+        while i + plen + 10u64 < n {
+            if ascii_lower_byte(v[i]) == first && bytes_eq_ci(v, i, pat.view_of()) {
+                let scan_end = if i + plen + 80u64 < n { i + plen + 80u64 } else { n }
+                let j = i + plen
+                while j + 10u64 <= scan_end {
+                    if v[j] == 50u8 && v[j + 1u64] == 48u8 &&
+                       is_digit_ascii(v[j + 2u64]) && is_digit_ascii(v[j + 3u64]) &&
+                       v[j + 4u64] == 45u8 &&
+                       is_digit_ascii(v[j + 5u64]) && is_digit_ascii(v[j + 6u64]) &&
+                       v[j + 7u64] == 45u8 &&
+                       is_digit_ascii(v[j + 8u64]) && is_digit_ascii(v[j + 9u64]) {
+                        let out = std.bytes.Bytes.with_capacity(10u64)
+                        for k in j..(j + 10u64) { out.push_byte(v[k]) }
+                        return out.to_str() ?? ""
+                    }
+                    j += 1u64
+                }
+            }
+            i += 1u64
+        }
+    }
+    ""
+}
+
+priv fn find_rawtext_close(buf: [u8], pos: u64, tag: str) -> u64 {
+    let n = buf.len()
+    let pat = std.bytes.of_str("</$tag")
+    let plen = pat.len()
+    let i = pos
+    while i + plen < n {
+        if buf[i] == 60u8 && buf[i + 1u64] == 47u8 && bytes_eq_ci(buf, i, pat.view_of()) {
+            let j = i + plen
+            while j < n && is_ascii_space(buf[j]) { j += 1u64 }
+            if j < n && buf[j] == 62u8 {
+                return j + 1u64
+            }
+        }
+        i += 1u64
+    }
+    n
+}
+
+pub fn extract_single_html(html: str, url: str) -> HtmlExtractResult {
+    let gated = is_gated_html(html)
+    let pub_date = extract_publish_date_fast(html)
+    let raw = std.bytes.of_str(html)
+    let v = raw.view_of()
+    let n = v.len()
+
+    let title_buf = std.bytes.Bytes.with_capacity(128u64)
+    let text_buf = std.bytes.Bytes.with_capacity(if n / 3u64 > 256u64 { n / 3u64 } else { 256u64 })
+    let links: Vec<str> = []
+    let seen_links: Set<str> = Set.new<str>()
+
+    let skip_depth: u64 = 0u64
+    let in_title = false
+    let title_done = false
+    let i: u64 = 0u64
+
+    while i < n {
+        let ch = v[i]
+        if ch == 60u8 {
+            if i + 3u64 < n && v[i + 1u64] == 33u8 && v[i + 2u64] == 45u8 && v[i + 3u64] == 45u8 {
+                let c = i + 4u64
+                while c + 2u64 < n {
+                    if v[c] == 45u8 && v[c + 1u64] == 45u8 && v[c + 2u64] == 62u8 {
+                        c += 3u64
+                        break
+                    }
+                    c += 1u64
+                }
+                i = if c >= n { n } else { c }
+                continue
+            }
+            let t_end = i + 1u64
+            let quote: u8 = 0u8
+            while t_end < n {
+                let tc = v[t_end]
+                if quote != 0u8 {
+                    if tc == quote { quote = 0u8 }
+                } else if tc == 34u8 || tc == 39u8 {
+                    quote = tc
+                } else if tc == 62u8 {
+                    break
+                }
+                t_end += 1u64
+            }
+            if t_end >= n {
+                break
+            }
+            let p = i + 1u64
+            let is_close = false
+            if p < t_end && v[p] == 47u8 {
+                is_close = true
+                p += 1u64
+            }
+            while p < t_end && is_ascii_space(v[p]) { p += 1u64 }
+            let name_start = p
+            while p < t_end && (is_alnum_ascii(v[p]) || v[p] == 45u8 || v[p] == 95u8) {
+                p += 1u64
+            }
+            let tag_b = std.bytes.Bytes.with_capacity(p - name_start)
+            for k in name_start..p { tag_b.push_byte(ascii_lower_byte(v[k])) }
+            let tag = tag_b.to_str() ?? ""
+            let self_close = t_end > i + 1u64 && v[t_end - 1u64] == 47u8
+
+            if !tag.is_empty() {
+                if is_close {
+                    if is_skip_tag(tag) && skip_depth > 0u64 {
+                        skip_depth -= 1u64
+                    } else if tag == "title" {
+                        in_title = false
+                        title_done = true
+                    } else if is_block_tag(tag) && skip_depth == 0u64 {
+                        text_buf.push_byte(32u8)
+                    }
+                } else {
+                    if (tag == "script" || tag == "style") && !self_close {
+                        i = find_rawtext_close(v, t_end + 1u64, tag)
+                        continue
+                    } else if is_skip_tag(tag) && !self_close {
+                        skip_depth += 1u64
+                    } else if tag == "title" && !self_close {
+                        in_title = true
+                    } else if tag == "a" && links.len() < 40u64 {
+                        let href = extract_href_from_attrs(v, p, t_end)
+                        if !href.is_empty() {
+                            let resolved = resolve_href(url, href)
+                            if !resolved.is_empty() && !seen_links.contains(resolved) {
+                                seen_links.insert(resolved.clone())
+                                links.push(move resolved)
+                            }
+                        }
+                    } else if is_block_tag(tag) && skip_depth == 0u64 {
+                        text_buf.push_byte(32u8)
+                    }
+                }
+            }
+            i = t_end + 1u64
+        } else if ch == 38u8 {
+            if skip_depth == 0u64 {
+                if in_title && !title_done {
+                    i = decode_entity_at(v, i, mut title_buf)
+                } else {
+                    i = decode_entity_at(v, i, mut text_buf)
+                }
+            } else {
+                i += 1u64
+            }
+        } else {
+            if skip_depth == 0u64 {
+                if in_title && !title_done {
+                    title_buf.push_byte(ch)
+                } else {
+                    text_buf.push_byte(ch)
+                }
+            }
+            i += 1u64
+        }
+    }
+
+    let raw_title = collapse_ws(title_buf.to_str() ?? "")
+    let title = if raw_title.len() > 200u64 {
+        let cut = raw_title.floor_char_boundary(200u64)
+        raw_title[0u64..cut].clone()
+    } else {
+        raw_title
+    }
+    let clean_text = collapse_ws(text_buf.to_str() ?? "")
+    let c_hash = sha256_hex(to_ascii_lower(clean_text))
+
+    HtmlExtractResult {
+        url: url.clone(),
+        title,
+        text: clean_text,
+        links,
+        publish_date: pub_date,
+        is_gated: gated,
+        content_hash: c_hash,
+        duplicate_of: -1,
+        similarity: 0.0,
+    }
+}
+
+@overflow(wrap)
+priv fn mix3_hash(a: u64, b: u64, c: u64) -> u64 {
+    let h = (a ^ 0x9e3779b97f4a7c15u64) * 0xbf58476d1ce4e5b9u64
+    h = (h ^ b) * 0x94d049bb133111ebu64
+    h = (h ^ c) * 0xbf58476d1ce4e5b9u64
+    h ^ (h >> 31u64)
+}
+
+@overflow(wrap)
+priv fn text_shingles(text: str) -> Vec<u64> {
+    let raw = std.bytes.of_str(text)
+    let n = raw.len()
+    let word_hashes: Vec<u64> = Vec.with_capacity<u64>(256u64)
+    let i = 0u64
+    while i < n {
+        while i < n && !is_alnum_ascii(raw[i]) { i += 1u64 }
+        let s = i
+        let wh: u64 = 14695981039346656037u64
+        while i < n && is_alnum_ascii(raw[i]) {
+            wh = (wh ^ ascii_lower_byte(raw[i]).to_u64()) * 1099511628211u64
+            i += 1u64
+        }
+        if i > s + 1u64 {
+            word_hashes.push(wh)
+            if word_hashes.len() >= 256u64 { break }
+        }
+    }
+    let sh: Vec<u64> = []
+    if word_hashes.len() >= 3u64 {
+        let seen: Set<u64> = Set.new<u64>()
+        for j in 0..(word_hashes.len() - 2u64) {
+            let h = mix3_hash(word_hashes[j], word_hashes[j + 1u64], word_hashes[j + 2u64])
+            if !seen.contains(h) {
+                seen.insert(h)
+                sh.push(h)
+            }
+        }
+    }
+    sh.sort()
+    sh
+}
+
+priv fn sorted_jaccard(a: [u64], b: [u64]) -> f64 {
+    let na = a.len()
+    let nb = b.len()
+    if na == 0 || nb == 0 { return 0.0 }
+    let ia = 0u64
+    let ib = 0u64
+    let inter = 0u64
+    while ia < na && ib < nb {
+        if a[ia] == b[ib] {
+            inter += 1u64
+            ia += 1u64
+            ib += 1u64
+        } else if a[ia] < b[ib] {
+            ia += 1u64
+        } else {
+            ib += 1u64
+        }
+    }
+    let uni = na + nb - inter
+    if uni == 0 { 0.0 } else { inter.to_f64() / uni.to_f64() }
+}
+
+pub fn extract_and_dedup_batch(inputs: Vec<HtmlPageInput>, threshold: f64) -> HtmlBatchOutput needs { std.tasks.Tasks } {
+    let extracted: Vec<HtmlExtractResult> = std.tasks.par_map<HtmlPageInput, HtmlExtractResult>(
+        inputs.view_of(),
+        |item: HtmlPageInput| -> HtmlExtractResult {
+            extract_single_html(item.html, item.url)
+        }
+    )
+    let shingles: Vec<Vec<u64>> = std.tasks.par_map<HtmlExtractResult, Vec<u64>>(
+        extracted.view_of(),
+        |res: HtmlExtractResult| -> Vec<u64> {
+            text_shingles(res.text)
+        }
+    )
+
+    let kept_indices: Vec<u64> = []
+    let hash_to_idx: Map<str, u64> = Map.new<str, u64>()
+    let dup_count = 0u64
+
+    for i in 0..extracted.len() {
+        let ch = extracted[i].content_hash.clone()
+        if !extracted[i].text.is_empty() && hash_to_idx.contains(ch) {
+            let orig_idx = try { hash_to_idx.get(ch)? } catch { NotFound {} => 0u64 }
+            extracted[i].duplicate_of = orig_idx.to_i64()
+            extracted[i].similarity = 1.0
+            dup_count += 1u64
+            continue
+        }
+        let best_idx: i64 = -1
+        let best_sim: f64 = 0.0
+        for k_i in 0..kept_indices.len() {
+            let ki = kept_indices[k_i]
+            let sim = sorted_jaccard(shingles[i].view_of(), shingles[ki].view_of())
+            if sim >= threshold && sim > best_sim {
+                best_sim = sim
+                best_idx = ki.to_i64()
+            }
+        }
+        if best_idx >= 0 {
+            extracted[i].duplicate_of = best_idx
+            extracted[i].similarity = best_sim
+            dup_count += 1u64
+        } else {
+            kept_indices.push(i)
+            if !extracted[i].text.is_empty() {
+                hash_to_idx.insert(move ch, i)
+            }
+        }
+    }
+
+    let total = extracted.len()
+    HtmlBatchOutput {
+        total,
+        unique_count: total - dup_count,
+        duplicates_collapsed: dup_count,
+        pages: extracted,
+    }
+}
+
+test "html extract strips script/nav and resolves links" {
+    let sample = "<html><head><title>Hello &amp; World</title><meta property=\"article:published_time\" content=\"2026-12-20T10:00:00Z\"></head><body><nav>Menu</nav><script>var x=1;</script><main><p>First paragraph.</p><a href=\"/docs/page#sec\">Link</a></main></body></html>"
+    let r = extract_single_html(sample, "https://example.com/blog/post")
+    assert r.title == "Hello & World"
+    assert r.text == "First paragraph. Link"
+    assert r.publish_date == "2026-12-20"
+    assert !r.is_gated
+    assert r.links.len() == 1
+    assert r.links[0] == "https://example.com/docs/page"
+}
+
+test "html gate detection catches cloudflare challenge" {
+    assert is_gated_html("<html><title>Just a moment...</title><body>cf-browser-verification</body></html>")
+    assert !is_gated_html("<html><title>Real Article</title><body><p>Normal text</p></body></html>")
+}

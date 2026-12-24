@@ -226,6 +226,25 @@ def cmd_v21(args) -> None:
     elif act == "bug-sweep":
         from omega_core.bug_sweep import run_bug_sweep
         res = run_bug_sweep()
+    elif act == "vault-scan":
+        from omega_core.bug_sweep import _find_omega_scan
+        import subprocess as _sp
+        _sb = _find_omega_scan(pathlib.Path(os.environ.get("OMEGA_REPO") or pathlib.Path(__file__).resolve().parent.parent))
+        _vdir = arg or "/sdcard/Documents/OmegaVault"
+        if _sb:
+            _pr = _sp.run([_sb, "vault-scan", _vdir], capture_output=True, text=True, timeout=30)
+            if _pr.returncode == 0 and _pr.stdout.strip():
+                res = json.loads(_pr.stdout)
+                res.setdefault("ok", True)
+            else:
+                res = {"ok": False, "error": _pr.stderr[:200]}
+        else:
+            res = {"ok": False, "error": "omega-scan binary not installed"}
+    elif act == "html-batch":
+        from omega_core.html_extract import extract_clean_text_batch
+        _pages = json.loads(pathlib.Path(arg).read_text(encoding="utf-8")) if (arg and pathlib.Path(arg).is_file()) else []
+        res = extract_clean_text_batch(_pages)
+        res.setdefault("ok", True)
     elif act == "wiring-audit":
         from omega_core.wiring_audit import audit_wiring
         res = audit_wiring()
