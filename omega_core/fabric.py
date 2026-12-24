@@ -161,7 +161,7 @@ def _agy_cli_auth_cached(paths: OmegaPaths | None = None, ttl_s: int = 300) -> b
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=4,
+            timeout=12,
         )
         combined = (r.stdout or "") + "\n" + (r.stderr or "")
         authed = (r.returncode == 0) and not _has_auth_error(combined)
@@ -326,74 +326,105 @@ def _load_fabric_gemini_key() -> str:
     return ""
 
 
-def _invoke_gemini_api_fallback(prompt: str, timeout_s: int = 12, model_name: str = "gemini-3.5-flash-lite") -> dict[str, Any]:
-    """Direct stdlib Gemini REST fallback using GEMINI_API_KEY when `agy` CLI is signed out."""
+def _invoke_gemini_api_fallback(
+    prompt: str,
+    timeout_s: int = 12,
+    model_name: str = "gemini-3.5-flash-lite",
+    *,
+    requested_model: str = "",
+) -> dict[str, Any]:
+    """Direct stdlib Gemini REST fallback first, then $0 llm_pool; ALWAYS discloses real model."""
     global _GEMINI_API_FAILED_ONCE
     import urllib.error
     import urllib.request
 
-    # Try multi-provider $0 llm_pool first (zero OpenRouter) before Gemini REST
+    req_m = requested_model or model_name
+    api_key = _load_fabric_gemini_key()
+    if api_key and not _GEMINI_API_FAILED_ONCE:
+        cand_models = []
+        base_req = infer_base_model(req_m)
+        if base_req in ("gemini-helium", "gemini-3.5-flash-lite", "gemini-3-flash-preview"):
+            cand_models.append(base_req)
+        for fallback_m in (model_name, "gemini-helium", "gemini-3.5-flash-lite"):
+            if fallback_m and fallback_m not in cand_models:
+                cand_models.append(fallback_m)
+        for cand_m in cand_models:
+            t0 = time.monotonic()
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{cand_m}:generateContent"
+            body = json.dumps({
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"maxOutputTokens": 2048},
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=max(5, int(timeout_s))) as resp:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                data = json.loads(raw)
+                cands = data.get("candidates") or []
+                parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+                text = "".join(str(pt.get("text") or "") for pt in parts).strip()
+                if text:
+                    return {
+                        "ok": True,
+                        "rc": 0,
+                        "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
+                        "text": text,
+                        "structured_output": None,
+                        "usage": data.get("usageMetadata") or {},
+                        "requested_model": req_m,
+                        "actual_model": cand_m,
+                        "actual_provider": "gemini_rest",
+                        "capability_drop_disclosed": infer_base_model(cand_m) != infer_base_model(req_m),
+                        "error": "",
+                    }
+            except urllib.error.HTTPError as exc:
+                if exc.code in (401, 403):
+                    _GEMINI_API_FAILED_ONCE = True
+                    break
+            except Exception as _exc:
+                _OMEGA_LOG.debug("suppressed %s in gemini_rest fallback: %s", type(_exc).__name__, _exc)
+
+    # Last-resort multi-provider $0 llm_pool (strictly discloses downgrade!)
     try:
         from . import llm_pool
         pool_res = llm_pool.call_free_llm(prompt, timeout_s=min(float(timeout_s), 12.0))
         if pool_res.get("ok") and pool_res.get("text"):
+            act_prov = str(pool_res.get("provider") or "llm_pool")
+            act_mod = str(pool_res.get("model") or act_prov)
             return {
                 "ok": True,
                 "rc": 0,
                 "latency_ms": float(pool_res.get("ms") or 0.0),
                 "text": str(pool_res["text"]),
                 "structured_output": None,
-                "usage": {"provider": str(pool_res.get("provider") or "llm_pool")},
+                "usage": {"provider": act_prov, "model": act_mod},
+                "requested_model": req_m,
+                "actual_model": f"{act_prov}:{act_mod}",
+                "actual_provider": act_prov,
+                "capability_drop_disclosed": True,
                 "error": "",
             }
     except Exception as _exc:
-        _OMEGA_LOG.debug("suppressed %s at fabric.py:346: %s", type(_exc).__name__, _exc)
+        _OMEGA_LOG.debug("suppressed %s at fabric.py llm_pool fallback: %s", type(_exc).__name__, _exc)
 
-    api_key = _load_fabric_gemini_key()
-    if not api_key or _GEMINI_API_FAILED_ONCE:
-        return {"ok": False, "rc": 401, "latency_ms": 0.0, "text": "", "structured_output": None, "usage": {}, "error": "no_gemini_api_key"}
-    t0 = time.monotonic()
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
-    body = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
-    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=max(5, int(timeout_s))) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-        data = json.loads(raw)
-        cands = data.get("candidates") or []
-        parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
-        text = "".join(str(pt.get("text") or "") for pt in parts).strip()
-        return {
-            "ok": bool(text),
-            "rc": 0 if text else 500,
-            "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
-            "text": text,
-            "structured_output": None,
-            "usage": data.get("usageMetadata") or {},
-            "error": "" if text else "empty_gemini_api_response",
-        }
-    except urllib.error.HTTPError as exc:
-        if exc.code in (401, 403):
-            _GEMINI_API_FAILED_ONCE = True
-        return {
-            "ok": False,
-            "rc": int(exc.code),
-            "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
-            "text": "",
-            "structured_output": None,
-            "usage": {},
-            "error": f"gemini_api_fallback_http_{exc.code}",
-        }
-    except Exception as exc:
-        return {
-            "ok": False,
-            "rc": 502,
-            "latency_ms": round((time.monotonic() - t0) * 1000.0, 1),
-            "text": "",
-            "structured_output": None,
-            "usage": {},
-            "error": f"gemini_api_fallback_error: {type(exc).__name__}",
-        }
+    return {
+        "ok": False,
+        "rc": 502,
+        "latency_ms": 0.0,
+        "text": "",
+        "structured_output": None,
+        "usage": {},
+        "requested_model": req_m,
+        "actual_model": "",
+        "actual_provider": "",
+        "capability_drop_disclosed": False,
+        "error": "gemini_api_and_llm_pool_unavailable",
+    }
 
 
 def invoke_agy(model_id: str, prompt: str, timeout_s: int = 25, json_schema: str | dict[str, Any] | None = None) -> dict[str, Any]:
@@ -401,7 +432,7 @@ def invoke_agy(model_id: str, prompt: str, timeout_s: int = 25, json_schema: str
     t0 = time.monotonic()
     if not _agy_cli_auth_cached():
         if _load_fabric_gemini_key():
-            fb = _invoke_gemini_api_fallback(prompt, timeout_s=timeout_s)
+            fb = _invoke_gemini_api_fallback(prompt, timeout_s=timeout_s, requested_model=model_id)
             if fb.get("ok"):
                 return fb
         return {
@@ -449,13 +480,18 @@ def invoke_agy(model_id: str, prompt: str, timeout_s: int = 25, json_schema: str
             }
         parsed = parse_agy_json_envelope(res.stdout or "")
         txt = parsed["text"]
+        ok_agy = res.returncode == 0 and (len(txt) > 0 or parsed["structured_output"] is not None)
         return {
-            "ok": res.returncode == 0 and (len(txt) > 0 or parsed["structured_output"] is not None),
+            "ok": ok_agy,
             "rc": res.returncode,
             "latency_ms": elapsed_ms,
             "text": txt,
             "structured_output": parsed["structured_output"],
             "usage": parsed["usage"],
+            "requested_model": model_id,
+            "actual_model": model_id if ok_agy else "",
+            "actual_provider": "agy" if ok_agy else "",
+            "capability_drop_disclosed": False,
             "error": (res.stderr or "")[:300],
         }
     except subprocess.TimeoutExpired:

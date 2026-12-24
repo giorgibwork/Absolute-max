@@ -108,14 +108,15 @@ def main() -> None:
             _cid_san = f"{_cid_san}-{hashlib.sha256(_cid.encode('utf-8')).hexdigest()[:8]}"
         _router_state_path = os.path.join(_p.state_dir, f"{_cid_san}_router.json")
         _router_state: dict = {}
-        try:
-            with open(_router_state_path, encoding="utf-8") as _rsf:
-                _loaded_state = json.load(_rsf)
-            if isinstance(_loaded_state, dict):
-                _router_state = _loaded_state
-        except Exception as _exc:
-            from omega_core.errors import swallow as _sw_state
-            _sw_state("pre_invoke_router_state_read", _exc, hot=True)
+        if os.path.isfile(_router_state_path):
+            try:
+                with open(_router_state_path, encoding="utf-8") as _rsf:
+                    _loaded_state = json.load(_rsf)
+                if isinstance(_loaded_state, dict):
+                    _router_state = _loaded_state
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw_state
+                _sw_state("pre_invoke_router_state_read", _exc, hot=True)
         _prev_digest = str(_router_state.get("pinned_digest") or "")
         _prev_goal_uh = str(_router_state.get("last_goal_sync_uh") or "")
         _prev_transcript_size = _router_state.get("transcript_size")

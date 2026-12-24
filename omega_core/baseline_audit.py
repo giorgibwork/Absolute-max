@@ -581,9 +581,15 @@ def _looks_like_stub_executable(path: Path) -> tuple[bool, str]:
         return True, f"read_failed:{type(exc).__name__}"
     if raw.startswith(b"\x7fELF") or raw.startswith(b"\xfe\xed\xfa") or raw.startswith(b"MZ"):
         return False, ""
-    text = raw.decode("utf-8", errors="ignore").lower()
+    text = raw.decode("utf-8", errors="ignore")
+    low = text.lower()
+    # Launcher wrappers (e.g. AntiGem's glibc opencode launcher) legitimately mention
+    # "not installed" inside an error guard around a real TARGET binary.
+    m_tgt = re.search(r'^\s*TARGET="([^"]+)"', text, re.MULTILINE)
+    if m_tgt and Path(m_tgt.group(1)).is_file() and Path(m_tgt.group(1)).stat().st_size >= 16384:
+        return False, ""
     for marker in _STUB_SCRIPT_MARKERS:
-        if marker in text:
+        if marker in low:
             return True, f"stub_marker:{marker}"
     return False, ""
 

@@ -1291,20 +1291,6 @@ def route_invocation(payload: dict[str, Any], paths: OmegaPaths | None = None) -
                             lane_b.append((_blk, False, "xml_atomic", _commit_scars))
 
             if not is_trivial:
-                try:
-                    from .skill_crystal import match_crystals, render_crystal_injection
-
-                    _seen_crystals = set(st.get("injected_crystals") or [])
-                    _cm = match_crystals(user_input, limit=2, paths=p, exclude_keys=_seen_crystals)
-                    if _cm:
-                        _ct = render_crystal_injection(user_input, limit=2, paths=p, exclude_keys=_seen_crystals)
-                        if _ct:
-                            _ckeys = [str(c["key"]) for c in _cm]
-                            def _commit_crystals(_kept: str, _ck: list[str] = _ckeys) -> None:
-                                st["injected_crystals"] = list(dict.fromkeys(list(st.get("injected_crystals") or []) + _ck))[-20:]
-                            lane_b.append((_ct, False, "xml_atomic", _commit_crystals))
-                except Exception as _exc:
-                    _omega_swallow("router_crystals", _exc, hot=True)
 
                 try:
                     from .ace_sidecar import proactive_check as _ace_check

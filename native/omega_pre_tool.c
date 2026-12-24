@@ -10,12 +10,14 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
 #include <signal.h>
+#include <time.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -311,10 +313,139 @@ static bool has_active_constraints_or_tx_fields(const char *buf, const char *too
     return false;
 }
 
+/* Stack-safe JSON string escape + basic secret prefix redaction for C spool logging. */
+static size_t json_esc_buf(char *dst, size_t cap, const char *src, size_t max_in) {
+    if (!dst || cap < 2) return 0;
+    size_t o = 0;
+    if (!src) { dst[0] = '\0'; return 0; }
+    size_t slen = strlen(src);
+    if (slen > max_in) slen = max_in;
+    for (size_t i = 0; i < slen && o + 6 < cap; i++) {
+        if ((strncmp(src + i, "ghp_", 4) == 0 || strncmp(src + i, "gho_", 4) == 0 ||
+             strncmp(src + i, "ghu_", 4) == 0 || strncmp(src + i, "ghs_", 4) == 0 ||
+             strncmp(src + i, "ghr_", 4) == 0 || strncmp(src + i, "sk-", 3) == 0 ||
+             strncmp(src + i, "AIza", 4) == 0) && o + 18 < cap) {
+            memcpy(dst + o, "[REDACTED_SECRET]", 17);
+            o += 17;
+            while (i < slen && (isalnum((unsigned char)src[i]) || src[i] == '_' || src[i] == '-')) i++;
+            if (i > 0) i--;
+            continue;
+        }
+        unsigned char c = (unsigned char)src[i];
+        if (c == '"' || c == '\\') { dst[o++] = '\\'; dst[o++] = (char)c; }
+        else if (c == '\n') { dst[o++] = '\\'; dst[o++] = 'n'; }
+        else if (c == '\r') { dst[o++] = '\\'; dst[o++] = 'r'; }
+        else if (c == '\t') { dst[o++] = '\\'; dst[o++] = 't'; }
+        else if (c < 0x20) { dst[o++] = ' '; }
+        else { dst[o++] = (char)c; }
+    }
+    dst[o] = '\0';
+    return o;
+}
+
+static void extract_json_str_field(const char *buf, const char *key, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+    if (!buf || !key) return;
+    const char *p = strstr(buf, key);
+    if (!p) return;
+    p += strlen(key);
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p != ':') return;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    if (*p != '"') return;
+    p++;
+    size_t i = 0;
+    while (*p && *p != '"' && i + 1 < out_sz) {
+        if (*p == '\\' && p[1]) { p++; }
+        out[i++] = *p++;
+    }
+    out[i] = '\0';
+}
+
+static void log_c_ledger_deny(const char *action_class, const char *reason, const char *raw_buf, bool flush_now) {
+    const char *ohome = getenv("OMEGA_HOME");
+    char sdir[768];
+    char spool[832];
+    if (ohome && ohome[0]) {
+        snprintf(sdir, sizeof(sdir), "%.700s/state", ohome);
+    } else {
+        snprintf(sdir, sizeof(sdir), "%.700s/.antigem/state", omega_home());
+    }
+    mkdir(sdir, 0700);
+    snprintf(spool, sizeof(spool), "%.760s/tool_errors.pending.jsonl", sdir);
+
+    char cid[80];
+    char tool[80];
+    char model[80];
+    extract_json_str_field(raw_buf, "\"conversationId\"", cid, sizeof(cid));
+    if (!cid[0]) snprintf(cid, sizeof(cid), "default");
+    if (!extract_tool_name(raw_buf ? raw_buf : "", tool, sizeof(tool))) tool[0] = '\0';
+    extract_json_str_field(raw_buf, "\"model\"", model, sizeof(model));
+    if (!model[0]) {
+        const char *em = getenv("OMEGA_MODEL");
+        if (em && em[0]) snprintf(model, sizeof(model), "%.79s", em);
+    }
+
+    char esc_cid[160], esc_tool[160], esc_model[160], esc_cls[128], esc_reason[512], esc_prev[512];
+    json_esc_buf(esc_cid, sizeof(esc_cid), cid, 64);
+    json_esc_buf(esc_tool, sizeof(esc_tool), tool, 64);
+    json_esc_buf(esc_model, sizeof(esc_model), model, 64);
+    json_esc_buf(esc_cls, sizeof(esc_cls), action_class ? action_class : "NATIVE_DENY", 64);
+    json_esc_buf(esc_reason, sizeof(esc_reason), reason ? reason : "", 240);
+    json_esc_buf(esc_prev, sizeof(esc_prev), raw_buf ? raw_buf : "", 220);
+
+    char line[2048];
+    long now = (long)time(NULL);
+    int n = snprintf(
+        line, sizeof(line),
+        "{\"ts\":%ld,\"conv_id\":\"%s\",\"model\":\"%s\",\"source\":\"omega-pre-tool\","
+        "\"tool\":\"%s\",\"decision\":\"deny\",\"error_class\":\"%s\","
+        "\"reason\":\"%s\",\"cmd_preview\":\"%s\"}\n",
+        now, esc_cid, esc_model, esc_tool, esc_cls, esc_reason, esc_prev
+    );
+    if (n > 0 && (size_t)n < sizeof(line)) {
+        int fd = open(spool, O_WRONLY | O_CREAT | O_APPEND, 0600);
+        if (fd >= 0) {
+            ssize_t _w = write(fd, line, (size_t)n);
+            (void)_w;
+            close(fd);
+        }
+    }
+
+    if (flush_now) {
+        pid_t fpid = fork();
+        if (fpid == 0) {
+            const char *repo = getenv("OMEGA_REPO");
+            char repo_buf[900];
+            if (repo && repo[0]) {
+                snprintf(repo_buf, sizeof(repo_buf), "%.890s", repo);
+            } else {
+                snprintf(repo_buf, sizeof(repo_buf), "%.850s/projects/Absolute-max", omega_home());
+            }
+            int dn = open("/dev/null", O_WRONLY);
+            if (dn >= 0) {
+                dup2(dn, STDOUT_FILENO);
+                dup2(dn, STDERR_FILENO);
+                close(dn);
+            }
+            char *pycode = "import sys; sys.path.insert(0, sys.argv[1]); from omega_core.error_ledger import flush_pending; flush_pending(render=True)";
+            char *fargv[] = {"python3", "-S", "-c", pycode, repo_buf, NULL};
+            execvp("python3", fargv);
+            _exit(127);
+        } else if (fpid > 0) {
+            int fst = 0;
+            while (waitpid(fpid, &fst, 0) < 0 && errno == EINTR) {}
+        }
+    }
+}
+
 /* Delegate full payload to python3 -S pre_tool_guard.py (fail-closed) */
 static int delegate_to_python(const char *buf, size_t len) {
     int pipefd[2];
     if (pipe(pipefd) != 0) {
+        log_c_ledger_deny("NATIVE_PIPE_FAIL", "Fail-closed: pipe failed in omega-pre-tool.", buf, false);
         puts("{\"decision\": \"deny\", \"reason\": \"Fail-closed: pipe failed in omega-pre-tool.\"}");
         return 0;
     }
@@ -323,6 +454,7 @@ static int delegate_to_python(const char *buf, size_t len) {
     if (pid < 0) {
         close(pipefd[0]);
         close(pipefd[1]);
+        log_c_ledger_deny("NATIVE_FORK_FAIL", "Fail-closed: fork failed in omega-pre-tool.", buf, false);
         puts("{\"decision\": \"deny\", \"reason\": \"Fail-closed: fork failed in omega-pre-tool.\"}");
         return 0;
     }
@@ -380,6 +512,7 @@ static int delegate_to_python(const char *buf, size_t len) {
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        log_c_ledger_deny("NATIVE_GUARD_EXIT", "Fail-closed: python pre_tool_guard exited abnormally.", buf, true);
         puts("{\"decision\": \"deny\", \"reason\": \"Fail-closed: python pre_tool_guard exited abnormally.\"}");
     }
     return 0;
@@ -389,6 +522,7 @@ int main(void) {
     signal(SIGPIPE, SIG_IGN);
     char *buf = malloc(MAX_FAST_BUF + 2);
     if (!buf) {
+        log_c_ledger_deny("NATIVE_OOM", "Fail-closed: OOM in omega-pre-tool.", NULL, false);
         puts("{\"decision\": \"deny\", \"reason\": \"Fail-closed: OOM in omega-pre-tool.\"}");
         return 0;
     }

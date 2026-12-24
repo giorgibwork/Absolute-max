@@ -11,10 +11,14 @@ from typing import Any
 from .errors import swallow as _omega_swallow
 
 _TLS = threading.local()
+_CURL_BROKEN = False
 
 
 def get_session() -> Any | None:
     """Return a thread-local warm curl_cffi.requests.Session, or None if unavailable."""
+    global _CURL_BROKEN
+    if _CURL_BROKEN:
+        return None
     sess = getattr(_TLS, "curl_session", None)
     if sess is not None:
         return sess
@@ -24,6 +28,10 @@ def get_session() -> Any | None:
         sess = _cr.Session(impersonate="chrome131")
         _TLS.curl_session = sess
         return sess
+    except ImportError as _exc:
+        _CURL_BROKEN = True
+        _omega_swallow("http_pool_session", _exc, hot=True)
+        return None
     except Exception as _exc:
         _omega_swallow("http_pool_session", _exc, hot=True)
         return None

@@ -174,6 +174,10 @@ class AsymmetricJury:
             fp = ex.submit(_run_prosecutor)
             builder_used, b_res = fb.result()
             prosecutor_used, p_res = fp.result()
+            if isinstance(b_res, dict) and b_res.get("actual_model"):
+                builder_used = str(b_res["actual_model"])
+            if isinstance(p_res, dict) and p_res.get("actual_model"):
+                prosecutor_used = str(p_res["actual_model"])
 
         j_prompt = (
             f"Today is {today}. Role: INDEPENDENT EVIDENCE JUDGE.\n"
@@ -187,14 +191,14 @@ class AsymmetricJury:
         )
         if _is_fatal_quota_or_auth(b_res) and _is_fatal_quota_or_auth(p_res):
             j_res = {"ok": False, "text": "", "error": b_res.get("error") or p_res.get("error")}
-            judge_used = judge_model
+            judge_used = str(j_res.get("actual_model") or judge_model) if isinstance(j_res, dict) else judge_model
         else:
             j_res = self.fabric.invoker(judge_model, j_prompt, timeout_s)
             if not j_res.get("ok") and not _is_fatal_quota_or_auth(j_res):
                 j_res = self.fabric.invoker("gemini-pro-orchestrator-neon", j_prompt, timeout_s)
                 judge_used = "gemini-pro-orchestrator-neon"
             else:
-                judge_used = judge_model
+                judge_used = str(j_res.get("actual_model") or judge_model) if isinstance(j_res, dict) else judge_model
 
         _rest_used = False
         if _is_fatal_quota_or_auth(b_res) or _is_fatal_quota_or_auth(p_res) or _is_fatal_quota_or_auth(j_res):
@@ -255,6 +259,35 @@ class AsymmetricJury:
             elif oc_res.get("error"):
                 _errs.append(oc_res["error"])
 
+        # Final live $0 multi-provider failover (llm_pool with 2-error shared-layer halt).
+        _capability_drop = bool(_rest_used or mode == "opencode_free_failover" or any(isinstance(r, dict) and r.get("capability_drop_disclosed") for r in (b_res, p_res, j_res)))
+        if not llm_ok and allow_opencode_failover and (positive_evidence or hostile_evidence):
+            try:
+                from .llm_pool import call_free_llm
+
+                lp_res = call_free_llm(
+                    f"Today is {today}. Question: {question}\n\n"
+                    f"POSITIVE EVIDENCE:\n{positive_evidence[:3800]}\n\n"
+                    f"HOSTILE EVIDENCE:\n{(hostile_evidence or positive_evidence)[:2800]}\n\n"
+                    "Start line 1 with `NEXT:` and use headings: `## Evidence`, "
+                    "`## Contrarian / Non-Consensus Point`, `## Falsification Check`, `## UNVERIFIED`.",
+                    max_tokens=900,
+                    timeout_s=min(20.0, float(timeout_s)),
+                )
+                if lp_res.get("ok") and str(lp_res.get("text") or "").strip():
+                    final_md = str(lp_res["text"]).strip()
+                    llm_ok = True
+                    mode = "llm_pool_free_failover"
+                    _capability_drop = True
+                    used_m = f"{lp_res.get('provider')}:{lp_res.get('model')}"
+                    builder_used = prosecutor_used = judge_used = used_m
+                elif lp_res.get("shared_failure_detected"):
+                    _errs.append(f"llm_pool_shared_failure:{lp_res.get('shared_error_signature')}")
+            except Exception as _exc:
+                from .errors import swallow as _sw
+
+                _sw("jury_llm_pool_failover", _exc, hot=True)
+
         gate_passed = None
         gate_py = os.path.join(self.tools_dir, "non_consensus_gate.py")
         if final_md and os.path.exists(gate_py):
@@ -306,6 +339,7 @@ class AsymmetricJury:
             "fallback_report_available": bool(final_md),
             "verdict_status": "LLM_VERIFIED" if llm_ok else "UNAVAILABLE_FALLBACK",
             "mode": mode,
+            "capability_drop_disclosed": _capability_drop,
             "error": _errs[0] if _errs and not llm_ok else "",
             "builder_model": builder_used,
             "prosecutor_model": prosecutor_used,

@@ -345,8 +345,9 @@ def check_unwired_new_modules(
                         mod = Path(ln).stem
                         if not mod.startswith("_") and (core_dir / f"{mod}.py").is_file():
                             new_mods.append(mod)
-        except Exception:
-            pass
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("anti_template_git_probe", _exc, hot=True)
         # Also catch untracked files in omega_core/
         try:
             proc_u = subprocess.run(
@@ -363,8 +364,9 @@ def check_unwired_new_modules(
                         mod = Path(ln).stem
                         if not mod.startswith("_") and mod not in new_mods and (core_dir / f"{mod}.py").is_file():
                             new_mods.append(mod)
-        except Exception:
-            pass
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("anti_template_git_probe", _exc, hot=True)
 
     unwired = [
         {"code": "UNWIRED_BLOAT_MODULE", "module": f"omega_core/{m}.py", "detail": f"Module '{m}' is not reachable from cli.py or adapters/antigem/*.py runtime hooks."}

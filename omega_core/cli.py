@@ -1083,6 +1083,15 @@ def _build_power_kit_parser() -> argparse.ArgumentParser:
     pd2m.add_argument("--json", action="store_true")
     pd2m.set_defaults(func=cmd_doc2md)
 
+    pcam = sub.add_parser("camoufox", help="Native ARM64 Camoufox Tier-2 headless browser (setup/status/version/fetch/stop)")
+    pcam.add_argument("action", choices=["setup", "status", "version", "fetch", "stop"])
+    pcam.add_argument("url", nargs="?", default="")
+    pcam.add_argument("--force", action="store_true")
+    pcam.add_argument("--timeout", type=int, default=25)
+    pcam.add_argument("--wait-js", type=float, default=1.5)
+    pcam.add_argument("--max-chars", type=int, default=1200)
+    pcam.set_defaults(func=cmd_camoufox)
+
     pcrit = sub.add_parser("critic", help="$0 fresh-context skeptical critic (Tier-0 + Gemini REST)")
     pcrit.add_argument("--request", default="")
     pcrit.add_argument("--draft", default="")
@@ -1258,6 +1267,7 @@ def cmd_critic(args) -> None:
 
 def cmd_code_run(args) -> None:
     """Fast warm-daemon Code Mode one-shot runner (`omega code-run -c <code>`)."""
+    import traceback as _tb
     from omega_core.bg_supervisor import new_scratch
 
     rest = list(getattr(args, "rest", []) or [])
@@ -1268,10 +1278,101 @@ def cmd_code_run(args) -> None:
         sys.argv = ["omega-code", *rest[2:]]
         try:
             exec(compile(code, "<omega-code>", "exec"), {"__name__": "__main__"})
+        except SystemExit as _se:
+            _ec = _se.code if isinstance(_se.code, int) else (0 if _se.code is None else 1)
+            if _ec != 0:
+                try:
+                    from omega_core.error_ledger import record_error_event
+
+                    record_error_event(
+                        source="omega-code",
+                        tool="omega-code",
+                        decision="error",
+                        exit_code=_ec,
+                        error_class="SystemExit",
+                        reason=f"omega-code exited with code {_ec}" + (f": {_se.code}" if not isinstance(_se.code, int) else ""),
+                        cmd_preview=code[:500],
+                        conv_id=os.environ.get("OMEGA_CONV_ID", "default"),
+                    )
+                except Exception as _lexc:
+                    sys.stderr.write(f"[omega-code] ledger write skipped: {_lexc}\n")
+            raise
+        except Exception as _exc:
+            try:
+                from omega_core.error_ledger import record_error_event
+
+                record_error_event(
+                    source="omega-code",
+                    tool="omega-code",
+                    decision="error",
+                    exit_code=1,
+                    error_class=type(_exc).__name__,
+                    reason=_tb.format_exc()[-2500:] or f"{type(_exc).__name__}: {_exc}",
+                    cmd_preview=code[:500],
+                    conv_id=os.environ.get("OMEGA_CONV_ID", "default"),
+                )
+            except Exception as _lexc:
+                sys.stderr.write(f"[omega-code] ledger write skipped: {_lexc}\n")
+            raise
         finally:
             sys.argv = old_argv
     else:
         raise SystemExit(2)
+
+
+def cmd_errors(args) -> None:
+    """Inspect, flush, or re-render the unified Error & Tool-Denial Ledger."""
+    from omega_core.error_ledger import (
+        flush_pending,
+        get_error_stats,
+        query_errors,
+        render_markdown_digest,
+        tool_errors_md_path,
+    )
+
+    rest = list(getattr(args, "rest", []) or [])
+    ep = argparse.ArgumentParser(prog="omega errors", description="Unified Error & Tool-Denial Ledger")
+    ep.add_argument("action", nargs="?", default="tail", choices=("tail", "stats", "flush", "render"))
+    ep.add_argument("limit", nargs="?", type=int, default=25)
+    ep.add_argument("--all", action="store_true", help="Include synthetic test events (is_test=1)")
+    ep.add_argument("--source", default="", help="Filter by source (e.g. pre_tool_guard, post_tool_audit, stop_verify)")
+    ep.add_argument("--conv", default="", help="Filter by conversation ID")
+    ep.add_argument("--flush", action="store_true", help="Drain native C spool into tool_errors.db")
+    ep.add_argument("--render", action="store_true", help="Force re-render TOOL_ERRORS.md")
+    ep.add_argument("--stats", action="store_true", help="Show aggregate stats")
+    ep.add_argument("--json", action="store_true", help="Print JSON output")
+    parsed = ep.parse_args(rest)
+
+    if parsed.flush or parsed.action == "flush":
+        drained = flush_pending(render=True)
+        _jprint({"ok": True, "drained": drained, "md": tool_errors_md_path()})
+        return
+    if parsed.render or parsed.action == "render":
+        md = render_markdown_digest()
+        _jprint({"ok": True, "md": md})
+        return
+    if parsed.stats or parsed.action == "stats":
+        _jprint(get_error_stats())
+        return
+    rows = query_errors(
+        limit=max(1, int(parsed.limit)),
+        include_test=bool(parsed.all),
+        source=parsed.source,
+        conv_id=parsed.conv,
+    )
+    if parsed.json:
+        _jprint({"ok": True, "count": len(rows), "events": rows})
+        return
+    if not rows:
+        print("No matching error events.")
+        return
+    for r in rows:
+        ec = f" exit={r['exit_code']}" if r.get("exit_code") is not None else ""
+        print(
+            f"#{r['id']} {r['ts_iso']} [{r['source']}] {r['tool']} "
+            f"{r['decision']}{ec} {r['error_class']} model={r['model'] or '-'} "
+            f"conv={(r['conv_id'] or '-')[:12]} | {r['reason'][:160]}"
+        )
 
 
 def cmd_goal(args) -> None:
@@ -1386,6 +1487,7 @@ _PASSTHROUGH_DISPATCH = {
     "policy": cmd_policy,
     "bg": cmd_bg,
     "code-run": cmd_code_run,
+    "errors": cmd_errors,
     "outer-loop": cmd_outer_loop,
     "ralph": cmd_ralph,
     "distill": cmd_distill,
@@ -1555,10 +1657,55 @@ def cmd_harness_eval(args) -> None:
         raise SystemExit(1)
 
 
+def cmd_camoufox(args) -> None:
+    """Native ARM64 Camoufox Tier-2 browser controller."""
+    from omega_core import camoufox_tier2
+
+    act = str(args.action)
+    if act == "setup":
+        res = camoufox_tier2.setup_camoufox(force_download=bool(getattr(args, "force", False)))
+        _jprint(res)
+        if not res.get("ok"):
+            raise SystemExit(1)
+        return
+    if act == "status":
+        _jprint(camoufox_tier2.status())
+        return
+    if act == "stop":
+        _jprint(camoufox_tier2.stop("cli"))
+        return
+    if act == "version":
+        res = camoufox_tier2.run_camoufox_version()
+        _jprint(res)
+        if not res.get("ok"):
+            raise SystemExit(1)
+        return
+    if act == "fetch":
+        url = str(getattr(args, "url", "") or "").strip()
+        if not url:
+            _jprint({"ok": False, "error": "camoufox fetch requires a URL"})
+            raise SystemExit(2)
+        res = camoufox_tier2.fetch_page(
+            url,
+            timeout_s=int(getattr(args, "timeout", 25) or 25),
+            wait_js_s=float(getattr(args, "wait_js", 1.5) or 1.5),
+        )
+        max_c = int(getattr(args, "max_chars", 1200) or 1200)
+        preview = dict(res)
+        if isinstance(preview.get("text"), str) and len(preview["text"]) > max_c:
+            preview["html_len"] = len(preview["text"])
+            preview["text_preview"] = preview["text"][:max_c]
+            del preview["text"]
+        _jprint(preview)
+        camoufox_tier2.stop("cli_oneshot")
+        if not res.get("ok"):
+            raise SystemExit(1)
+
+
 _POWER_KIT_CMDS = frozenset({
     "translate", "lang", "yt", "doc2md", "critic", "harness-eval",
     "codegraph-mcp", "raw", "capabilities", "maximize", "doc-retrieve",
-    "mission", "handoff",
+    "mission", "handoff", "camoufox",
 }) | _EXTRA_CMDS
 
 

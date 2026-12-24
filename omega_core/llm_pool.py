@@ -52,8 +52,17 @@ def reset_cooldowns() -> None:
 def _build_providers() -> list[dict[str, Any]]:
     providers: list[dict[str, Any]] = []
 
-    if os.environ.get("GEMINI_API_KEY"):
-        gkey = os.environ["GEMINI_API_KEY"]
+    gkey = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not gkey and not os.environ.get("OMEGA_HOME"):
+        _ep = os.path.expanduser("~/.omega_env")
+        if os.path.isfile(_ep):
+            try:
+                _m = re.search(r"^(?:export\s+)?GEMINI_API_KEY=([^\s#]+)", open(_ep, encoding="utf-8", errors="ignore").read(), re.M)
+                if _m:
+                    gkey = _m.group(1).strip().strip('"').strip("'")
+            except OSError:
+                gkey = ""
+    if gkey:
         providers.append({
             "name": "gemini_flash",
             "kind": "gemini_native",
@@ -192,7 +201,7 @@ def _call_gemini_native(
     timeout_s: float | None = None,
     json_mode: bool = False,
 ) -> str:
-    gen_cfg: dict[str, Any] = {"maxOutputTokens": max_tokens, "temperature": 0.3}
+    gen_cfg: dict[str, Any] = {"maxOutputTokens": max(max_tokens, 2048), "temperature": 0.3}
     if json_mode:
         gen_cfg["responseMimeType"] = "application/json"
         gen_cfg["maxOutputTokens"] = max(max_tokens, 4096)
@@ -290,6 +299,9 @@ def call_free_llm(
     """Call the first healthy $0 provider in the fallback pool with circuit breaking."""
     t_total = time.monotonic()
     attempts: list[dict[str, Any]] = []
+    err_sig_counts: dict[str, int] = {}
+    shared_failure_sig = ""
+    primary_seen = False
     for prov in _build_providers():
         if not allow_local and prov["name"] == "local_omega_llm":
             continue
@@ -325,6 +337,9 @@ def call_free_llm(
                     "ms": round((time.monotonic() - t0) * 1000, 1),
                     "total_ms": round((time.monotonic() - t_total) * 1000, 1),
                     "attempts": attempts,
+                    "capability_drop_disclosed": primary_seen,
+                    "shared_failure_detected": False,
+                    "shared_error_signature": "",
                 }
             _mark_failed(prov["name"], 30.0)
             attempts.append({"provider": prov["name"], "status": "empty_response"})
@@ -336,11 +351,19 @@ def call_free_llm(
             else:
                 cd = _COOLDOWN_SEC
             _mark_failed(prov["name"], cd)
+            primary_seen = True
+            sig = f"{type(exc).__name__}:{str(exc)[:60].strip().lower()}"
+            err_sig_counts[sig] = err_sig_counts.get(sig, 0) + 1
             attempts.append({
                 "provider": prov["name"],
                 "status": "error",
                 "error": f"{type(exc).__name__}: {str(exc)[:100]}",
+                "signature": sig,
             })
+            # Stop retry storms: 2 identical failures across providers -> diagnose shared layer.
+            if err_sig_counts[sig] >= 2:
+                shared_failure_sig = sig
+                break
         finally:
             if local_acquired:
                 _LOCAL_LLM_LOCK.release()
@@ -353,4 +376,7 @@ def call_free_llm(
         "ms": 0.0,
         "total_ms": round((time.monotonic() - t_total) * 1000, 1),
         "attempts": attempts,
+        "capability_drop_disclosed": bool(attempts),
+        "shared_failure_detected": bool(shared_failure_sig),
+        "shared_error_signature": shared_failure_sig,
     }

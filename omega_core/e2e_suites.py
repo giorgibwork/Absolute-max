@@ -140,21 +140,45 @@ def _run_suite_endurance() -> dict[str, Any]:
 
 
 def rehearse_complete_rollback() -> dict[str, Any]:
-    """Rehearse rollback to pre-apex and phase1 snapshots in throwaway worktrees."""
+    """Rehearse rollback to Phase I / origin baseline commits in throwaway worktrees."""
     results: dict[str, Any] = {}
     with tempfile.TemporaryDirectory() as td:
-        for ref in ("backup/pre-apex-maximization", "snapshot/phase1-7iter-baseline"):
-            wt = os.path.join(td, ref.replace("/", "_"))
-            p_add = subprocess.run(["git", "worktree", "add", "--detach", wt, ref], cwd=str(REPO), capture_output=True, text=True)
+        for ref in ("1b415c7", "ec2ab6b"):
+            wt = os.path.join(td, f"wt_{ref}")
+            p_add = subprocess.run(
+                ["git", "worktree", "add", "--detach", wt, ref],
+                cwd=str(REPO),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
             if p_add.returncode != 0:
                 results[ref] = {"ok": False, "error": p_add.stderr.strip()}
                 continue
             try:
-                sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=wt, text=True).strip()
-                py_ok = subprocess.run([sys.executable, "-m", "py_compile", "omega_core/cli.py"], cwd=wt, capture_output=True).returncode == 0
+                sha = subprocess.check_output(
+                    ["git", "rev-parse", "--short", "HEAD"],
+                    cwd=wt,
+                    text=True,
+                    timeout=10,
+                ).strip()
+                py_ok = (
+                    subprocess.run(
+                        [sys.executable, "-m", "py_compile", "omega_core/cli.py"],
+                        cwd=wt,
+                        capture_output=True,
+                        timeout=30,
+                    ).returncode
+                    == 0
+                )
                 results[ref] = {"ok": py_ok, "sha": sha, "py_compile_cli_ok": py_ok}
             finally:
-                subprocess.run(["git", "worktree", "remove", "--force", wt], cwd=str(REPO), capture_output=True)
+                subprocess.run(
+                    ["git", "worktree", "remove", "--force", wt],
+                    cwd=str(REPO),
+                    capture_output=True,
+                    timeout=30,
+                )
     return {"ok": all(v.get("ok") for v in results.values()) and len(results) == 2, "rehearsed_refs": results}
 
 

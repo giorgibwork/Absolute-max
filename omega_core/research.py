@@ -157,13 +157,14 @@ CN_CONCEPT_ALIASES: list[tuple[re.Pattern[str], str, tuple[str, ...]]] = [
 
 # Rich Native Russian Technical, Hardware, Networking & AI Practitioner Dictionary
 RU_CONCEPT_ALIASES: list[tuple[re.Pattern[str], str, tuple[str, ...]]] = [
-    (re.compile(r"\b(?:poco\s+f6(?:\s+pro)?|vermeer|redmi\s*k70)\b", re.IGNORECASE), "Redmi K70 POCO F6 Pro", ("k70", "poco", "redmi")),
-    (re.compile(r"\b(?:snapdragon\s*8\s*gen\s*2|sd8g2|8g2|sm8550)\b", re.IGNORECASE), "Snapdragon 8 Gen 2", ("snapdragon", "8 gen 2")),
-    (re.compile(r"\b(?:hyperos|miui)\b", re.IGNORECASE), "HyperOS MIUI", ("hyperos", "miui")),
-    (re.compile(r"\b(?:touch\s*sampling|touch\s*latency|touchscreen|touch|swipe|strafe|sensitivity)\b", re.IGNORECASE), "задержка касания тачскрин отзывчивость", ("задержка касания", "касания", "тачскрин")),
-    (re.compile(r"\b(?:thermal|throttl\w*|overheat|cooling)\b", re.IGNORECASE), "троттлинг перегрев охлаждение", ("троттлинг", "перегрев")),
-    (re.compile(r"\b(?:frame\s*pacing|stutter|frametime|jank|fps)\b", re.IGNORECASE), "фреймтайм просадки fps", ("фреймтайм", "просадки")),
-    (re.compile(r"\b(?:bufferbloat|jitter|network\s*latency|ping)\b", re.IGNORECASE), "джиттер задержка сети оптимизация", ("джиттер", "задержка сети")),
+    (re.compile(r"(?:\b(?:poco\s+f6(?:\s+pro)?|vermeer|redmi\s*k70)\b|红米\s*k70|\bk70\b)", re.IGNORECASE), "Redmi K70 POCO F6 Pro", ("k70", "poco", "redmi")),
+    (re.compile(r"(?:\b(?:snapdragon\s*8\s*gen\s*2|sd8g2|8g2|sm8550)\b|骁龙\s*8\s*gen\s*2)", re.IGNORECASE), "Snapdragon 8 Gen 2", ("snapdragon", "8 gen 2")),
+    (re.compile(r"(?:\b(?:hyperos\s*3?|miui)\b|澎湃\s*os\s*3?)", re.IGNORECASE), "HyperOS MIUI", ("hyperos", "miui")),
+    (re.compile(r"(?:\b(?:touch\s*sampling|touch\s*latency|touchscreen|touch|swipe|strafe|sensitivity)\b|触控|跟手性|滑屏|断触)", re.IGNORECASE), "задержка касания тачскрин отзывчивость", ("задержка касания", "касания", "тачскрин")),
+    (re.compile(r"(?:\b(?:thermal|throttl\w*|overheat|cooling)\b|温控|降频|散热)", re.IGNORECASE), "троттлинг перегрев охлаждение", ("троттлинг", "перегрев")),
+    (re.compile(r"(?:\b(?:frame\s*pacing|stutter|frametime|jank|fps|120fps|240fps)\b|锁帧|掉帧|帧率)", re.IGNORECASE), "фреймтайм просадки 120fps", ("фреймтайм", "просадки", "120fps")),
+    (re.compile(r"(?:\b(?:roblox|clientappsettings|fastflag)\b)", re.IGNORECASE), "Roblox 120fps оптимизация", ("roblox", "clientappsettings")),
+    (re.compile(r"(?:\b(?:bufferbloat|jitter|network\s*latency|ping)\b|网络抖动|延迟)", re.IGNORECASE), "джиттер задержка сети оптимизация", ("джиттер", "задержка сети")),
     (re.compile(r"\b(?:agent|harness|llm|ai|model)\b", re.IGNORECASE), "ИИ агенты архитектура LLM", ()),
     (re.compile(r"\b(?:prompt|context)\b", re.IGNORECASE), "контекст промпт инженерия", ("промпт",)),
     (re.compile(r"\b(?:scrap\w*|crawl\w*)\b", re.IGNORECASE), "парсинг скрапинг обход", ("парсинг", "скрапинг")),
@@ -171,6 +172,43 @@ RU_CONCEPT_ALIASES: list[tuple[re.Pattern[str], str, tuple[str, ...]]] = [
     (re.compile(r"\b(?:issue|bug|failure|crash)\b", re.IGNORECASE), "проблемы ошибки разбор", ()),
     (re.compile(r"\b(?:optimiz\w*|tuning|latency)\b", re.IGNORECASE), "оптимизация настройка", ()),
 ]
+
+# Bidirectional CJK -> clean English technical anchor map so English lanes never starve on Chinese queries
+_CJK_TO_EN_TECH: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"红米\s*k70", re.IGNORECASE), "Redmi K70 POCO F6 Pro"),
+    (re.compile(r"骁龙\s*8\s*gen\s*2", re.IGNORECASE), "Snapdragon 8 Gen 2"),
+    (re.compile(r"澎湃\s*os\s*3", re.IGNORECASE), "HyperOS 3"),
+    (re.compile(r"澎湃\s*os\s*2", re.IGNORECASE), "HyperOS 2"),
+    (re.compile(r"澎湃\s*os", re.IGNORECASE), "HyperOS"),
+    (re.compile(r"游戏工具箱", re.IGNORECASE), "Game Turbo"),
+    (re.compile(r"触控采样率|触控延迟|触控调度|触控", re.IGNORECASE), "touch latency"),
+    (re.compile(r"跟手性|滑屏灵敏度", re.IGNORECASE), "touch responsiveness"),
+    (re.compile(r"边缘防误触|防误触", re.IGNORECASE), "edge rejection"),
+    (re.compile(r"断触", re.IGNORECASE), "touch drop"),
+    (re.compile(r"温控|降频", re.IGNORECASE), "thermal throttle"),
+    (re.compile(r"锁帧|掉帧|帧率波动|帧率", re.IGNORECASE), "120fps frame pacing"),
+    (re.compile(r"散热", re.IGNORECASE), "cooling"),
+    (re.compile(r"酷安", re.IGNORECASE), "Xiaomi"),
+    (re.compile(r"调度", re.IGNORECASE), "scheduler"),
+]
+
+
+def _normalize_cjk_tech_terms(text: str) -> str:
+    """Replace domain-specific Chinese hardware/OS terms before translation or English search."""
+    out = str(text or "")
+    for rx, repl in _CJK_TO_EN_TECH:
+        out = rx.sub(f" {repl} ", out)
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def extract_english_query(question: str, max_terms: int = 4) -> str:
+    """Return a clean ASCII/Latin technical query for English lanes (GitHub/HN/Reddit/arXiv/SO)."""
+    norm = _normalize_cjk_tech_terms(question)
+    latin_only = re.sub(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff]+", " ", norm)
+    latin_only = re.sub(r"\s+", " ", latin_only).strip()
+    if latin_only:
+        return extract_anchor_terms(latin_only, max_terms=max_terms)
+    return extract_anchor_terms(question, max_terms=max_terms)
 
 # Idiomatic Chinese expansion map across 14 technical & personal domains
 ZH_TERM_MAP: list[tuple[re.Pattern[str], str]] = [
@@ -395,31 +433,32 @@ def expand_japanese_query(question: str) -> str:
     """Build a tight Japanese query for Qiita / Zenn practitioner search."""
     if re.search(r"[\u3040-\u30ff]", question):
         return extract_anchor_terms(question, max_terms=3)
+    norm_q = _normalize_cjk_tech_terms(question)
     for rx, ja in JA_TERM_MAP:
-        if rx.search(question):
+        if rx.search(norm_q):
             ja_anchor = ja.split()[0]
-            core_en = extract_anchor_terms(question, max_terms=2)
+            core_en = extract_english_query(norm_q, max_terms=2)
             return f"{core_en} {ja_anchor}".strip()
     try:
         from omega_core.translate import translate_query as _tr_q
-        tr_ja = _tr_q(question, "ja")
+        tr_ja = _tr_q(norm_q, "ja")
         if tr_ja and re.search(r"[\u3040-\u30ff\u4e00-\u9fff]", tr_ja):
             return tr_ja[:80]
     except Exception as _exc:
         _omega_swallow("research_tr_ja", _exc, hot=True)
-    core_en = extract_anchor_terms(question, max_terms=2)
+    core_en = extract_english_query(norm_q, max_terms=2)
     return f"{core_en} 実践".strip()
 
 
 def expand_russian_query(question: str) -> str:
-    """Build a native Russian practitioner query for Habr / Russian systems & biomechanics search."""
+    """Build a native Russian practitioner query for Habr / 4PDA / Russian systems & biomechanics search."""
     if re.search(r"[\u0400-\u04ff]", question):
         return extract_anchor_terms(question, max_terms=4)
+    norm_q = _normalize_cjk_tech_terms(question)
     ru_terms: list[str] = []
     seen: set[str] = set()
     for rx, mapped, _ in RU_CONCEPT_ALIASES:
-        if rx.search(question):
-            # Prefer Russian Cyrillic phrases (or hardware model like Redmi K70) without English fluff
+        if rx.search(question) or rx.search(norm_q):
             toks = mapped.split()
             for tok in toks[:2]:
                 k = tok.lower()
@@ -428,44 +467,51 @@ def expand_russian_query(question: str) -> str:
                     ru_terms.append(tok)
     cyrillic_terms = [t for t in ru_terms if re.search(r"[\u0400-\u04ff]", t)]
     if len(cyrillic_terms) >= 2:
-        # Keep hardware anchor if present (e.g. Redmi K70) + top Cyrillic technical terms
         hw = [t for t in ru_terms if not re.search(r"[\u0400-\u04ff]", t)][:2]
         return " ".join((hw + cyrillic_terms)[:4])
     for rx, ru in RU_TERM_MAP:
-        if rx.search(question):
+        if rx.search(norm_q):
             ru_anchor = " ".join(ru.split()[:2])
-            core_en = extract_anchor_terms(question, max_terms=2)
+            core_en = extract_english_query(norm_q, max_terms=2)
             return f"{core_en} {ru_anchor}".strip()
     try:
         from omega_core.translate import translate_query as _tr_q
-        tr_ru = _tr_q(question, "ru")
+        tr_ru = _tr_q(norm_q, "ru")
         if tr_ru and re.search(r"[\u0400-\u04ff]", tr_ru):
             return tr_ru[:90]
     except Exception as _exc:
         _omega_swallow("research_tr_ru", _exc, hot=True)
-    core_en = extract_anchor_terms(question, max_terms=2)
+    core_en = extract_english_query(norm_q, max_terms=2)
     return f"{core_en} разбор".strip()
 
 
-def native_chinese_query(question: str, *, max_terms: int = 6) -> str:
-    """Dynamic native Chinese query for ANY topic the AI asks (live cached translation first, static map offline fallback)."""
+def native_chinese_query(question: str, *, max_terms: int = 4) -> str:
+    """Dynamic native Chinese query for ANY topic (tight 2-4 Hanzi/model tokens to prevent search starvation)."""
     if re.search(r"[\u4e00-\u9fff]", question):
-        return " ".join(question.strip().split())[:100]
+        toks = [t for t in question.strip().split() if t.strip()]
+        cjk_toks = [t for t in toks if re.search(r"[\u4e00-\u9fff]", t)]
+        if len(cjk_toks) >= 2:
+            return " ".join(cjk_toks[:max_terms])[:80]
+        return " ".join(toks[:max_terms])[:80]
     q_norm = re.sub(r"\b(?:poco\s+f6(?:\s+pro)?|vermeer)\b", "红米K70", question, flags=re.IGNORECASE)
+    primary = _collect_alias_terms(question, CN_CONCEPT_ALIASES)
+    if len(primary) >= 2:
+        return " ".join(primary[:max_terms])
+    # Check full concept alias terms BEFORE machine translation so domain terms
+    # (e.g. 红米K70 澎湃OS 触控采样率 跟手性 温控) never degrade into literal gibberish.
+    full_alias = _collect_alias_full_terms(question, CN_CONCEPT_ALIASES)
+    if len(full_alias) >= 2:
+        return " ".join(full_alias[:max_terms])
     try:
         from omega_core.translate import translate_query as _tr_q
         tr_zh = _tr_q(q_norm, "zh-CN")
         if tr_zh and re.search(r"[\u4e00-\u9fff]", tr_zh):
-            # Strip leftover English words if pure Hanzi/model query is cleaner
-            return tr_zh.strip()[:90]
+            return tr_zh.strip()[:80]
     except Exception as _exc:
         _omega_swallow("research_native_tr_zh", _exc, hot=True)
-    primary = _collect_alias_terms(question, CN_CONCEPT_ALIASES)
     if primary:
-        if len(primary) == 1:
-            full = _collect_alias_full_terms(question, CN_CONCEPT_ALIASES)
-            return " ".join(full[:max_terms])
-        return " ".join(primary[:max_terms])
+        full = _collect_alias_full_terms(question, CN_CONCEPT_ALIASES)
+        return " ".join(full[:max_terms])
     for rx, zh in ZH_TERM_MAP:
         if rx.search(question):
             toks = zh.split()
@@ -474,28 +520,33 @@ def native_chinese_query(question: str, *, max_terms: int = 6) -> str:
 
 
 def native_russian_query(question: str, *, max_terms: int = 3) -> str:
-    """Pure native Russian Cyrillic practitioner query for RU news, Habr & CyberLeninka."""
+    """Pure native Russian Cyrillic practitioner query for RU news, Habr, 4PDA & CyberLeninka."""
     if re.search(r"[\u0400-\u04ff]", question):
         return extract_anchor_terms(question, max_terms=max_terms)
+    norm_q = _normalize_cjk_tech_terms(question)
     cyr: list[str] = []
+    hw: list[str] = []
     seen: set[str] = set()
     for rx, mapped, _ in RU_CONCEPT_ALIASES:
-        if rx.search(question):
+        if rx.search(question) or rx.search(norm_q):
             for tok in mapped.split():
-                if re.search(r"[\u0400-\u04ff]", tok) and tok.lower() not in seen:
-                    seen.add(tok.lower())
+                kl = tok.lower()
+                if kl in seen:
+                    continue
+                seen.add(kl)
+                if re.search(r"[\u0400-\u04ff]", tok):
                     cyr.append(tok)
-                    if len(cyr) >= max_terms:
-                        return " ".join(cyr[:max_terms])
+                elif len(hw) < 2 and tok in ("Redmi", "K70", "HyperOS", "POCO", "Roblox"):
+                    hw.append(tok)
     if len(cyr) >= 2:
-        return " ".join(cyr[:max_terms])
+        return " ".join((hw[:2] + cyr)[:max_terms]) if hw and max_terms >= 3 else " ".join(cyr[:max_terms])
     for rx, ru in RU_TERM_MAP:
-        if rx.search(question):
+        if rx.search(norm_q):
             toks = [w for w in ru.split() if re.search(r"[\u0400-\u04ff]", w) and w.lower() not in {"разбор", "практика", "методика", "исследование"}]
             if len(toks) >= 2:
                 return " ".join(toks[:max_terms])
             return " ".join(ru.split()[:max_terms])
-    return extract_anchor_terms(question, max_terms=2)
+    return extract_english_query(norm_q, max_terms=2)
 
 
 _SCRAPLING_JUNK_DOMAINS: tuple[str, ...] = (
@@ -519,20 +570,20 @@ _SCRAPLING_WORKER_CODE = "\n".join([
     "import json, logging, sys",
     "logging.getLogger('scrapling').setLevel(logging.WARNING)",
     "from scrapling.fetchers import Fetcher as F",
-    "sys.stdout.write(fast_json.dumps({'ready': True}) + '\\n')",
+    "sys.stdout.write(json.dumps({'ready': True}) + '\\n')",
     "sys.stdout.flush()",
     "for line in sys.stdin:",
     "    line = line.strip()",
     "    if not line: continue",
     "    try:",
-    "        req = fast_json.loads(line)",
+    "        req = json.loads(line)",
     "        r = F.get(req['url'], impersonate='chrome', timeout=int(req['t']), follow_redirects=True, stealthy_headers=True)",
     "        b = getattr(r, 'body', b'') or b''",
     "        s = b.decode('utf-8', 'replace') if isinstance(b, (bytes, bytearray)) else str(b)",
     "        out = {'status': int(getattr(r, 'status', 0) or 0), 'text': s[:int(req['c'])]}",
     "    except Exception as e:",
     "        out = {'status': 0, 'text': '', 'err': type(e).__name__}",
-    "    sys.stdout.write(fast_json.dumps(out) + '\\n')",
+    "    sys.stdout.write(json.dumps(out) + '\\n')",
     "    sys.stdout.flush()",
 ])
 
@@ -687,26 +738,54 @@ def _maybe_spawn_scrapling_daemon(port: int) -> None:
         _omega_swallow("research_scrapling_autospawn", _exc, hot=True)
 
 
-def _scrapling_daemon_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str] | None:
+def _scrapling_daemon_fetch_meta(
+    url: str,
+    t_sec: int,
+    cap: int,
+    *,
+    allow_tier2: bool = True,
+    tier2_timeout_s: int | None = None,
+) -> dict[str, object] | None:
     """Fast path: hit always-on resident Scrapling daemon on 127.0.0.1:4445 if alive."""
     port = int(os.environ.get("OMEGA_SCRAPLING_PORT", "4445"))
-    body = fast_json.dumps({"url": url, "timeout": t_sec, "max_bytes": cap}).encode("utf-8")
+    t2_sec = int(os.environ.get("OMEGA_CAMOUFOX_TIMEOUT_S", "25") or "25") if tier2_timeout_s is None else int(tier2_timeout_s)
+    use_t2 = bool(allow_tier2) and os.environ.get("OMEGA_NO_CAMOUFOX") != "1"
+    body = fast_json.dumps(
+        {
+            "url": url,
+            "timeout": t_sec,
+            "max_bytes": cap,
+            "allow_tier2": use_t2,
+            "tier2_timeout": t2_sec,
+        }
+    ).encode("utf-8")
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/fetch",
         data=body,
         headers={"Content-Type": "application/json"},
         method="POST",
     )
+    http_timeout = t_sec + (t2_sec + 6 if use_t2 else 4)
     try:
-        with urllib.request.urlopen(req, timeout=t_sec + 4) as resp:
+        with urllib.request.urlopen(req, timeout=http_timeout) as resp:
             data = fast_json.loads(resp.read().decode("utf-8", errors="replace"))
-        return int(data.get("status", 0) or 0), str(data.get("text", ""))[:cap]
+        if isinstance(data, dict):
+            return data
+        return None
     except OSError:
         _maybe_spawn_scrapling_daemon(port)
         return None
     except Exception as _exc:
         _omega_swallow("research_scrapling_daemon_req", _exc, hot=True)
         return None
+
+
+def _scrapling_daemon_fetch(url: str, t_sec: int, cap: int) -> tuple[int, str] | None:
+    """Fast path: hit always-on resident Scrapling daemon on 127.0.0.1:4445 if alive."""
+    data = _scrapling_daemon_fetch_meta(url, t_sec, cap)
+    if not data:
+        return None
+    return int(data.get("status", 0) or 0), str(data.get("text", ""))[:cap]
 
 
 def _scrapling_get(url: str, timeout: int = 7, max_bytes: int = 262144) -> tuple[int, str]:
@@ -770,7 +849,7 @@ def _scrapling_get(url: str, timeout: int = 7, max_bytes: int = 262144) -> tuple
         _omega_swallow("research_http_scrapling", _exc, hot=True)
         return 0, ""
 
-def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_bytes: int = 196608) -> Any:
+def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_bytes: int = 524288) -> Any:
     """JSON GET: Scrapling stealth ALWAYS first, then curl_cffi chrome131 and urllib fallback.
 
     Returns parsed JSON, or None on any failure. Never raises.
@@ -786,17 +865,16 @@ def _http_get_json(url: str, timeout: int = 8, *, ua: str | None = None, max_byt
         from .http_pool import get_session as _get_sess
 
         _sess = _get_sess()
-        if _sess is None:
-            raise RuntimeError("curl_cffi session unavailable")
-        _r = _sess.get(
-            url,
-            timeout=timeout,
-            headers={"User-Agent": ua or UA, "Accept": "application/json"},
-            allow_redirects=True,
-        )
-        curl_status = int(getattr(_r, "status_code", 0) or 0)
-        if curl_status == 200 and _r.text:
-            return fast_json.loads(_r.text[:cap])
+        if _sess is not None:
+            _r = _sess.get(
+                url,
+                timeout=timeout,
+                headers={"User-Agent": ua or UA, "Accept": "application/json"},
+                allow_redirects=True,
+            )
+            curl_status = int(getattr(_r, "status_code", 0) or 0)
+            if curl_status == 200 and _r.text:
+                return fast_json.loads(_r.text[:cap])
     except Exception as _exc:
         _omega_swallow("research_http_curl", _exc, hot=True)
     req = urllib.request.Request(url, headers={"User-Agent": ua or UA, "Accept": "application/json"})
@@ -837,16 +915,15 @@ def _http_get_text(
         from .http_pool import get_session as _get_sess
 
         _sess = _get_sess()
-        if _sess is None:
-            raise RuntimeError("curl_cffi session unavailable")
-        if verb == "POST":
-            _r = _sess.post(url, data=data, headers=hdrs, timeout=timeout, allow_redirects=True)
-        else:
-            _r = _sess.get(url, headers=hdrs, timeout=timeout, allow_redirects=True)
-        last_status = int(getattr(_r, "status_code", 0) or 0)
-        last_text = (_r.text or "")[:262144]
-        if 200 <= last_status < 400 or verb != "GET":
-            return last_status, last_text
+        if _sess is not None:
+            if verb == "POST":
+                _r = _sess.post(url, data=data, headers=hdrs, timeout=timeout, allow_redirects=True)
+            else:
+                _r = _sess.get(url, headers=hdrs, timeout=timeout, allow_redirects=True)
+            last_status = int(getattr(_r, "status_code", 0) or 0)
+            last_text = (_r.text or "")[:262144]
+            if 200 <= last_status < 400 or verb != "GET":
+                return last_status, last_text
     except Exception as _exc:
         _omega_swallow("research_http_text_curl", _exc, hot=True)
     try:
@@ -883,8 +960,11 @@ def _parse_rss_items(xml_text: str, limit: int, *, source: str, lane: str = "mul
     """Parse RSS ``<item>`` elements; invalid XML / no items -> [] (never raises)."""
     if not xml_text:
         return []
+    _trimmed = xml_text.lstrip() if isinstance(xml_text, str) else xml_text.decode("utf-8", errors="replace").lstrip()
+    if not _trimmed.startswith("<") or ("<item" not in _trimmed[:16000].lower() and "<entry" not in _trimmed[:16000].lower()):
+        return []
     try:
-        root = ET.fromstring(xml_text.encode("utf-8", errors="replace") if isinstance(xml_text, str) else xml_text)
+        root = ET.fromstring(_trimmed.encode("utf-8", errors="replace"))
     except Exception as _exc:
         _omega_swallow("research_rss_parse", _exc, hot=True)
         return []
@@ -1325,6 +1405,10 @@ _BOT_WALL_MARKERS = (
     "enable cookies for",
     "pardon our interruption",
     "access to this page has been denied",
+    "安全验证",
+    "请您登录后查看",
+    "account/unhuman",
+    "need_login=true",
 )
 
 
@@ -1859,8 +1943,8 @@ def _discover_web_index(query: str, limit: int = 5) -> list[dict[str, str]]:
 
 def _discover_cn_forums_search(query: str, limit: int = 5) -> list[dict[str, str]]:
     """Public search-index discovery across CoolApk, Zhihu & Baidu Tieba ($0.00, no login/CAPTCHA bypass)."""
-    cn_q = native_chinese_query(query) or query
-    q_short = " ".join(cn_q.split()[:6])
+    cn_q = native_chinese_query(query, max_terms=3) or query
+    q_short = " ".join(cn_q.split()[:3])
     out: list[dict[str, str]] = []
     seen_u: set[str] = set()
     for tag, site in (("cn_coolapk", "coolapk.com"), ("cn_zhihu", "zhihu.com"), ("cn_tieba", "tieba.baidu.com")):
@@ -1878,10 +1962,31 @@ def _discover_cn_forums_search(query: str, limit: int = 5) -> list[dict[str, str
     return out
 
 
+def _discover_ru_forums_search(query: str, limit: int = 5) -> list[dict[str, str]]:
+    """Public search-index discovery across Russian practitioner hubs: 4PDA, Habr, iXBT ($0.00)."""
+    ru_q = expand_russian_query(query) or native_russian_query(query, max_terms=3)
+    q_short = " ".join(ru_q.split()[:4])
+    out: list[dict[str, str]] = []
+    seen_u: set[str] = set()
+    for tag, site in (("ru_4pda", "4pda.to"), ("ru_habr_idx", "habr.com"), ("ru_ixbt", "ixbt.com")):
+        hits = _discover_web_index(f"site:{site} {q_short}", limit=4)
+        for h in hits:
+            u = str(h.get("url") or "")
+            if u and u not in seen_u:
+                seen_u.add(u)
+                item = dict(h)
+                item["lane"] = "multilingual"
+                item["source"] = tag
+                out.append(item)
+                if len(out) >= limit:
+                    return out
+    return out
+
+
 def _discover_bilibili_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
     """Public search-index discovery for Bilibili technical & training videos ($0.00)."""
-    cn_q = native_chinese_query(query) or query
-    q_short = " ".join(cn_q.split()[:6])
+    cn_q = native_chinese_query(query, max_terms=3) or query
+    q_short = " ".join(cn_q.split()[:3])
     out: list[dict[str, str]] = []
     for h in _discover_web_index(f"site:bilibili.com {q_short}", limit=limit):
         item = dict(h)
@@ -1893,8 +1998,8 @@ def _discover_bilibili_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
 
 def _discover_cnblogs_cn(query: str, limit: int = 4) -> list[dict[str, str]]:
     """Public search-index discovery for CNBlogs Chinese engineering articles ($0.00)."""
-    cn_q = native_chinese_query(query) or query
-    q_short = " ".join(cn_q.split()[:6])
+    cn_q = native_chinese_query(query, max_terms=3) or query
+    q_short = " ".join(cn_q.split()[:3])
     out: list[dict[str, str]] = []
     for h in _discover_web_index(f"site:cnblogs.com {q_short}", limit=limit):
         item = dict(h)
@@ -2101,12 +2206,15 @@ def _discover_reddit_arctic(query: str, limit: int = 4) -> list[dict[str, str]]:
     per sub WITHOUT a title= param, relevance-ranked client-side.
     """
     _dom0 = _classify_query_domain(query)
+    _ql = (query or "").lower()
     if _dom0 == "sports_health":
         _subs0 = ("armwrestling", "weightlifting")
     elif _dom0 == "finance_legal":
         _subs0 = ("UKPersonalFinance", "ukvisa")
+    elif any(k in _ql for k in ("poco", "redmi", "k70", "hyperos", "vermeer", "xiaomi", "红米", "澎湃")):
+        _subs0 = ("PocoPhones", "HyperOS") if "roblox" not in _ql else ("PocoPhones", "roblox")
     elif _dom0 == "gaming_perf":
-        _subs0 = ("roblox", "Fighters")
+        _subs0 = ("roblox", "AndroidGaming")
     elif _dom0 == "tech_code":
         _subs0 = ("LocalLLaMA", "programming")
     else:
@@ -2204,6 +2312,9 @@ def _discover_reddit_json(query: str, limit: int = 4) -> list[dict[str, str]]:
     fall back to Arctic Shift via `_discover_reddit_arctic` so research NEVER
     goes blind on Reddit 429s. Signature & return item shape unchanged.
     """
+    arctic_hits = _discover_reddit_arctic(query, limit=limit)
+    if arctic_hits:
+        return arctic_hits
     url = f"https://www.reddit.com/search.json?q={urllib.parse.quote(query)}&sort=relevance&limit={limit}"
     req = urllib.request.Request(
         url,
@@ -2217,7 +2328,7 @@ def _discover_reddit_json(query: str, limit: int = 4) -> list[dict[str, str]]:
             data = fast_json.loads(r.read(131072).decode("utf-8", "replace"))
     except Exception as _exc:
         _omega_swallow("research_reddit_json", _exc, hot=True)
-        return _discover_reddit_arctic(query, limit=limit)
+        return []
     if not isinstance(data, dict):
         return _discover_reddit_arctic(query, limit=limit)
     out = []
@@ -2422,6 +2533,7 @@ SLOP_DOMAINS = (
 SPORTS_RX = re.compile(r"\b(?:armwrestl\w*|pronation|supination|tendon\w*|forearm\w*|wrist\w*|hypertrophy|weightlift\w*|powerlift\w*|strength|biomechanic\w*|periodization|workout\w*|gym|muscle\w*|pectoralis|clavicular|sternal|deltoid\w*|bicep\w*|tricep\w*|bench\s*press|squat\w*|deadlift\w*|grip|emg|electromyograph\w*|barbell|dumbbell|pulley|fat\s*loss|diet|nutrition|recovery|athletic\w*|rehab\w*|mobility)\b", re.IGNORECASE)
 TECH_RX = re.compile(r"\b(?:python|rust|c\+\+|sqlite|fts5|kernel|linux|android|hyperos|llm|agent|harness|kv\s*cache|rag|mcp|github|code|coding|compiler|scraper|scrapling|http|api|cli|database|benchmark|neural|transformer|docker|gpu)\b", re.IGNORECASE)
 MED_COLLISION_RX = re.compile(r"\b(?:ischemia|cultivation|ginkgo|biloba|soil|patient|clinical\s+trial|chemotherapy|carcinoma|tumor|arterial\s+occlusive|arthroplasty|prosthesis|skin\s+graft|cross-finger\s+flap|zone\s+ii\s+flexor|tendon\s+repair|osteotomy|nonunion)\b", re.IGNORECASE)
+NONTECH_CJK_COLLISION_RX = re.compile(r"(?:民族歌剧|洪流澎湃|音乐教育|美育路径|tibetan\s+buddhist|regalia|reportage|f\s*码出售|送几个红米|闲鱼发布了|大刀勿扰|二手交易|自降\s*\d+\s*出)", re.IGNORECASE)
 ARM_CPU_COLLISION_RX = re.compile(r"(?:ARM体系结构|ARM64|ARMv[789]|Cortex-[AMR]|微处理器|嵌入式|单片机|assembly\s+arm|arm\s+processor|arm\s+architecture)", re.IGNORECASE)
 LEGAL_TECH_COLLISION_RX = re.compile(r"(?:pip[\s\-\u2010-\u2015]?boy|pipecolic|performance\s+improvement\s+plan|photovoltaic|solar\s+power|modulenotfounderror|virtualenv|\bvenv\b|pyproject|pypi|fallout|steel\s+pipelines|readme\s+maintenance|renovate|habr\.com)", re.IGNORECASE)
 
@@ -2493,6 +2605,8 @@ def _filter_relevant_hits(query: str, items: list[dict[str, str]], domain: str) 
         if is_armwrestling and ARM_CPU_COLLISION_RX.search(blob):
             continue
         if not query_is_med and MED_COLLISION_RX.search(blob):
+            continue
+        if domain in ("tech_code", "gaming_perf", "general") and NONTECH_CJK_COLLISION_RX.search(blob):
             continue
         # 3. Require at least 1 strong topical anchor match in title or snippet (prevents random HN/Ginkgo/Netflix noise!)
         title_hits = sum(1 for a in strong_anchors if a in title.lower())
@@ -2650,13 +2764,14 @@ def live_discover_multi_index(
     budget_s: float = 10.0,
 ) -> tuple[list[dict[str, str]], list[str]]:
     """Run parallel high-signal 33-index discovery (Chinese + Russian + Google + Hostile + Academic + Primary)."""
-    anchor_q = extract_anchor_terms(query, max_terms=3)
-    anchor_2 = extract_anchor_terms(query, max_terms=3)  # Keep 3 distinctive anchors (prevents generic 2-word HN noise!)
+    en_q = extract_english_query(query, max_terms=4)
+    anchor_q = extract_english_query(query, max_terms=3)
+    anchor_2 = anchor_q
     domain = _classify_query_domain(query)
 
     # Domain-aware index selection (never run npm/crates/juejin-IT on sports, never run europe_pmc medical on pure coding!)
     tasks: list[tuple[str, Any, tuple]] = [
-        ("web_index_full", _discover_web_index, (query, 8)),
+        ("web_index_full", _discover_web_index, (en_q, 8)),
         ("web_index_anchors", _discover_web_index, (anchor_q, 6)),
         ("google_news_zh", lambda q: _discover_google_news(q, zh=True, limit=5), (query,)),
         ("bing_news_zh", _discover_bing_news_zh, (query, 4)),
@@ -2666,9 +2781,9 @@ def live_discover_multi_index(
         ("ru_wikipedia", _discover_ru_wikipedia, (query, 3)),
         ("google_news_en", lambda q: _discover_google_news(q, zh=False, limit=5), (anchor_q,)),
         ("reddit_json", _discover_reddit_json, (anchor_q, 5)),
-        ("openalex", _discover_openalex, (query, 8)),
+        ("openalex", _discover_openalex, (en_q, 8)),
         ("openalex_zh", _discover_openalex_zh, (query, 6)),
-        ("semantic_scholar", _discover_semantic_scholar, (query, 6)),
+        ("semantic_scholar", _discover_semantic_scholar, (en_q, 6)),
         ("crossref", _discover_crossref, (anchor_q, 4)),
         ("wikipedia", _discover_wikipedia, (anchor_q, 2)),
     ]
@@ -2684,6 +2799,7 @@ def live_discover_multi_index(
             ("v2ex_cn", _discover_v2ex_cn, (query, 4)),
             ("juejin_cn", _discover_juejin_cn, (query, 4)),
             ("cn_forums", _discover_cn_forums_search, (query, 5)),
+            ("ru_forums", _discover_ru_forums_search, (query, 5)),
             ("bilibili_cn", _discover_bilibili_cn, (query, 4)),
             ("cnblogs_cn", _discover_cnblogs_cn, (query, 4)),
             ("habr_ru", _discover_habr_ru, (query, 4)),
@@ -2694,7 +2810,7 @@ def live_discover_multi_index(
             ("huggingface_papers", _discover_huggingface_papers, (anchor_2, 4)),
             ("hn_stories_pts5", _discover_hn_stories, (anchor_2, date_sensitive, 5)),
             ("qiita_jp", _discover_qiita_jp, (query, 4)),
-            ("lobsters", _discover_lobsters, (query, 4)),
+            ("lobsters", _discover_lobsters, (en_q, 4)),
         ]
     if domain in ("sports_health", "general"):
         tasks += [("europe_pmc", _discover_europe_pmc, (query, 8))]
@@ -2956,16 +3072,62 @@ class ResearchEngine:
             except Exception as e:
                 errors.append(f"corpus_query:{e}")
 
-        # Step 4: Multi-Index Parallel Discovery (EN + CN + GitHub Issues/Repos + Academic + HN Comments)
+        # Step 4: Multi-Index Parallel Discovery (EN + CN + RU + 4PDA + GitHub Issues/Repos + Academic + HN Comments)
         discovered_meta: list[dict[str, str]] = []
         indexes_hit: list[str] = []
         hop2_added = 0
+        auto_recovery: dict[str, Any] = {"triggered": False, "pass1_indexes": 0, "pass2_indexes": 0, "subqueries_tried": []}
         _promote_explicit_urls(urls, discovered_meta, indexes_hit)
         if not offline and live_search:
             disc_budget_s = min(30.0, max(12.0, float(cfg["timeout_s"]) * 0.12))
             discovered_meta, indexes_hit = live_discover_multi_index(
                 question, date_sensitive=date_sens, deep_indexes=cfg["deep_indexes"], budget_s=disc_budget_s
             )
+            # Adaptive Pass-2 Auto-Recovery: NEVER settle for a low-yield PARTIAL (<req_idx) sweep!
+            _p1_launched = int(_LAST_DISCOVERY_TELEMETRY.get("launched") or 30)
+            _p1_req = max(4, min(12, int(_p1_launched * 0.40)))
+            auto_recovery["pass1_indexes"] = len(indexes_hit)
+            if len(indexes_hit) < _p1_req:
+                _subqs: list[str] = []
+                _en_core = extract_english_query(question, max_terms=3)
+                _zh_core = expand_chinese_query(question) or native_chinese_query(question, max_terms=3)
+                _ru_core = expand_russian_query(question)
+                _norm_toks = [t for t in _normalize_cjk_tech_terms(question).split() if len(t) >= 2 and t.lower() not in STOPWORDS]
+                _head_facet = " ".join(_norm_toks[:4]) if len(_norm_toks) >= 6 else ""
+                _tail_facet = " ".join(_norm_toks[-3:]) if len(_norm_toks) >= 5 else ""
+                for _cand in (_head_facet, _tail_facet, _zh_core, _en_core, _ru_core):
+                    _c = str(_cand or "").strip()
+                    if _c and _c.lower() != question.strip().lower() and _c not in _subqs:
+                        _subqs.append(_c)
+                if _subqs:
+                    auto_recovery["triggered"] = True
+                    auto_recovery["subqueries_tried"] = list(_subqs[:4])
+                    _merged_by_url: dict[str, dict[str, str]] = {
+                        str(d.get("url") or "").strip().rstrip("/"): d
+                        for d in discovered_meta
+                        if d.get("url")
+                    }
+                    _idx_union = set(indexes_hit)
+                    for _sq in _subqs[:4]:
+                        _d2, _ix2 = live_discover_multi_index(
+                            _sq, date_sensitive=date_sens, deep_indexes=True, budget_s=12.0
+                        )
+                        _idx_union.update(_ix2)
+                        for _it in _d2:
+                            _ku = str(_it.get("url") or "").strip().rstrip("/")
+                            if _ku and _ku not in _merged_by_url:
+                                _merged_by_url[_ku] = _it
+                        if len(_idx_union) >= _p1_req + 3:
+                            break
+                    from .research_pro import rrf_stage_aware_rerank
+                    discovered_meta = rrf_stage_aware_rerank(
+                        question,
+                        list(_merged_by_url.values()),
+                        source_precision_fn=_get_index_precision,
+                        leverage_fn=_score_leverage,
+                    )
+                    indexes_hit = sorted(_idx_union)
+                    auto_recovery["pass2_indexes"] = len(indexes_hit)
             # Live discovery replaces the list: re-promote explicit primary sources.
             _promote_explicit_urls(urls, discovered_meta, indexes_hit)
             # SAGE 2026 2-Hop Citation Graph + HyperResearch 8-source Scholar + Pre-RRF Syndication Audit
@@ -3266,6 +3428,7 @@ class ResearchEngine:
             "korean_query": expand_korean_query(question),
             "indexes_hit": indexes_hit,
             "indexes_count": len(indexes_hit),
+            "auto_recovery": auto_recovery,
             "lane_counts": lane_counts,
             "lane_health": dict(_LAST_DISCOVERY_TELEMETRY),
             "non_consensus_signal": non_consensus_signal,

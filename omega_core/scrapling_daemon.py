@@ -11,12 +11,25 @@ import contextlib
 import json
 import logging
 import os
+import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import shutil
 import subprocess
 import urllib.error
 import urllib.request
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+try:
+    from omega_core import camoufox_tier2 as _CAMOUFOX  # type: ignore
+except Exception:
+    _CAMOUFOX = None  # type: ignore
+
+_TIER2_SEM = threading.Semaphore(1)
 
 try:
     from scrapling.fetchers import Fetcher as _SF  # type: ignore
@@ -54,16 +67,18 @@ def stealth_http_get(url: str, timeout_s: int = 7, max_bytes: int = 262144) -> t
             text = b.decode("utf-8", errors="replace") if isinstance(b, (bytes, bytearray)) else str(b)
             if status > 0:
                 return status, text[:max_bytes], "scrapling"
-        except Exception:
-            pass
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("scrapling_daemon_fetch", _exc, hot=True)
     if _CURL_CFFI is not None:
         try:
             r = _CURL_CFFI.get(url, impersonate="chrome131", timeout=timeout_s, allow_redirects=True)
             status = int(getattr(r, "status_code", 0) or 0)
             if status > 0:
                 return status, (r.text or "")[:max_bytes], "curl_cffi"
-        except Exception:
-            pass
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("scrapling_daemon_fetch", _exc, hot=True)
     curl_bin = shutil.which("curl")
     if curl_bin:
         try:
@@ -98,8 +113,9 @@ def stealth_http_get(url: str, timeout_s: int = 7, max_bytes: int = 262144) -> t
                 status = int(code_s) if code_s.isdigit() else 0
                 if status > 0:
                     return status, body_b.decode("utf-8", errors="replace"), "curl_cli"
-        except Exception:
-            pass
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("scrapling_daemon_fetch", _exc, hot=True)
     req = urllib.request.Request(
         url,
         headers={
@@ -139,11 +155,100 @@ def _classify_content(status: int, body: str) -> dict[str, object]:
         return {"useful": False, "block_reason": "cloudflare_challenge", "visible_text_len": len(visible)}
     if any(m in low for m in ("g-recaptcha", "h-captcha", "cf-turnstile", "verify you are human", "are you a robot")):
         return {"useful": False, "block_reason": "captcha_wall", "visible_text_len": len(visible)}
+    script_blocks = _re.findall(r"<script[^>]*>.*?</script>", text, flags=_re.I | _re.S)
+    script_bytes = sum(len(s) for s in script_blocks)
     if len(visible) < 80:
+        return {"useful": False, "block_reason": "empty_or_thin_shell", "visible_text_len": len(visible)}
+    if len(visible) < 180 and script_bytes >= 1500 and (len(visible) / max(1, script_bytes)) < 0.12:
         return {"useful": False, "block_reason": "empty_or_thin_shell", "visible_text_len": len(visible)}
     if any(m in vis_low for m in ("sign in to continue", "log in to view", "enable javascript to run this app")) and len(visible) < 500:
         return {"useful": False, "block_reason": "login_or_js_wall", "visible_text_len": len(visible)}
     return {"useful": True, "block_reason": "", "visible_text_len": len(visible)}
+
+
+def _tier2_status_fields() -> dict[str, object]:
+    if _CAMOUFOX is None:
+        return {
+            "camoufox_installed": False,
+            "camoufox_running": False,
+            "camoufox_pid": None,
+            "camoufox_idle_timeout_s": 0,
+        }
+    st = _CAMOUFOX.status()
+    return {
+        "camoufox_installed": bool(st.get("installed")),
+        "camoufox_running": bool(st.get("running")),
+        "camoufox_pid": st.get("pid"),
+        "camoufox_rss_kb": int(st.get("rss_kb") or 0),
+        "camoufox_idle_timeout_s": float(st.get("idle_timeout_s") or 0.0),
+    }
+
+
+def fetch_with_tier2(
+    url: str,
+    timeout_s: int = 7,
+    max_bytes: int = 262144,
+    *,
+    allow_tier2: bool = True,
+    tier2_timeout_s: int = 25,
+) -> dict[str, object]:
+    """Tier-1 fast stealth HTTP; escalate to Camoufox Tier-2 ONLY on 403/429/503 or bot/JS shell."""
+    status, text, engine = stealth_http_get(url, timeout_s=timeout_s, max_bytes=max_bytes)
+    quality = _classify_content(status, text)
+    out: dict[str, object] = {
+        "status": status,
+        "text": text[:max_bytes],
+        "engine": engine,
+        "useful": quality["useful"],
+        "block_reason": quality["block_reason"],
+        "visible_text_len": quality["visible_text_len"],
+        "tier1_status": status,
+        "tier1_engine": engine,
+        "tier1_block_reason": quality["block_reason"],
+        "tier2_used": False,
+        "tier2_reason": "",
+    }
+    if not allow_tier2 or os.environ.get("OMEGA_NO_CAMOUFOX") == "1" or _CAMOUFOX is None:
+        return out
+    escalate, esc_reason = _CAMOUFOX.should_escalate_to_tier2(
+        status,
+        str(quality["block_reason"] or ""),
+        useful=bool(quality["useful"]),
+    )
+    if not escalate:
+        return out
+    if not _CAMOUFOX.is_installed():
+        out["tier2_error"] = "camoufox_not_installed"
+        out["tier2_reason"] = esc_reason
+        return out
+
+    out["tier2_reason"] = esc_reason
+    acquired = _TIER2_SEM.acquire(timeout=max(5.0, float(tier2_timeout_s)))
+    if not acquired:
+        out["tier2_error"] = "tier2_busy"
+        return out
+    try:
+        t2 = _CAMOUFOX.fetch_page(url, timeout_s=tier2_timeout_s, max_bytes=max_bytes)
+    finally:
+        _TIER2_SEM.release()
+
+    out["tier2_used"] = True
+    out["tier2_elapsed_ms"] = t2.get("elapsed_ms")
+    t2_text = str(t2.get("text") or "")[:max_bytes]
+    t2_status = int(t2.get("status") or 0)
+    if t2.get("ok") and t2_text:
+        t2_q = _classify_content(t2_status, t2_text)
+        out["status"] = t2_status
+        out["text"] = t2_text
+        out["engine"] = str(t2.get("engine") or "camoufox_juggler")
+        out["title"] = str(t2.get("title") or "")
+        out["final_url"] = str(t2.get("final_url") or url)
+        out["useful"] = t2_q["useful"]
+        out["block_reason"] = t2_q["block_reason"]
+        out["visible_text_len"] = max(int(t2_q["visible_text_len"] or 0), int(t2.get("visible_text_len") or 0))
+    else:
+        out["tier2_error"] = str(t2.get("error") or "tier2_failed")
+    return out
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -182,13 +287,26 @@ class _Handler(BaseHTTPRequestHandler):
                     "real_backend_available": has_native,
                     "scrapling_native": has_native,
                     "curl_cffi_native": _CURL_CFFI is not None,
+                    **_tier2_status_fields(),
                 },
             )
+            return
+        if parsed.path == "/camoufox/status":
+            if _CAMOUFOX is None:
+                self._send_json(503, {"ok": False, "error": "camoufox_module_unavailable"})
+                return
+            self._send_json(200, {"ok": True, **_CAMOUFOX.status()})
             return
         self._send_json(404, {"ok": False, "error": "not_found"})
 
     def do_POST(self) -> None:
         global _REQ_COUNT
+        if self.path == "/camoufox/stop":
+            if _CAMOUFOX is None:
+                self._send_json(503, {"ok": False, "error": "camoufox_module_unavailable"})
+                return
+            self._send_json(200, _CAMOUFOX.stop("http_api"))
+            return
         if self.path != "/fetch":
             self._send_json(404, {"ok": False, "error": "not_found"})
             return
@@ -199,23 +317,20 @@ class _Handler(BaseHTTPRequestHandler):
             url = str(req.get("url") or "").strip()
             t_sec = max(2, min(int(req.get("timeout", 7) or 7), 30))
             cap = max(1024, min(int(req.get("max_bytes", 262144) or 262144), 2097152))
+            allow_t2 = bool(req.get("allow_tier2", True))
+            t2_sec = max(5, min(int(req.get("tier2_timeout", 25) or 25), 60))
             if not url.startswith(("http://", "https://")):
                 self._send_json(400, {"status": 0, "text": "", "useful": False, "block_reason": "invalid_url", "error": "invalid_url"})
                 return
             _REQ_COUNT += 1
-            status, text, engine = stealth_http_get(url, timeout_s=t_sec, max_bytes=cap)
-            quality = _classify_content(status, text)
-            self._send_json(
-                200,
-                {
-                    "status": status,
-                    "text": text[:cap],
-                    "engine": engine,
-                    "useful": quality["useful"],
-                    "block_reason": quality["block_reason"],
-                    "visible_text_len": quality["visible_text_len"],
-                },
+            res = fetch_with_tier2(
+                url,
+                timeout_s=t_sec,
+                max_bytes=cap,
+                allow_tier2=allow_t2,
+                tier2_timeout_s=t2_sec,
             )
+            self._send_json(200, res)
         except Exception as exc:
             self._send_json(200, {"status": 0, "text": "", "useful": False, "block_reason": type(exc).__name__, "error": type(exc).__name__})
 
