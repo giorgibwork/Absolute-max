@@ -152,8 +152,10 @@ def _format_manifest(inv: dict[str, Any]) -> str:
     lines = [
         f"<omega_tools count={inv.get('omega_subcommands_count', 0)} core={len(core)} extra={legacy_n} hooks={hooks_n}/6 bins={bin_count}>",
         f"CORE WEAPONS (`omega <cmd>`, warm omegactld): {' '.join(core)}",
+        "BLOOD HOT-PATH (~/.local/bin): `bgrep` (use instead of slow `grep -rn`) · `bfd` · `bjq` · `bdu` · `bawk` · `vein fetch <url> --markdown` · `bpip` · `paint2blood`",
+        "CODE MODE & ORIENTATION: read `docs/AOCI_MAP.txt` first · `omega_code_mode` (MCP) / `omega astra code-mode` · `omega-code -c` (batch Python) · `omega code find/outline`",
         f"AUTO-SKILLS: {skills}",
-        "FAST-PATHS: `omega sync <goal>` · `omega fp audit` · `omega e2e` · `omega risk dro` · `omega vibe quota` · `omega apex <goal>` · `omega-code`",
+        "FAST-PATHS: `omega astra status` · `omega sync <goal>` · `omega fp audit` · `omega e2e` · `omega risk dro` · `omega apex <goal>`",
         "FREE ($0): muse-ember-1.1-free · deepseek-v4.1-flash-free · subq-savant-1.4-free · omni_fetch",
         "</omega_tools>",
     ]

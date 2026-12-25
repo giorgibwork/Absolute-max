@@ -175,7 +175,8 @@ SAFE_AUTO_APPROVE_RX = re.compile(
 )
 READ_ONLY_CMD_RX = re.compile(
     r"^(?:git\s+(?:status|diff|log|rev-parse|branch|show|ls-files|remote\s+-v)|"
-    r"omega\s+(?:dashboard|status|feed)|ls|dir|cat|head|tail|less|more|rg|grep|egrep|fgrep|bgrep|"
+    r"omega\s+(?:dashboard|status|feed)|ls|dir|cat|head|tail|less|more|rg|grep|egrep|fgrep|"
+    r"bgrep|bfd|bjq|bdu|bawk|vein\s+(?:fetch|parse)\b|bpip\s+(?:list|show|freeze|check)\b|"
     r"sed\s+-n|awk\s+['\"]?\{print|cut|tr|sort|uniq|wc|file|stat|pwd|echo|which|command\s+-v|true|ps|uname|df|free|id|"
     r"opencode\s+models\b|"
     r"(?:python3?|ruff|agy|bpip|vein|blood|jj|qjs|paint2blood|omega-code)\s+--(?:version|help)\b|"
@@ -436,13 +437,26 @@ def _check_approved_ticket(paths: OmegaPaths, action_sig: str, *, ttl_s: int = 3
         return None
 
 
+_QUOTED_STR_RX = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"")
+_DEVNULL_REDIR_RX = re.compile(r"\b(?:2>/dev/null|2>&1)\b")
+
+
+def _strip_quotes_and_devnull(cmd: str) -> str:
+    """Mask quoted string literals and harmless 2>/dev/null before shell-operator checks."""
+    no_quotes = _QUOTED_STR_RX.sub('""', cmd)
+    return _DEVNULL_REDIR_RX.sub("", no_quotes)
+
+
 def _is_pure_readonly_pipeline(cmd: str) -> bool:
     """True when a shell pipeline/chain has zero redirections/subshells and every segment is READ_ONLY."""
-    if not cmd or any(tok in cmd for tok in (">", "<", "`", "$(", "\n")):
+    if not cmd:
         return False
-    if MUTATING_CMD_RX.search(cmd):
+    unquoted = _strip_quotes_and_devnull(cmd)
+    if any(tok in unquoted for tok in (">", "<", "`", "$(", "\n")):
         return False
-    segments = [seg.strip() for seg in re.split(r"\s*(?:&&|\|\||[|;])\s*", cmd) if seg.strip()]
+    if MUTATING_CMD_RX.search(unquoted):
+        return False
+    segments = [seg.strip() for seg in re.split(r"\s*(?:&&|\|\||[|;])\s*", unquoted) if seg.strip()]
     if not segments or len(segments) > 8:
         return False
     return all(bool(READ_ONLY_CMD_RX.match(seg)) for seg in segments)
@@ -452,10 +466,11 @@ def classify_command(cmd: str) -> tuple[str, int, str]:
     """Return (action_class, required_ring, reason) with deny-by-default semantics."""
     if not cmd or not cmd.strip():
         return "UNKNOWN_COMMAND", R3_EXTERNAL_APPROVED + 1, "Empty shell command."
+    unquoted = _strip_quotes_and_devnull(cmd)
     is_text_search = (
-        bool(re.match(r"^\s*(?:rg|grep|git\s+grep)\b", cmd))
-        and ">" not in cmd
-        and not SHELL_CHAIN_RX.search(cmd)
+        bool(re.match(r"^\s*(?:rg|bgrep|grep|egrep|fgrep|git\s+grep)\b", unquoted))
+        and ">" not in unquoted
+        and not SHELL_CHAIN_RX.search(unquoted)
     )
     for rx, reason in HARD_DENY_PATTERNS:
         if "Blocked /tmp" in reason and is_text_search and not re.search(r"\s/tmp(?:/|\s|$)", cmd):
@@ -474,13 +489,13 @@ def classify_command(cmd: str) -> tuple[str, int, str]:
     # Allow multi-line `omega-code -c "..."` and `python3 -c "..."` (already scanned by all deny/spend/privilege/external rules above)
     if re.match(r"^\s*(?:~/.local/bin/)?(?:omega-code|python3?)\s+-c\s+", cmd):
         return "WORKSPACE_MUTATION", R2_WORKSPACE, "Workspace inline code snippet."
-    if SHELL_CHAIN_RX.search(cmd) and not is_text_search:
+    if SHELL_CHAIN_RX.search(unquoted) and not is_text_search:
         if _is_pure_readonly_pipeline(cmd):
             return "READ", R0_READONLY, "Allowlisted read-only pipeline."
         return "UNKNOWN_COMMAND", R3_EXTERNAL_APPROVED + 1, "Chained shell commands are denied; issue separate commands."
-    if READ_ONLY_CMD_RX.match(cmd) and not MUTATING_CMD_RX.search(cmd):
+    if READ_ONLY_CMD_RX.match(unquoted) and not MUTATING_CMD_RX.search(unquoted):
         return "READ", R0_READONLY, "Allowlisted read-only command."
-    if MUTATING_CMD_RX.search(cmd) or WORKSPACE_CMD_RX.match(cmd):
+    if MUTATING_CMD_RX.search(unquoted) or WORKSPACE_CMD_RX.match(unquoted):
         return "WORKSPACE_MUTATION", R2_WORKSPACE, "Workspace write/mutation command."
     return "UNKNOWN_COMMAND", R3_EXTERNAL_APPROVED + 1, "Unrecognized shell command; fail closed."
 

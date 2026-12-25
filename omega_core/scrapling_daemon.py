@@ -58,18 +58,44 @@ with contextlib.suppress(Exception):
 
 
 def stealth_http_get(url: str, timeout_s: int = 7, max_bytes: int = 262144) -> tuple[int, str, str]:
-    """Multi-tier stealth GET: scrapling -> curl_cffi -> curl HTTP/2 -> urllib."""
+    """Multi-tier stealth GET: Blood vein -> scrapling -> curl_cffi -> curl HTTP/2 -> urllib."""
+    vein_bin = os.path.expanduser("~/.local/bin/vein")
+    if os.path.isfile(vein_bin) and os.access(vein_bin, os.X_OK):
+        try:
+            vp = subprocess.run(
+                [vein_bin, "fetch", url],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=max(2, min(int(timeout_s), 6)),
+            )
+            vbody = vp.stdout or ""
+            vlow = vbody[:600].lower()
+            if (
+                vp.returncode == 0
+                and len(vbody) >= 120
+                and "just a moment..." not in vlow
+                and "attention required! | cloudflare" not in vlow
+                and "enable javascript" not in vlow
+            ):
+                return 200, vbody[:max_bytes], "vein"
+        except Exception:
+            pass
     if _SF is not None:
         try:
-            r = _SF.get(url, impersonate="chrome", timeout=timeout_s, follow_redirects=True, stealthy_headers=True)
+            try:
+                r = _SF.get(url, impersonate="chrome", timeout=timeout_s, follow_redirects=True, max_redirects=5, stealthy_headers=True)
+            except TypeError:
+                r = _SF.get(url, impersonate="chrome", timeout=timeout_s, follow_redirects=True, stealthy_headers=True)
             status = int(getattr(r, "status", 0) or 0)
             b = getattr(r, "body", b"") or b""
             text = b.decode("utf-8", errors="replace") if isinstance(b, (bytes, bytearray)) else str(b)
             if status > 0:
                 return status, text[:max_bytes], "scrapling"
         except Exception as _exc:
-            from omega_core.errors import swallow as _sw
-            _sw("scrapling_daemon_fetch", _exc, hot=True)
+            if type(_exc).__name__ not in ("TooManyRedirects", "Timeout"):
+                from omega_core.errors import swallow as _sw
+                _sw("scrapling_daemon_fetch", _exc, hot=True)
     if _CURL_CFFI is not None:
         try:
             r = _CURL_CFFI.get(url, impersonate="chrome131", timeout=timeout_s, allow_redirects=True, max_redirects=5)

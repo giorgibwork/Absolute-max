@@ -249,10 +249,15 @@ def _enforce_kernel(tool_name: str, args: dict[str, Any]) -> None:
     dec = evaluate_tool_call({"toolCall": {"name": tool_name, "args": args}}, caller_ring=R2_WORKSPACE)
     if dec.decision in ("allow", "auto_approve"):
         return
-    if os.environ.get("OMEGA_MCP_OPERATOR") == "1":
-        # Operator mode (explicitly opted in by owner on personal bridge):
-        # Still fail-closed on DESTRUCTIVE, SECRET_LEAK, SPEND, PRIVILEGE_CHANGE, SPIDES_TAINT, and /tmp writes.
-        if dec.action_class not in ("DESTRUCTIVE", "SECRET_LEAK", "SPEND", "PRIVILEGE_CHANGE", "SPIDES_TAINT"):
+    # Operator mode (explicitly opted in by owner on personal bridge):
+    # Still fail-closed on DESTRUCTIVE, SECRET_LEAK, SPEND, PRIVILEGE_CHANGE, SPIDES_TAINT, and /tmp writes.
+    if os.environ.get("OMEGA_MCP_OPERATOR") == "1" and dec.action_class not in (
+        "DESTRUCTIVE",
+        "SECRET_LEAK",
+        "SPEND",
+        "PRIVILEGE_CHANGE",
+        "SPIDES_TAINT",
+    ):
             cmd_s = str(args.get("CommandLine") or "")
             if not re.search(r"(?:^|[\s>])/tmp(?:/|\s|$)", cmd_s):
                 return
@@ -396,6 +401,12 @@ def _search_line_sensitive(line: str) -> bool:
 
 
 def _search_code_rg(pattern: str, base: str, limit: int) -> str:
+    bgrep = os.path.expanduser("~/.local/bin/bgrep")
+    if os.path.isfile(bgrep) and os.access(bgrep, os.X_OK):
+        r = subprocess.run([bgrep, "-n", "--", pattern, base], capture_output=True, text=True, timeout=60)
+        if r.returncode in (0, 1):
+            lines = [ln for ln in r.stdout.splitlines() if not _search_line_sensitive(ln)]
+            return "\n".join(lines[:limit])
     rg = shutil.which("rg")
     if not rg:
         raise FileNotFoundError("rg not installed")
