@@ -483,7 +483,7 @@ pub fn handle_post_tool(raw: str) -> str needs { std.sys.Clock, std.sys.Env, std
     if bash_streak >= 3 {
         let hard = bash_streak >= 6 || (std.sys.Env.var("OMEGA_HARD_CODEMODE") ?? "0") == "1"
         let prefix = if hard { "[OMEGA CodeMode HARD GATE]" } else { "[OMEGA CodeMode Enforcer]" }
-        let nudge = "$prefix $bash_streak sequential bash calls in a row detected. Batch remaining reads, patches, and tests into ONE `omega codemode run -` or single Python script."
+        let nudge = "$prefix $bash_streak sequential bash calls in a row detected. Batch remaining reads, patches, and tests into ONE `omega_code_mode` or `omega-code -c` call (and use `bgrep` instead of slow `grep -rn`)."
         return "{\"additionalContext\": ${json_esc_str(nudge)}}"
     }
     "{}"
