@@ -22,6 +22,7 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
 import struct
@@ -194,6 +195,353 @@ def handle_hook(event: str, raw_stdin: str, paths: OmegaPaths, caller_ring_raw: 
     return 1, fast_json.dumps({"error": f"unknown_hook:{event}"}) + "\n"
 
 
+def handle_llm(payload: dict[str, Any]) -> tuple[int, str]:
+    """Serve the warm HTTP/2 LLM pool inside omegactld (cross-process TLS/H2 keep-alive).
+
+    Calls local llm_pool implementations directly — never the daemon RPC wrapper —
+    so a resident daemon keeps one persistent httpx.Client across separate CLI calls.
+    Accepts both `action` (explicit RPC) and legacy `fn` (free_llm / gemini_rest) keys.
+    """
+    from omega_core import llm_pool
+
+    fn = str(payload.get("fn") or "")
+    action = str(
+        payload.get("action")
+        or ("call_free_llm" if fn == "free_llm" else ("call_gemini_rest_fast" if fn == "gemini_rest" else "call_free_llm"))
+    )
+    try:
+        if action == "call_free_llm":
+            res = llm_pool._call_free_llm_local(
+                str(payload.get("prompt") or ""),
+                max_tokens=int(payload.get("max_tokens") or 1024),
+                timeout_s=float(payload.get("timeout_s") or 14.0),
+                json_mode=bool(payload.get("json_mode") or False),
+                allow_local=bool(payload.get("allow_local", True)),
+                stream=bool(payload.get("stream") or False),
+                system_prefix=str(payload.get("system_prefix") or llm_pool.STATIC_SYSTEM_PREFIX),
+            )
+        elif action == "call_gemini_rest_fast":
+            models = tuple(payload.get("models") or llm_pool.DEFAULT_GEMINI_MODELS)
+            res = llm_pool._call_gemini_rest_fast_local(
+                str(payload.get("prompt") or ""),
+                models=models,
+                max_tokens=int(payload.get("max_tokens") or 1024),
+                timeout_s=float(payload.get("timeout_s") or 12.0),
+                stream=bool(payload.get("stream") or False),
+                json_mode=bool(payload.get("json_mode") or False),
+                system_prefix=str(payload.get("system_prefix") or llm_pool.STATIC_SYSTEM_PREFIX),
+            )
+        elif action == "warm_urlopen":
+            res = llm_pool._warm_urlopen_local(
+                str(payload.get("url") or ""),
+                method=str(payload.get("method") or "GET"),
+                data=str(payload.get("data") or "").encode("latin-1") if payload.get("data") else None,
+                headers=dict(payload.get("headers") or {}),
+                timeout=float(payload.get("timeout") or 10.0),
+            )
+        elif action == "list_providers":
+            res = {"ok": True, "providers": llm_pool.list_providers(), "prefix_sha256": llm_pool.static_prefix_sha256()}
+        elif action == "reset_cooldowns":
+            llm_pool.reset_cooldowns()
+            res = {"ok": True}
+        elif action == "pool_stats":
+            client = llm_pool.get_http2_client()
+            res = {
+                "ok": True,
+                "pid": os.getpid(),
+                "client_id": id(client) if client is not None else 0,
+                "http2": bool(client is not None),
+                "cooldowns": dict(llm_pool._COOLDOWN_UNTIL),
+                "prefix_sha256": llm_pool.static_prefix_sha256(),
+            }
+        else:
+            return 1, fast_json.dumps({"error": f"unknown_llm_action:{action}"}) + "\n"
+        return 0, fast_json.dumps(res, ensure_ascii=False) + "\n"
+    except Exception as exc:
+        return 1, fast_json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False) + "\n"
+
+
+def handle_astra(req: dict[str, Any], paths: OmegaPaths) -> tuple[int, str]:
+    """Sub-10ms warm-daemon dispatch for all Astra 100x engines (AOCI, EGCA, Verifier, CB, AIRun, UAMP)."""
+    action = str(req.get("action") or "status").strip().lower()
+    repo_root = str(req.get("repo_root") or paths.repo_root)
+    try:
+        if action == "status":
+            from omega_core.context_frames import check_aoci_freshness
+            from omega_core.edge_rag import edge_rag_status
+            from omega_core.outer_loop import jj_snapshot_status
+            from omega_core.policy_pdp import pdp_status
+            from omega_core.rsi_gates import load_rubrics
+            from omega_core.tool_evolver import EVOLUTION_PATH
+            from omega_core.worktree_gate import blood_repo_fingerprint
+
+            aoci = check_aoci_freshness(repo_root)
+            bfp = blood_repo_fingerprint(repo_root)
+            erag = edge_rag_status(paths=paths)
+            pdp = pdp_status(paths=paths)
+            jjs = jj_snapshot_status(repo_root)
+            qjs_bin = shutil.which("qjs") or (
+                os.path.expanduser("~/.local/bin/qjs")
+                if os.path.isfile(os.path.expanduser("~/.local/bin/qjs"))
+                else ""
+            )
+            bpip_bin = shutil.which("bpip") or (
+                os.path.expanduser("~/.local/bin/bpip")
+                if os.path.isfile(os.path.expanduser("~/.local/bin/bpip"))
+                else ""
+            )
+            vein_bin = shutil.which("vein") or (
+                os.path.expanduser("~/.local/bin/vein")
+                if os.path.isfile(os.path.expanduser("~/.local/bin/vein"))
+                else ""
+            )
+            evo_rules = 0
+            if EVOLUTION_PATH.is_file():
+                try:
+                    evo_rules = int(fast_json.loads(EVOLUTION_PATH.read_text(encoding="utf-8")).get("rule_count") or 0)
+                except Exception:
+                    evo_rules = 0
+            return 0, fast_json.dumps({
+                "ok": True,
+                "aoci_fresh": bool(aoci.get("fresh")),
+                "aoci_sha256": str(aoci.get("live_sha256") or aoci.get("recorded_sha256") or ""),
+                "blood_engine": bfp.get("engine"),
+                "blood_files_scanned": bfp.get("files_scanned", 0),
+                "blood_elapsed_ms": bfp.get("elapsed_ms", 0.0),
+                "airun_guard_rules": evo_rules,
+                "rhe_rubrics": len(load_rubrics()),
+                "edgevdb_available": bool(erag.get("available")),
+                "edgevdb_version": str(erag.get("version") or ""),
+                "edgevdb_indexed": int(erag.get("indexed") or 0),
+                "pdp_outcomes": pdp.get("outcomes", []),
+                "pdp_counts": pdp.get("counts", {}),
+                "jj_available": bool(jjs.get("available")),
+                "jj_version": str(jjs.get("version") or ""),
+                "qjs_available": bool(qjs_bin),
+                "bpip_available": bool(bpip_bin),
+                "vein_available": bool(vein_bin),
+                "code_mode_available": True,
+            }, ensure_ascii=False) + "\n"
+        if action == "aoci":
+            from omega_core.context_frames import write_aoci_map
+
+            res = write_aoci_map(repo_root)
+            res.pop("text", None)
+            return 0, fast_json.dumps(res, ensure_ascii=False) + "\n"
+        if action == "evolve":
+            from omega_core.tool_evolver import evolve_tool_guards
+
+            return 0, fast_json.dumps(evolve_tool_guards(), ensure_ascii=False) + "\n"
+        if action == "egca":
+            from omega_core.tool_evolver import resolve_prerequisite_chain
+
+            goal = str(req.get("goal") or "").strip()
+            avail = list(req.get("available") or [])
+            return 0, fast_json.dumps(resolve_prerequisite_chain(goal, avail), ensure_ascii=False) + "\n"
+        if action == "verify":
+            from omega_core.worktree_gate import deterministic_verify_bundle
+
+            res = deterministic_verify_bundle(
+                repo_root,
+                tested_fp=str(req.get("tested_fp") or ""),
+                quote_claims=req.get("quote_claims"),
+                numeric_bounds=req.get("numeric_bounds"),
+            )
+            return (0 if res.get("ok") else 1), fast_json.dumps(res, ensure_ascii=False) + "\n"
+        if action == "rehydrate":
+            from omega_core.context_frames import rehydrate_bookmark
+
+            res = rehydrate_bookmark(str(req.get("bookmark_id") or ""), max_chars=int(req.get("max_chars") or 8000))
+            return (0 if res.get("ok") else 1), fast_json.dumps(res, ensure_ascii=False) + "\n"
+        if action == "slow_sleep":
+            from omega_core.context_frames import write_aoci_map
+            from omega_core.tool_evolver import evolve_tool_guards
+            from omega_core.worktree_gate import blood_repo_fingerprint
+
+            aoci = write_aoci_map(repo_root)
+            evo = evolve_tool_guards()
+            bfp = blood_repo_fingerprint(repo_root)
+            return 0, fast_json.dumps({
+                "ok": True,
+                "stage": "slow_sleep_maintenance",
+                "aoci_files": aoci.get("files", 0),
+                "aoci_sha256": aoci.get("sha256", ""),
+                "airun_rules": evo.get("rule_count", 0),
+                "blood_ok": bool(bfp.get("ok")),
+                "blood_ms": bfp.get("elapsed_ms", 0.0),
+            }, ensure_ascii=False) + "\n"
+        if action == "scan_edge":
+            from omega_core.maximizer import evaluate_escape_velocity_lane
+
+            candidates = req.get("candidates")
+            if not isinstance(candidates, list) or not candidates:
+                q = str(req.get("query") or "asymmetric zero-spend live edge").strip()
+                candidates = [
+                    {
+                        "name": f"Live edge scan: {q[:60]}",
+                        "description": f"Zero-spend multilingual signal scan for {q[:120]}",
+                        "upfront_cost_gel": 0.0,
+                        "current_capital_gel": 2000.0,
+                        "feedback_hours": 4.0,
+                        "asymmetric_upside_score": 0.85,
+                        "has_live_edge": True,
+                    }
+                ]
+            scored = [
+                evaluate_escape_velocity_lane(
+                    name=str(c.get("name") or "lane"),
+                    description=str(c.get("description") or ""),
+                    upfront_cost_gel=float(c.get("upfront_cost_gel", 0.0)),
+                    current_capital_gel=float(c.get("current_capital_gel", 2000.0)),
+                    feedback_hours=float(c.get("feedback_hours", 12.0)),
+                    asymmetric_upside_score=float(c.get("asymmetric_upside_score", 0.5)),
+                    has_live_edge=bool(c.get("has_live_edge", False)),
+                )
+                for c in candidates
+            ]
+            approved = sorted([s for s in scored if s["approved"]], key=lambda x: -x["score"])
+            rejected = [s for s in scored if not s["approved"]]
+            return 0, fast_json.dumps({
+                "ok": True,
+                "approved_count": len(approved),
+                "rejected_count": len(rejected),
+                "approved": approved,
+                "rejected": rejected,
+            }, ensure_ascii=False) + "\n"
+        if action == "edge_sync":
+            from omega_core.edge_rag import sync_vault_to_edgevdb
+
+            res = sync_vault_to_edgevdb(
+                include_evidence=bool(req.get("include_evidence", False)),
+                max_rows=int(req.get("max_rows") or 1500),
+                paths=paths,
+            )
+            return (0 if res.get("ok") else 1), fast_json.dumps(res, ensure_ascii=False) + "\n"
+        if action == "edge_query":
+            from omega_core.edge_rag import query_edgevdb
+
+            q = str(req.get("query") or "").strip()
+            k = int(req.get("top_k") or 5)
+            mode = str(req.get("mode") or "hybrid").strip()
+            res = query_edgevdb(q, top_k=k, mode=mode, paths=paths)
+            return (0 if res.get("ok") else 1), fast_json.dumps(res, ensure_ascii=False) + "\n"
+        if action == "pdp_status":
+            from omega_core.policy_pdp import pdp_status
+
+            return 0, fast_json.dumps(pdp_status(paths=paths), ensure_ascii=False) + "\n"
+        if action == "jj_status":
+            from omega_core.outer_loop import jj_snapshot_status
+
+            return 0, fast_json.dumps(jj_snapshot_status(repo_root), ensure_ascii=False) + "\n"
+        if action == "qjs_eval":
+            qjs_bin = shutil.which("qjs") or os.path.expanduser("~/.local/bin/qjs")
+            expr = str(req.get("expr") or "console.log(42)")
+            if not os.path.isfile(qjs_bin):
+                return 1, fast_json.dumps({"ok": False, "error": "qjs_not_installed"}) + "\n"
+            t0 = time.perf_counter()
+            proc = subprocess.run([qjs_bin, "-e", expr], capture_output=True, text=True, timeout=15)
+            dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return (0 if proc.returncode == 0 else 1), fast_json.dumps({
+                "ok": proc.returncode == 0,
+                "engine": "QuickJS-NG",
+                "elapsed_ms": dt_ms,
+                "stdout": proc.stdout.strip()[:2000],
+                "stderr": proc.stderr.strip()[:500],
+            }, ensure_ascii=False) + "\n"
+        if action == "fx_status":
+            from omega_core.fxtwitter import fetch_status
+
+            res = fetch_status(str(req.get("target") or ""))
+            return (0 if res.get("ok") else 1), fast_json.dumps(res, ensure_ascii=False) + "\n"
+        if action == "fx_thread":
+            from omega_core.fxtwitter import fetch_thread
+
+            res = fetch_thread(str(req.get("target") or ""))
+            return (0 if res.get("ok") else 1), fast_json.dumps(res, ensure_ascii=False) + "\n"
+        if action == "fx_profile":
+            from omega_core.fxtwitter import fetch_profile_statuses
+
+            res = fetch_profile_statuses(str(req.get("target") or ""), limit=int(req.get("limit") or 10))
+            return (0 if res.get("ok") else 1), fast_json.dumps(res, ensure_ascii=False) + "\n"
+        if action == "fx_user":
+            from omega_core.fxtwitter import fetch_profile
+
+            res = fetch_profile(str(req.get("target") or ""))
+            return (0 if res.get("ok") else 1), fast_json.dumps(res, ensure_ascii=False) + "\n"
+        if action == "bpip":
+            import shlex
+
+            bpip_bin = shutil.which("bpip") or os.path.expanduser("~/.local/bin/bpip")
+            subcmd = str(req.get("subcmd") or "list").strip()
+            extra = shlex.split(str(req.get("extra") or ""))
+            args_list = [subcmd, *extra] if subcmd else extra
+            t0 = time.perf_counter()
+            fallback_used = False
+            engine = "bpip"
+            if os.path.isfile(bpip_bin):
+                proc = subprocess.run([bpip_bin, *args_list], capture_output=True, text=True, timeout=120)
+                if proc.returncode != 0 and subcmd in ("install", "download", "wheel"):
+                    fallback_used = True
+                    engine = "pip_fallback"
+                    proc = subprocess.run([sys.executable, "-m", "pip", *args_list], capture_output=True, text=True, timeout=120)
+            else:
+                fallback_used = True
+                engine = "pip_fallback"
+                proc = subprocess.run([sys.executable, "-m", "pip", *args_list], capture_output=True, text=True, timeout=120)
+            dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return (0 if proc.returncode == 0 else 1), fast_json.dumps({
+                "ok": proc.returncode == 0,
+                "engine": engine,
+                "fallback_used": fallback_used,
+                "elapsed_ms": dt_ms,
+                "stdout": proc.stdout.strip()[:4000],
+                "stderr": proc.stderr.strip()[:1000],
+            }, ensure_ascii=False) + "\n"
+        if action == "vein_fetch":
+            vein_bin = shutil.which("vein") or os.path.expanduser("~/.local/bin/vein")
+            url = str(req.get("url") or "").strip()
+            selector = str(req.get("selector") or "").strip()
+            if not os.path.isfile(vein_bin):
+                return 1, fast_json.dumps({"ok": False, "error": "vein_not_installed"}) + "\n"
+            if not url:
+                return 1, fast_json.dumps({"ok": False, "error": "missing_url"}) + "\n"
+            cmd = [vein_bin, "fetch", url, "--timeout", "20"]
+            if selector:
+                cmd.extend(["--select", selector, "--dump", "text"])
+            else:
+                cmd.append("--markdown")
+            t0 = time.perf_counter()
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+            dt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return (0 if proc.returncode == 0 else 1), fast_json.dumps({
+                "ok": proc.returncode == 0,
+                "engine": "vein",
+                "url": url,
+                "selector": selector,
+                "elapsed_ms": dt_ms,
+                "content": proc.stdout.strip()[:8000],
+                "stderr": proc.stderr.strip()[:500],
+            }, ensure_ascii=False) + "\n"
+        if action == "code_mode_api":
+            from omega_core.code_mode import describe_code_mode_api
+
+            return 0, fast_json.dumps(describe_code_mode_api(), ensure_ascii=False) + "\n"
+        if action == "code_mode":
+            from omega_core.code_mode import execute_code_mode
+
+            res = execute_code_mode(
+                str(req.get("code") or ""),
+                engine=str(req.get("engine") or "auto"),
+                max_calls=int(req.get("max_calls") or 20),
+                paths=paths,
+            )
+            return (0 if res.get("ok") else 1), fast_json.dumps(res, ensure_ascii=False) + "\n"
+        return 1, fast_json.dumps({"ok": False, "error": f"unknown_astra_action:{action}"}) + "\n"
+    except Exception as exc:
+        _omega_swallow("daemon_handle_astra", exc, hot=True)
+        return 1, fast_json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"}) + "\n"
+
+
 def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tuple[int, str]:
     """Execute CLI subcommands in-process via omega_core.cli (single source of truth)."""
     import contextlib
@@ -218,6 +566,42 @@ def handle_cli(argv: list[str], paths: OmegaPaths, cwd: str | None = None) -> tu
     finally:
         if cwd and os.path.isdir(old_cwd):
             os.chdir(old_cwd)
+
+def _ensure_mcp_bridge_alive() -> None:
+    """Non-blocking <1ms self-heal for ~/start_mcp_bridge.sh (:8765 + supervisor PID)."""
+    bridge = os.path.expanduser("~/start_mcp_bridge.sh")
+    if not os.path.isfile(bridge):
+        return
+    port_up = False
+    try:
+        with socket.create_connection(("127.0.0.1", 8765), timeout=0.06):
+            port_up = True
+    except OSError:
+        port_up = False
+    sup_up = False
+    for ldir in (os.environ.get("TMPDIR", ""), os.path.expanduser("~/.antigem/vfs")):
+        if not ldir:
+            continue
+        pfile = os.path.join(ldir, "mcp_bridge.lock", "pid")
+        try:
+            with open(pfile, encoding="utf-8") as pf:
+                mpid = int(pf.read().strip())
+            os.kill(mpid, 0)
+            sup_up = True
+            break
+        except (OSError, ValueError):
+            continue
+    if not (port_up and sup_up):
+        import subprocess
+
+        subprocess.Popen(
+            ["bash", bridge],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
 
 def _recv_exact(conn: socket.socket, n: int) -> bytes | None:
     chunks = bytearray()
@@ -245,6 +629,7 @@ def serve(sock_path: str | None = None) -> None:
 
     with open(pid_path, "w", encoding="utf-8") as pf:
         pf.write(str(os.getpid()))
+    os.environ["OMEGA_IN_DAEMON"] = "1"
 
     if os.path.exists(sp):
         # Never unlink a live daemon's socket (e.g. pid lock was deleted externally).
@@ -270,7 +655,7 @@ def serve(sock_path: str | None = None) -> None:
 
     boot_fp = _source_fingerprint()
     stop_event = threading.Event()
-    slots = threading.Semaphore(6)
+    slots = threading.Semaphore(10)
 
     def _watchdog_loop() -> None:
         """DeepSeek Super-Agent periodic watchdog (obeys off/observe/auto policy)."""
@@ -278,6 +663,10 @@ def serve(sock_path: str | None = None) -> None:
         from omega_core.superagent_policy import evaluate_trigger
 
         while not stop_event.wait(60.0):
+            try:
+                _ensure_mcp_bridge_alive()
+            except Exception as _exc:
+                _omega_swallow("daemon_mcp_bridge", _exc, hot=True)
             try:
                 dec = evaluate_trigger("watchdog_recover", source="inferred", summary="periodic_bg_check")
                 if dec.get("decision") == "deny":
@@ -328,8 +717,12 @@ def serve(sock_path: str | None = None) -> None:
             elif op == "cli":
                 cwd = str(req.get("cwd") or "") or None
                 rc, out = handle_cli(list(req.get("argv") or []), paths, cwd=cwd)
+            elif op == "llm":
+                rc, out = handle_llm(req)
             elif op == "ping":
                 rc, out = 0, fast_json.dumps({"ok": True, "pid": os.getpid(), "version": VERSION}) + "\n"
+            elif op == "astra":
+                rc, out = handle_astra(req, paths)
             else:
                 rc, out = 1, fast_json.dumps({"error": f"unknown_op:{op}"}) + "\n"
             _reply(conn, rc, out)
@@ -348,6 +741,7 @@ def serve(sock_path: str | None = None) -> None:
 
     hook_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="omega-hook")
     cli_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="omega-cli")
+    llm_executor = concurrent.futures.ThreadPoolExecutor(max_workers=6, thread_name_prefix="omega-llm")
     _lat_lock = threading.Lock()
     _op_latencies: dict[str, list[float]] = {}
 
@@ -389,6 +783,8 @@ def serve(sock_path: str | None = None) -> None:
                 paths = get_paths(oh)
                 if op == "hook":
                     rc, out = handle_hook(str(req.get("event") or ""), str(req.get("stdin") or ""), paths, req.get("caller_ring"))
+                elif op == "llm":
+                    rc, out = handle_llm(req)
                 elif op == "cli":
                     argv = req.get("argv") or []
                     if argv == ["status"]:
@@ -406,6 +802,8 @@ def serve(sock_path: str | None = None) -> None:
                         rc, out = handle_cli(argv, paths, cwd=req.get("cwd") or None)
                 elif op == "ping":
                     rc, out = 0, fast_json.dumps({"ok": True, "pid": os.getpid(), "version": VERSION}) + "\n"
+                elif op == "astra":
+                    rc, out = handle_astra(req, paths)
                 else:
                     rc, out = 1, fast_json.dumps({"error": f"unknown_op:{op}"}) + "\n"
                 _reply(c, rc, out)
@@ -429,7 +827,7 @@ def serve(sock_path: str | None = None) -> None:
                     _omega_swallow("daemon", _exc, hot=True)
                 slots.release()
 
-        target_pool = hook_pool if op in ("hook", "ping") else cli_pool
+        target_pool = llm_executor if op == "llm" else (hook_pool if op in ("hook", "ping", "astra") else cli_pool)
         target_pool.submit(_run_req)
 
     last_mtime_check = time.monotonic()
@@ -473,6 +871,7 @@ def serve(sock_path: str | None = None) -> None:
             _omega_swallow("daemon", _exc, hot=True)
         hook_pool.shutdown(wait=True, cancel_futures=False)
         cli_pool.shutdown(wait=True, cancel_futures=False)
+        llm_executor.shutdown(wait=True, cancel_futures=False)
 
 
 

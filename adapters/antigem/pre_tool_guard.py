@@ -97,6 +97,29 @@ def evaluate_pre_tool_raw(
                 dec = GateDecision("deny", f"NEON_{_sv.code.upper()}", _sv.reason, ring)
     if dec.decision in ("allow", "auto_approve") and isinstance(payload, dict):
         try:
+            from omega_core.policy_pdp import evaluate_tool_policy
+
+            _ptc = payload.get("toolCall") or {}
+            _pdec = evaluate_tool_policy(
+                str(payload.get("conversationId") or "default"),
+                str(_ptc.get("name") or ""),
+                _ptc.get("args") if isinstance(_ptc.get("args"), dict) else {},
+                paths=paths,
+            )
+            if _pdec.outcome in ("deny", "rate-limit"):
+                from omega_core.kernel import GateDecision
+
+                dec = GateDecision("deny", _pdec.rule_id, _pdec.reason, ring)
+            elif _pdec.outcome == "ask":
+                from omega_core.kernel import GateDecision
+
+                dec = GateDecision("ask", _pdec.rule_id, _pdec.reason, ring)
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+
+            _sw("pre_tool_pdp", _exc, hot=True)
+    if dec.decision in ("allow", "auto_approve") and isinstance(payload, dict):
+        try:
             from omega_core.cognitive_kernel import check_pre_tool_cognition
             _tc = payload.get("toolCall") or {}
             _ok_cog, _cog_code, _cog_reason = check_pre_tool_cognition(
@@ -225,6 +248,17 @@ def evaluate_pre_tool_raw(
         except Exception as _exc:
             from omega_core.errors import swallow as _sw
             _sw("pre_tool_friction", _exc, hot=True)
+        try:
+            from omega_core.tool_evolver import get_active_guard_hint
+
+            _hints = get_active_guard_hint(str(tc.get("name") or ""))
+            if _hints and _hints[0] not in dec.reason:
+                from omega_core.kernel import GateDecision
+
+                dec = GateDecision(dec.decision, dec.action_class, f"{dec.reason} [AIRun Hint: {_hints[0]}]", dec.ring_required)
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("pre_tool_airun_hint", _exc, hot=True)
     return 0, json.dumps(dec.to_hook_json(), ensure_ascii=False) + "\n"
 
 

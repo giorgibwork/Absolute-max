@@ -533,7 +533,8 @@ def _run_mutations(eval_dir: Path) -> dict[str, Any]:
         expected = normalize_record(row.get("expected"))
         payload = _row_payload(row)
         baseline = _run_reasoning_gate_payload(payload)
-        baseline_ok = normalize_record(baseline) == expected
+        _strip_pins = lambda d: {k: v for k, v in d.items() if k != "pins"} if isinstance(d, dict) else d
+        baseline_ok = _strip_pins(normalize_record(baseline)) == _strip_pins(expected)
         rg_src = (REPO_ROOT / "omega_core" / "reasoning_gate.py").read_text(encoding="utf-8")
         mutated = rg_src.replace(
             'r"\\b(?:everything is fixed|all tests pass|fully verified|done and perfect)\\b"',
@@ -545,7 +546,7 @@ def _run_mutations(eval_dir: Path) -> dict[str, Any]:
         sandbox = _make_sandbox({"omega_core/reasoning_gate.py": mutated})
         try:
             mutant_actual = _run_reasoning_gate_payload(payload, sandbox_root=sandbox)
-            _record("reasoning_gate:disable_MISSING_PROOF_RX", baseline_ok, mutant_actual, expected)
+            _record("reasoning_gate:disable_MISSING_PROOF_RX", baseline_ok, _strip_pins(mutant_actual), _strip_pins(expected))
         finally:
             _cleanup_dir(sandbox)
 

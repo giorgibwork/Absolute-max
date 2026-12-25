@@ -15,6 +15,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from .llm_pool import warm_urlopen
 from datetime import datetime, UTC
 from pathlib import Path
 from typing import Any
@@ -186,7 +187,7 @@ def _kilo_call(prompt: str, model: str = "kilo-auto/free", system: str = "", max
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with warm_urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", "ignore"))
         choice = (data.get("choices") or [{}])[0].get("message") or {}
         text = str(choice.get("content") or choice.get("reasoning") or "").strip()

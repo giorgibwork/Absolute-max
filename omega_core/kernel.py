@@ -126,7 +126,7 @@ EXTERNAL_MUTATION_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         "Remote push requires explicit human approval.",
     ),
     (
-        re.compile(r"\b(?:npm|pnpm|yarn|pip|pip3|cargo|go)\s+(?:install|ci|add|get)\b"),
+        re.compile(r"\b(?:npm|pnpm|yarn|pip|pip3|bpip|cargo|go)\s+(?:install|ci|add|get)\b"),
         "Package installation changes the environment and requires explicit approval.",
     ),
     (
@@ -175,15 +175,18 @@ SAFE_AUTO_APPROVE_RX = re.compile(
 )
 READ_ONLY_CMD_RX = re.compile(
     r"^(?:git\s+(?:status|diff|log|rev-parse|branch|show|ls-files|remote\s+-v)|"
-    r"omega\s+(?:dashboard|status|feed)|ls|dir|cat|head|tail|less|more|rg|grep|egrep|fgrep|"
-    r"sed\s+-n|awk\s+['\"]?\{print|wc|file|stat|pwd|echo)\b"
+    r"omega\s+(?:dashboard|status|feed)|ls|dir|cat|head|tail|less|more|rg|grep|egrep|fgrep|bgrep|"
+    r"sed\s+-n|awk\s+['\"]?\{print|cut|tr|sort|uniq|wc|file|stat|pwd|echo|which|command\s+-v|true|ps|uname|df|free|id|"
+    r"opencode\s+models\b|"
+    r"(?:python3?|ruff|agy|bpip|vein|blood|jj|qjs|paint2blood|omega-code)\s+--(?:version|help)\b|"
+    r"curl\s+[^\n]*?\bhttps?://(?:127\.0\.0\.1|localhost)(?::\d+)?/)\b"
 )
 WORKSPACE_CMD_RX = re.compile(
     r"^(?:git\s+(?:add|commit|apply|checkout|stash|rm|mv|reset|restore|cherry-pick)\b|"
-    r"python3?\s+-m\s+(?:unittest|compileall|pytest|omega_core\.cli)\b|"
-    r"(?:~/.local/bin/)?(?:omega|omega-code|opencode)\b|"
+    r"python3?\s+(?:-m\s+(?:unittest|compileall|pytest|omega_core\.\w+)|-c\b|tests/\S+)|"
+    r"(?:~/.local/bin/)?(?:omega|omega-code|opencode|bpip|vein|paint2blood|jj|qjs|blood)\b|"
     r"gh\s+(?:run|pr\s+(?:list|view|checks)|workflow\s+list)\b|"
-    r"make\b|cargo\s+(?:test|build|check)\b|node\s+--check\b|bash\s+-n\b|ruff\s+check\b)"
+    r"make\b|cargo\s+(?:test|build|check)\b|node\s+--check\b|bash\s+-n\b|ruff\s+(?:check|format)\b)"
 )
 
 _PATH_ARG_KEYS = frozenset({
@@ -299,8 +302,9 @@ def _collect_string_leaves(obj: Any, out: list[str], *, depth: int = 0) -> None:
 def _is_within_root(target: str, root: str) -> bool:
     """Symlink-safe containment check using realpath + commonpath (blocks sibling-prefix traversal)."""
     try:
-        rt = os.path.realpath(os.path.expanduser(target))
+        exp_t = os.path.expanduser(target)
         rr = os.path.realpath(os.path.expanduser(root))
+        rt = os.path.realpath(exp_t if os.path.isabs(exp_t) else os.path.join(rr, exp_t))
         return os.path.commonpath([rt, rr]) == rr
     except (ValueError, OSError):
         return False
@@ -432,6 +436,18 @@ def _check_approved_ticket(paths: OmegaPaths, action_sig: str, *, ttl_s: int = 3
         return None
 
 
+def _is_pure_readonly_pipeline(cmd: str) -> bool:
+    """True when a shell pipeline/chain has zero redirections/subshells and every segment is READ_ONLY."""
+    if not cmd or any(tok in cmd for tok in (">", "<", "`", "$(", "\n")):
+        return False
+    if MUTATING_CMD_RX.search(cmd):
+        return False
+    segments = [seg.strip() for seg in re.split(r"\s*(?:&&|\|\||[|;])\s*", cmd) if seg.strip()]
+    if not segments or len(segments) > 8:
+        return False
+    return all(bool(READ_ONLY_CMD_RX.match(seg)) for seg in segments)
+
+
 def classify_command(cmd: str) -> tuple[str, int, str]:
     """Return (action_class, required_ring, reason) with deny-by-default semantics."""
     if not cmd or not cmd.strip():
@@ -446,8 +462,6 @@ def classify_command(cmd: str) -> tuple[str, int, str]:
             continue
         if rx.search(cmd):
             return "DESTRUCTIVE", R3_EXTERNAL_APPROVED + 1, reason
-    if SHELL_CHAIN_RX.search(cmd) and not is_text_search:
-        return "UNKNOWN_COMMAND", R3_EXTERNAL_APPROVED + 1, "Chained shell commands are denied; issue separate commands."
     for rx, reason in SPEND_PATTERNS:
         if rx.search(cmd):
             return "SPEND", R3_EXTERNAL_APPROVED, reason
@@ -457,6 +471,13 @@ def classify_command(cmd: str) -> tuple[str, int, str]:
     for rx, reason in EXTERNAL_MUTATION_PATTERNS:
         if rx.search(cmd):
             return "EXTERNAL_MUTATION", R3_EXTERNAL_APPROVED, reason
+    # Allow multi-line `omega-code -c "..."` and `python3 -c "..."` (already scanned by all deny/spend/privilege/external rules above)
+    if re.match(r"^\s*(?:~/.local/bin/)?(?:omega-code|python3?)\s+-c\s+", cmd):
+        return "WORKSPACE_MUTATION", R2_WORKSPACE, "Workspace inline code snippet."
+    if SHELL_CHAIN_RX.search(cmd) and not is_text_search:
+        if _is_pure_readonly_pipeline(cmd):
+            return "READ", R0_READONLY, "Allowlisted read-only pipeline."
+        return "UNKNOWN_COMMAND", R3_EXTERNAL_APPROVED + 1, "Chained shell commands are denied; issue separate commands."
     if READ_ONLY_CMD_RX.match(cmd) and not MUTATING_CMD_RX.search(cmd):
         return "READ", R0_READONLY, "Allowlisted read-only command."
     if MUTATING_CMD_RX.search(cmd) or WORKSPACE_CMD_RX.match(cmd):
@@ -748,10 +769,12 @@ def _evaluate_tool_call_unchecked(
         "codegraph_blast_radius", "codegraph_call_path", "codegraph_read_symbol",
         "codegraph_relations", "codegraph_impacted_tests",
         "raw_describe_sessions", "raw_fts_search", "raw_sql_query", "raw_read_event",
+        "omega_code_mode", "omega_capabilities", "omega_research", "omega_anticipate",
+        "omega_codegraph", "omega_raw_vault", "omega_ops", "search_code",
     }
     _ORCHESTRATION_TOOLS = {
         "manage_task", "invoke_subagent", "define_subagent", "manage_subagents",
-        "schedule", "run_workflow", "exit_plan_mode",
+        "schedule", "run_workflow", "exit_plan_mode", "ctx_execute",
     }
     if tool in _ORCHESTRATION_TOOLS:
         if caller_ring < R1_SANDBOX:

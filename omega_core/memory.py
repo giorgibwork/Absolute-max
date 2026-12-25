@@ -350,12 +350,17 @@ class KnowledgeFabric:
         caller_ring: int = R2_WORKSPACE,
         include_global: bool = True,
         include_revoked: bool = False,
+        since_ts: int | None = None,
+        until_ts: int | None = None,
+        tag_filter: str | None = None,
         limit: int = 8,
     ) -> list[dict[str, Any]]:
-        """Scoped-ORC + Weakest-Agent Ring retrieval.
+        """Scoped-ORC + Weakest-Agent Ring + KITE-style typed temporal FTS5 retrieval.
 
         If task_family is specified, returns ONLY memories matching task_family
         (plus global if include_global=True) whose capability_ring <= caller_ring.
+        Optional `since_ts`/`until_ts` (epoch seconds) and `tag_filter` enforce
+        deterministic temporal/topic constraints before BM25 ranking.
         """
         q = (query or "").strip()
         if not q:
@@ -374,6 +379,15 @@ class KnowledgeFabric:
             else:
                 clauses.append("m.task_family = ?")
                 params.append(fam)
+        if since_ts is not None:
+            clauses.append("m.updated_at >= ?")
+            params.append(int(since_ts))
+        if until_ts is not None:
+            clauses.append("m.updated_at <= ?")
+            params.append(int(until_ts))
+        if tag_filter:
+            clauses.append("LOWER(m.tags) LIKE ?")
+            params.append(f"%{tag_filter.strip().lower()}%")
         where_extra = " AND ".join(clauses)
 
         fts_q = safe_fts_query(q, mode="OR", max_terms=6)
@@ -415,6 +429,99 @@ class KnowledgeFabric:
             return [dict(r) for r in rows]
         finally:
             conn.close()
+
+    def search_memory_procedure(
+        self,
+        query: str,
+        *,
+        task_family: str | None = None,
+        caller_ring: int = R2_WORKSPACE,
+        include_global: bool = True,
+        since_ts: int | None = None,
+        until_ts: int | None = None,
+        tag_filter: str | None = None,
+        limit: int = 8,
+        semantic_fallback: bool = True,
+    ) -> dict[str, Any]:
+        """KITE-style zero-LLM deterministic retrieval procedure with explicit NO_MATCH.
+
+        Evaluates typed constraints (task_family, tag_filter, temporal window) over
+        SQLite FTS5 before BM25 ranking; if FTS5 misses and `semantic_fallback=True`,
+        runs a zero-API character-trigram fallback strictly within the same typed
+        constraints and returns `status="NO_MATCH"` when nothing clears the threshold.
+        """
+        t0 = time.perf_counter()
+        plan = {
+            "query": (query or "").strip(),
+            "task_family": task_family,
+            "include_global": include_global,
+            "since_ts": since_ts,
+            "until_ts": until_ts,
+            "tag_filter": tag_filter,
+            "limit": int(limit),
+            "retrieval_mode": "fts5_primary",
+        }
+        hits = self.search_memory(
+            query,
+            task_family=task_family,
+            caller_ring=caller_ring,
+            include_global=include_global,
+            since_ts=since_ts,
+            until_ts=until_ts,
+            tag_filter=tag_filter,
+            limit=limit,
+        )
+        if not hits and semantic_fallback and len((query or "").strip()) >= 4:
+            qlow = (query or "").strip().lower()
+            q_tris = {qlow[i : i + 3] for i in range(len(qlow) - 2) if qlow[i : i + 3].strip()}
+            if q_tris and os.path.isfile(self.paths.vault_db):
+                conn = connect_vault(self.paths, read_only=True)
+                try:
+                    sql = "SELECT id, key, tags, text, authority, task_family, updated_at, utility_score FROM memories WHERE status='active' AND capability_ring <= ?"
+                    params: list[Any] = [int(caller_ring)]
+                    if since_ts is not None:
+                        sql += " AND updated_at >= ?"
+                        params.append(int(since_ts))
+                    if until_ts is not None:
+                        sql += " AND updated_at <= ?"
+                        params.append(int(until_ts))
+                    if tag_filter:
+                        sql += " AND LOWER(tags) LIKE ?"
+                        params.append(f"%{tag_filter.strip().lower()}%")
+                    if task_family:
+                        fam = task_family.strip().lower()
+                        if include_global:
+                            sql += " AND (task_family = ? OR task_family = 'global')"
+                            params.append(fam)
+                        else:
+                            sql += " AND task_family = ?"
+                            params.append(fam)
+                    rows = conn.execute(sql + " ORDER BY updated_at DESC LIMIT 200", params).fetchall()
+                    scored_fb: list[tuple[float, dict[str, Any]]] = []
+                    for r in rows:
+                        blob = f"{r['key']} {r['tags']} {r['text']}".lower()
+                        b_tris = {blob[i : i + 3] for i in range(max(0, len(blob) - 2))}
+                        if not b_tris:
+                            continue
+                        overlap = len(q_tris & b_tris) / max(1, len(q_tris))
+                        if overlap >= 0.45:
+                            item = dict(r)
+                            item["trigram_score"] = round(overlap, 3)
+                            scored_fb.append((overlap, item))
+                    scored_fb.sort(key=lambda x: -x[0])
+                    if scored_fb:
+                        hits = [item for _, item in scored_fb[: int(limit)]]
+                        plan["retrieval_mode"] = "trigram_semantic_fallback"
+                finally:
+                    conn.close()
+        return {
+            "ok": True,
+            "status": "MATCH" if hits else "NO_MATCH",
+            "count": len(hits),
+            "plan": plan,
+            "results": hits,
+            "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
 
     # --- SQLite Recursive-CTE GraphRAG + Temporal Decay + RRF ---
     def link_memories(self, src_key: str, rel: str, dst_key: str, weight: float = 1.0) -> dict[str, Any]:
@@ -1071,3 +1178,105 @@ def search_past_fixes(query: str, *, limit: int = 6, paths: OmegaPaths | None = 
         return []
     finally:
         conn.close()
+
+
+def append_uamp_fact(
+    key: str,
+    text: str,
+    *,
+    supersedes_key: str = "",
+    tags: str = "",
+    authority: str = "verified_log",
+    task_family: str = "general",
+    origin_uri: str = "local://uamp",
+    paths: OmegaPaths | None = None,
+) -> dict[str, Any]:
+    """UAMP zero-LLM append-only fact write with explicit `supersedes` version chain.
+
+    Never silently overwrites history: if `supersedes_key` is provided (or `key`
+    already exists), creates a versioned successor key, marks the prior row
+    `status='superseded'`, and records a `supersedes` edge in `memory_edges`.
+    """
+    p = paths or get_paths()
+    now = int(time.time())
+    clean_text = (text or "").strip()
+    if not key.strip() or not clean_text:
+        raise ValueError("append_uamp_fact requires non-empty key and text")
+    sha = hashlib.sha256(clean_text.encode("utf-8")).hexdigest()
+    conn = connect_vault(p)
+    try:
+        prior_key = (supersedes_key or "").strip()
+        existing = conn.execute("SELECT id, key, text FROM memories WHERE key = ?", (key.strip(),)).fetchone()
+        write_key = key.strip()
+        if existing and not prior_key:
+            prior_key = key.strip()
+            write_key = f"{key.strip()}@v{now}_{sha[:6]}"
+        elif existing and prior_key:
+            write_key = f"{key.strip()}@v{now}_{sha[:6]}"
+
+        conn.execute(
+            """
+            INSERT INTO memories (
+                key, tags, text, authority, status, superseded_by, updated_at,
+                task_family, capability_ring, origin_uri, source_uri, content_sha256, verified_by, created_at
+            ) VALUES (?, ?, ?, ?, 'active', '', ?, ?, ?, ?, ?, ?, 'uamp_deterministic', ?)
+            """,
+            (
+                write_key, tags.strip(), clean_text, authority, now,
+                (task_family or "general").strip().lower(), R2_WORKSPACE,
+                origin_uri, origin_uri, sha, now,
+            ),
+        )
+        seq_row = conn.execute("SELECT last_insert_rowid()").fetchone()
+        seq_id = int(seq_row[0]) if seq_row else 0
+
+        if prior_key:
+            conn.execute(
+                "UPDATE memories SET status = 'superseded', superseded_by = ?, updated_at = ? WHERE key = ?",
+                (write_key, now, prior_key),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO memory_edges (src_key, rel, dst_key, weight, created_at) VALUES (?, 'supersedes', ?, 1.0, ?)",
+                (write_key, prior_key, now),
+            )
+        conn.commit()
+        return {
+            "ok": True,
+            "seq": seq_id,
+            "key": write_key,
+            "supersedes": prior_key,
+            "content_sha256": sha,
+            "zero_llm": True,
+        }
+    finally:
+        conn.close()
+
+
+def get_supersedes_chain(key: str, *, max_depth: int = 16, paths: OmegaPaths | None = None) -> list[dict[str, Any]]:
+    """Trace the full UAMP `supersedes` version chain starting from `key`."""
+    p = paths or get_paths()
+    if not os.path.isfile(p.vault_db):
+        return []
+    conn = connect_vault(p, read_only=True)
+    try:
+        chain: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        cur = (key or "").strip()
+        while cur and cur not in seen and len(chain) < max_depth:
+            seen.add(cur)
+            row = conn.execute(
+                "SELECT id, key, text, status, superseded_by, content_sha256, updated_at FROM memories WHERE key = ?",
+                (cur,),
+            ).fetchone()
+            if not row:
+                break
+            chain.append(dict(row))
+            edge = conn.execute(
+                "SELECT dst_key FROM memory_edges WHERE src_key = ? AND rel = 'supersedes' LIMIT 1",
+                (cur,),
+            ).fetchone()
+            cur = str(edge["dst_key"]) if edge else ""
+        return chain
+    finally:
+        conn.close()
+

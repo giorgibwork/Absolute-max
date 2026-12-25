@@ -9,6 +9,7 @@ from typing import Any
 from omega_core.errors import swallow as _omega_swallow
 
 from . import OmegaPaths, ensure_dirs, get_paths, locked_file_op
+from .llm_pool import warm_urlopen
 
 
 def goal_state_path(paths: OmegaPaths | None = None) -> str:
@@ -172,7 +173,7 @@ def sync_goal(
     if check_daemon:
         try:
             request = urllib.request.Request("http://127.0.0.1:4444/api/health", headers=auth_headers())
-            with urllib.request.urlopen(request, timeout=4) as resp:
+            with warm_urlopen(request, timeout=4) as resp:
                 h = json.loads(resp.read().decode("utf-8", errors="replace"))
             svcs = h.get("services") or []
             services_total = len(svcs)

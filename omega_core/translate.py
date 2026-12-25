@@ -14,6 +14,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from .llm_pool import warm_urlopen
 from typing import Any
 from .errors import swallow as _omega_swallow
 
@@ -70,7 +71,7 @@ def _via_clients5(text: str, target_lang: str, source_lang: str, timeout: float)
         f"&q={urllib.parse.quote(text[:500])}"
     )
     req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with warm_urlopen(req, timeout=timeout) as r:
         data = json.loads(r.read().decode("utf-8"))
     if isinstance(data, list) and data:
         first = data[0]
@@ -89,7 +90,7 @@ def _via_mymemory(text: str, target_lang: str, source_lang: str, timeout: float)
         f"?q={urllib.parse.quote(text[:480])}&langpair={urllib.parse.quote(sl)}|{urllib.parse.quote(tl)}"
     )
     req = urllib.request.Request(url, headers={"User-Agent": "OmegaTranslate/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with warm_urlopen(req, timeout=timeout) as r:
         data = json.loads(r.read().decode("utf-8"))
     out = str((data.get("responseData") or {}).get("translatedText") or "").strip()
     if out and "MYMEMORY WARNING" not in out.upper():

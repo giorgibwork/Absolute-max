@@ -196,7 +196,13 @@ def _extract_numeric_bounds(cleaned: str, domain: str) -> dict[str, Any]:
     if m_words:
         bounds["max_words"] = max(5, int(m_words.group(1)))
 
-    if re.search(r"\b(?:no\s+tool\s+calls?|pure\s+cold\s+review|text\s+only|plain\s+text\s+only)\b", cleaned, re.IGNORECASE):
+    if re.search(
+        r"\b(?:no\s+tool\s+calls?|no\s+tools?|without\s+(?:using|calling|running)\s+(?:any\s+)?tools?|"
+        r"do\s+not\s+(?:use|call|run)\s+(?:any\s+)?tools?|don'?t\s+use\s+(?:any\s+)?tools?|"
+        r"pure\s+cold\s+review|text\s+only|plain[- ]?text(?:\s+only)?)\b",
+        cleaned,
+        re.IGNORECASE,
+    ):
         bounds["no_tool_calls"] = True
 
     neg_locks = re.findall(
@@ -938,15 +944,26 @@ def compile_adaptive_prompt(
             "HARD_OUTPUT_LOCK: " + "; ".join(lock_parts) + ".",
             "CONSTRAINTS:\n" + "\n".join(f"- {_clip(c, 130)}" for c in constraints[:3]),
         ]
+        if domain == "finance" and no_tools:
+            sections.append(
+                "FINANCE_NO_TOOLS: Even inside this tight lock, return concrete deal math (stake, odds, EV, 2,000 GEL floor check) "
+                "or a reusable $0-downside template with real numbers — never a bare 4-line placeholder or refusal."
+            )
         if neg_locks:
             sections.append("USER_HARD_LOCKS: " + "; ".join(neg_locks))
         if premise.get("hard_violations"):
             sections.append("REJECT: " + "; ".join(_clip(f"{hv.get('code')}: {hv.get('detail')}", 110) for hv in premise["hard_violations"][:2]))
         sections.append(style_rule)
     elif is_opener:
+        _opener_mode = (
+            "MODE: FINANCE_OPENER — Confirm the 2,000 GEL floor & hard constraints in <= 8 lines, challenge any weak premise "
+            "on line 1, and suggest 2-3 concrete $0-downside lanes with first-step numbers. No unsolicited full plan."
+            if domain == "finance"
+            else "MODE: CASUAL_OPENER — Confirm chat scope & hard constraints in <= 6 plain lines and ask what to tackle first. No unsolicited plan, routine, or tool calls."
+        )
         sections = [
             f"[OMEGA_MAX|{domain}|scope_lock|{tier}]",
-            "MODE: SCOPE_LOCK_ONLY — Confirm the chat scope & hard constraints in <= 10 concise lines and ask what to tackle first. Do NOT dump an unsolicited full plan or routine.",
+            _opener_mode,
             "CONSTRAINTS:\n" + "\n".join(f"- {_clip(c, 150)}" for c in constraints[:4]),
             "FORBIDDEN: " + "; ".join(_clip(f, 95) for f in forbidden_moves[:3]),
             style_rule,
@@ -1597,14 +1614,277 @@ def maximize_request(
     }
 
 
+_BANNED_SLOP_MARKERS = (
+    "upwork",
+    "fiverr",
+    "cold email",
+    "cold-email",
+    "generic scraper",
+    "dropship",
+    "meme lottery",
+    "unverified meme",
+)
+
+
+def evaluate_escape_velocity_lane(
+    *,
+    name: str,
+    description: str,
+    upfront_cost_gel: float,
+    current_capital_gel: float,
+    feedback_hours: float,
+    asymmetric_upside_score: float,
+    has_live_edge: bool,
+) -> dict[str, Any]:
+    """Deterministic escape-velocity lane evaluator with hard 2,000 GEL principal floor."""
+    reasons: list[str] = []
+    post_capital = float(current_capital_gel) - float(upfront_cost_gel)
+    if post_capital < PRINCIPAL_FLOOR_GEL:
+        reasons.append(f"principal_floor_breach:{post_capital:.2f}<{PRINCIPAL_FLOOR_GEL:.2f}")
+    if float(upfront_cost_gel) > 0.0:
+        reasons.append(f"nonzero_upfront_spend:{upfront_cost_gel:.2f}_GEL")
+    blob = f"{name} {description}".lower()
+    for marker in _BANNED_SLOP_MARKERS:
+        if marker in blob:
+            reasons.append(f"banned_consensus_slop:{marker}")
+    if not has_live_edge:
+        reasons.append("no_verified_information_edge")
+
+    speed_bonus = max(0.0, min(1.0, 24.0 / max(1.0, float(feedback_hours))))
+    upside = max(0.0, min(1.0, float(asymmetric_upside_score)))
+    score = round((0.6 * upside + 0.4 * speed_bonus) * 100.0, 2) if not reasons else 0.0
+    return {
+        "name": name,
+        "approved": len(reasons) == 0,
+        "verdict": "GO_ZERO_DOWNSIDE" if len(reasons) == 0 else "REJECTED",
+        "score": score,
+        "post_capital_gel": round(post_capital, 2),
+        "principal_floor_gel": PRINCIPAL_FLOOR_GEL,
+        "rejection_reasons": reasons,
+    }
+
+
+_TRIVIAL_PROMPT_RX = re.compile(
+    r"^(?:hi|hello|hey|yo|sup|thanks?|thank\s+you|ok|okay|k|cool|nice|got\s+it|yes|no|yep|nope|done|ping|test)[!.?\s]*$",
+    re.IGNORECASE,
+)
+
+
+def _is_trivial_prompt(raw_request: str) -> bool:
+    """Return True for pure greetings, acknowledgements, or ultra-short non-task inputs."""
+    cleaned = strip_expansion_blocks(str(raw_request or "")).strip()
+    if not cleaned:
+        return True
+    if _TRIVIAL_PROMPT_RX.match(cleaned):
+        return True
+    tokens = re.findall(r"[A-Za-z0-9\u4e00-\u9fff\u0400-\u04ff]+", cleaned)
+    return len(cleaned) < 16 and len(tokens) <= 2
+
+
+def _parse_live_divergence_json(raw_text: str) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Parse structured JSON divergence output into (candidate_mechanisms, missing_followups)."""
+    import json as _json
+
+    txt = (raw_text or "").strip()
+    if not txt:
+        return [], []
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\s*```$", "", txt).strip()
+    data: Any = None
+    try:
+        data = _json.loads(txt)
+    except Exception:
+        start = txt.find("{")
+        end = txt.rfind("}")
+        if start >= 0 and end > start:
+            try:
+                data = _json.loads(txt[start : end + 1])
+            except Exception:
+                return [], []
+    if not isinstance(data, dict):
+        return [], []
+
+    def _norm_list(val: Any) -> list[dict[str, str]]:
+        if not isinstance(val, list):
+            return []
+        out: list[dict[str, str]] = []
+        for item in val[:6]:
+            if isinstance(item, dict):
+                name = str(item.get("name") or item.get("mechanism") or item.get("title") or "").strip()
+                desc = str(item.get("description") or item.get("detail") or item.get("why") or item.get("question") or "").strip()
+                if name or desc:
+                    out.append({"name": name[:120], "description": desc[:320]})
+            elif isinstance(item, str) and item.strip():
+                out.append({"name": item.strip()[:120], "description": item.strip()[:320]})
+        return out
+
+    mechs = _norm_list(data.get("candidate_mechanisms") or data.get("mechanisms"))
+    fups = _norm_list(data.get("missing_followups") or data.get("followups"))
+    return mechs, fups
+
+
+def _call_zero_cost_divergence_llm(
+    prompt: str,
+    *,
+    timeout_s: float = 12.0,
+) -> dict[str, Any]:
+    """Call live $0 LLM only: free Gemini REST first, then OpenCode free models (zero fake templates)."""
+    import hashlib as _hashlib
+    import shutil as _shutil
+    import subprocess as _sp
+
+    budget = max(3.0, min(float(timeout_s), 30.0))
+    errors: list[str] = []
+
+    # 1. Free Gemini REST via shared warm HTTP/2 pool
+    try:
+        from .llm_pool import call_gemini_rest_fast
+
+        t0 = time.perf_counter()
+        res = call_gemini_rest_fast(prompt, max_tokens=768, timeout_s=min(budget, 12.0), json_mode=True)
+        txt = str(res.get("text") or "").strip()
+        if res.get("ok") and txt:
+            lat = round(float(res.get("ms") or (time.perf_counter() - t0) * 1000.0), 1)
+            return {
+                "ok": True,
+                "text": txt,
+                "provider": "gemini_rest",
+                "model_id": str(res.get("model") or "gemini-helium"),
+                "latency_ms": max(lat, 0.1),
+                "char_count": len(txt),
+                "raw_output_sha256": _hashlib.sha256(txt.encode("utf-8")).hexdigest(),
+                "errors": errors,
+            }
+        errors.append(f"gemini_rest:{res.get('error') or 'empty'}")
+    except Exception as exc:
+        errors.append(f"gemini_rest:{type(exc).__name__}")
+
+    # 2. Free OpenCode CLI pool (deepseek-v4.1-flash-free -> muse-ember-1.1-free)
+    oc_bin = _shutil.which("opencode") or str(Path.home() / ".opencode" / "bin" / "opencode")
+    if oc_bin and os.path.isfile(oc_bin) and os.access(oc_bin, os.X_OK):
+        for model_id in ("opencode/deepseek-v4.1-flash-free", "opencode/muse-ember-1.1-free"):
+            t0 = time.perf_counter()
+            try:
+                proc = _sp.run(
+                    [oc_bin, "run", "-m", model_id, prompt],
+                    capture_output=True,
+                    text=True,
+                    timeout=min(budget, 15.0),
+                    stdin=_sp.DEVNULL,
+                )
+                txt = (proc.stdout or "").strip()
+                if proc.returncode == 0 and txt:
+                    lat = round((time.perf_counter() - t0) * 1000.0, 1)
+                    return {
+                        "ok": True,
+                        "text": txt,
+                        "provider": "opencode_free",
+                        "model_id": model_id,
+                        "latency_ms": max(lat, 0.1),
+                        "char_count": len(txt),
+                        "raw_output_sha256": _hashlib.sha256(txt.encode("utf-8")).hexdigest(),
+                        "errors": errors,
+                    }
+                errors.append(f"{model_id}:rc={proc.returncode}")
+            except Exception as exc:
+                errors.append(f"{model_id}:{type(exc).__name__}")
+    else:
+        errors.append("opencode:not_found")
+
+    return {
+        "ok": False,
+        "text": "",
+        "provider": "",
+        "model_id": "",
+        "latency_ms": 0.0,
+        "char_count": 0,
+        "raw_output_sha256": "",
+        "status": "UNRUN_NO_LIVE_MODEL",
+        "errors": errors,
+    }
+
+
+def maximize_with_live_llm(
+    raw_request: str,
+    *,
+    timeout_s: float = 12.0,
+    persist_mission: bool = False,
+    handoff_path: str | Path | None = None,
+    paths: OmegaPaths | None = None,
+    force_live: bool = False,
+) -> dict[str, Any]:
+    """Run deterministic maximization first, then enrich non-trivial prompts via a real $0 LLM (zero stubs)."""
+    base = maximize_request(
+        raw_request,
+        persist_mission=persist_mission,
+        handoff_path=handoff_path,
+        paths=paths,
+    )
+    if not force_live and _is_trivial_prompt(raw_request):
+        base["live_llm_status"] = "SKIPPED_TRIVIAL_PROMPT"
+        base["live_model_receipts"] = []
+        return base
+
+    intent = base.get("intent") or {}
+    premise = base.get("premise") or {}
+    domain = str(intent.get("domain") or "general")
+    constraints = "; ".join(str(c) for c in (intent.get("implicit_constraints") or [])[:4])
+    llm_prompt = (
+        "Return ONLY valid JSON with keys `candidate_mechanisms` (3-4 orthogonal, non-consensus engineering or "
+        "decision mechanisms) and `missing_followups` (2-3 sharp diagnostic questions or falsifiers). "
+        "Each item must be `{\"name\": \"...\", \"description\": \"...\"}`. Zero generic advice.\n"
+        f"Domain: {domain}\n"
+        f"Request: {base['intent']['cleaned_request'][:400]}\n"
+        f"Bottleneck: {str(premise.get('real_bottleneck') or '')[:220]}\n"
+        f"Hard constraints: {constraints[:420]}"
+    )
+    llm_res = _call_zero_cost_divergence_llm(llm_prompt, timeout_s=timeout_s)
+    if not llm_res.get("ok"):
+        base["live_llm_status"] = "UNRUN_NO_LIVE_MODEL"
+        base["live_llm_errors"] = list(llm_res.get("errors") or [])
+        base["live_model_receipts"] = []
+        return base
+
+    mechs, fups = _parse_live_divergence_json(str(llm_res.get("text") or ""))
+    if not mechs and not fups:
+        base["live_llm_status"] = "PARSE_EMPTY"
+        base["live_model_receipts"] = []
+        return base
+
+    enriched = maximize_request(
+        raw_request,
+        persist_mission=persist_mission,
+        handoff_path=handoff_path,
+        paths=paths,
+        live_mechanisms=mechs,
+        live_followups=fups,
+    )
+    receipt = {
+        "provider": llm_res["provider"],
+        "model_id": llm_res["model_id"],
+        "latency_ms": llm_res["latency_ms"],
+        "char_count": llm_res["char_count"],
+        "raw_output_sha256": llm_res["raw_output_sha256"],
+    }
+    enriched["live_llm_status"] = "LIVE_MODEL_OK"
+    enriched["live_model_receipts"] = [receipt]
+    return enriched
+
+
 __all__ = [
     "VALID_DOMAINS",
     "VALID_REQUEST_MODES",
+    "_call_zero_cost_divergence_llm",
+    "_is_trivial_prompt",
+    "_parse_live_divergence_json",
     "build_mission_contract",
     "challenge_premise",
     "compile_adaptive_prompt",
     "diagnose_disappointment",
+    "evaluate_escape_velocity_lane",
     "expand_four_investigations",
     "maximize_request",
+    "maximize_with_live_llm",
     "recover_intent",
 ]

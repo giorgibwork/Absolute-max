@@ -922,6 +922,8 @@ def unified_recall(query: str, *, limit: int = 10, paths: Any = None) -> dict[st
         try:
             from .voice_transcribe import search_voice_transcripts
             return search_voice_transcripts(q, limit=limit, paths=p)
+        except ModuleNotFoundError:
+            return []
         except Exception as _exc:
             _omega_swallow("recall_voice", _exc, hot=True)
             return []

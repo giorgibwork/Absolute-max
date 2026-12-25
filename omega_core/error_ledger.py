@@ -158,13 +158,11 @@ def is_test_event(conv_id: str = "", *, explicit: bool | None = None) -> bool:
     cid = _sanitize_conv_id(conv_id)
     if _TEST_CONV_RX.match(cid):
         return True
-    if not os.environ.get("OMEGA_HOME") and ("unittest" in sys.modules or "pytest" in sys.modules):
-        return True
-    return False
+    return bool(not os.environ.get("OMEGA_HOME") and ("unittest" in sys.modules or "pytest" in sys.modules))
 
 
 def _now_iso(ts: float) -> str:
-    return _dt.datetime.fromtimestamp(ts, tz=_dt.timezone.utc).astimezone().isoformat(timespec="seconds")
+    return _dt.datetime.fromtimestamp(ts, tz=_dt.UTC).astimezone().isoformat(timespec="seconds")
 
 
 def resolve_model_name(

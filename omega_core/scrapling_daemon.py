@@ -72,7 +72,7 @@ def stealth_http_get(url: str, timeout_s: int = 7, max_bytes: int = 262144) -> t
             _sw("scrapling_daemon_fetch", _exc, hot=True)
     if _CURL_CFFI is not None:
         try:
-            r = _CURL_CFFI.get(url, impersonate="chrome131", timeout=timeout_s, allow_redirects=True)
+            r = _CURL_CFFI.get(url, impersonate="chrome131", timeout=timeout_s, allow_redirects=True, max_redirects=5)
             status = int(getattr(r, "status_code", 0) or 0)
             if status > 0:
                 return status, (r.text or "")[:max_bytes], "curl_cffi"
@@ -87,6 +87,8 @@ def stealth_http_get(url: str, timeout_s: int = 7, max_bytes: int = 262144) -> t
                 [
                     curl_bin,
                     "-sSL",
+                    "--max-redirs",
+                    "5",
                     "--compressed",
                     "--max-time",
                     str(timeout_s),

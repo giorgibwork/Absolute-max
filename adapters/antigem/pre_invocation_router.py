@@ -35,9 +35,18 @@ def _fast_skip_possible(payload: dict) -> bool:
     st_path = os.path.join(state_dir, f"{conv_id}_router.json")
     if not os.path.isfile(st_path):
         return False
-    # Never fast-skip when a background semantic drift steer is waiting for delivery
+    # Never fast-skip when a background semantic drift steer or livelock veto is waiting for delivery
     if os.path.isfile(os.path.join(state_dir, f"drift_alert_{conv_id}.json")):
         return False
+    _conv_st_path = os.path.join(state_dir, f"{conv_id}.json")
+    if os.path.isfile(_conv_st_path):
+        try:
+            with open(_conv_st_path, encoding="utf-8") as _csf:
+                if json.load(_csf).get("livelock_veto"):
+                    return False
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("pre_invoke_livelock_state_read", _exc, hot=True)
 
     try:
         with open(st_path, encoding="utf-8") as f:
@@ -208,6 +217,28 @@ def main() -> None:
         except Exception as _exc:
             from omega_core.errors import swallow as _sw
             _sw("pre_invoke_extreme_anchor", _exc, hot=True)
+
+        # Deliver live Compaction Livelock alert (set by post_tool_audit) and clear once delivered
+        try:
+            _conv_st = os.path.join(_p.state_dir, f"{_cid_san}.json")
+            if os.path.isfile(_conv_st):
+                with open(_conv_st, encoding="utf-8") as _csf:
+                    _cst = json.load(_csf)
+                if isinstance(_cst, dict) and _cst.get("livelock_veto"):
+                    _targets = ", ".join(str(x) for x in (_cst.get("livelock_targets") or [])[:4]) or "recent file"
+                    _extra.append(
+                        f"<omega_livelock_alert targets=\"{_targets}\">"
+                        "Repeated re-reads detected (compaction livelock risk). "
+                        "Stop re-reading the same file — consult docs/AOCI_MAP.txt or rehydrate [CB:...] bookmarks instead."
+                        "</omega_livelock_alert>"
+                    )
+                    _cst["livelock_veto"] = False
+                    from omega_core import atomic_json_write as _ajw
+
+                    _ajw(_conv_st, _cst)
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("pre_invoke_livelock_alert", _exc, hot=True)
 
         try:
             from omega_core.goal_drive import block as _drive_block

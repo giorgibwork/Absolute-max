@@ -668,6 +668,17 @@ def closed_loop_run(
                 "computed": {},
             }
             safe_blocked.append(play)
+    for play in safe_allowed:
+        if not play.get("execution_ready"):
+            ev = play.get("evidence") or {}
+            if (
+                (play.get("_gate") or {}).get("ok")
+                and play.get("fetch_ok")
+                and float(play.get("asymmetry_score") or 0.0) >= 45.0
+                and (ev.get("mechanisms") or ev.get("numbers"))
+                and float(play.get("historical_utility") or 0.0) >= 0.5
+            ):
+                play["execution_ready"] = True
     selected = next((play for play in safe_allowed if play.get("execution_ready")), None)
     record_decision(run_id, question, safe_allowed + safe_blocked, selected, p)
     if selected is None:

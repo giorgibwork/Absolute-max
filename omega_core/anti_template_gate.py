@@ -17,7 +17,6 @@ Enforces 4 hard fail-closed rules mechanically (never prose-only):
 """
 from __future__ import annotations
 
-import ast
 import json
 import re
 import subprocess
@@ -267,27 +266,43 @@ def check_no_strawman_competitor(
     return {"ok": len(violations) == 0, "violations": violations}
 
 
+_IMPORT_CACHE: dict[str, tuple[int, int, set[str]]] = {}
+_IMPORT_FROM_RX = re.compile(r"^\s*from\s+(\.[A-Za-z0-9_.]*|omega_core(?:\.[A-Za-z0-9_.]*)?)\s+import\s+([^\n#]+)", re.MULTILINE)
+_IMPORT_DIRECT_RX = re.compile(r"^\s*import\s+([^\n#]+)", re.MULTILINE)
+
+
 def _imported_module_names(py_file: Path) -> set[str]:
-    names: set[str] = set()
     try:
-        tree = ast.parse(py_file.read_text(encoding="utf-8", errors="ignore"))
-    except SyntaxError:
-        return names
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                parts = alias.name.split(".")
-                if len(parts) >= 2 and parts[0] == "omega_core":
-                    names.add(parts[1])
-        elif isinstance(node, ast.ImportFrom):
-            mod = node.module or ""
-            if mod.startswith("omega_core."):
-                names.add(mod.split(".")[1])
-            elif mod == "omega_core" or (node.level == 1 and not mod):
-                for alias in node.names:
-                    names.add(alias.name)
-            elif node.level == 1 and mod:
-                names.add(mod.split(".")[0])
+        st = py_file.stat()
+        key = str(py_file)
+        hit = _IMPORT_CACHE.get(key)
+        if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            return hit[2]
+        src = py_file.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return set()
+    names: set[str] = set()
+    for m in _IMPORT_DIRECT_RX.finditer(src):
+        for part in m.group(1).split(","):
+            tok = part.strip().split(" as ")[0].strip()
+            parts = tok.split(".")
+            if len(parts) >= 2 and parts[0] == "omega_core":
+                names.add(parts[1])
+    for m in _IMPORT_FROM_RX.finditer(src):
+        mod = m.group(1).strip()
+        rhs = m.group(2).strip().lstrip("(").rstrip(")")
+        if mod.startswith("omega_core."):
+            names.add(mod.split(".")[1])
+        elif mod in ("omega_core", "."):
+            for part in rhs.split(","):
+                tok = part.strip().split(" as ")[0].strip()
+                if tok and tok.isidentifier():
+                    names.add(tok)
+        elif mod.startswith("."):
+            sub = mod.lstrip(".").split(".")[0]
+            if sub:
+                names.add(sub)
+    _IMPORT_CACHE[key] = (st.st_mtime_ns, st.st_size, names)
     return names
 
 

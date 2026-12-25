@@ -43,6 +43,12 @@ _FREE_CODERS = (
 
 _KEY_PACKAGES = ("curl_cffi", "scrapling", "httpx", "orjson", "numpy", "sympy", "duckdb")
 
+_NATIVE_TOOLS = (
+    "bpip", "vein", "paint2blood", "qjs", "jj",
+    "onlycli", "oc", "defuddle",
+    "blood", "bgrep", "bjq", "bfd", "bdu", "bawk",
+)
+
 _PROBE_TIMEOUT_S = 0.25
 
 
@@ -245,6 +251,15 @@ def _collect_packages() -> dict[str, bool]:
         except (ImportError, ValueError, ModuleNotFoundError, AttributeError):
             packages[name] = False
     return packages
+
+
+def _collect_native_tools() -> dict[str, bool]:
+    local_bin = Path.home() / ".local" / "bin"
+    tools: dict[str, bool] = {}
+    for name in _NATIVE_TOOLS:
+        tools[name] = bool(shutil.which(name) or (local_bin / name).is_file())
+    tools["edgevdb"] = (Path.home() / ".local" / "lib" / "libedgevdb.so").is_file()
+    return tools
 
 
 def _read_source_text(path: Path) -> str:
@@ -742,6 +757,7 @@ def build_capability_registry(
         "hooks": _collect_hooks(),
         "databases": _collect_databases(),
         "python_packages": _collect_packages(),
+        "native_tools": _collect_native_tools(),
     }
     if not probe_live and not audit_ledger:
         _STATIC_CAP_CACHE[cache_key] = (now, dict(registry))

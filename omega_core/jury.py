@@ -85,8 +85,10 @@ def _eval_non_consensus_gate(gate_py: str, final_md: str, tmpdir: str) -> bool |
         if _NC_GATE_MOD is not None and hasattr(_NC_GATE_MOD, "evaluate_report"):
             res = _NC_GATE_MOD.evaluate_report(final_md + "\n", strict=True)
             return bool(res.get("ok"))
-    except Exception:
-        pass
+    except Exception as _exc:
+        from .errors import swallow as _sw
+
+        _sw("jury_nc_gate_inproc", _exc, hot=True)
     fd, tmp_md = tempfile.mkstemp(prefix="omega_jury_", suffix=".md", dir=tmpdir)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -212,10 +214,10 @@ class AsymmetricJury:
             _rp = _bp_res.get("prosecutor") or {"ok": False, "text": "", "error": "missing_prosecutor"}
             if _rb.get("ok") and str(_rb.get("text") or "").strip():
                 b_res = _rb
-                builder_used = str(_rb.get("model") or "gemini-3.1-flash-lite-preview")
+                builder_used = str(_rb.get("model") or "gemini-helium")
             if _rp.get("ok") and str(_rp.get("text") or "").strip():
                 p_res = _rp
-                prosecutor_used = str(_rp.get("model") or "gemini-3.1-flash-lite-preview")
+                prosecutor_used = str(_rp.get("model") or "gemini-helium")
             _rj_prompt = (
                 f"Today is {today}. Role: INDEPENDENT EVIDENCE JUDGE.\n"
                 f"Question: {question}\n\n"
@@ -229,7 +231,7 @@ class AsymmetricJury:
             _rj = _rest_call(_rj_prompt)
             if _rj.get("ok") and str(_rj.get("text") or "").strip():
                 j_res = _rj
-                judge_used = str(_rj.get("model") or "gemini-3.1-flash-lite-preview")
+                judge_used = str(_rj.get("model") or "gemini-helium")
                 _rest_used = True
                 _rest_meta = {
                     "ttft_ms": float(_rj.get("ttft_ms") or _rb.get("ttft_ms") or 0.0),

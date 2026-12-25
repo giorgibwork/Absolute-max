@@ -33,6 +33,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from .llm_pool import warm_urlopen
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
@@ -206,7 +207,7 @@ def _http_json(url: str, timeout_s: int = 10) -> Any:
         except Exception as _exc:
             _omega_swallow("nc_cffi_json", _exc, hot=True)
     req = urllib.request.Request(url, headers=hdrs)
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+    with warm_urlopen(req, timeout=timeout_s) as resp:
         return json.loads(resp.read().decode("utf-8", errors="replace"))
 
 
@@ -330,7 +331,7 @@ def _call_free_gemini(
                     method="POST",
                 )
                 try:
-                    with urllib.request.urlopen(req, timeout=max(1.0, min(2.5, float(timeout_s), rem))) as resp:
+                    with warm_urlopen(req, timeout=max(1.0, min(2.5, float(timeout_s), rem))) as resp:
                         data = json.loads(resp.read().decode("utf-8", errors="replace"))
                 except urllib.error.HTTPError as _exc:
                     _last_rest_exc = _exc
@@ -890,7 +891,7 @@ def _probe_arxiv_recent(query: str, limit: int = 4) -> list[dict[str, Any]]:
     try:
         u = "https://export.arxiv.org/api/query?search_query=all:" + urllib.parse.quote(query) + f"&sortBy=submittedDate&sortOrder=descending&max_results={limit}"
         req = urllib.request.Request(u, headers={"User-Agent": "OMEGA-NonConsensus/15.0"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with warm_urlopen(req, timeout=5) as resp:
             xml = resp.read().decode("utf-8", errors="replace")
         for entry in re.findall(r"<entry>([\s\S]*?)</entry>", xml)[:limit]:
             tm = re.search(r"<title>([\s\S]*?)</title>", entry)
@@ -935,7 +936,7 @@ def _probe_juejin_cn(query: str, limit: int = 3) -> list[dict[str, Any]]:
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=6) as resp:
+        with warm_urlopen(req, timeout=6) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
         payload = json.loads(raw)
         rows: list[Any] = []
@@ -983,7 +984,7 @@ def _probe_habr_ru(query: str, limit: int = 3) -> list[dict[str, Any]]:
             url,
             headers={"User-Agent": "OMEGA-NonConsensus/15.0", "Accept": "application/rss+xml, application/xml"},
         )
-        with urllib.request.urlopen(req, timeout=6) as resp:
+        with warm_urlopen(req, timeout=6) as resp:
             xml = resp.read().decode("utf-8", errors="replace")
         for entry in re.findall(r"<item>([\s\S]*?)</item>", xml)[: max(1, int(limit))]:
             tm = re.search(r"<title>([\s\S]*?)</title>", entry)

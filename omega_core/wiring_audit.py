@@ -391,6 +391,35 @@ def _iter_scanned_py_files(root: Path) -> list[Path]:
     return paths
 
 
+_WIRING_CACHE_PATH = Path.home() / ".antigem" / "state" / "wiring_scan_cache.json"
+
+
+def _load_wiring_cache() -> dict[str, list[Any]]:
+    import json
+
+    try:
+        if _WIRING_CACHE_PATH.is_file():
+            data = json.loads(_WIRING_CACHE_PATH.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_wiring_cache(cache: dict[str, list[Any]]) -> None:
+    import json
+    import os
+
+    try:
+        _WIRING_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _WIRING_CACHE_PATH.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(cache, separators=(",", ":")), encoding="utf-8")
+        os.replace(str(tmp), str(_WIRING_CACHE_PATH))
+    except Exception:
+        pass
+
+
 def scan_dead_null_calls(repo_root: str) -> list[dict]:
     """Find unguarded calls to never-revived ``Name = None`` module stubs.
 
@@ -398,9 +427,27 @@ def scan_dead_null_calls(repo_root: str) -> list[dict]:
     Returns error hits only; ``[]`` means clean.
     """
     root = Path(repo_root)
+    cache = _load_wiring_cache()
+    dirty = False
     hits: list[dict[str, Any]] = []
     for path in _iter_scanned_py_files(root):
-        hits.extend(_scan_file(path))
+        try:
+            st = path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            continue
+        ckey = str(path)
+        entry = cache.get(ckey)
+        if isinstance(entry, list) and len(entry) == 3 and entry[0] == sig[0] and entry[1] == sig[1]:
+            fhits = entry[2]
+        else:
+            fhits = _scan_file(path)
+            cache[ckey] = [sig[0], sig[1], fhits]
+            dirty = True
+        if fhits:
+            hits.extend(fhits)
+    if dirty:
+        _save_wiring_cache(cache)
     hits.sort(key=lambda h: (h.get("path", ""), int(h.get("line", 0)), h.get("kind", "")))
     return hits
 
@@ -617,7 +664,32 @@ def _py_live_code_text(src: str) -> str:
         return src
 
 
-def _file_has_token(path: Path, tokens: list[str]) -> bool:
+def _file_has_token(
+    path: Path,
+    tokens: list[str],
+    cache: dict[str, list[Any]] | None = None,
+    dirty_flag: list[bool] | None = None,
+) -> bool:
+    if cache is not None:
+        try:
+            st = path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return False
+        ckey = f"tok::{path}::{'|'.join(sorted(t.lower() for t in tokens))}"
+        entry = cache.get(ckey)
+        if isinstance(entry, list) and len(entry) == 3 and entry[0] == sig[0] and entry[1] == sig[1]:
+            return bool(entry[2])
+        try:
+            raw = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return False
+        text = (_py_live_code_text(raw) if path.suffix == ".py" else raw).lower()
+        hit = any(tok.lower() in text for tok in tokens)
+        cache[ckey] = [sig[0], sig[1], hit]
+        if dirty_flag is not None:
+            dirty_flag[0] = True
+        return hit
     try:
         raw = path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
@@ -632,6 +704,8 @@ def audit_producer_consumer_contracts(repo_root: str) -> list[dict]:
     Returns broken contracts only; ``[]`` means every artifact is wired.
     """
     root = Path(repo_root)
+    cache = _load_wiring_cache()
+    dirty_flag = [False]
     broken: list[dict[str, Any]] = []
     for contract in _CONTRACTS:
         artifact = str(contract["artifact"])
@@ -645,7 +719,7 @@ def audit_producer_consumer_contracts(repo_root: str) -> list[dict]:
                 "detail": f"producer file not found: {producer_path}",
             })
             continue
-        if not _file_has_token(producer_path, list(contract["producer_tokens"])):
+        if not _file_has_token(producer_path, list(contract["producer_tokens"]), cache, dirty_flag):
             broken.append({
                 "artifact": artifact,
                 "producer": producer_rel,
@@ -656,7 +730,7 @@ def audit_producer_consumer_contracts(repo_root: str) -> list[dict]:
         missing_callers: list[str] = []
         for caller_rel, tokens in contract["callers"]:
             caller_path = _resolve(root, str(caller_rel))
-            if not (caller_path.is_file() and _file_has_token(caller_path, list(tokens))):
+            if not (caller_path.is_file() and _file_has_token(caller_path, list(tokens), cache, dirty_flag)):
                 missing_callers.append(f"caller {caller_rel} missing or does not reference {artifact}")
         if missing_callers:
             broken.append({
@@ -665,6 +739,8 @@ def audit_producer_consumer_contracts(repo_root: str) -> list[dict]:
                 "reason": "caller_missing",
                 "detail": "; ".join(missing_callers),
             })
+    if dirty_flag[0]:
+        _save_wiring_cache(cache)
     return broken
 
 

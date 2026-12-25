@@ -168,7 +168,13 @@ class TestPhase2ApexOS(unittest.TestCase):
             # 3. Short chat opener (`this chat is for arm wrestling`) locks scope without unsolicited essay dump
             opener = maximize_request("this chat is for arm wrestling", paths=p)
             self.assertTrue(opener["intent"]["extracted_bounds"].get("chat_opener_only"))
-            self.assertIn("SCOPE_LOCK_ONLY", opener["adaptive_prompt"]["compiled_prompt"])
+            opener_prompt = opener["adaptive_prompt"]["compiled_prompt"]
+            self.assertIn("|scope_lock|", opener_prompt)
+            self.assertIn("MODE: CASUAL_OPENER", opener_prompt)
+            self.assertIn("No unsolicited plan, routine, or tool calls.", opener_prompt)
+            # Contradicting domain flips opener mode to FINANCE_OPENER
+            fin_opener = maximize_request("this chat is for polymarket", paths=p)
+            self.assertIn("MODE: FINANCE_OPENER", fin_opener["adaptive_prompt"]["compiled_prompt"])
 
             # 4. Anti-surrender scraper query stays in `research` (no `vermeer` bleed) and sets challenged=True
             scrape = maximize_request(

@@ -88,11 +88,63 @@ def _is_gated(html_txt: str) -> bool:
     return any(sig in low for sig in BLOCKED_SIGNATURES)
 
 
+def _find_vein() -> str | None:
+    """Return path to native Blood `vein` binary unless OMEGA_NO_BLOOD=1."""
+    if os.environ.get("OMEGA_NO_BLOOD") == "1":
+        return None
+    for cand in (Path.home() / ".local" / "bin" / "vein",):
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return str(cand)
+    return None
+
+
+def _vein_parse_html(html_txt: str, url: str = "") -> tuple[str, str, list[str]] | None:
+    """Tier-0 native Blood HTML5 parser (`vein parse --json`, ~15ms vs ~690ms trafilatura)."""
+    vein_bin = _find_vein()
+    if not vein_bin or not html_txt:
+        return None
+    base_url = url if url.startswith(("http://", "https://")) else "https://local.invalid/"
+    try:
+        proc = subprocess.run(
+            [vein_bin, "parse", base_url, "--json"],
+            input=html_txt,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        data = json.loads(proc.stdout)
+        if not isinstance(data, dict):
+            return None
+        title = str(data.get("title") or "")[:200]
+        text = str(data.get("text") or "").strip()
+        raw_links = data.get("links") or []
+        links: list[str] = []
+        seen_links: set[str] = set()
+        for item in raw_links:
+            href = str(item.get("href") or "") if isinstance(item, dict) else str(item or "")
+            if href.startswith(("http://", "https://")) and href not in seen_links:
+                seen_links.add(href)
+                links.append(href)
+                if len(links) >= 40:
+                    break
+        if len(text) >= 40:
+            return title, text, links
+    except Exception as _exc:
+        _omega_swallow("html_extract_vein", _exc, hot=True)
+    return None
+
+
 def extract_clean_text(html_txt: str, url: str = "") -> tuple[str, str, list[str]]:
     """Extract (title, clean_markdown_or_text, links) using best installed parser."""
     if not html_txt:
         return "", "", []
-    # Always extract links + title cleanly via lightweight stdlib parser
+    # 0. Native Blood Vein HTML5 parser (~15ms, passes 3,512/3,522 html5lib tests, zero Python lxml/trafilatura)
+    vein_hit = _vein_parse_html(html_txt, url)
+    if vein_hit is not None:
+        return vein_hit
+    # Fallback: extract links + title cleanly via lightweight stdlib parser
     p = _SimpleHTML(url)
     try:
         p.feed(html_txt)

@@ -21,6 +21,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from .llm_pool import warm_urlopen
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -174,7 +175,7 @@ def call_provider(
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            with warm_urlopen(req, timeout=timeout_s) as resp:
                 data = json.loads(resp.read().decode("utf-8", errors="replace"))
             cands = data.get("candidates") or []
             parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
@@ -219,7 +220,7 @@ def call_provider(
 
     req = urllib.request.Request(cfg["url"], data=json.dumps(body_obj).encode("utf-8"), headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with warm_urlopen(req, timeout=timeout_s) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
         txt = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
         return {"ok": bool(txt), "model": spec, "transport": f"{prov_name}_http", "text": txt, "ms": round((time.monotonic() - t0) * 1000, 1), "error": "" if txt else "empty"}

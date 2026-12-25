@@ -703,6 +703,53 @@ def fetch_any(
                 hit["ms"] = _ms(t0)
                 return hit
 
+        # Tier 0: native Blood `vein fetch --markdown` static fast-path (system OpenSSL 3).
+        # Skipped when urllib.request.urlopen is mocked in offline unit tests, and falls
+        # back to _fetch_raw on non-200, short/JS-gated responses, or missing binary.
+        if not _urlopen_looks_patched() and s.lower().startswith(("http://", "https://")):
+            _vein_bin = os.path.expanduser("~/.local/bin/vein")
+            if os.path.isfile(_vein_bin) and os.access(_vein_bin, os.X_OK):
+                try:
+                    import subprocess as _sp
+
+                    _vr = _sp.run(
+                        [_vein_bin, "fetch", s, "--markdown"],
+                        capture_output=True,
+                        text=True,
+                        timeout=max(3, min(int(timeout), 10)),
+                    )
+                    _vtxt = (_vr.stdout or "").strip()
+                    _vlow = _vtxt[:600].lower()
+                    _bot_gate = (
+                        "just a moment..." in _vlow
+                        or "enable javascript" in _vlow
+                        or "attention required! | cloudflare" in _vlow
+                        or "access denied" in _vlow
+                    )
+                    if _vr.returncode == 0 and len(_vtxt) >= 120 and not _bot_gate:
+                        _vtitle = ""
+                        for _ln in _vtxt.splitlines()[:6]:
+                            if _ln.startswith("# "):
+                                _vtitle = _ln[2:].strip()[:200]
+                                break
+                        _vout = {
+                            "ok": True,
+                            "source": "http",
+                            "engine": "vein",
+                            "url": s,
+                            "final_url": s,
+                            "status": 200,
+                            "cached": False,
+                            "title": _vtitle,
+                            "text": _vtxt[:_MAX_TEXT_CHARS],
+                            "links": [],
+                            "ms": _ms(t0),
+                        }
+                        _cache_set(p, key, {**_vout, "cached": False}, cache_ttl)
+                        return _vout
+                except Exception as _vexc:
+                    _swallow("omni_fetch_vein", _vexc, hot=True)
+
         raw = _fetch_raw(s, timeout=timeout)
         status = int(raw.get("status", 0))
         headers = raw.get("headers") or {}

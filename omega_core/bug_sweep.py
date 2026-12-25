@@ -6,15 +6,23 @@ import hashlib
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
 HOME = Path.home()
 REPO_ROOT = Path(os.environ.get("OMEGA_REPO") or Path(__file__).resolve().parent.parent)
 _SWEEP_CACHE: dict[str, tuple[str, dict[str, Any]]] = {}
+_FP_CACHE: dict[str, tuple[float, str]] = {}
+_FP_TTL_SEC = 2.0
 
 
 def _repo_ast_fingerprint(root: Path) -> str:
+    key = str(root.resolve())
+    now = time.monotonic()
+    cached = _FP_CACHE.get(key)
+    if cached is not None and (now - cached[0]) < _FP_TTL_SEC:
+        return cached[1]
     h = hashlib.sha256()
     for sub in ("omega_core", "tests"):
         d = root / sub
@@ -26,7 +34,9 @@ def _repo_ast_fingerprint(root: Path) -> str:
                 h.update(f"{sub}/{fp.name}:{st.st_mtime_ns}:{st.st_size}\n".encode())
             except OSError:
                 continue
-    return h.hexdigest()
+    digest = h.hexdigest()
+    _FP_CACHE[key] = (now, digest)
+    return digest
 
 
 def _find_omega_scan(root: Path) -> str | None:

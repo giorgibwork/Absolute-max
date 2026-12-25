@@ -1548,29 +1548,11 @@ def _is_top_level_division(cleaned: str) -> bool:
 
 
 def _eval_numeric_expr_safe(expr_str: str) -> float | None:
-    """Safely evaluate a pure arithmetic expression using sympy (or AST fallback), never eval()."""
+    """Safely evaluate a pure arithmetic expression via pure-AST fast path (0.1ms) with sympy fallback, never eval()."""
     cleaned = re.sub(r"\s+[xX]\s+", " * ", expr_str.replace(",", "").replace("×", "*")).strip()
     if not cleaned or not re.fullmatch(r"[0-9.+\-*/()\s]+", cleaned):
         return None
-    try:
-        from sympy import Float, Integer, Rational  # type: ignore
-        from sympy.parsing.sympy_parser import parse_expr  # type: ignore
-
-        val = parse_expr(
-            cleaned,
-            local_dict={},
-            global_dict={"__builtins__": {}, "Integer": Integer, "Float": Float, "Rational": Rational},
-            evaluate=True,
-        )
-        if getattr(val, "is_finite", True) is False or getattr(val, "is_real", True) is False:
-            return None
-        fval = float(val.evalf())
-        return fval if math.isfinite(fval) else None
-    except ZeroDivisionError:
-        return None
-    except Exception as _exc:
-        _omega_swallow("veriharness_sympy", _exc, hot=True)
-    # Pure AST arithmetic fallback (never eval!)
+    # Fast pure-AST arithmetic evaluator (~0.1ms vs ~730ms sympy import)
     try:
         node = ast.parse(cleaned, mode="eval").body
 
@@ -1600,6 +1582,25 @@ def _eval_numeric_expr_safe(expr_str: str) -> float | None:
         return None
     except Exception as _exc:
         _omega_swallow("veriharness_math_ast", _exc, hot=True)
+    # Fallback to sympy only if AST evaluator cannot handle the expression
+    try:
+        from sympy import Float, Integer, Rational  # type: ignore
+        from sympy.parsing.sympy_parser import parse_expr  # type: ignore
+
+        val = parse_expr(
+            cleaned,
+            local_dict={},
+            global_dict={"__builtins__": {}, "Integer": Integer, "Float": Float, "Rational": Rational},
+            evaluate=True,
+        )
+        if getattr(val, "is_finite", True) is False or getattr(val, "is_real", True) is False:
+            return None
+        fval = float(val.evalf())
+        return fval if math.isfinite(fval) else None
+    except ZeroDivisionError:
+        return None
+    except Exception as _exc:
+        _omega_swallow("veriharness_sympy", _exc, hot=True)
         return None
 
 

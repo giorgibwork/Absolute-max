@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sys
+import time
 from typing import Any
 
 from omega_core.errors import swallow as _omega_swallow
@@ -517,13 +518,63 @@ def _tokenize_words(text: str) -> set[str]:
     return words
 
 
+_SKILL_INDEX_CACHE: dict[tuple[str, ...], tuple[float, list[dict[str, Any]]]] = {}
+_SKILL_INDEX_TTL_SEC = 5.0
+
+
+def _load_installed_skill_index(roots: tuple[str, ...]) -> list[dict[str, Any]]:
+    now = time.monotonic()
+    cached = _SKILL_INDEX_CACHE.get(roots)
+    if cached is not None and (now - cached[0]) < _SKILL_INDEX_TTL_SEC:
+        return cached[1]
+    entries_out: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    for skills_root in roots:
+        if not os.path.isdir(skills_root):
+            continue
+        try:
+            entries = sorted(os.listdir(skills_root))
+        except OSError:
+            continue
+        for name in entries:
+            if name in seen_names:
+                continue
+            skill_dir = os.path.join(skills_root, name)
+            md_path = os.path.join(skill_dir, "SKILL.md")
+            if not os.path.isdir(skill_dir) or not os.path.isfile(md_path):
+                continue
+            seen_names.add(name)
+            head = ""
+            try:
+                with open(md_path, encoding="utf-8", errors="ignore") as fh:
+                    head = fh.read(3000)
+            except OSError as _exc:
+                _omega_swallow(f"router_match_skill_{name}", _exc, hot=True)
+                head = ""
+            description = ""
+            for line in head.splitlines():
+                stripped = line.strip()
+                if stripped.lower().startswith("description:"):
+                    description = stripped.split(":", 1)[1].strip().strip('"').strip("'")
+                    break
+            entries_out.append({
+                "name": name,
+                "name_words": _tokenize_words(name.replace("-", " ")),
+                "desc_words": _tokenize_words(description),
+                "body_words": _tokenize_words(head),
+                "procedure": (description or " ".join(head.split())[:240] or name)[:240],
+            })
+    _SKILL_INDEX_CACHE[roots] = (now, entries_out)
+    return entries_out
+
+
 def _match_installed_skills(
     user_input: str,
     *,
     limit: int = 3,
     exclude_skills: set[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Word-boundary + frontmatter-weighted skill matcher over installed skill roots."""
+    """Word-boundary + frontmatter-weighted skill matcher over installed skill roots (TTL-cached)."""
     roots = (
         os.path.expanduser("~/.gemini/config/skills"),
         os.path.expanduser("~/.config/opencode/skills"),
@@ -547,50 +598,22 @@ def _match_installed_skills(
         },
     }
     scored: list[tuple[int, str, dict[str, Any]]] = []
-    seen_names: set[str] = set()
-    for skills_root in roots:
-        if not os.path.isdir(skills_root):
+    for item in _load_installed_skill_index(roots):
+        name = item["name"]
+        if name in ex:
             continue
-        try:
-            entries = sorted(os.listdir(skills_root))
-        except OSError:
+        desc_words = item["desc_words"]
+        score = 3 * sum(1 for t in tokens if t in item["name_words"])
+        score += 2 * sum(1 for t in tokens if t in keyword_bridge.get(name, set()))
+        score += 2 * sum(1 for t in tokens if len(t) >= 3 and t in desc_words)
+        score += sum(1 for t in tokens if len(t) >= 3 and t in item["body_words"] and t not in desc_words)
+        if score <= 0:
             continue
-        for name in entries:
-            if name in seen_names or name in ex:
-                continue
-            skill_dir = os.path.join(skills_root, name)
-            md_path = os.path.join(skill_dir, "SKILL.md")
-            if not os.path.isdir(skill_dir) or not os.path.isfile(md_path):
-                continue
-            seen_names.add(name)
-            head = ""
-            try:
-                with open(md_path, encoding="utf-8", errors="ignore") as fh:
-                    head = fh.read(3000)
-            except OSError as _exc:
-                _omega_swallow(f"router_match_skill_{name}", _exc, hot=True)
-                head = ""
-            description = ""
-            for line in head.splitlines():
-                stripped = line.strip()
-                if stripped.lower().startswith("description:"):
-                    description = stripped.split(":", 1)[1].strip().strip('"').strip("'")
-                    break
-            name_words = _tokenize_words(name.replace("-", " "))
-            desc_words = _tokenize_words(description)
-            body_words = _tokenize_words(head)
-            score = 3 * sum(1 for t in tokens if t in name_words)
-            score += 2 * sum(1 for t in tokens if t in keyword_bridge.get(name, set()))
-            score += 2 * sum(1 for t in tokens if len(t) >= 3 and t in desc_words)
-            score += sum(1 for t in tokens if len(t) >= 3 and t in body_words and t not in desc_words)
-            if score <= 0:
-                continue
-            procedure = (description or " ".join(head.split())[:240] or name)[:240]
-            scored.append((score, name, {
-                "skill_id": name,
-                "utility_score": min(0.99, 0.55 + 0.08 * score),
-                "procedure": procedure,
-            }))
+        scored.append((score, name, {
+            "skill_id": name,
+            "utility_score": min(0.99, 0.55 + 0.08 * score),
+            "procedure": item["procedure"],
+        }))
     scored.sort(key=lambda item: (-item[0], item[1]))
     cap = max(0, int(limit))
     return [card for _, _, card in scored[:cap]]

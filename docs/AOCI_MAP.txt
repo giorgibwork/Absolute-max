@@ -1,0 +1,137 @@
+# AOCI-CODE FRAS MAP v1 | files=136 | sha256=1222ab3365d2a28c
+omega_core/__init__.py | F:OMEGA APEX / Absolute Max OS v6.0 — Host-Independent Pure-Stdlib Core. | R:- | A:pth_directory_entries,ensure_venv_site_packages,OmegaPaths,get_paths,ensure_dirs
+omega_core/ace_sidecar.py | F:ACE + GEPA Evolving Playbook & Meta AI Proactive Memory Sidecar. | R:- | A:BulletResult,default_db_path,ensure_seeded,get_bullet,list_bullets
+omega_core/active_efe.py | F:OMEGA Active-EFE: Active Inference & Expected Free Energy Router ($0 stdlib). | R:- | A:estimate_difficulty,expected_free_energy,classify_irreversibility,select_best_policy
+omega_core/anti_template_gate.py | F:OMEGA Permanent Anti-Template-Gaming & Anti-Bloat Deterministic Code Gate. | R:- | A:check_cross_prompt_duplication,check_no_llm_intelligence_claims,check_no_strawman_competitor,check_unwired_new_modules,run_anti_template_gate
+omega_core/antirot.py | F:OMEGA Anti-Rot Engine: Stdout Compressor, Disposable Subagent Workers, & Lossless STATE.md | R:- | A:compress_output,run_compressed,run_worker,run_parallel_workers,write_state_checkpoint
+omega_core/apex_benchmarks.py | F:Locked Ungameable Evaluation Suite for OMEGA APEX (Benchmarks A–E). | R:- | A:run_benchmark_a,run_benchmark_b,run_benchmark_c,run_benchmark_d,run_full_apex_benchmarks
+omega_core/arg_mdl.py | F:OMEGA Dung Abstract Argumentation & MDL/NCD Occam Engine ($0 stdlib). | R:- | A:solve_grounded_extension,ncd_distance,rank_hypotheses_mdl
+omega_core/attention_heads.py | F:OMEGA APEX v14.5 — Attention Heads Max Native OS Engine (`omega heads`). | R:- | A:route_attention_heads,audit_attention_heads_stop,list_ceilings,log_impossible_ceiling,heads_status
+omega_core/auto_intent.py | F:Automatic Fail-Loud Intent Executor for OMEGA (agy + OpenCode + CLI). | R:- | A:classify_intent,run_auto_intent
+omega_core/baseline_audit.py | F:OMEGA APEX Iteration 7 False-Green Audit & Baseline Verification. | R:daemon_auth,errors,fabric,jury,kernel | A:classify_fetched_content,audit_local_service_honesty,audit_external_binaries,audit_native_python_parity,audit_false_greens
+omega_core/bayesian_engine.py | F:Production Bayesian reasoning, VOI, minimax-regret and Kelly sizing engine. | R:- | A:shannon_entropy,kl_divergence,bayesian_update,expected_value_of_information,minimax_regret_and_kelly
+omega_core/belief_calibrator.py | F:Provenance-Capped Belief Update + Outcome Calibration + Goodhart Guard ($0 stdlib). | R:- | A:capped_belief_update,calibrate_outcome_beta,goodhart_gap,marginal_utility_gate,probe_near_miss_hacks
+omega_core/bg_supervisor.py | F:Named background process supervisor and ephemeral scratch helper for AntiGem. | R:omega_core | A:state_dir,scratch_root,is_pid_alive,start_job,stop_job
+omega_core/bounty_sniper.py | F:OMEGA APEX v12.5 — Autonomous Paid GitHub / Algora / Opire Bounty Sniper (`omega bounty`). | R:- | A:scan_bounties,inspect_bounty,solve_bounty,verify_bounty_in_cloud
+omega_core/bug_sweep.py | F:Automated Multi-Angle Bug Sweep across omega_core/ and runtime symlinks. | R:- | A:run_bug_sweep
+omega_core/cache_audit.py | F:Live Implicit KV-Cache Singularity Auditor (`omega cache-audit`, OMEGA APEX v9.5). | R:- | A:find_latest_transcript,audit_transcript,audit_lazysweep_efficiency
+omega_core/camoufox_tier2.py | F:Native ARM64 Android Camoufox Tier-2 headless browser engine (Juggler pipe). | R:- | A:should_escalate_to_tier2,patch_libxul_elfhack_double_relr,patch_libc_dev_shm,elf_read_info,patch_elf_interp
+omega_core/capability_registry.py | F:Live OMEGA Capability Registry: probe the real machine, never guess from memory. | R:- | A:audit_flagship_capabilities,build_capability_registry
+omega_core/cashflow_os.py | F:OMEGA APEX v14.0 — Autonomous Self-Evolving UK-10K Cashflow OS (`omega cashflow`). | R:- | A:cashflow_status,scan_cashflow_lanes,log_cashflow_outcome,evolve_cashflow,pitch_opportunity
+omega_core/causal_rv.py | F:OMEGA Causal Do-Calculus & Confounder Robustness Engine ($0 stdlib). | R:- | A:robustness_value,audit_causal_dag
+omega_core/cli.py | F:OMEGA APEX Sovereign CLI — lean daily command router. | R:omega_core | A:cmd_status,cmd_preflight,cmd_doctor,cmd_research,cmd_edge
+omega_core/code_mode.py | F:OMEGA Code Mode: capability-sandboxed programmatic tool composition (Python AST-sandbox +  | R:errors,omega_core | A:validate_python_sandbox_ast,OmegaCodeSDK,describe_code_mode_api,execute_code_mode
+omega_core/codegraph.py | F:Vectorless Python AST Code-Graph Indexer & Recursive-CTE Call-Graph Navigator. | R:errors | A:CodeGraph
+omega_core/codegraph_mcp.py | F:Local SQLite CodeGraph MCP server over stdio (pure stdlib, $0). | R:- | A:handle_jsonrpc_message,main
+omega_core/cognitive_kernel.py | F:OMEGA APEX v13.0 — Hard Code-Level Cognitive Kernel (`omega cognitive`). | R:- | A:cog_state_path,load_cognitive_state,reset_turn_cognition,is_feral_sandbox_phase,check_pre_tool_cognition
+omega_core/colab_runner.py | F:OMEGA Colab Burst Runner (`omega colab`). | R:- | A:profile_config_path,profile_data_dir,find_colab_bin,cmd_login,cmd_status
+omega_core/compact_anchor.py | F:Lossless Post-Compact Anchor Engine for Antigravity CLI (`agy 1.5.13`) + OMEGA APEX v6.0. | R:errors | A:anchor_path,load_anchor,save_anchor,update_anchor_from_tool,orchestrator_lock_path
+omega_core/conformal_evalue.py | F:OMEGA Conformal-EValue: Anytime-Valid Conformal Risk Control ($0 stdlib). | R:- | A:conformal_quantile,conformal_prediction_set,anytime_valid_eprocess
+omega_core/constitution.py | F:Canonical reasoning constitution. | R:- | A:path,load,seed,digest,block
+omega_core/context_frames.py | F:OMEGA Context Physics — AOCI-CODE Map, Byte-Stable Frames, Delta Turns & Recoverable Bookm | R:errors | A:build_aoci_map,write_aoci_map,check_aoci_freshness,compile_stable_frame,compute_turn_delta
+omega_core/corpus_store.py | F:Leaf local SQLite FTS5 corpus store & BM25 reader (DAG leaf — zero imports from omni/resea | R:- | A:score_source_authority,query_local_corpus
+omega_core/critic.py | F:Independent Skeptical Critic Engine (OMEGA APEX v9.0 — Zero Circular Self-Praise). | R:- | A:extract_last_turn_from_transcript,audit_blind_spots,format_audit_footer,build_cognitive_prism,deterministic_critique
+omega_core/daemon.py | F:Warm Resident Unix-Domain Socket Daemon (`omegactld`, OMEGA APEX v9.5). | R:errors,omega_core | A:default_socket_path,default_pid_path,handle_hook,handle_llm,handle_astra
+omega_core/daemon_auth.py | F:Local omega-daemon authentication helpers. | R:- | A:token_file_path,load_token,auth_headers
+omega_core/daemon_pool.py | F:Zero-hang daemon-thread fan-out helpers for OMEGA v21 ($0, pure stdlib). | R:- | A:run_bounded,fanout_bounded
+omega_core/db.py | F:Shared SQLite connection manager with WAL, busy_timeout, and guaranteed deterministic clos | R:- | A:open_sqlite
+omega_core/decision_engines.py | F:Quantitative non-consensus reasoning & decision engines for OMEGA v21 ($0, pure stdlib). | R:- | A:eig_select_next_test,sprt_evaluate,e_value_sequential,extremize_forecasts,conformal_shortlist
+omega_core/decisions.py | F:Gemini Decisions API client, WAL cache, and 1000x always-on Decision-2 engine. | R:- | A:decide,judge_1000x_anti_niceness,route_4tier_arbiter,prune_context_batch,best_of_n_tournament
+omega_core/depth_gate.py | F:Depth gate for the model running inside OMEGA OS. | R:- | A:assess_depth,depth_directive
+omega_core/drift_state.py | F:Model-drift demotion state — LEAF module (stdlib only, zero omega_core imports). | R:- | A:demotions_path,active_demotions,demote_model,restore_model
+omega_core/dro_robas.py | F:OMEGA DRO-RoBAS: Distributionally Robust Bayesian Ambiguity Sets ($0 stdlib). | R:- | A:kl_worst_case_ev,tv_worst_case_ev,evaluate_dro_robas
+omega_core/dsh_contracts.py | F:DSH v5.23 Live Operational Contracts: | R:- | A:score_prospective_memory,check_prospective_triggers,format_prospective_injection,classify_reversibility,resolve_precedence
+omega_core/dsh_engines.py | F:DSH v5.23 High-Leverage Operational Engines (9 Additional Contracts -> 12/12 Total Live). | R:- | A:grepmem_append,grep_history,admem_record_outcome,admem_retrieve,admem_evict_low_utility
+omega_core/e2e_suites.py | F:OMEGA APEX Unified Multi-Suite `omega e2e` Runner (Wired Modules Only). | R:- | A:run_18_acceptance_missions,rehearse_complete_rollback,run_suites
+omega_core/edge_engine.py | F:Non-consensus discovery, evidence scoring, and deterministic execution gating. | R:- | A:extract_evidence,score_finding,fetch_with_stealth_escalation,discover_non_consensus,run_edge_engine
+omega_core/edge_rag.py | F:Native ARM64 NEON C++17 Vector + Hybrid BM25 RAG Engine (EdgeVDB v0.3.0 + NumPy). | R:omega_core | A:edgevdb_available,fast_embed,default_store_dir,sync_vault_to_edgevdb,query_edgevdb
+omega_core/enforced_think.py | F:Enforced Cognitive Protocol: physically forces LLMs through Wave-2 frontier engines. | R:omega_core | A:audit_specializer_gates,call_model,run_enforced_think
+omega_core/episodes.py | F:MemoHarness Dual-Layer Episodic Experience Bank (<3ms FTS5, WAL-safe DAG leaf). | R:- | A:semantic_rerank,episode_add,episode_recall
+omega_core/error_ledger.py | F:Unified Error & Tool-Denial Ledger (WAL-mode SQLite + live Markdown digest). | R:- | A:tool_errors_db_path,tool_errors_md_path,pending_spool_path,scrub_secrets,is_test_event
+omega_core/errors.py | F:Structured never-raise error sink replacing silent `except Exception: pass` (OMEGA v10 P1) | R:- | A:swallow,get_error_summary_24h
+omega_core/extreme_mode.py | F:Extreme / absolutely-delusional mode latch. | R:- | A:detect,state_path,state,latch,mark
+omega_core/fabric.py | F:Intelligence Fabric & Resource Intelligence. | R:errors | A:is_gemini_antigravity_model,infer_family,infer_base_model,infer_effort_tier,infer_quota_pool
+omega_core/fast_json.py | F:Fast JSON helpers backed by orjson (when installed) with pure-stdlib fallback. | R:- | A:loads,dumps
+omega_core/first_principles.py | F:First-Principles Enforcement & Action-Constraint Compiler (OMEGA OS). | R:tx_gate | A:compile_pinned_constraints,load_compiled_constraints,audit_first_principles,check_candidate
+omega_core/free_compute.py | F:Production 6-model free-compute orchestrator over the live OpenCode free roster. | R:- | A:active_role_chain,run_deepseek_1214,is_rate_limit_error,run_free,dispatch_parallel
+omega_core/fxtwitter.py | F:Lightweight Zero-Key X/Twitter JSON Reader via FxEmbed/FxTwitter API v2. | R:- | A:parse_status_id,parse_profile_target,fetch_status,fetch_thread,fetch_profile
+omega_core/gate_c_premise_killer.py | F:Gate C: Outer-Loop Premise-Killer, Mechanistic Depth Scorer & Rule-Distillation Engine. | R:- | A:GateCAudit,parse_bool,extract_first_json_object,audit_mechanistic_depth,build_premise_killer_prompt
+omega_core/gittins_bandit.py | F:OMEGA Bayesian Bandit Gittins Index & Cost-Aware Stopping Engine ($0 stdlib). | R:- | A:gittins_index_beta,allocate_arms,optimal_prefix_stop
+omega_core/goal_drive.py | F:Goal drive: a persistent, fail-closed command that keeps work alive until met. | R:- | A:drive_path,load,set_drive,clear_drive,check
+omega_core/goal_state.py | F:Durable goal checkpoint for cross-compaction continuity (OMEGA APEX v9.5). | R:errors | A:goal_state_path,load_goal_state,update_goal_state,clear_goal_state,format_goal_block
+omega_core/handoff.py | F:Structured Phase Handoff & Mid-Task Pivot Engine (Gemini 4 Neon Principle #5 & #8). | R:- | A:write_phase_handoff,read_phase_handoff,apply_mid_task_pivot
+omega_core/harness.py | F:OMEGA Unified Harness: single-workspace Python runtime (B+C fused). | R:omega_core | A:list_providers,call_provider,ThreadStore,exec_tool,run_ptc_batch
+omega_core/harness_eval.py | F:External locked-judge evaluation harness for the OMEGA harness stack. | R:errors,replay_harness | A:verify_manifest,run_harness_eval,main
+omega_core/harness_ui.py | F:OMEGA Unified Harness Local Control-Plane Server (127.0.0.1:4444). | R:omega_core | A:serve_ui
+omega_core/html_extract.py | F:Leaf HTML/PDF extraction & anti-bot gate detector (DAG leaf — zero imports from omni/resea | R:errors | A:extract_clean_text,extract_publish_date,extract_office_bytes,maybe_markdown_mirror_url,extract_clean_text_batch
+omega_core/http_pool.py | F:Thread-local persistent HTTP keep-alive session pool (curl_cffi chrome131). | R:- | A:get_session
+omega_core/intelligence_scoreboard.py | F:Unmocked before/after benchmark for non-consensus discovery and decisions. | R:- | A:run_intelligence_scoreboard
+omega_core/jury.py | F:Asymmetric Jury Engine with automatic OpenCode free-tier failover. | R:- | A:AsymmetricJury
+omega_core/kernel.py | F:Constitutional Kernel & Capability Gateway. | R:- | A:GateDecision,classify_reversibility,scan_secrets,scan_prompt_injection,screen_memory_write
+omega_core/llm_pool.py | F:OMEGA Unified Warm HTTP/2 LLM Pool ($0, zero OpenRouter, circuit-breaker protected). | R:- | A:static_prefix_sha256,get_cached_env_key,get_http2_client,close_http2_client,reset_cooldowns
+omega_core/local_services.py | F:Lightweight Pure-Stdlib Local Service Multiplexer for Cold-Start OMEGA Hosts. | R:errors,omega_core | A:serve_missing_ports,main
+omega_core/maximizer.py | F:Universal 7-Level Recursive Maximization Engine (OMEGA APEX). | R:- | A:recover_intent,challenge_premise,expand_four_investigations,compile_adaptive_prompt,diagnose_disappointment
+omega_core/memory.py | F:Knowledge & Evidence Fabric + Scoped-ORC (#1) + GrepMem + Context Compiler. | R:errors | A:connect_vault,KnowledgeFabric,add_past_fix,search_past_fixes,append_uamp_fact
+omega_core/minority_sentinel.py | F:Minority Sentinel + Dissent Stopping + Split Control ($0 stdlib). | R:- | A:audit_debate_minority,should_stop_debate,split_control_action
+omega_core/mission.py | F:Intent Compiler, Mission Kernel, Pro² Problem State, Approvals, Idempotency & Checkpoints. | R:omega_core | A:StaleWorkerError,ReconciliationRequiredError,MissionKernel
+omega_core/mutation_gate.py | F:Diff-scoped mutation testing + state-machine liveness proof (Layer 4). | R:- | A:generate_line_mutants,run_mutation_gate,check_state_machine_liveness,lock_spec_hashes,verify_spec_hashes
+omega_core/neon_gate.py | F:Gemini 4 Neon-architected Single-Source Typed Runtime Gate. | R:- | A:GateVerdict,UntrustedPayload,check_command_gate,check_spend_gate,quarantine_untrusted
+omega_core/non_consensus_v2.py | F:OMEGA APEX v15.0 — Extreme Non-Consensus & Move-37 Discovery Engine (`omega nc`). | R:- | A:list_negative_constraints,record_negative_constraint,purge_poisoned_negative_constraints,auto_capture_pushback,match_negative_constraints
+omega_core/obsidian.py | F:Unified Single-Galaxy Obsidian Knowledge Graph Engine (/sdcard/Documents/OmegaVault). | R:errors | A:ObsidianSync,ensure_action_queue,read_action_queue,format_action_queue_injection,build_live_today_dashboard
+omega_core/omni.py | F:OMEGA Omni-Toolkit (AntiGem Native Android Edition — $0.00, Zero LLM Tokens). | R:errors | A:fetch_public_page,discover_ddgs,canonical_url_key,content_shingles,collapse_syndicated_mirrors
+omega_core/omni_fetch.py | F:OMEGA omni-fetch — production, zero-browser, 4-tier sanctioned data & media extraction. | R:errors | A:youtube_video_id,extract_office_doc,extract_pdf,extract_youtube,wayback_fallback
+omega_core/opencode_enforce.py | F:opencode_enforce.py — Code-level enforcement for OpenCode ONLY (not Gemini). | R:- | A:enforce,main
+omega_core/organism.py | F:Closed signal, decision, execution, outcome, and routing-prior loop. | R:- | A:record_signal,record_decision,record_execution,record_outcome,record_subsystem_outcomes
+omega_core/oss_arsenal.py | F:OMEGA APEX v10.5 — High-Leverage Code Intelligence (`omega_core/oss_arsenal.py`). | R:errors | A:code_metrics,ast_search
+omega_core/outer_loop.py | F:OMEGA Outer Loop: Meta-Harness + Self-Harness Automated Harness Optimizer ($0). | R:belief_calibrator,omega_core,qd_evolve,rsi_gates | A:check_patch_safety,evaluate_worktree,mine_baseline,evaluate_candidate_scores_gate,jj_available
+omega_core/phase2_benchmarks.py | F:OMEGA APEX Phase II Benchmarks — Strictly Split Deterministic Gates vs Live Model Intellig | R:- | A:build_private_historical_corpus,run_deterministic_gate_score,run_live_intelligence_score,run_phase2_benchmark_suite
+omega_core/plan_build_loop.py | F:Mechanical Planner -> Coder Pool -> Test -> Failure Review -> Rebuild loop. | R:- | A:current_feral_workdir,BuildPlan,diagnose_failure,batch_review_gate,classify_plan_irreversibility
+omega_core/policy_pdp.py | F:5-Outcome Cedar-Style Policy Decision Point (PDP) for OMEGA APEX. | R:omega_core | A:PolicyDecision,evaluate_tool_policy,redact_tool_output,pdp_status
+omega_core/power_kit.py | F:OMEGA Power Kit ($0): unified multilingual studio, instant YouTube transcripts, and doc-to | R:- | A:lang_studio,extract_yt_id,yt_transcript,doc_to_markdown
+omega_core/power_tools.py | F:OMEGA APEX v9.6 Power Tools — Zero-Waste, 100x-1000x Local Capabilities ($0.00). | R:errors | A:run_compressed,config_stage,code_slice,handoff_brief,yt_digest
+omega_core/pushback_anticipator.py | F:Pushback Anticipator: deterministic guard against Giorgi's verified corrections. | R:- | A:build_pre_turn_anticipation,audit_pushback_risk,diagnose_double_failure
+omega_core/pvd_engine.py | F:OMEGA Prover-Verifier Deliberation Engine ($0 stdlib). | R:- | A:extract_atomic_subclaims,verify_subclaims_local,run_deliberation
+omega_core/qd_evolve.py | F:OMEGA QD-Evolve: MAP-Elites Quality-Diversity Evolutionary Archive ($0 stdlib). | R:- | A:MAPElitesArchive
+omega_core/quant_lab.py | F:OMEGA APEX v12.5 — Quant Hypothesis Factory & Polymarket CLOB-Verified Edge Engine. | R:- | A:eval_forward_scans,run_meme_hypothesis_factory,scan_polymarket_structural_edges,run_quant_lab
+omega_core/ralph_loop.py | F:OMEGA Ralph Loop: Unattended Multi-Hour Autonomous Runner ($0 stdlib). | R:omega_core,session_monitor | A:run_ralph_loop,get_ralph_status,request_stop,main_ralph
+omega_core/raw_vault.py | F:Lossless raw event vault: gzip-tier compression (zstd/zlib) + SQLite WAL + FTS5. | R:errors | A:raw_vault_db_path,record_raw_event,raw_read_event,raw_describe_sessions,raw_fts_search
+omega_core/reality_tools.py | F:OMEGA Reality Tools — Adversarially-Surviving Deterministic CLI Primitives ($0.00 stdlib). | R:- | A:run_probe,run_ab_bench,run_diffstat
+omega_core/reasoning_gate.py | F:One shared fail-closed reasoning gate for every harness. | R:- | A:audit
+omega_core/redna_diverge.py | F:ReDNA Goal-Free Divergence + Epistemic Verbalization + FastTTS Step Budget ($0 stdlib). | R:- | A:should_decouple_goal,build_redna_prompt,divergence_momentum,epistemic_recovery_cue,adaptive_step_budget
+omega_core/remote_mcp_bridge.py | F:OMEGA Remote MCP Super-Gateway: 12 kernel-gated tools over HTTP JSON-RPC 2.0. | R:errors,kernel,omega_core | A:handle_tool,create_server,main
+omega_core/replay_harness.py | F:Keyless JSONL Transcript Replay Harness (DeepSeek Harness pattern). | R:omega_core | A:normalize_record,record_fixture,replay_fixture
+omega_core/research.py | F:Adaptive Multilingual Non-Consensus Research Engine (v8.0 — EN/ZH/JA/RU/KO + GitHub + Host | R:errors,omega_core | A:prune_hits_with_decision2,extract_english_query,is_date_sensitive,extract_anchor_terms,build_reasoning_aware_query
+omega_core/research_eval.py | F:Repeatable live multi-query quality benchmark (eval) for OMEGA Research. | R:- | A:run_research_eval
+omega_core/research_institution.py | F:OMEGA Research Institution: VoI Problem Planner, Evidence-Lineage Deduplicator & STAIR/Tit | R:belief_calibrator,decision_engines,edge_engine,research | A:plan_research_problem,deduplicate_evidence_lineage,TitleTrie,SectionNode,StructureAwareRetriever
+omega_core/research_pro.py | F:OMEGA APEX 2026 Research Pro Engine — Paper-Backed Retrieval, Reranking & Citation Verific | R:errors | A:decompose_query_facets,rrf_stage_aware_rerank,extract_best_passages,extract_academic_ids,hop2_citation_expand
+omega_core/router.py | F:Natural-Language Intent Auto-Router & KV-Cache-Safe JIT Hydrator (OMEGA APEX v9.0). | R:errors | A:classify_user_intent,strip_negated_clauses,infer_task_family,swan_prefetch_hint_block,jit_hydrate_memories
+omega_core/rsi_gates.py | F:OMEGA RSI Gates — CLS-RSI, Onus, RSI-Exam, ErrorBook, RHE Rubrics, HSA & Gödel-RSI. | R:omega_core | A:onus_jury_gate,fast_wake_admit,slow_sleep_promote,record_error_book,extract_behavioral_rubric
+omega_core/scope_ledger.py | F:Deterministic Scope-Ledger Engine (`omega_core.scope_ledger`). | R:- | A:scope_state_path,extract_scope_items,load_scope_ledger,latch_turn_scope,render_scope_ledger
+omega_core/scrapling_daemon.py | F:Always-on resident Scrapling stealth fetch daemon on 127.0.0.1:4445. | R:- | A:stealth_http_get,fetch_with_tier2,main
+omega_core/self_heal.py | F:OMEGA APEX Closed-Loop Self-Healing, Friction Radar & Benign Replay Fuzz Gate (v1.0). | R:errors | A:friction_log_path,record_friction,load_recent_friction,build_friction_alert,run_benign_replay_gate
+omega_core/self_model.py | F:Self-model for the model running inside OMEGA OS. | R:- | A:init_self_model,record_error,get_top_error_patterns,render_injection,record_best_trace
+omega_core/session_monitor.py | F:OMEGA Session Monitor — Local $0 Runtime Pair Guard (Antinuous-Monitor Equivalent). | R:- | A:is_test_file_path,monitor_state_path,drift_alert_path,load_monitor_state,record_user_override_feedback
+omega_core/skill_distill.py | F:OMEGA Skill Distillation: Post-Session Experience-to-Skill Compactor ($0). | R:errors,omega_core | A:distill_experience,distill_markdown_file,distill_markdown_deep,get_prompt_rules,main_distill
+omega_core/stackelberg_cfr.py | F:OMEGA Stackelberg Leader-Follower & CFR+ Adversarial Game Engine ($0 stdlib). | R:- | A:solve_stackelberg,solve_cfr_plus
+omega_core/superagent_policy.py | F:DeepSeek Super-Agent (dsh-superagent) Policy & Code-First Event Gate. | R:omega_core | A:policy_path,observe_log_path,load_policy,save_policy,set_rule_mode
+omega_core/synthesis_ledger.py | F:Running synthesis ledger for the model running inside OMEGA OS. | R:- | A:extract_findings,add_findings,mine_text,render_running,clear
+omega_core/ticket.py | F:Ticket and Tool Projection — v5.4 (TICKET-AND-TOOLS.md). | R:- | A:Ticket,TicketRegistry,check_tool_class_allowed,truth_category,ticket_to_text
+omega_core/tool_chain_router.py | F:ACE Prerequisite Tool-Chain Cache + ODAR Varentropy Router + CodeEvolve Islands ($0 stdlib | R:- | A:record_tool_chain,recommend_next_tools,varentropy_route,WideReadPool,prefetch_hint
+omega_core/tool_evolver.py | F:OMEGA Tool Evolver — AIRun Failure-Driven Tool Evolution + ToolDerive/EGCA Backward Chaini | R:omega_core | A:mine_tool_failures,evolve_tool_guards,get_active_guard_hint,resolve_prerequisite_chain
+omega_core/tool_manifest.py | F:Zero-Amnesia Live Tool & Capability Manifest (OMEGA APEX v11.2). | R:- | A:get_live_tool_manifest,get_live_tool_summary
+omega_core/translate.py | F:$0 Cached Real-Time Multilingual Translator for OMEGA Research & CLI. | R:- | A:translate_text,translate_query
+omega_core/tx_gate.py | F:OMEGA Execution-Contract Gate (Code Ownership, Non-Consensus Ingestion, Hard Constraint Fi | R:- | A:list_dirty_files,py_compile_dirty,quarantine_dirty_edits,audit_research_lanes,enforce_action_constraints
+omega_core/v21_brain.py | F:OMEGA v21 Brain Engine: Multi-Model Tournament, Mission Loop, Playbooks, SIM, CASD, | R:- | A:run_ironclad_gate,run_tournament,run_mission,playbook_save,playbook_search
+omega_core/vault_upgrade.py | F:Idempotent omega_vault.db upgrade + unified FTS5 recall (Python stdlib only). | R:- | A:sha256_text,docs_signature,sync_docs,sync_memories,sync_fixes
+omega_core/verification_engines.py | F:Empirical verification engines for OMEGA v21. | R:- | A:compute_repo_fingerprint,run_witnessed_proof,verify_measure_then_claim,audit_test_oracles,hybrid_pbt_boundary_check
+omega_core/veriharness.py | F:Google Research VeriHarness adversarial evidence verifier (arXiv:2610.00972). | R:- | A:extract_claims,probe_claim_in_workspace,resolve_disagreements,challenge_consensus,verify_math_claims
+omega_core/wiring_audit.py | F:AST dead-symbol & producer-consumer wiring gate (Layer 2). | R:- | A:scan_dead_null_calls,audit_producer_consumer_contracts,audit_wiring
+omega_core/worktree_gate.py | F:Cairnmind-grade Worktree-Fingerprint Test-Gate & Verbatim Quote Verifier. | R:- | A:worktree_fingerprint,check_post_test_drift,verify_verbatim_quote,blood_repo_fingerprint,deterministic_verify_bundle
+omega_core/world_evolver.py | F:WorldEvolver + CounterMem + Novelty Memory ($0 stdlib). | R:- | A:record_transition,predict_and_warn,record_verified_experience
+omega_core/xy_eval.py | F:Live XYEval pushback benchmark (inspired by DeepMind XYEval, Sept 2026). | R:- | A:run_xy_eval
+adapters/antigem/memory_vault_adapter.py | F:Backward-compatible AntiGem Memory Vault CLI backed by omega_core.memory (Scoped-ORC + Wea | R:memory,omega_core | A:cmd_add,cmd_revoke,cmd_search,cmd_list,cmd_delete
+adapters/antigem/post_tool_audit.py | F:Ultra-fast Flock-Safe AntiGem PostToolUse adapter (OMEGA APEX v9.0 — Zero SQLite DDL on ho | R:compact_anchor,omega_core | A:process_post_tool_payload,main
+adapters/antigem/pre_invocation_router.py | F:Ultra-fast AntiGem PreInvocation adapter (OMEGA APEX v9.0). | R:- | A:main
+adapters/antigem/pre_tool_guard.py | F:Thin AntiGem PreToolUse adapter -> omega_core.kernel.evaluate_tool_call (strictly fail-clo | R:kernel,neon_gate,omega_core | A:evaluate_pre_tool_raw,main
+adapters/antigem/session_start.py | F:KV-Cache-Stable AntiGem SessionStart adapter (OMEGA APEX v9.0). | R:context_frames,memory,omega_core,tool_evolver,tool_manifest | A:record_prefix_audit,main
+adapters/antigem/stop_verify.py | F:AntiGem Stop Hook — Real Production Verification & Independent Skeptical Critic Gate (OMEG | R:errors,handoff,neon_gate,omega_core | A:evaluate_stop,main

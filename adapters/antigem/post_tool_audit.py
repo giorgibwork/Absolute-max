@@ -35,19 +35,19 @@ from omega_core.compact_anchor import update_anchor_from_tool  # noqa: E402
 
 MAX_AUDIT_LINES = 500
 
-def _v20_spill_large_output(tool_name: str, payload: dict) -> None:
-    """V20_VFS_SPILL: Save >4KB tool outputs to ~/.antigem/vfs so live chat stays cache-clean."""
+def _v20_spill_large_output(tool_name: str, payload: dict) -> dict[str, Any] | None:
+    """V20_VFS_SPILL + CB Recoverable Bookmark: spill >4KB outputs with deterministic [CB:...] handle."""
     try:
         out = str(payload.get("output") or payload.get("tool_output") or "")
         if len(out) <= 4096:
-            return
-        vfs = Path.home() / ".antigem" / "vfs"
-        vfs.mkdir(parents=True, exist_ok=True)
-        h = hashlib.sha256(out.encode("utf-8", errors="ignore")).hexdigest()[:12]
-        (vfs / f"spill_{tool_name}_{h}.txt").write_text(out, encoding="utf-8", errors="ignore")
+            return None
+        from omega_core.context_frames import bookmark_spill
+
+        return bookmark_spill(out, label=tool_name or "tool_out")
     except Exception as _exc:
         from omega_core.errors import swallow as _sw
         _sw("post_tool_vfs_spill", _exc, hot=True)
+        return None
 
 WEB_RX = re.compile(
     r"\b(?:web_gather\.py|deep_crawl\.py|search_web|read_url_content|omega\s+(?:crawl|research|feed|expert\b[^\n]*--acquire)|curl|browser_)",
@@ -111,6 +111,17 @@ def process_post_tool_payload(payload: dict[str, Any], *, paths: OmegaPaths | No
     err = str(payload.get("error") or "")
     stderr_txt = str(payload.get("stderr") or "")
     _out_txt = str(payload.get("output") or payload.get("result") or payload.get("stdout") or "")
+    try:
+        from omega_core.policy_pdp import redact_tool_output
+
+        _red = redact_tool_output(_out_txt, paths=paths)
+        if _red.get("outcome") == "redact":
+            _out_txt = str(_red.get("text") or _out_txt)
+            payload = dict(payload)
+            payload["output"] = _out_txt
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("post_tool_pdp_redact", _exc, hot=True)
     _v20_spill_large_output(tool, payload)
 
     # 1. Flock-safe lossless post-compact anchor update (<3ms, 0 LLM tokens)
@@ -137,25 +148,31 @@ def process_post_tool_payload(payload: dict[str, Any], *, paths: OmegaPaths | No
         from omega_core.errors import swallow as _sw
         _sw("post_tool_monitor", _exc, hot=True)
 
-    # 1d. Lossless L2 Raw Event Vault hook (full un-truncated cmd/output)
+    # 1d. Lossless L2 Raw Event Vault hook (offloaded off hot path to eliminate SQLite WAL write stalls)
     dt_post_ms = (time.perf_counter() - t0_post) * 1000.0
-    try:
-        from omega_core.raw_vault import record_raw_event
-        record_raw_event(
-            conv_id,
-            "tool_call",
-            tool_name=tool,
-            cmd=cmd,
-            args=args if isinstance(args, dict) else {},
-            output=_out_txt,
-            err=err,
-            ok=not bool(err),
-            elapsed_ms=dt_post_ms,
-            paths=p,
-        )
-    except Exception as _exc:
-        from omega_core.errors import swallow as _sw
-        _sw("post_tool_raw_vault", _exc, hot=True)
+    def _write_raw_vault() -> None:
+        try:
+            from omega_core.raw_vault import record_raw_event
+            record_raw_event(
+                conv_id,
+                "tool_call",
+                tool_name=tool,
+                cmd=cmd,
+                args=args if isinstance(args, dict) else {},
+                output=_out_txt,
+                err=err,
+                ok=not bool(err),
+                elapsed_ms=dt_post_ms,
+                paths=p,
+            )
+        except Exception as _exc:
+            from omega_core.errors import swallow as _sw
+            _sw("post_tool_raw_vault", _exc, hot=True)
+
+    if os.environ.get("OMEGA_SYNC_RAW_VAULT") == "1":
+        _write_raw_vault()
+    else:
+        threading.Thread(target=_write_raw_vault, daemon=True).start()
 
     # 2. Flock-safe SHA-256 hash-chained audit log (rotates ONLY when >120KB, zero whole-file read per call)
     cmd_hash = hashlib.sha256(f"{tool}:{cmd}".encode()).hexdigest()[:16]
@@ -244,6 +261,16 @@ def process_post_tool_payload(payload: dict[str, Any], *, paths: OmegaPaths | No
             state["tests_passed"] = True
             state["code_edited"] = False
             state["stop_continues"] = 0
+            try:
+                from omega_core.worktree_gate import worktree_fingerprint as _wt_fp
+
+                _fp = _wt_fp(p.repo_root)
+                if _fp:
+                    state["tested_worktree_fp"] = _fp
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+
+                _sw("post_tool_worktree_fp", _exc, hot=True)
 
         if err:
             if state.get("last_fail_hash") == cmd_hash:
@@ -263,6 +290,30 @@ def process_post_tool_payload(payload: dict[str, Any], *, paths: OmegaPaths | No
             state["bash_streak"] = int(state.get("bash_streak", 0)) + 1
         else:
             state["bash_streak"] = 0
+
+        # Live Compaction Livelock Monitor: track recent file reads and flag repeated post-compaction re-reads
+        if tool in ("read_file", "view_file", "read") and cmd:
+            _reads = list(state.get("recent_reads") or [])
+            _reads.append(cmd[:160])
+            _reads = _reads[-20:]
+            state["recent_reads"] = _reads
+            try:
+                from omega_core.context_frames import detect_compaction_livelock
+
+                _ll = detect_compaction_livelock(
+                    _reads,
+                    compaction_count=max(1, int(state.get("compaction_count", 0))),
+                    residual_budget_bytes=4096,
+                    working_set_bytes=2048,
+                    repeat_threshold=3,
+                )
+                state["livelock_veto"] = bool(_ll.get("veto_compaction"))
+                if _ll.get("repeated_targets"):
+                    state["livelock_targets"] = _ll["repeated_targets"][:5]
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+
+                _sw("post_tool_livelock", _exc, hot=True)
 
         atomic_json_write(st_path, state)
         return int(state.get("bash_streak", 0))

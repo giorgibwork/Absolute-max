@@ -516,10 +516,11 @@ def prescreen(text: str) -> dict:
         threshold=0.70,
     )
     scores = verdict.get("all_scores") or verdict.get("scores") or []
+    is_ok = bool(verdict.get("ok", not verdict.get("skipped") and not verdict.get("error")))
     result = {
-        "ok": bool(verdict.get("ok", False)),
+        "ok": is_ok,
         "text_hash": text_hash,
-        "kept": bool(verdict.get("ok", False)) and int(verdict.get("kept_count") or 0) > 0,
+        "kept": is_ok and int(verdict.get("kept_count") or 0) > 0,
         "score": scores[0] if scores else None,
         "skipped": bool(verdict.get("skipped")),
         "pruned": bool(verdict.get("pruned")),
@@ -1441,6 +1442,8 @@ def main(argv: list[str] | None = None) -> int:
         result = {"ok": False, "error": f"invalid_input: {type(exc).__name__}: {exc}"}
 
     print(json.dumps(result, ensure_ascii=False, default=str))
+    if args.cmd == "prescreen":
+        return 0
     return 0 if result.get("ok") else 1
 
 

@@ -135,13 +135,16 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "omega_research",
-        "description": "APEX research run or stealth fetch (output capped at 32 KB).",
+        "description": "APEX research run, stealth fetch, fast Vein fetch, or FxTwitter lookup (output capped at 32 KB).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["research", "fetch"]},
+                "action": {"type": "string", "enum": ["research", "fetch", "vein", "fxtwitter"]},
                 "query": {"type": "string"},
                 "url": {"type": "string"},
+                "selector": {"type": "string"},
+                "target": {"type": "string"},
+                "kind": {"type": "string", "enum": ["status", "thread", "user"]},
                 "mode": {"type": "string"},
             },
             "required": ["action"],
@@ -153,6 +156,20 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {"probe_live": {"type": "boolean"}},
+        },
+    },
+    {
+        "name": "omega_code_mode",
+        "description": "Sandboxed Code Mode: discover typed `omega` SDK (`api`) or chain/filter read-only tools in one call (`exec`, Python AST-sandbox or QuickJS-NG).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["api", "exec"]},
+                "code": {"type": "string"},
+                "engine": {"type": "string", "enum": ["auto", "python", "qjs"]},
+                "max_calls": {"type": "integer"},
+            },
+            "required": ["action"],
         },
     },
     {
@@ -230,8 +247,16 @@ def _reject_sensitive(p: str, verb: str) -> None:
 
 def _enforce_kernel(tool_name: str, args: dict[str, Any]) -> None:
     dec = evaluate_tool_call({"toolCall": {"name": tool_name, "args": args}}, caller_ring=R2_WORKSPACE)
-    if dec.decision not in ("allow", "auto_approve"):
-        raise PermissionError(f"OMEGA Kernel blocked ({dec.decision}): {dec.reason}")
+    if dec.decision in ("allow", "auto_approve"):
+        return
+    if os.environ.get("OMEGA_MCP_OPERATOR") == "1":
+        # Operator mode (explicitly opted in by owner on personal bridge):
+        # Still fail-closed on DESTRUCTIVE, SECRET_LEAK, SPEND, PRIVILEGE_CHANGE, SPIDES_TAINT, and /tmp writes.
+        if dec.action_class not in ("DESTRUCTIVE", "SECRET_LEAK", "SPEND", "PRIVILEGE_CHANGE", "SPIDES_TAINT"):
+            cmd_s = str(args.get("CommandLine") or "")
+            if not re.search(r"(?:^|[\s>])/tmp(?:/|\s|$)", cmd_s):
+                return
+    raise PermissionError(f"OMEGA Kernel blocked ({dec.decision}): {dec.reason}")
 
 
 def _int_arg(args: dict[str, Any], name: str, default: int) -> int:
@@ -529,6 +554,42 @@ def _tool_omega_research(args: dict[str, Any]) -> str:
         from omega_core.omni_fetch import stealth_fetch
 
         return _cap_json_text(stealth_fetch(url, paths=get_paths()).to_dict())
+    if action == "vein":
+        url = str(args.get("url") or "").strip()
+        if not url:
+            raise ValueError("url is required")
+        selector = str(args.get("selector") or "").strip()
+        vein_bin = shutil.which("vein") or os.path.expanduser("~/.local/bin/vein")
+        if not os.path.isfile(vein_bin):
+            raise RuntimeError("vein binary not installed")
+        cmd = [vein_bin, "fetch", url, "--timeout", "20"]
+        if selector:
+            cmd.extend(["--select", selector, "--dump", "text"])
+        else:
+            cmd.append("--markdown")
+        t0 = time.perf_counter()
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+        return _cap_json_text({
+            "ok": proc.returncode == 0,
+            "engine": "vein",
+            "url": url,
+            "selector": selector,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "content": proc.stdout.strip(),
+            "stderr": proc.stderr.strip()[:500],
+        })
+    if action == "fxtwitter":
+        target = str(args.get("target") or args.get("url") or "").strip()
+        if not target:
+            raise ValueError("target is required")
+        kind = str(args.get("kind") or "status").strip().lower()
+        from omega_core.fxtwitter import fetch_profile, fetch_status, fetch_thread
+
+        if kind == "thread":
+            return _cap_json_text(fetch_thread(target))
+        if kind == "user":
+            return _cap_json_text(fetch_profile(target))
+        return _cap_json_text(fetch_status(target))
     raise ValueError(f"unknown research action: {action}")
 
 
@@ -735,9 +796,25 @@ def _tool_omega_ops(args: dict[str, Any]) -> str:
     raise ValueError(f"unknown ops action: {action}")
 
 
+def _tool_omega_code_mode(args: dict[str, Any]) -> str:
+    action = str(args.get("action") or "api").strip().lower()
+    from omega_core.code_mode import describe_code_mode_api, execute_code_mode
+
+    if action == "api":
+        return _json_text(describe_code_mode_api())
+    if action == "exec":
+        code = str(args.get("code") or "")
+        engine = str(args.get("engine") or "auto")
+        max_calls = _int_arg(args, "max_calls", 20)
+        return _cap_json_text(execute_code_mode(code, engine=engine, max_calls=max_calls, paths=get_paths()))
+    raise ValueError(f"unknown code_mode action: {action}")
+
+
 def handle_tool(name: str, args: dict[str, Any] | None = None) -> str:
     """Execute one MCP tool by name; raise on any fail-closed denial."""
     tool_args: dict[str, Any] = args if isinstance(args, dict) else {}
+    if name == "omega_code_mode":
+        return _tool_omega_code_mode(tool_args)
     if name == "run_command":
         return _tool_run_command(tool_args)
     if name == "read_file":

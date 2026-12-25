@@ -293,7 +293,14 @@ def run_cycle(goal: str | None = None, model: str = DEFAULT_MODEL, dry_run: bool
     stages.append(plan_review)
 
     if dry_run:
-        candidate = measure_workspace()
+        # Avoid recursive full-suite execution on dry-run; reuse baseline snapshot and verify skill caps only.
+        skills_dir = Path.home() / ".config" / "opencode" / "skills"
+        skill_files = list(skills_dir.rglob("*.md")) if skills_dir.exists() else []
+        oversized = check_skill_size_caps(skill_files)
+        candidate = dict(baseline)
+        candidate["ts"] = time.time()
+        candidate["oversized_skills"] = len(oversized)
+        candidate["dry_run_skipped_nested_tests"] = True
         gate = evaluate_dimension_gate(baseline, candidate)
         record = {
             "ok": True,

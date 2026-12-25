@@ -29,13 +29,23 @@ def _citation_density(text: str) -> float:
     return min(1.0, ev / max(1.0, len(toks) / 12.0))
 
 
-def audit_debate_minority(responses: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def audit_debate_minority(responses: Sequence[dict[str, Any] | str]) -> dict[str, Any]:
     """Detect whether a dissenting minority should overturn majority voting.
 
-    Each item: {"agent": str, "answer": str, "rationale": str, "flipped": bool (optional)}.
+    Each item: {"agent": str, "answer": str, "rationale": str, "flipped": bool (optional)}
+    or a plain string (auto-normalized to {"agent", "answer", "rationale", "flipped"}).
     """
     if not responses:
         return {"ok": False, "error": "empty_responses"}
+
+    norm: list[dict[str, Any]] = []
+    for idx, item in enumerate(responses):
+        if isinstance(item, dict):
+            norm.append(item)
+        else:
+            txt = str(item or "").strip()
+            norm.append({"agent": f"agent_{idx}", "answer": txt, "rationale": txt, "flipped": False})
+    responses = norm
 
     counts = Counter(str(r.get("answer") or "").strip().lower() for r in responses)
     maj_ans, maj_cnt = counts.most_common(1)[0]

@@ -138,7 +138,7 @@ _IRREVERSIBLE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("publish", re.compile(r"\bpublish(?:ing|ed|es)?\b|\bpublish_\w+", re.IGNORECASE)),
     ("deploy", re.compile(r"\bdeploy(?:ing|ment|ed)?\b", re.IGNORECASE)),
     ("chmod", re.compile(r"\bchmod\b|os\.chmod", re.IGNORECASE)),
-    ("install", re.compile(r"\b(?:pip|pip3|apt(?:-get)?|npm|pnpm|yarn)\s+install\b|\binstall(?:ing)?\s+(?:package|pkg|module|binary)\b|\bsetup\.py\s+install\b", re.IGNORECASE)),
+    ("install", re.compile(r"\b(?:pip|pip3|bpip|apt(?:-get)?|npm|pnpm|yarn)\s+install\b|\binstall(?:ing)?\s+(?:package|pkg|module|binary)\b|\bsetup\.py\s+install\b", re.IGNORECASE)),
     ("external_send", re.compile(r"\b(?:curl|wget)\b[^\n]*(?:-X\s*POST|-d\s|data=|--data)", re.IGNORECASE)),
 )
 _IRREVERSIBLE_TOOL_NAMES = frozenset({

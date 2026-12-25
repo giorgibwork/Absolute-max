@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""mission_queue — the single entry point for every want.
+"""mission_queue — canonical-DB projection for every want (SINGLE scheduler).
 
-Stdlib-only. Trust tiers (OMEGA rule: never ask a Tier-0 question, never
-silently do a Tier-1 action):
+All queue mutations commit atomically to canonical `missions.db` via
+`omega_core.mission.MissionKernel` (single scheduler — zero competing JSON queue!).
+The JSON file at `QUEUE` (`missions.json`) is strictly an atomic read-only
+projection updated after every canonical DB commit for legacy readers and cards.
+
+Trust tiers (OMEGA rule: never ask a Tier-0 question, never silently do a Tier-1 action):
   0 = run unattended (research, drafts, workspace file ops incl. deletions)
   1 = one-tap approval (messages, money, merges to main, anything outward)
   2 = always ask
-
-Storage: JSON queue + rendered ACTION_QUEUE.md cards (Inbox).
 """
 from __future__ import annotations
 
@@ -17,33 +19,90 @@ import os
 import sys
 import time
 import uuid
+from typing import Any
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_EXO_DIR = os.path.dirname(os.path.abspath(__file__))
+_REPO_ROOT = os.path.dirname(_EXO_DIR)
+for _p in (_EXO_DIR, _REPO_ROOT):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import _io_safety  # noqa: E402
+from omega_core import get_paths  # noqa: E402
+from omega_core.mission import MissionKernel  # noqa: E402
 
-QUEUE = os.environ.get(
-    "OMEGA_QUEUE", os.path.expanduser("~/.antigem/omega/queue/missions.json")
-)
+_DEFAULT_QUEUE = os.path.expanduser("~/.antigem/omega/queue/missions.json")
+QUEUE = os.environ.get("OMEGA_QUEUE", _DEFAULT_QUEUE)
 ACTION_MD = os.environ.get(
     "OMEGA_ACTION_QUEUE", os.path.expanduser("~/Inbox/ACTION_QUEUE.md")
 )
 VALID_STATUS = ("queued", "in_progress", "delivered", "escalated", "rejected")
 TIER_NAMES = {0: "TIER-0 unattended", 1: "TIER-1 one-tap", 2: "TIER-2 always-ask"}
+IS_PROJECTION = True
 
 
-def _load() -> list:
+def _kernel() -> MissionKernel:
+    """Resolve the canonical MissionKernel backing the active QUEUE path."""
+    explicit_db = os.environ.get("OMEGA_MISSIONS_DB")
+    if explicit_db:
+        base_dir = os.path.dirname(os.path.abspath(explicit_db))
+        paths = get_paths(omega_home=base_dir)
+        return MissionKernel(paths=paths)
+    active_q = os.path.abspath(QUEUE)
+    if active_q == os.path.abspath(_DEFAULT_QUEUE):
+        return MissionKernel(paths=get_paths())
+    # Isolated queue path (e.g. tests patching QUEUE or OMEGA_QUEUE):
+    # keep canonical missions.db adjacent so tests stay 100% isolated.
+    q_dir = os.path.dirname(active_q)
+    return MissionKernel(paths=get_paths(omega_home=q_dir))
+
+
+def queue_db_path() -> str:
+    """Return path to the canonical SQLite missions.db backing this projection."""
+    return _kernel().paths.missions_db
+
+
+def _maybe_import_legacy_json(kernel: MissionKernel) -> None:
+    """One-time safe import of valid legacy missions.json rows when canonical DB has none."""
+    if not os.path.isfile(QUEUE):
+        return
+    if kernel.list_queue_items():
+        return
     data = _io_safety.safe_json_load(QUEUE, [], list)
-    return [m for m in data if isinstance(m, dict)] if isinstance(data, list) else []
+    if not isinstance(data, list) or not data:
+        return
+    for item in data:
+        if isinstance(item, dict) and item.get("id"):
+            kernel.upsert_queue_item(item)
 
 
-def _save(missions: list) -> None:
-    _io_safety.atomic_json_save(QUEUE, missions)
+def sync_projection() -> list[dict[str, Any]]:
+    """Project canonical missions.db queue items atomically into QUEUE (missions.json)."""
+    kernel = _kernel()
+    items = kernel.list_queue_items()
+    _io_safety.atomic_json_save(QUEUE, items)
+    return items
+
+
+def _load() -> list[dict[str, Any]]:
+    kernel = _kernel()
+    _maybe_import_legacy_json(kernel)
+    return kernel.list_queue_items()
+
+
+def _save(missions: list[dict[str, Any]]) -> None:
+    """Write missions canonically into missions.db, then refresh the JSON projection."""
+    kernel = _kernel()
+    for m in missions:
+        if isinstance(m, dict) and m.get("id"):
+            kernel.upsert_queue_item(m)
+    sync_projection()
 
 
 def add(goal: str, tier: int = 0, domain: str = "general",
-        budget_minutes: int = 60, deadline: str = None,
-        source: str = "chat", engine: str = None) -> dict:
-    mission = {
+        budget_minutes: int = 60, deadline: str | None = None,
+        source: str = "chat", engine: str | None = None) -> dict[str, Any]:
+    mission: dict[str, Any] = {
         "id": uuid.uuid4().hex[:12],
         "goal": goal,
         "tier": int(tier),
@@ -58,35 +117,39 @@ def add(goal: str, tier: int = 0, domain: str = "general",
     }
     if engine:
         mission["engine"] = str(engine)
-    missions = _load()
-    missions.append(mission)
-    _save(missions)
+    kernel = _kernel()
+    _maybe_import_legacy_json(kernel)
+    kernel.upsert_queue_item(mission)
+    sync_projection()
     if mission["tier"] >= 1:
         render_action_queue()
     return mission
 
 
-def set_status(mission_id: str, status: str, note: str = None) -> dict:
+def set_status(mission_id: str, status: str, note: str | None = None) -> dict[str, Any]:
     assert status in VALID_STATUS, f"status must be one of {VALID_STATUS}"
-    missions = _load()
-    for m in missions:
+    kernel = _kernel()
+    _maybe_import_legacy_json(kernel)
+    for m in kernel.list_queue_items():
         if m["id"] == mission_id:
             m["status"] = status
             m["status_ts"] = time.time()
             if note:
                 m.setdefault("notes", []).append(
                     {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "note": note})
-            _save(missions)
+            kernel.upsert_queue_item(m)
+            sync_projection()
             if status in ("escalated", "rejected"):
                 render_action_queue()
             return m
     raise KeyError(f"no mission {mission_id}")
 
 
-def approve(mission_id: str, note: str = None) -> dict:
+def approve(mission_id: str, note: str | None = None) -> dict[str, Any]:
     """Approve a Tier-1 mission for autonomous execution. Refuses Tier-2."""
-    missions = _load()
-    for m in missions:
+    kernel = _kernel()
+    _maybe_import_legacy_json(kernel)
+    for m in kernel.list_queue_items():
         if m["id"] == mission_id:
             if m.get("tier", 0) >= 2:
                 raise PermissionError(
@@ -105,43 +168,70 @@ def approve(mission_id: str, note: str = None) -> dict:
                 "ts": m["approved_at"],
                 "note": note or "Approved via Tier-1 one-tap",
             })
-            _save(missions)
+            kernel.upsert_queue_item(m)
+            sync_projection()
             render_action_queue()
             return m
     raise KeyError(f"no mission {mission_id}")
 
 
-def attach_evidence(mission_id: str, claim_ids: list) -> dict:
-    missions = _load()
-    for m in missions:
+def attach_evidence(mission_id: str, claim_ids: list) -> dict[str, Any]:
+    kernel = _kernel()
+    _maybe_import_legacy_json(kernel)
+    for m in kernel.list_queue_items():
         if m["id"] == mission_id:
             m.setdefault("evidence", []).extend(claim_ids)
-            _save(missions)
+            kernel.upsert_queue_item(m)
+            sync_projection()
             return m
     raise KeyError(f"no mission {mission_id}")
 
 
-def update(mission_id: str, fields: dict) -> dict:
-    missions = _load()
-    for m in missions:
+def update(mission_id: str, fields: dict) -> dict[str, Any]:
+    kernel = _kernel()
+    _maybe_import_legacy_json(kernel)
+    for m in kernel.list_queue_items():
         if m["id"] == mission_id:
             m.update(fields)
-            _save(missions)
+            kernel.upsert_queue_item(m)
+            sync_projection()
             return m
     raise KeyError(f"no mission {mission_id}")
 
 
-def bump_attempt(mission_id: str) -> dict:
-    missions = _load()
-    for m in missions:
+def bump_attempt(mission_id: str) -> dict[str, Any]:
+    kernel = _kernel()
+    _maybe_import_legacy_json(kernel)
+    for m in kernel.list_queue_items():
         if m["id"] == mission_id:
             m["attempts"] = m.get("attempts", 0) + 1
-            _save(missions)
+            kernel.upsert_queue_item(m)
+            sync_projection()
             return m
     raise KeyError(f"no mission {mission_id}")
 
 
-def next_queued(tier_max: int = 0) -> dict | None:
+def claim_next(worker_id: str, *, tier_max: int = 0, lease_ttl_s: float = 30.0) -> dict[str, Any] | None:
+    """Atomically claim the next queued mission from canonical missions.db with a fencing token."""
+    kernel = _kernel()
+    _maybe_import_legacy_json(kernel)
+    for m in kernel.list_queue_items():
+        if m.get("status") == "queued" and m.get("tier", 0) <= tier_max:
+            claim = kernel.claim_mission(m["id"], worker_id, lease_ttl_s=lease_ttl_s)
+            if claim.get("claimed"):
+                m["status"] = "in_progress"
+                m["status_ts"] = time.time()
+                m["lease_owner"] = worker_id
+                m["lease_expires_at"] = claim["lease_expires_at"]
+                m["fencing_token"] = claim["fencing_token"]
+                m["attempt_id"] = claim["attempt_id"]
+                kernel.upsert_queue_item(m)
+                sync_projection()
+                return m
+    return None
+
+
+def next_queued(tier_max: int = 0) -> dict[str, Any] | None:
     for m in _load():
         if m.get("status") == "queued" and m.get("tier", 0) <= tier_max:
             return m
@@ -211,6 +301,7 @@ def main() -> int:
     p_ls = sub.add_parser("list")
     p_ls.add_argument("--all", action="store_true")
     sub.add_parser("render")
+    sub.add_parser("sync")
     args = ap.parse_args()
 
     if args.cmd == "add":
@@ -231,6 +322,8 @@ def main() -> int:
                 print(f"{m['id']}  T{m['tier']}  {m['status']:<11}  {m['goal'][:80]}")
     elif args.cmd == "render":
         print(render_action_queue())
+    elif args.cmd == "sync":
+        print(json.dumps({"db": queue_db_path(), "count": len(sync_projection())}))
     return 0
 
 

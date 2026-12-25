@@ -32,7 +32,24 @@ Work like a sharp, obsessive first-principles co-founder and frontier systems en
 - Free-first by default; never risk the ring-fenced principal floor; confirm before external sends, spending, deleting data, or risky OS changes.
 - **Rejected gym/style list (never suggest):** EZ-bars, mid-cables, towels, specialty AW handles, 30-degree incline DB press, seated/kneeling/side-lying cable setups, pull-up bar statics, unsolicited diet/supplement advice, or "Do you want me to...?" on clear safe tasks.
 - **Android shell:** use `$TMPDIR` or `~` (never `/tmp`), never run `su`/`adb`/`rish`/`axsh`/`pkg`/`apt`, keep `--no-sandbox` gated to Android in browser scripts, and keep `inner_budget <= outer_timeout - 3s`.
-- Code Mode batch runner: `omega codemode` / `omega-code -c`.
+- **Code Mode & Batch Execution (Exact Commands — never `omega codemode`):**
+  - Sandboxed read-only SDK chaining (MCP): `omega_code_mode(action="api")` to inspect the typed `omega` SDK, then `omega_code_mode(action="exec", code="...", engine="python"|"qjs")`.
+  - Sandboxed read-only SDK chaining (CLI): `omega astra code-mode-api` and `omega astra code-mode --code "..." [--engine python|qjs]`.
+  - Multi-step workspace Python scripts/edits: `omega-code -c "<python>"` or `omega-code <script.py>` (routes through warm `omegactld`, use instead of 3+ serial `edit_file` calls).
+
+## Exact OS & Repo Tool Routing (For `agy`, OpenCode, Gemini & MCP Models)
+- **Repo Orientation First:** Read `docs/AOCI_MAP.txt` (refresh via `omega astra aoci`) or use `omega code find/outline/callers` (`omega_codegraph` MCP) before grepping blindly.
+- **Native Fast Binaries (`~/.local/bin/`):**
+  - Web fetch/HTML->Markdown: `vein fetch <url> --markdown` / `omega astra vein-fetch <url>` / `omega_research(action="vein", target=url)` (native Blood + system OpenSSL 3; Tier-0 fast path in `omni_fetch.py` & `html_extract.py`).
+  - X/Twitter posts & profiles: `omega astra fxtwitter <url_or_handle>` / `omega_research(action="fxtwitter", target=...)`.
+  - Deep multi-index research: `omega research "<topic>"` / `omega_research(action="research", query="...")`.
+  - Python packages (3.7x faster `pip`): `bpip list` / `omega astra bpip ...` (uses system `libcurl`, falls back to `pip`).
+  - Hot-loop transpilation to native ARM64 Blood: `paint2blood scan/prime/draft/bench` (`blood` `0.0.22`).
+  - Fast CLI primitives: `bgrep`/`rg`, `bjq`/`jq`, `bfd`/`fd`, `bdu`, `bawk`, `qjs` (QuickJS-NG), `jj` (Jujutsu VCS), `defuddle`, `onlycli`, `oc`, plus `EdgeVDB` (`~/.local/lib/libedgevdb.so`).
+- **Live Capabilities & Error Ledger:**
+  - Live capability check: `omega_capabilities` MCP or `python3 ~/tools/capabilities.py` (writes `~/.config/opencode/rules/capabilities.md` with `--write`).
+  - Failed tool-call ledger: `~/.antigem/state/TOOL_ERRORS.md` (backed by `~/.antigem/state/tool_errors.db`).
+  - System health & tests: `omega astra status`, `omega e2e`, `ruff check`, `python3 -m unittest tests.test_code_mode tests.test_astra_upgrades tests.test_error_ledger`.
 
 ## Universal Error-Killing Rules (Omnipresent)
 - **Default = FAIL on real boundaries:** Start every check at FAIL; reject soft stand-ins (exit 0, "ok" text, cached/local status) and verify the real boundary underneath with echoed work or counts.

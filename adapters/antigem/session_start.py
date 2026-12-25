@@ -20,7 +20,9 @@ if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
 from omega_core import R2_WORKSPACE
+from omega_core.context_frames import check_aoci_freshness, compile_stable_frame, write_aoci_map
 from omega_core.memory import KnowledgeFabric
+from omega_core.tool_evolver import evolve_tool_guards
 from omega_core.tool_manifest import get_live_tool_manifest
 
 # KV-cache drift audit ledger (see record_prefix_audit below).
@@ -70,15 +72,31 @@ def main() -> None:
     with contextlib.suppress(Exception):
         _ = sys.stdin.read()
 
-    # Keep permanent Gemini App MCP bridge awake (guarded by flock inside start_mcp_bridge.sh)
+    # Keep permanent Gemini App MCP bridge awake (verify BOTH :8765 and supervisor PID lock)
+    _mcp_port_up = False
     try:
         with socket.create_connection(("127.0.0.1", 8765), timeout=0.08):
-            pass
+            _mcp_port_up = True
     except OSError:
+        _mcp_port_up = False
+    _mcp_sup_up = False
+    for _ldir in (os.environ.get("TMPDIR", ""), os.path.expanduser("~/.antigem/vfs")):
+        if not _ldir:
+            continue
+        _pfile = os.path.join(_ldir, "mcp_bridge.lock", "pid")
+        try:
+            with open(_pfile, encoding="utf-8") as _pf:
+                _mpid = int(_pf.read().strip())
+            os.kill(_mpid, 0)
+            _mcp_sup_up = True
+            break
+        except (OSError, ValueError):
+            continue
+    if not (_mcp_port_up and _mcp_sup_up):
         bridge = os.path.expanduser("~/start_mcp_bridge.sh")
         if os.path.exists(bridge):
             subprocess.Popen(
-                ["sh", bridge],
+                ["bash", bridge],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -178,10 +196,30 @@ def main() -> None:
                 _active_missions = int(_row[0]) if _row else 0
     except Exception:
         _active_missions = 0
+    _aoci_status = "MISSING"
+    _aoci_sha = ""
+    try:
+        _aoci = check_aoci_freshness(_REPO)
+        if not _aoci.get("fresh"):
+            _aoci = write_aoci_map(_REPO)
+            _aoci_status = "FRESH"
+            _aoci_sha = str(_aoci.get("sha256") or "")
+        else:
+            _aoci_status = "FRESH"
+            _aoci_sha = str(_aoci.get("live_sha256") or "")
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("session_start_aoci_check", _exc, hot=True)
+    try:
+        evolve_tool_guards()
+    except Exception as _exc:
+        from omega_core.errors import swallow as _sw
+        _sw("session_start_tool_evolver", _exc, hot=True)
     _brief = (
         "<omega_workspace>\n"
         f"Active workspace: ~/projects/Absolute-max (status: daemon_4444={'UP' if _daemon_up else 'DOWN'}, "
-        f"errors_jsonl_bytes={_err_bytes}, pinned_rules={_pin_count}, active_missions={_active_missions})\n"
+        f"errors_jsonl_bytes={_err_bytes}, pinned_rules={_pin_count}, active_missions={_active_missions}, "
+        f"aoci_map={_aoci_status}:{_aoci_sha[:8]} at docs/AOCI_MAP.txt)\n"
         "Map: omega_core/ (core engine & CLI), exocortex/ (memory & mind_mirror.py, Python), "
         "adapters/antigem/ (live hooks), native/omega-daemon/ (Rust :4444 service), tests/ (E2E & checks).\n"
         "Research: omega research <q> (single APEX 500p/300s mode: all lanes + HyperResearch + 2-hop citations + jury). If results are thin, stale, off-topic, or blocked, diagnose why, rewrite the query with sharper/native terms, and search again from multiple angles—never stop at one weak pass.\nVerify first: omega e2e (14 live end-to-end checks), omega fp audit (hard constraints), "
@@ -191,6 +229,8 @@ def main() -> None:
         "</omega_workspace>"
     )
     if os.environ.get("OMEGA_VERBOSE_SESSION", "0") != "1":
+        _frame = compile_stable_frame([("omega_workspace", _brief)], frame_name="omega_brief_v1")
+        record_prefix_audit(_frame["prefix"])
         print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": _brief}}]}, ensure_ascii=False))
         return
 

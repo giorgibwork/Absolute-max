@@ -30,6 +30,13 @@ from typing import Any
 from omega_core import fast_json
 from omega_core.belief_calibrator import goodhart_gap
 from omega_core.qd_evolve import MAPElitesArchive
+from omega_core.rsi_gates import (
+    extract_behavioral_rubric,
+    onus_jury_gate,
+    record_error_book,
+    save_rubric,
+    slow_sleep_promote,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HOME = Path.home()
@@ -46,6 +53,10 @@ PROTECTED_PATTERNS = (
     "tx_gate.py",
     "mutation_gate.py",
     "superagent_policy.py",
+    "outer_loop.py",
+    "omega_core/outer_loop.py",
+    "tests/",
+    "tests/test_fail_closed.py",
     "OMEGA_MASTER_OPERATOR.md",
     ".gemini/",
     ".git/",
@@ -586,6 +597,36 @@ def evaluate_candidate_scores_gate(
             "candidate_fitness": cand_fit,
         }
 
+    # CLS-RSI Slow Sleep + RSI-Exam hidden holdout gate (when hidden holdout scores are present)
+    if (
+        "hidden_holdout_score" in candidate_score
+        and "hidden_holdout_score" in baseline_score
+    ):
+        ss = slow_sleep_promote(
+            float(baseline_score["hidden_holdout_score"]),
+            float(candidate_score["hidden_holdout_score"]),
+        )
+        if not ss["promoted"]:
+            return {
+                "decision": "REJECTED",
+                "reason": f"cls_rsi_slow_sleep:{ss['reason']}",
+                "baseline_fitness": base_fit,
+                "candidate_fitness": cand_fit,
+                "slow_sleep": ss,
+            }
+
+    # Onus multi-vendor jury gate (when judge_votes are supplied)
+    if isinstance(candidate_score.get("judge_votes"), list) and candidate_score["judge_votes"]:
+        ov = onus_jury_gate(candidate_score["judge_votes"])
+        if not ov["admitted"]:
+            return {
+                "decision": "REJECTED",
+                "reason": f"onus_jury:{ov['verdict']}",
+                "baseline_fitness": base_fit,
+                "candidate_fitness": cand_fit,
+                "onus": ov,
+            }
+
     base_apex_flag = baseline_score.get("apex_benchmarks_available")
     cand_apex_flag = candidate_score.get("apex_benchmarks_available")
     apex_keys = (
@@ -651,6 +692,32 @@ def evaluate_candidate_scores_gate(
         "reason": f"improved:{base_fit}->{cand_fit}",
         "baseline_fitness": base_fit,
         "candidate_fitness": cand_fit,
+    }
+
+
+def jj_available() -> str:
+    """Return path to native Jujutsu (`jj`) binary if installed, else empty string."""
+    found = shutil.which("jj")
+    if found:
+        return found
+    local_jj = Path.home() / ".local" / "bin" / "jj"
+    return str(local_jj) if local_jj.is_file() else ""
+
+
+def jj_snapshot_status(repo_root: str | Path = REPO_ROOT) -> dict[str, Any]:
+    """Check Jujutsu (`jj`) binary and whether repo_root has colocated atomic snapshot/undo."""
+    jj_bin = jj_available()
+    if not jj_bin:
+        return {"ok": False, "available": False, "version": "", "colocated": False}
+    ver_res = _run_cmd([jj_bin, "--version"], cwd=Path(repo_root), timeout=10)
+    colocated = (Path(repo_root) / ".jj").is_dir()
+    return {
+        "ok": ver_res["rc"] == 0,
+        "available": True,
+        "binary": jj_bin,
+        "version": (ver_res.get("stdout") or "").strip(),
+        "colocated": colocated,
+        "undo_cmd": f"{jj_bin} undo" if colocated else f"{jj_bin} git init --colocate && {jj_bin} undo",
     }
 
 
@@ -745,6 +812,26 @@ def evaluate_patch_candidate(
     reason = gate_res["reason"]
     base_fit = float(gate_res["baseline_fitness"])
     cand_fit = float(gate_res["candidate_fitness"])
+
+    # Two-ledger ErrorBook + RHE behavioral rubric distillation on every candidate
+    try:
+        record_error_book(
+            run_id,
+            {"held_out": bool(base_score.get("held_out_ok", True)), "ruff_clean": int(base_score.get("ruff_errors", 0) or 0) == 0},
+            {"held_out": bool(score.get("held_out_ok", True)), "ruff_clean": int(score.get("ruff_errors", 0) or 0) == 0},
+            book_path=candidates_dir.parent / "error_book.json",
+        )
+        if decision != "ACCEPTED":
+            rubric = extract_behavioral_rubric(
+                error_class=str(reason).split(":", 1)[0].upper(),
+                condition=f"outer_loop candidate {run_id} touching {','.join(safety.get('touched_files') or [])}",
+                required_behavior="must improve fitness with 0 held-out/ruff/Goodhart regressions",
+                hard_boundary=f"rejected:{reason}",
+                raw_trace=diff_text[:400],
+            )
+            save_rubric(rubric, rubrics_path=candidates_dir.parent / "behavioral_rubrics.json")
+    except Exception:
+        pass
 
     manifest = {
         "run_id": run_id,

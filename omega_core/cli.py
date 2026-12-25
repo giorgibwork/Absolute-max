@@ -744,11 +744,24 @@ def cmd_e2e(args) -> None:
     import sys
     from pathlib import Path
 
-    if getattr(args, "all", False) or getattr(args, "suite", None) or getattr(args, "rollback", False):
+    if (
+        getattr(args, "all", False)
+        or getattr(args, "suite", None)
+        or getattr(args, "missions", False)
+        or getattr(args, "rollback", False)
+    ):
         from omega_core.e2e_suites import SUITES, run_suites
 
-        sel = list(SUITES) if getattr(args, "all", False) else (list(args.suite or []) or ["core"])
-        rep = run_suites(sel, include_rollback=bool(getattr(args, "all", False) or getattr(args, "rollback", False)))
+        sel = (
+            list(SUITES)
+            if getattr(args, "all", False)
+            else (list(args.suite or []) or ([] if getattr(args, "missions", False) else ["core"]))
+        )
+        rep = run_suites(
+            sel,
+            include_rollback=bool(getattr(args, "all", False) or getattr(args, "rollback", False)),
+            include_missions=bool(getattr(args, "all", False) or getattr(args, "missions", False)),
+        )
         _jprint(rep)
         sys.exit(0 if rep.get("ok") else 1)
 
@@ -1044,17 +1057,34 @@ def build_parser() -> argparse.ArgumentParser:
     psync.add_argument("--no-daemon", action="store_true")
     psync.set_defaults(func=cmd_sync)
 
-    pe2e = sub.add_parser("e2e", help="Run ruthless live E2E functional gate and multi-suite verification (--suite core|gates|research|anti_template|endurance | --all)")
+    from omega_core.e2e_suites import SUITES
+
+    pe2e = sub.add_parser(
+        "e2e",
+        help=f"Run ruthless live E2E functional gate and multi-suite verification (--suite {'|'.join(SUITES)} | --missions | --all)",
+    )
     pe2e.add_argument(
         "--suite",
         action="append",
-        choices=["core", "gates", "research", "anti_template", "endurance"],
+        choices=list(SUITES),
         default=[],
         help="Run specific verification suite(s)",
     )
-    pe2e.add_argument("--all", action="store_true", help="Run all 5 suites + rollback rehearsal (unavailable mandatory suites block release pass)")
+    pe2e.add_argument("--missions", action="store_true", help="Run all 18 integrated acceptance missions")
+    pe2e.add_argument(
+        "--all",
+        action="store_true",
+        help="Run all 10 suites + 18 acceptance missions + rollback rehearsal (unavailable mandatory suites block release pass)",
+    )
     pe2e.add_argument("--rollback", action="store_true", help="Include throwaway-worktree complete rollback rehearsal")
     pe2e.set_defaults(func=cmd_e2e)
+
+    return p
+
+
+def _build_power_kit_parser() -> argparse.ArgumentParser:
+    pk = argparse.ArgumentParser(prog="omega", description="OMEGA Power Kit commands")
+    sub = pk.add_subparsers(dest="cmd", required=True)
 
     patg = sub.add_parser("anti-template-gate", help="Run permanent anti-template-gaming & anti-bloat gate")
     patg.set_defaults(func=cmd_anti_template_gate)
@@ -1067,13 +1097,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     pls = sub.add_parser("local-services", help="Serve honest pure-stdlib local fallback endpoints (:8888, :3050, :8080)")
     pls.set_defaults(func=cmd_local_services)
-
-    return p
-
-
-def _build_power_kit_parser() -> argparse.ArgumentParser:
-    pk = argparse.ArgumentParser(prog="omega", description="OMEGA Power Kit commands")
-    sub = pk.add_subparsers(dest="cmd", required=True)
 
     ptr = sub.add_parser("translate", help="$0 cached real-time multilingual translator")
     ptr.add_argument("text")
@@ -1110,6 +1133,12 @@ def _build_power_kit_parser() -> argparse.ArgumentParser:
     pcam.add_argument("--wait-js", type=float, default=1.5)
     pcam.add_argument("--max-chars", type=int, default=1200)
     pcam.set_defaults(func=cmd_camoufox)
+
+    pastra = sub.add_parser("astra", help="Astra 100x engines (status/aoci/evolve/egca/rehydrate/slow-sleep/scan-edge/edge-sync/edge-query/pdp-status/jj-status/qjs-eval/fx-status/fx-thread/fx-profile/fx-user/bpip/vein-fetch/code-mode/code-mode-api)")
+    pastra.add_argument("action", choices=["status", "aoci", "evolve", "egca", "rehydrate", "slow-sleep", "scan-edge", "edge-sync", "edge-query", "pdp-status", "jj-status", "qjs-eval", "fx-status", "fx-thread", "fx-profile", "fx-user", "bpip", "vein-fetch", "code-mode", "code-mode-api"])
+    pastra.add_argument("arg1", nargs="?", default="")
+    pastra.add_argument("arg2", nargs="?", default="")
+    pastra.set_defaults(func=cmd_astra)
 
     pcrit = sub.add_parser("critic", help="$0 fresh-context skeptical critic (Tier-0 + Gemini REST)")
     pcrit.add_argument("--request", default="")
@@ -1721,10 +1750,52 @@ def cmd_camoufox(args) -> None:
             raise SystemExit(1)
 
 
+def cmd_astra(args: argparse.Namespace) -> None:
+    from omega_core.daemon import handle_astra
+
+    p = get_paths()
+    act = str(getattr(args, "action", "status") or "status").replace("-", "_")
+    req: dict[str, Any] = {"action": act}
+    if act == "egca":
+        req["goal"] = str(getattr(args, "arg1", "") or "")
+        req["available"] = [x.strip() for x in str(getattr(args, "arg2", "") or "").split(",") if x.strip()]
+    elif act == "rehydrate":
+        req["bookmark_id"] = str(getattr(args, "arg1", "") or "")
+    elif act == "scan_edge":
+        req["query"] = str(getattr(args, "arg1", "") or "")
+    elif act == "edge_query":
+        req["query"] = str(getattr(args, "arg1", "") or "")
+        _k_raw = str(getattr(args, "arg2", "") or "")
+        if _k_raw.isdigit():
+            req["top_k"] = int(_k_raw)
+    elif act == "qjs_eval":
+        req["expr"] = str(getattr(args, "arg1", "") or "console.log(42)")
+    elif act in ("fx_status", "fx_thread", "fx_profile", "fx_user"):
+        req["target"] = str(getattr(args, "arg1", "") or "")
+        if act == "fx_profile":
+            _l_raw = str(getattr(args, "arg2", "") or "")
+            if _l_raw.isdigit():
+                req["limit"] = int(_l_raw)
+    elif act == "bpip":
+        req["subcmd"] = str(getattr(args, "arg1", "") or "list")
+        req["extra"] = str(getattr(args, "arg2", "") or "")
+    elif act == "vein_fetch":
+        req["url"] = str(getattr(args, "arg1", "") or "")
+        req["selector"] = str(getattr(args, "arg2", "") or "")
+    elif act == "code_mode":
+        req["code"] = str(getattr(args, "arg1", "") or "")
+        req["engine"] = str(getattr(args, "arg2", "") or "auto")
+    rc, out = handle_astra(req, p)
+    sys.stdout.write(out)
+    if rc != 0:
+        raise SystemExit(rc)
+
+
 _POWER_KIT_CMDS = frozenset({
     "translate", "lang", "yt", "doc2md", "critic", "harness-eval",
     "codegraph-mcp", "raw", "capabilities", "maximize", "doc-retrieve",
-    "mission", "handoff", "camoufox",
+    "mission", "handoff", "camoufox", "astra",
+    "anti-template-gate", "audit-baseline", "phase2-bench", "local-services",
 }) | _EXTRA_CMDS
 
 

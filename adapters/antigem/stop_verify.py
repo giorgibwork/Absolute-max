@@ -47,6 +47,10 @@ _BG_TEST_PASS_RX = re.compile(
     r'(?:Ran\s+\d+\s+tests?\s+in\s+[0-9.]+s[\s\S]{0,40}\bOK\b|PARALLEL TESTS OK:\s*\d+/\d+|"passed"\s*:\s*3\d\s*,\s*"total"\s*:\s*3\d|SUITE:\s*3\d/3\d)',
     re.MULTILINE,
 )
+_NO_TOOLS_TURN_RX = re.compile(
+    r"(?:\b(?:no\s+tool\s+calls?|no\s+tools?|without\s+(?:running|calling|using)\s+(?:any\s+)?tools?|do\s+not\s+(?:call|run|use)\s+(?:any\s+)?tools?|don'?t\s+use\s+(?:any\s+)?tools?|plain[- ]text(?:\s+only)?|text[- ]only)\b)",
+    re.IGNORECASE,
+)
 
 
 _ANTI_SURRENDER_TOOL_WALL_RX = re.compile(
@@ -152,6 +156,19 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
     tpath = str(payload.get("transcriptPath") or "").strip()
     last_user = str(payload.get("lastUserInput") or "").strip()
 
+    # 0a. Explicit plain-text / no-tools turn with no code edits: stop immediately, never double-reply.
+    if last_user and _NO_TOOLS_TURN_RX.search(last_user):
+        _edited = False
+        try:
+            with open(st_path, encoding="utf-8") as _sf:
+                _st = json.load(_sf)
+            if isinstance(_st, dict):
+                _edited = bool(_st.get("code_edited"))
+        except Exception:
+            _edited = False
+        if not _edited:
+            return {"decision": "stop"}
+
     def _block(error_class: str, msg: str) -> dict[str, Any]:
         try:
             from omega_core.error_ledger import record_error_event
@@ -177,6 +194,21 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
         _rv = _neon_verify_receipt(payload.get("receipt"))
         if not _rv.allowed:
             return _block(f"RECEIPT_{_rv.code.upper()}", f"[Neon Stop Receipt Gate -> REJECTED ({_rv.code})] {_rv.reason}")
+    if isinstance(payload.get("verifyBundle"), dict):
+        from omega_core.worktree_gate import deterministic_verify_bundle as _det_verify
+
+        _vb = payload["verifyBundle"]
+        _vr = _det_verify(
+            str(_vb.get("repo_root") or _REPO),
+            tested_fp=str(_vb.get("tested_fp") or ""),
+            quote_claims=_vb.get("quote_claims"),
+            numeric_bounds=_vb.get("numeric_bounds"),
+        )
+        if not _vr.get("ok"):
+            return _block(
+                "VERIFIER_MCP_FAIL",
+                f"[OMEGA Verifier Gate -> FAIL_CLOSED] Deterministic check failed: {', '.join(_vr.get('failures') or [])}",
+            )
     if payload.get("handoffPath"):
         try:
             _read_phase_handoff(str(payload["handoffPath"]))
@@ -197,6 +229,28 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
         code_edited = bool(state.get("code_edited"))
         tests_passed = bool(state.get("tests_passed"))
         continues = int(state.get("stop_continues") or 0)
+
+        # 0b. Cairnmind + Verifier-MCP SHA-256 Worktree-Fingerprint Test-Gate:
+        #     If code changed AFTER the last passing test run (even via stealth shell edits),
+        #     invalidate tests_passed immediately so false-done cannot sneak through.
+        _tested_fp = str(state.get("tested_worktree_fp") or "")
+        if tests_passed and _tested_fp:
+            try:
+                from omega_core.worktree_gate import deterministic_verify_bundle as _det_bundle
+
+                _vres = _det_bundle(p.repo_root, tested_fp=_tested_fp)
+                if not _vres.get("ok"):
+                    code_edited = True
+                    tests_passed = False
+                    state["code_edited"] = True
+                    state["tests_passed"] = False
+                    state["stop_continues"] = 0
+                    try:
+                        atomic_json_write(st_path, state)
+                    except Exception as _exc:
+                        _omega_swallow("stop_verify_drift_state", _exc, hot=True)
+            except Exception as _exc:
+                _omega_swallow("stop_verify_drift_check", _exc, hot=True)
 
         # 1. Hard verification guard on unverified code edits (max 2 auto-continues)
         if code_edited and not tests_passed and _bg_tests_passed_in_transcript(tpath):
@@ -338,6 +392,23 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
             from omega_core.errors import swallow as _sw
             _sw("stop_build_contract", _exc, hot=True)
 
+        def _is_constrained_text_turn(_req_txt: str) -> bool:
+            _s = (_req_txt or "").strip()
+            if not _s:
+                return False
+            if re.search(
+                r"\b(?:do\s+not\s+call\s+any\s+tools|plain\s+text\s+only|no\s+tool\s+calls?|"
+                r"(?:under|max(?:imum)?|<=)\s*\d+\s*(?:lines?|words?))\b",
+                _s,
+                re.IGNORECASE,
+            ):
+                return True
+            return len(_s) <= 180 and bool(
+                re.match(r"^(?:this\s+chat\s+is\s+(?:only\s+|strictly\s+)?for|lock\s+this\s+chat\s+to|keep\s+this\s+chat)\b", _s, re.IGNORECASE)
+            )
+
+        _skip_prose_veto = (not code_edited) and _is_constrained_text_turn(last_user)
+
         # 1d. Always-on Zero-FP Tier-1 Scope-Ledger Gate (<1ms): blocks ONLY when requested
         #     multi-part deliverables or explicit counts were silently dropped before stopping.
         if tpath and os.path.isfile(os.path.expanduser(tpath)):
@@ -346,11 +417,14 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                 from omega_core.scope_ledger import audit_scope_completion
                 _t1 = extract_last_turn_from_transcript(tpath)
                 _t1_draft = _t1["assistant_response"]
-                _sc = audit_scope_completion(
-                    conv_id, _t1_draft, _t1.get("tool_events"), paths=p
-                )
-                if _sc.get("block"):
-                    return _block("SCOPE_LEDGER_BLOCK", _sc["reason"])
+                if not _skip_prose_veto and not code_edited:
+                    _skip_prose_veto = _is_constrained_text_turn(str(_t1.get("user_request") or ""))
+                if not _skip_prose_veto:
+                    _sc = audit_scope_completion(
+                        conv_id, _t1_draft, _t1.get("tool_events"), paths=p
+                    )
+                    if _sc.get("block"):
+                        return _block("SCOPE_LEDGER_BLOCK", _sc["reason"])
                 _as_uh = hashlib.sha256((last_user or conv_id).encode("utf-8")).hexdigest()[:16]
                 _as_cnt = int(state.get("anti_surrender_continues") or 0) if state.get("last_anti_surrender_user_hash") == _as_uh else 0
                 if _as_cnt < MAX_STOP_CONTINUES:
@@ -435,10 +509,12 @@ def evaluate_stop(payload: dict[str, Any], paths: OmegaPaths | None = None) -> d
                 _omega_swallow("stop_verify_goal_audit", _exc, hot=True)
 
             # 1a. Unified reasoning gate: one model-agnostic policy across all harnesses (bounded retries).
+            if not _skip_prose_veto and not code_edited:
+                _skip_prose_veto = _is_constrained_text_turn(str(req or ""))
             try:
                 from omega_core.reasoning_gate import audit as _unified_audit
                 _u_cnt = int(state.get("unified_continues") or 0) if state.get("last_unified_user_hash") == user_hash else 0
-                if _u_cnt < MAX_STOP_CONTINUES:
+                if not _skip_prose_veto and _u_cnt < MAX_STOP_CONTINUES:
                     _u = _unified_audit(conv_id, req, draft, code_edited=code_edited, paths=p)
                     if _u.get("block"):
                         state["last_unified_user_hash"] = user_hash

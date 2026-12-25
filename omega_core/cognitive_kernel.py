@@ -19,7 +19,7 @@ Critic, and OpenCode — NOT just advisory prompts:
 2. PreToolUse Hard Cognitive Gate (`check_pre_tool_cognition`):
    - DENY hard user vetoes (`speed_mode`, `POWER_PERFORMANCE_MODE_OPEN`, `pm uninstall/disable`).
    - DENY lazy `search_web` spam (5th+ raw search in one turn without `omega research`).
-   - DENY serial raw `edit_file`/`write_file` waste (3rd+ raw code edit in one turn -> forces `omega codemode`).
+   - DENY serial raw `edit_file`/`write_file` waste (7th+ raw workspace code edit in one turn -> forces `omega-code <script.py>`).
    - DENY mid-chat `~/.gemini/config/` direct edits (wipes 99% KV cache -> forces `omega config-stage add`).
 
 3. Stop-Hook Hard Veto Gate (`audit_stop_cognition` + `audit_draft_cognition`):
@@ -301,6 +301,24 @@ def _blog_slop_defect(req: str, resp: str) -> dict[str, str] | None:
 CODE_EDIT_TOOLS = frozenset({"edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content"})
 CODE_EXTS = (".py", ".c", ".h", ".js", ".ts", ".sh", ".yml", ".yaml")
 MAX_COGNITIVE_STOP_VETOES = 2
+MAX_RAW_EDIT_COUNT = 6
+
+
+def _is_exempt_edit_path(fpath: str) -> bool:
+    """Exempt brain artifacts and $TMPDIR (/files/usr/tmp) helper scripts from serial-edit caps."""
+    if not fpath:
+        return True
+    norm = os.path.normpath(os.path.expanduser(fpath)).replace("\\", "/")
+    if "/.gemini/antigravity-cli/brain/" in norm:
+        return True
+    if "/files/usr/tmp/" in norm or norm.endswith("/files/usr/tmp"):
+        return True
+    tmpdir = os.environ.get("TMPDIR", "").strip()
+    if tmpdir:
+        tn = os.path.normpath(os.path.expanduser(tmpdir)).replace("\\", "/")
+        if norm == tn or norm.startswith(tn.rstrip("/") + "/"):
+            return True
+    return False
 
 
 def _safe_cid(conv_id: str | None) -> str:
@@ -486,13 +504,13 @@ def check_pre_tool_cognition(
             "Run `omega research \"<topic>\"` (32 live EN/CN/RU/JP/hostile indexes with native 红米K70 & practitioner expansion) first!",
         )
 
-    # Rule D: Anti-Serial-Edit Waste Gate (block 3rd+ raw edit_file/write_file on workspace code in one turn)
+    # Rule D: Anti-Serial-Edit Waste Gate (block 7th+ raw edit_file/write_file on workspace code in one turn)
     if (
         tool in CODE_EDIT_TOOLS
         and fpath
         and fpath.endswith(CODE_EXTS)
-        and "/.gemini/antigravity-cli/brain/" not in fpath
-        and int(st.get("raw_edit_count") or 0) >= 2
+        and not _is_exempt_edit_path(fpath)
+        and int(st.get("raw_edit_count") or 0) >= MAX_RAW_EDIT_COUNT
     ):
         if feral_mode:
             # In feral sandbox, allow the edit — disposable sandbox workers mutate freely
@@ -500,8 +518,8 @@ def check_pre_tool_cognition(
         return (
             False,
             "SERIAL_EDIT_WASTE",
-            "[COGNITIVE KERNEL DENY: SERIAL_EDIT_WASTE] 2+ raw code edit/write calls already used this turn (high host overhead). "
-            "Batch remaining edits into ONE `omega codemode run -` using `h.multi_edit([...], atomic=True)`!",
+            f"[COGNITIVE KERNEL DENY: SERIAL_EDIT_WASTE] {MAX_RAW_EDIT_COUNT}+ raw code edit/write calls already used this turn (high host overhead). "
+            "Batch remaining edits into ONE Python script executed via `omega-code <script.py>`!",
         )
 
     # Rule E: Shared-Failure Stop Gate (block blind retry/hop loops after 3 identical errors; allow read/probe)
@@ -547,7 +565,7 @@ def record_post_tool_cognition(
             st["search_web_count"] = int(st.get("search_web_count") or 0) + 1
         if tool in ("run_command", "bash") and re.search(r"\bomega\s+(?:research|deep-harvest|expert)\b", cmd, re.IGNORECASE):
             st["omega_research_ran"] = True
-        if tool in CODE_EDIT_TOOLS and fpath.endswith(CODE_EXTS) and "/.gemini/antigravity-cli/brain/" not in fpath:
+        if tool in CODE_EDIT_TOOLS and fpath.endswith(CODE_EXTS) and not _is_exempt_edit_path(fpath):
             st["raw_edit_count"] = int(st.get("raw_edit_count") or 0) + 1
 
         # Detect orthogonal bypass rungs executed

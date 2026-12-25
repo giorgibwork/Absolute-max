@@ -27,6 +27,7 @@ import urllib.request
 from typing import Any
 
 from . import OmegaPaths, get_paths, tokenize_multilingual
+from .llm_pool import warm_urlopen
 from .fabric import invoke_agy
 
 _OMEGA_LOG = logging.getLogger(__name__)
@@ -716,7 +717,7 @@ def call_gemini_rest(
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            with warm_urlopen(req, timeout=timeout_s) as resp:
                 body = json.loads(resp.read().decode("utf-8", errors="replace"))
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             cands = body.get("candidates") or []
@@ -777,7 +778,7 @@ def _invoke_gemini_rest_critic(model_id: str, prompt: str, timeout_s: int = 30) 
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            with warm_urlopen(req, timeout=timeout_s) as resp:
                 body = json.loads(resp.read().decode("utf-8", errors="replace"))
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             cands = body.get("candidates") or []
