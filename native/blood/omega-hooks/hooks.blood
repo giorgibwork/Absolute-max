@@ -560,26 +560,48 @@ pub fn handle_pre_invoke(raw: str, allow_fallback: bool) -> (bool, str) needs { 
                 if tfile.is_empty() && conv_id != "default" {
                     tfile = "${paths.home_dir}/.gemini/antigravity-cli/brain/${conv_id}/.system_generated/logs/transcript.jsonl"
                 }
-                if tfile.is_empty() {
+                if tfile.is_empty() || !c_file_exists(tfile) {
                     can_skip = true
-                } else if c_file_exists(tfile) {
-                    let anc_path = "${paths.state_dir}/${conv_id}.anchor.json"
-                    if c_file_exists(anc_path) {
-                        let anc_txt = try { std.sys.Fs.read_text(anc_path)? } catch {
+                } else {
+                    let saved_sz = val_i64(st, "transcript_size", -1)
+                    let cur_sz = c_file_size(tfile)
+                    if saved_sz > 0 && cur_sz >= saved_sz {
+                        can_skip = true
+                    } else if saved_sz <= 0 {
+                        let anc_path = "${paths.state_dir}/${conv_id}.anchor.json"
+                        if c_file_exists(anc_path) {
+                            let anc_txt = try { std.sys.Fs.read_text(anc_path)? } catch {
+                                std.sys.IoError { .. } => ""
+                                std.Malformed { .. } => ""
+                            }
+                            let anc_opt: Option<std.json.Value> = try { .Some(std.json.Value.parse(anc_txt)?) } catch { std.json.Bad { .. } => .None }
+                            if anc_opt is .Some(anc) {
+                                if val_f64(anc, "transcript_mtime") is .Some(saved_mt) {
+                                    let cur_ns = c_mtime_ns(tfile)
+                                    if cur_ns >= 0 {
+                                        let cur_mt = cur_ns.to_f64() / 1_000_000_000.0
+                                        let diff = if cur_mt > saved_mt { cur_mt - saved_mt } else { saved_mt - cur_mt }
+                                        if diff <= 0.0001 {
+                                            can_skip = true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Never fast-skip if a livelock veto alert is waiting in <conv_id>.json
+                if can_skip {
+                    let conv_st_path = "${paths.state_dir}/${conv_id}.json"
+                    if c_file_exists(conv_st_path) {
+                        let cst_txt = try { std.sys.Fs.read_text(conv_st_path)? } catch {
                             std.sys.IoError { .. } => ""
                             std.Malformed { .. } => ""
                         }
-                        let anc_opt: Option<std.json.Value> = try { .Some(std.json.Value.parse(anc_txt)?) } catch { std.json.Bad { .. } => .None }
-                        if anc_opt is .Some(anc) {
-                            if val_f64(anc, "transcript_mtime") is .Some(saved_mt) {
-                                let cur_ns = c_mtime_ns(tfile)
-                                if cur_ns >= 0 {
-                                    let cur_mt = cur_ns.to_f64() / 1_000_000_000.0
-                                    let diff = if cur_mt > saved_mt { cur_mt - saved_mt } else { saved_mt - cur_mt }
-                                    if diff <= 0.0001 {
-                                        can_skip = true
-                                    }
-                                }
+                        let cst_opt: Option<std.json.Value> = try { .Some(std.json.Value.parse(cst_txt)?) } catch { std.json.Bad { .. } => .None }
+                        if cst_opt is .Some(cst) {
+                            if val_bool(cst, "livelock_veto", false) {
+                                can_skip = false
                             }
                         }
                     }

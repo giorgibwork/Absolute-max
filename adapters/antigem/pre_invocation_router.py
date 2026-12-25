@@ -58,24 +58,33 @@ def _fast_skip_possible(payload: dict) -> bool:
     if st.get("last_msg_hash") != msg_hash:
         return False
 
-    # Even if user_input is unchanged, verify transcript.jsonl mtime hasn't advanced (mid-turn /compact check!)
+    # Even if user_input is unchanged, verify transcript.jsonl hasn't shrunk (compaction check).
+    # Normal tool calls append to transcript.jsonl (size grows, mtime advances) — those MUST fast-skip
+    # so we never spam duplicate System Notifications on every mid-turn tool call.
     tfile = str(payload.get("transcriptPath") or "").strip()
     if not tfile and conv_id != "default":
         tfile = os.path.expanduser(f"~/.gemini/antigravity-cli/brain/{conv_id}/.system_generated/logs/transcript.jsonl")
-    if tfile and not os.path.isfile(tfile):
-        return False
     if tfile and os.path.isfile(tfile):
-        anc_path = os.path.join(state_dir, f"{conv_id}.anchor.json")
+        saved_size = st.get("transcript_size")
         try:
-            cur_mtime = os.path.getmtime(tfile)
-            if not os.path.isfile(anc_path):
-                return False
-            with open(anc_path, encoding="utf-8") as af:
-                anc = json.load(af)
-            if cur_mtime != anc.get("transcript_mtime"):
-                return False
-        except Exception:
+            cur_size = os.path.getsize(tfile)
+        except OSError:
             return False
+        if isinstance(saved_size, int) and saved_size > 0:
+            if cur_size < saved_size:
+                return False
+        else:
+            anc_path = os.path.join(state_dir, f"{conv_id}.anchor.json")
+            try:
+                cur_mtime = os.path.getmtime(tfile)
+                if not os.path.isfile(anc_path):
+                    return False
+                with open(anc_path, encoding="utf-8") as af:
+                    anc = json.load(af)
+                if cur_mtime != anc.get("transcript_mtime"):
+                    return False
+            except Exception:
+                return False
 
     return True
 
@@ -145,40 +154,36 @@ def main() -> None:
         )
         _post_compact = bool(_router_state.get("compacted_now") or _router_state.get("post_compact"))
         _uh = hashlib.sha256(_user.encode("utf-8")).hexdigest()[:16] if _user else ""
+        _same_turn_repeat = bool(_uh and _uh == _prev_goal_uh and not _transcript_shrunk and not _post_compact)
         _new_digest = _prev_digest
         _sync_uh_to_store = ""
         _sync_line_to_store = ""
 
-        # Automatic goal synchronization on every non-trivial user message
-        if _user and len(_user.strip()) >= 8 and _user.strip().lower() not in ("hi", "hello", "hey", "ok", "yes", "no", "thanks"):
+        # Automatic goal synchronization once per user turn (skip mid-turn tool-loop repeats)
+        if not _same_turn_repeat and _user and len(_user.strip()) >= 8 and _user.strip().lower() not in ("hi", "hello", "hey", "ok", "yes", "no", "thanks"):
             try:
                 from omega_core.goal_state import extract_bounds_from_text as _ext_bounds, sync_goal as _sync_goal
 
-                # Repeat tool-call loops inside the same user prompt: reuse the
-                # cached sync line instead of rewriting action_constraints.json.
-                if _uh and _uh == _prev_goal_uh and _router_state.get("last_goal_sync_line"):
-                    _extra.append(str(_router_state["last_goal_sync_line"]))
-                else:
-                    _mh, _ms = _ext_bounds(_user)
-                    _sr = _sync_goal(
-                        _user[:500],
-                        max_hours_to_close=_mh,
-                        max_stake=_ms,
-                        check_daemon=False,
-                        paths=_p,
-                    )
-                    _parts = [f"floor={_sr.get('principal_floor')}"]
-                    if _sr.get("max_hours_to_close") is not None:
-                        _parts.append(f"max_h={_sr['max_hours_to_close']}")
-                    if _sr.get("max_stake") is not None:
-                        _parts.append(f"max_stake={_sr['max_stake']}")
-                    if _sr.get("slop_blocked"):
-                        _parts.append("SLOP_BLOCKED=" + ",".join(v.get("code", "") for v in (_sr.get("axiom_violations") or [])))
-                    _goal_line = "<omega_goal_sync " + " ".join(_parts) + " />"
-                    _extra.append(_goal_line)
-                    if _uh:
-                        _sync_uh_to_store = _uh
-                        _sync_line_to_store = _goal_line
+                _mh, _ms = _ext_bounds(_user)
+                _sr = _sync_goal(
+                    _user[:500],
+                    max_hours_to_close=_mh,
+                    max_stake=_ms,
+                    check_daemon=False,
+                    paths=_p,
+                )
+                _parts = [f"floor={_sr.get('principal_floor')}"]
+                if _sr.get("max_hours_to_close") is not None:
+                    _parts.append(f"max_h={_sr['max_hours_to_close']}")
+                if _sr.get("max_stake") is not None:
+                    _parts.append(f"max_stake={_sr['max_stake']}")
+                if _sr.get("slop_blocked"):
+                    _parts.append("SLOP_BLOCKED=" + ",".join(v.get("code", "") for v in (_sr.get("axiom_violations") or [])))
+                _goal_line = "<omega_goal_sync " + " ".join(_parts) + " />"
+                _extra.append(_goal_line)
+                if _uh:
+                    _sync_uh_to_store = _uh
+                    _sync_line_to_store = _goal_line
             except Exception as _exc:
                 from omega_core.errors import swallow as _sw
                 _sw("pre_invoke_goal_sync", _exc, hot=True)
@@ -199,24 +204,25 @@ def main() -> None:
                 _pb = _pin_block(_p)
                 if _pb:
                     _extra.append(_pb)
-            else:
+            elif not _same_turn_repeat:
                 _extra.append(f'<pinned_constraints digest="{_cur_digest}" active="{len(_pin_load(_p))}" />')
             _new_digest = _cur_digest
         except Exception as _exc:
             from omega_core.errors import swallow as _sw
             _sw("pre_invoke_pin_block", _exc, hot=True)
 
-        try:
-            from omega_core.extreme_mode import anchor_block as _ext_anchor, detect as _ext_detect, latch as _ext_latch
+        if not _same_turn_repeat:
+            try:
+                from omega_core.extreme_mode import anchor_block as _ext_anchor, detect as _ext_detect, latch as _ext_latch
 
-            if _ext_detect(_user) and _cid:
-                _ext_latch(_user[:1200], _p, conv_id=_cid)
-            _ea = _ext_anchor(_p, conv_id=_cid)
-            if _ea:
-                _extra.append(_ea)
-        except Exception as _exc:
-            from omega_core.errors import swallow as _sw
-            _sw("pre_invoke_extreme_anchor", _exc, hot=True)
+                if _ext_detect(_user) and _cid:
+                    _ext_latch(_user[:1200], _p, conv_id=_cid)
+                _ea = _ext_anchor(_p, conv_id=_cid)
+                if _ea:
+                    _extra.append(_ea)
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+                _sw("pre_invoke_extreme_anchor", _exc, hot=True)
 
         # Deliver live Compaction Livelock alert (set by post_tool_audit) and clear once delivered
         try:
@@ -240,15 +246,16 @@ def main() -> None:
             from omega_core.errors import swallow as _sw
             _sw("pre_invoke_livelock_alert", _exc, hot=True)
 
-        try:
-            from omega_core.goal_drive import block as _drive_block
+        if not _same_turn_repeat:
+            try:
+                from omega_core.goal_drive import block as _drive_block
 
-            _d = _drive_block(_p, conv_id=_cid)
-            if _d:
-                _extra.append(_d)
-        except Exception as _exc:
-            from omega_core.errors import swallow as _sw
-            _sw("pre_invoke_drive_block", _exc, hot=True)
+                _d = _drive_block(_p, conv_id=_cid)
+                if _d:
+                    _extra.append(_d)
+            except Exception as _exc:
+                from omega_core.errors import swallow as _sw
+                _sw("pre_invoke_drive_block", _exc, hot=True)
 
         # Persist router tracking keys atomically for the next turn.
         try:
